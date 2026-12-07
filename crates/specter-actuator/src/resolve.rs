@@ -92,9 +92,7 @@
 //! and `SPECTER_PARENT` cost zero allocations. `PerFile` fires (`target_path = anchor.join(segment)`,
 //! a stack-local `PathBuf`) own. The argv and env surfaces share the same source string for each
 //! placeholder by construction — no risk of one surface formatting differently from the other under
-//! future edits. The `Option<&Diff>` carrying the diff-derived placeholders is unpacked the same
-//! way, so a pipe's per-stage resolves and an argv template's per-arg loops both see the same `Arc`
-//! deref once.
+//! future edits.
 //!
 //! Multi-value env values ([`env_multivalue`]) follow the same discipline: empty source lists
 //! short-circuit to `Cow::Borrowed("")` rather than allocating a zero-byte `String`; populated lists
@@ -105,7 +103,7 @@ use crate::spawner::{EnvVar, StageSpec};
 use compact_str::CompactString;
 use jiff::Timestamp;
 use specter_core::{
-    ArgPart, ArgTemplate, Diff, Effect, EffectTarget, ExecAction, Placeholder, ResourceKind,
+    ArgPart, ArgTemplate, Effect, EffectTarget, ExecAction, Placeholder, ResourceKind,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -174,15 +172,13 @@ struct DerivedValues<'a> {
 /// production sources `SystemTime::now()`.
 ///
 /// `diff_path` is the absolute path of the actuator-materialised diff tmp file when the Effect
-/// carries a [`Diff`] AND the file write succeeded; otherwise `None`. The resolver emits
-/// `SPECTER_DIFF_PATH` in alphabetical position iff this is `Some`, keeping env order total across
-/// the spawn-time set the child observes.
+/// carries a [`specter_core::Diff`] AND the file write succeeded; otherwise `None`. The resolver
+/// emits `SPECTER_DIFF_PATH` in alphabetical position iff this is `Some`, keeping env order total
+/// across the spawn-time set the child observes.
 pub(crate) fn resolve_stage<'a>(
     effect: &'a Effect, stage: &ExecAction, now: SystemTime, diff_path: Option<&'a Path>,
     env_snapshot: &EnvSnapshot,
 ) -> Result<StageSpec<'a>, ResolveError> {
-    let diff: Option<&'a Diff> = effect.diff().map(|d| &**d);
-
     // Materialise the four shared single-value derivations once. The `path_lossy` / `parent_lossy`
     // pair is rendered together so the input `Cow<'a, Path>`'s borrow arm dispatches once — see
     // [`render_target_paths`].
@@ -194,15 +190,11 @@ pub(crate) fn resolve_stage<'a>(
         time_str: format_now(now),
     };
 
-    let mut argv = substitute_argv(stage, effect, &derived, diff, env_snapshot)?.into_iter();
+    let mut argv = substitute_argv(stage, effect, &derived, env_snapshot)?.into_iter();
     let program = argv.next().ok_or(ResolveError::EmptyArgv)?;
     // `build_env` consumes `derived` — each field moves into the env vec instead of being cloned at
     // the per-key push site.
-    Ok(StageSpec {
-        program,
-        args: argv.collect(),
-        env: build_env(effect, derived, diff, diff_path),
-    })
+    Ok(StageSpec { program, args: argv.collect(), env: build_env(effect, derived, diff_path) })
 }
 
 /// Render `target_path` and its parent as a `(path_lossy, parent_lossy)` pair of UTF-8-lossy `Cow<'a,
@@ -300,14 +292,13 @@ const SUBSTITUTE_SCRATCH_CAPACITY: usize = 64;
 /// slot pushed to `out` is a `clone` of scratch's current content (exact-size allocation, no
 /// over-reserved trailing capacity).
 fn substitute_argv(
-    exec: &ExecAction, effect: &Effect, derived: &DerivedValues<'_>, diff: Option<&Diff>,
-    env_snapshot: &EnvSnapshot,
+    exec: &ExecAction, effect: &Effect, derived: &DerivedValues<'_>, env_snapshot: &EnvSnapshot,
 ) -> Result<Vec<String>, ResolveError> {
     let template = exec.argv();
     let mut argv = Vec::with_capacity(template.len());
     let mut scratch = String::with_capacity(SUBSTITUTE_SCRATCH_CAPACITY);
     for arg in template {
-        substitute_one(arg, effect, derived, diff, env_snapshot, &mut argv, &mut scratch)?;
+        substitute_one(arg, effect, derived, env_snapshot, &mut argv, &mut scratch)?;
     }
     Ok(argv)
 }
@@ -321,8 +312,8 @@ fn substitute_argv(
 /// for the next call. The multi-value arm allocates a fresh slot per emitted entry — the shared
 /// scratch prefix and the per-entry suffix are sized exactly so no growth pass is needed.
 fn substitute_one(
-    arg: &ArgTemplate, effect: &Effect, derived: &DerivedValues<'_>, diff: Option<&Diff>,
-    env_snapshot: &EnvSnapshot, out: &mut Vec<String>, scratch: &mut String,
+    arg: &ArgTemplate, effect: &Effect, derived: &DerivedValues<'_>, env_snapshot: &EnvSnapshot,
+    out: &mut Vec<String>, scratch: &mut String,
 ) -> Result<(), ResolveError> {
     scratch.clear();
     let mut emitted_any = false;
@@ -345,7 +336,7 @@ fn substitute_one(
                     // Exact-size allocation per emitted entry. The scratch prefix is the accumulated
                     // literal+single-value content up to this point; `v` is the per-entry suffix.
                     // Sizing precisely here is one alloc per emitted slot, no growth.
-                    for_each_multivalue(*p, effect, diff, |v| {
+                    for_each_multivalue(*p, effect, |v| {
                         let mut slot = String::with_capacity(scratch.len() + v.len());
                         slot.push_str(scratch);
                         slot.push_str(v);
@@ -392,8 +383,8 @@ fn has_multivalue(arg: &ArgTemplate) -> bool {
 }
 
 /// Walk a multi-value placeholder's source list, yielding each value as `&str` via `emit`. Zero
-/// allocation: every value is borrowed in-place from `effect.exclude` (Excluded) or `diff` (the five
-/// diff-derived variants).
+/// allocation: every value is borrowed in-place from `effect.exclude` (Excluded) or the Effect's
+/// diff (the five diff-derived variants), which an Effect without one lists nothing from.
 ///
 /// The single-value arms (`Path`, `Relative`, `Anchor`, `Watch`, `Parent`, `Time`) are unreachable
 /// by caller contract — argv routes only the six multi-value variants here, env's [`env_multivalue`]
@@ -402,56 +393,55 @@ fn has_multivalue(arg: &ArgTemplate) -> bool {
 /// Argv ([`substitute_one`]) tiles a clone of the accumulated prefix per emitted value; env
 /// ([`env_multivalue`]) newline-joins into one owned `String`. Both surfaces share this dispatch —
 /// argv and env can't drift on the `Placeholder → source list` mapping.
-fn for_each_multivalue(
-    p: Placeholder, effect: &Effect, diff: Option<&Diff>, mut emit: impl FnMut(&str),
-) {
-    match p {
-        Placeholder::Excluded => {
-            for s in effect.exclude.iter() {
-                emit(s.as_str());
+fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl FnMut(&str)) {
+    match (placeholder, effect.diff()) {
+        (Placeholder::Excluded, _) => {
+            for pattern in effect.exclude.iter() {
+                emit(pattern.as_str());
             }
         }
-        Placeholder::Created => {
-            if let Some(d) = diff {
-                for e in &d.created {
-                    emit(e.segment.as_str());
-                }
+        (Placeholder::Created, Some(diff)) => {
+            for entry in &diff.created {
+                emit(entry.segment.as_str());
             }
         }
-        Placeholder::Deleted => {
-            if let Some(d) = diff {
-                for e in &d.deleted {
-                    emit(e.segment.as_str());
-                }
+        (Placeholder::Deleted, Some(diff)) => {
+            for entry in &diff.deleted {
+                emit(entry.segment.as_str());
             }
         }
-        Placeholder::Modified => {
-            if let Some(d) = diff {
-                for e in &d.modified {
-                    emit(e.segment.as_str());
-                }
+        (Placeholder::Modified, Some(diff)) => {
+            for entry in &diff.modified {
+                emit(entry.segment.as_str());
             }
         }
-        Placeholder::RenamedFrom => {
-            if let Some(d) = diff {
-                for r in &d.renamed {
-                    emit(r.from.segment.as_str());
-                }
+        (Placeholder::RenamedFrom, Some(diff)) => {
+            for rename in &diff.renamed {
+                emit(rename.from.segment.as_str());
             }
         }
-        Placeholder::RenamedTo => {
-            if let Some(d) = diff {
-                for r in &d.renamed {
-                    emit(r.to.segment.as_str());
-                }
+        (Placeholder::RenamedTo, Some(diff)) => {
+            for rename in &diff.renamed {
+                emit(rename.to.segment.as_str());
             }
         }
-        Placeholder::Path
-        | Placeholder::Relative
-        | Placeholder::Anchor
-        | Placeholder::Watch
-        | Placeholder::Parent
-        | Placeholder::Time => {}
+        (
+            Placeholder::Created
+            | Placeholder::Deleted
+            | Placeholder::Modified
+            | Placeholder::RenamedFrom
+            | Placeholder::RenamedTo,
+            None,
+        )
+        | (
+            Placeholder::Path
+            | Placeholder::Relative
+            | Placeholder::Anchor
+            | Placeholder::Watch
+            | Placeholder::Parent
+            | Placeholder::Time,
+            _,
+        ) => {}
     }
 }
 
@@ -468,10 +458,10 @@ fn for_each_multivalue(
 /// Returns `Cow<'static, str>` because neither arm borrows from the caller's inputs: the empty arm
 /// is `&'static str` and the non-empty arm is fully owned. The surrounding [`EnvVar<'a>`] field
 /// coerces via the standard `'static: 'a` covariance.
-fn env_multivalue(p: Placeholder, effect: &Effect, diff: Option<&Diff>) -> Cow<'static, str> {
+fn env_multivalue(p: Placeholder, effect: &Effect) -> Cow<'static, str> {
     let mut out: Option<String> = None;
     let mut first = true;
-    for_each_multivalue(p, effect, diff, |v| {
+    for_each_multivalue(p, effect, |v| {
         let buf = out.get_or_insert_with(String::new);
         if !first {
             buf.push('\n');
@@ -540,8 +530,7 @@ const SPECTER_ENV_BASE_COUNT: usize = 15;
 /// string), or when `derived`'s path-derived fields fall through `PerFile`'s Owned arm. Keys are
 /// always `&'static str`.
 fn build_env<'a>(
-    effect: &'a Effect, derived: DerivedValues<'a>, diff: Option<&Diff>,
-    diff_path: Option<&'a Path>,
+    effect: &'a Effect, derived: DerivedValues<'a>, diff_path: Option<&'a Path>,
 ) -> Vec<EnvVar<'a>> {
     let DerivedValues { path_lossy, anchor_lossy, parent_lossy, time_str } = derived;
     // `event_kind` derives from the fire shape — Subtree/PerFile agree with the originating Sub's
@@ -559,11 +548,11 @@ fn build_env<'a>(
     });
     env.push(EnvVar {
         key: "SPECTER_CREATED",
-        value: env_multivalue(Placeholder::Created, effect, diff),
+        value: env_multivalue(Placeholder::Created, effect),
     });
     env.push(EnvVar {
         key: "SPECTER_DELETED",
-        value: env_multivalue(Placeholder::Deleted, effect, diff),
+        value: env_multivalue(Placeholder::Deleted, effect),
     });
     if let Some(p) = diff_path {
         env.push(EnvVar { key: "SPECTER_DIFF_PATH", value: p.to_string_lossy() });
@@ -571,7 +560,7 @@ fn build_env<'a>(
     env.push(EnvVar { key: "SPECTER_EVENT_KIND", value: Cow::Borrowed(event_kind) });
     env.push(EnvVar {
         key: "SPECTER_EXCLUDED",
-        value: env_multivalue(Placeholder::Excluded, effect, diff),
+        value: env_multivalue(Placeholder::Excluded, effect),
     });
     env.push(EnvVar {
         key: "SPECTER_FORCED",
@@ -579,18 +568,18 @@ fn build_env<'a>(
     });
     env.push(EnvVar {
         key: "SPECTER_MODIFIED",
-        value: env_multivalue(Placeholder::Modified, effect, diff),
+        value: env_multivalue(Placeholder::Modified, effect),
     });
     env.push(EnvVar { key: "SPECTER_PARENT", value: parent_lossy });
     env.push(EnvVar { key: "SPECTER_PATH", value: path_lossy });
     env.push(EnvVar { key: "SPECTER_RELATIVE_PATH", value: Cow::Borrowed(effect.relative()) });
     env.push(EnvVar {
         key: "SPECTER_RENAMED_FROM",
-        value: env_multivalue(Placeholder::RenamedFrom, effect, diff),
+        value: env_multivalue(Placeholder::RenamedFrom, effect),
     });
     env.push(EnvVar {
         key: "SPECTER_RENAMED_TO",
-        value: env_multivalue(Placeholder::RenamedTo, effect, diff),
+        value: env_multivalue(Placeholder::RenamedTo, effect),
     });
     env.push(EnvVar { key: "SPECTER_TIME", value: Cow::Owned(time_str) });
     env.push(EnvVar { key: "SPECTER_WATCH", value: Cow::Borrowed(effect.sub_name.as_str()) });
