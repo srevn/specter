@@ -1295,20 +1295,20 @@ fn collect_dir_pair(
         match (left.peek(), right.peek()) {
             (None, None) => break,
             (Some((ln, lc)), None) => {
-                stage(compose_rel(rel_prefix, ln), lc, true, staged_deleted);
+                stage(rel_prefix, ln, lc, true, staged_deleted);
                 left.next();
             }
             (None, Some((rn, rc))) => {
-                stage(compose_rel(rel_prefix, rn), rc, true, staged_created);
+                stage(rel_prefix, rn, rc, true, staged_created);
                 right.next();
             }
             (Some((ln, lc)), Some((rn, rc))) => match ln.as_str().cmp(rn.as_str()) {
                 std::cmp::Ordering::Less => {
-                    stage(compose_rel(rel_prefix, ln), lc, true, staged_deleted);
+                    stage(rel_prefix, ln, lc, true, staged_deleted);
                     left.next();
                 }
                 std::cmp::Ordering::Greater => {
-                    stage(compose_rel(rel_prefix, rn), rc, true, staged_created);
+                    stage(rel_prefix, rn, rc, true, staged_created);
                     right.next();
                 }
                 std::cmp::Ordering::Equal => {
@@ -1334,25 +1334,31 @@ fn diff_same_name(
     modified: &mut SmallVec<[EntryRef; 4]>, staged_created: &mut Vec<StagedEntry>,
     staged_deleted: &mut Vec<StagedEntry>,
 ) {
-    let rel = compose_rel(rel_prefix, name);
+    // Each arm that needs the entry's path composes it: composed here it would be built for every
+    // name the two listings share, and most hold what they held.
     match (pc, nc) {
         (ChildEntry::Leaf(p), ChildEntry::Leaf(n)) => {
             if p.fs_id != n.fs_id {
                 // Same name, different kernel identity ⇒ delete-then-create. Stage as pair_eligible:
                 // each side may legitimately pair with a cross-level entry sharing its `fs_id` (the
                 // user moved the prior file out and a different one in).
-                stage(rel.clone(), pc, true, staged_deleted);
-                stage(rel, nc, true, staged_created);
+                stage(rel_prefix, name, pc, true, staged_deleted);
+                stage(rel_prefix, name, nc, true, staged_created);
             } else if p.kind() != n.kind() {
                 // An inode never changes kind, so the kernel gave a freed number to a new entry.
-                stage_replaced(rel, pc, nc, staged_created, staged_deleted);
+                stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted);
             } else if p.leaf_hash() != n.leaf_hash() {
-                modified.push(EntryRef { segment: rel, kind: n.kind(), fs_id: n.fs_id });
+                modified.push(EntryRef {
+                    segment: compose_rel(rel_prefix, name),
+                    kind: n.kind(),
+                    fs_id: n.fs_id,
+                });
             }
         }
         (ChildEntry::Dir(p), ChildEntry::Dir(n)) if p.fs_id() == n.fs_id() => match (p, n) {
             (DirChild::Covered(ps), DirChild::Covered(ns)) => {
                 if ps.dir_hash() != ns.dir_hash() {
+                    let rel = compose_rel(rel_prefix, name);
                     collect_dir_pair(ps, ns, &rel, modified, staged_created, staged_deleted);
                 }
             }
@@ -1365,7 +1371,7 @@ fn diff_same_name(
                 // The branch opened — the one same-fs_id flip that occurs. It stages as replaced,
                 // and the denied side contributes nothing, so the directory and its listing surface
                 // as created, which installs its watch through the ordinary path.
-                stage_replaced(rel, pc, nc, staged_created, staged_deleted);
+                stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted);
             }
             _ => {
                 // Every other same-fs_id flip is unreachable. Between a listed variant and
@@ -1383,12 +1389,12 @@ fn diff_same_name(
                      are config-frozen, and a listing stands in for its own \
                      denied directory",
                 );
-                stage_replaced(rel, pc, nc, staged_created, staged_deleted);
+                stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted);
             }
         },
         // The name changed entity: a Dir replaced at another kernel identity, or a kind change
         // (Leaf↔Dir).
-        _ => stage_replaced(rel, pc, nc, staged_created, staged_deleted),
+        _ => stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted),
     }
 }
 
@@ -1397,30 +1403,32 @@ fn diff_same_name(
 /// reused the inode across the change — and its descendants stage eligible, so a genuine move into
 /// or out of the slot still pairs as a cross-level Rename against the rest of the walk.
 fn stage_replaced(
-    rel: CompactString, prior: &ChildEntry, new: &ChildEntry,
+    rel_prefix: &str, name: &CompactString, prior: &ChildEntry, new: &ChildEntry,
     staged_created: &mut Vec<StagedEntry>, staged_deleted: &mut Vec<StagedEntry>,
 ) {
-    stage(rel.clone(), prior, false, staged_deleted);
-    stage(rel, new, false, staged_created);
+    stage(rel_prefix, name, prior, false, staged_deleted);
+    stage(rel_prefix, name, new, false, staged_created);
 }
 
-/// Stage `entry` at `rel` on one side of a diff, then every entry of the listing beneath it, eligible
-/// — the one primitive every staged entry passes through, and so the one gate that keeps a denied
-/// directory out of every diff. Depth-first pre-order: an entry precedes its subtree, and each level
-/// is lex-ordered by its `BTreeMap`. The output is a flat Diff for the Effect API, which does not
-/// care about reap order.
+/// Stage `entry`, `name` under `rel_prefix`, on one side of a diff, then every entry of the listing
+/// beneath it, eligible — the one primitive every staged entry passes through, and so the one gate
+/// that keeps a denied directory out of every diff. Depth-first pre-order: an entry precedes its
+/// subtree, and each level is lex-ordered by its `BTreeMap`. The output is a flat Diff for the Effect
+/// API, which does not care about reap order.
 fn stage(
-    rel: CompactString, entry: &ChildEntry, pair_eligible: bool, staged: &mut Vec<StagedEntry>,
+    rel_prefix: &str, name: &CompactString, entry: &ChildEntry, pair_eligible: bool,
+    staged: &mut Vec<StagedEntry>,
 ) {
     match entry {
         ChildEntry::Dir(DirChild::Covered(sub)) => {
+            let rel = compose_rel(rel_prefix, name);
             staged.push(StagedEntry::new(rel.clone(), entry, pair_eligible));
             for (name, child) in &sub.entries {
-                stage(compose_rel(&rel, name), child, true, staged);
+                stage(&rel, name, child, true, staged);
             }
         }
         ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {
-            staged.push(StagedEntry::new(rel, entry, pair_eligible));
+            staged.push(StagedEntry::new(compose_rel(rel_prefix, name), entry, pair_eligible));
         }
         // A denied directory stages nothing: a diff entry is a slot and, for an interior directory,
         // a watch — on a directory the process may not read, a watch the kernel refuses. It enters
@@ -1467,7 +1475,7 @@ impl Diff {
     pub fn all_created(snap: &DirSnapshot) -> Self {
         let mut staged: Vec<StagedEntry> = Vec::new();
         for (name, child) in &snap.entries {
-            stage(name.clone(), child, true, &mut staged);
+            stage("", name, child, true, &mut staged);
         }
         let mut out = Self::default();
         out.created.reserve(staged.len());
@@ -1486,7 +1494,7 @@ impl Diff {
     pub fn all_deleted(snap: &DirSnapshot) -> Self {
         let mut staged: Vec<StagedEntry> = Vec::new();
         for (name, child) in &snap.entries {
-            stage(name.clone(), child, true, &mut staged);
+            stage("", name, child, true, &mut staged);
         }
         let mut out = Self::default();
         out.deleted.reserve(staged.len());
