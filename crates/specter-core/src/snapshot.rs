@@ -1584,7 +1584,10 @@ fn compose_rel(prefix: &str, name: &CompactString) -> CompactString {
     if prefix.is_empty() {
         name.clone()
     } else {
-        let mut s = CompactString::new(prefix);
+        // Sized once: appended to a prefix that is itself past the inline bytes, the separator
+        // reallocates the string and the name may again (`compact_str` `repr/mod.rs Repr::reserve`).
+        let mut s = CompactString::with_capacity(prefix.len() + 1 + name.len());
+        s.push_str(prefix);
         s.push('/');
         s.push_str(name);
         s
