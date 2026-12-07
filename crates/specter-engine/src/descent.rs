@@ -76,8 +76,8 @@ use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
     ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
-    EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, ProfileId, ProfileState, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, TreePath,
+    EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, ProfileId, ProfileState, Resource,
+    ResourceId, ResourceKind, ResourceRole, StepOutput, TreePath,
 };
 use std::time::Instant;
 
@@ -98,10 +98,9 @@ pub(crate) enum MaterializeResult {
     /// The anchor is live: every segment of its path is disk-observed and the leaf `User`-rooted,
     /// or it is a slot the caller holds ([`specter_core::SubAttachAnchor::Resource`]).
     Materialized(ResourceId),
-    /// Descent is needed. The leaf `ResourceId` is the anchor's (currently `DescentScaffold`-roled)
-    /// slot; the engine registers `DescentState` keyed by the Profile's id once it's been minted.
-    /// `remaining` is non-empty by [`DescentRemaining`]'s type invariant — `materialize_path` reaches
-    /// this variant only when `prefix_idx + 1 < components.len()`, guaranteeing `from_vec` succeeds.
+    /// Descent is needed: `anchor` is the path's leaf slot, `prefix` the deepest disk-observed
+    /// ancestor, and `remaining` the segments below it; the engine registers `DescentState` keyed
+    /// by the Profile's id once it's been minted.
     Pending { anchor: ResourceId, prefix: ResourceId, remaining: DescentRemaining },
 }
 
@@ -123,114 +122,48 @@ impl crate::Engine {
     /// disk). Otherwise returns `Pending` with the deepest disk-observed ancestor as `prefix` and
     /// the remaining components as the descent path.
     ///
-    /// "Deepest disk-observed ancestor" is the deepest `i` for which every prefix slot
-    /// `find(path.segments()[..=j])` (`j <= i`) reports [`specter_core::Resource::is_disk_observed`]
-    /// — classified by a real observation, or watched by a live claimant. **Tree-side existence is
-    /// not enough**: `ensure_path` (below, and at every prior attach) eagerly mints the whole path
-    /// — anchor included — as `DescentScaffold` slots, and a parked Profile's leftover chain is a
-    /// run of such never-observed scaffolds that exist in the Tree without existing on disk. Counting
-    /// those as pre-existing would short-circuit the descent and emit kernel `Watch`es for
-    /// disk-absent paths plus a doomed cold Seed; the disk-honest predicate descends instead. The
-    /// FS-root (index 0) is observed by axiom — the kernel always `lstat`s `/` — so `i >= 0` for
-    /// every absolute attach. Role plays no part in this decision: a `User` peer anchor or a
-    /// `WatchRootParent` counts only when it carries a real observation or watch; a never-observed
-    /// scaffold never does.
-    ///
-    /// **Pre-conditions are now type-enforced.** [`TreePath`]'s type invariants (non-empty;
-    /// `segments()[0] == FS_ROOT_SEGMENT`) make the prior `debug_assert!` and release-mode
-    /// degradation branch structurally impossible.
+    /// "Deepest disk-observed ancestor" is the end of the run of slots from the FS-root down that
+    /// each report [`Resource::is_disk_observed`] — classified by a real observation, or watched by
+    /// a live claimant. **Tree-side existence is not enough**: `ensure_path` (below, and at every
+    /// prior attach) eagerly mints the whole path — anchor included — as `DescentScaffold` slots,
+    /// and a parked Profile's leftover chain is a run of such never-observed scaffolds that exist
+    /// in the Tree without existing on disk. Counting those as pre-existing would short-circuit the
+    /// descent and emit kernel `Watch`es for disk-absent paths plus a doomed cold Seed; the
+    /// disk-honest predicate descends instead. The FS-root is observed by axiom — the kernel always
+    /// `lstat`s `/` — so every absolute attach has a prefix. Role plays no part in this decision: a
+    /// `User` peer anchor or a `WatchRootParent` counts only when it carries a real observation or
+    /// watch; a never-observed scaffold never does.
     pub(crate) fn materialize_path(&mut self, path: &TreePath) -> MaterializeResult {
-        // Borrow segments as `&[&str]` once for the Tree-side helpers (`find`, `ensure_path`,
-        // `resolve_components`) which all key on `&str`. One small allocation bounded by path depth.
-        let components: Vec<&str> = path.segments().iter().map(CompactString::as_str).collect();
+        // FS-root bootstrap. Unconditional: `ensure_root` is idempotent (returns the existing slot
+        // if a root at `/` already exists). The role is `DescentScaffold` on first creation; if a
+        // prior `User` attach at `/` already promoted the slot, the preserve-existing-role contract
+        // leaves it alone. Bootstrapping unconditionally guarantees every Profile's rewind chain
+        // terminates at this `/` slot — the kernel always `lstat`s `/` successfully on Unix, so a
+        // `Vanished` response from a `/` probe is impossible, making cascading parent destruction
+        // (`rm -rf /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for the cascade's
+        // bottom segment to reappear.
+        let root = self.tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
 
-        // FS-root bootstrap. Unconditional: [`TreePath`]'s invariant guarantees `components[0] ==
-        // FS_ROOT_SEGMENT`, and `ensure_root` is idempotent (returns the existing slot if a root at
-        // `/` already exists). The role is `DescentScaffold` on first creation; if a prior `User`
-        // attach at `/` already promoted the slot, the preserve-existing-role contract leaves it
-        // alone. Bootstrapping unconditionally guarantees every Profile's rewind chain terminates
-        // at this `/` slot — the kernel always `lstat`s `/` successfully on Unix, so a `Vanished`
-        // response from a `/` probe is impossible, making cascading parent destruction (`rm -rf
-        // /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for the cascade's bottom
-        // segment to reappear.
-        self.tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
-
-        // Snapshot which segments are *disk-observed* BEFORE the walk, so we can tell a slot that
-        // exists on disk from a bare Tree slot — a never-observed scaffold left by `ensure_path`
-        // (here or at a prior attach). A scaffold lingers held by a parked Profile's anchor back-ref
-        // and the chain's child edges; treating it as a usable prefix would short-circuit the descent
-        // onto a disk-absent path. `is_disk_observed` is the honest test: a real classification
-        // (`kind`) or a live claimant's watch. The FS-root (index 0) is observed by axiom — the
-        // kernel always `lstat`s `/`, and the bootstrap above guarantees its slot.
-        let mut pre_existed: Vec<bool> = Vec::with_capacity(components.len());
-        let mut parent: Option<ResourceId> = None;
-        for (i, comp) in components.iter().enumerate() {
-            let resource = self.tree.find(parent, comp);
-            let observed = i == 0
-                || resource
-                    .and_then(|resource| self.tree.get(resource))
-                    .is_some_and(specter_core::Resource::is_disk_observed);
-            pre_existed.push(observed);
-            parent = resource;
-        }
-        debug_assert!(pre_existed[0], "materialize_path: FS-root is observed by axiom (index 0)");
-
-        // Now do the walk. `ensure_path` creates non-leaf as `DescentScaffold`, leaf as `User`.
-        let anchor = self
-            .tree
-            .ensure_path(&components, ResourceRole::User)
-            .expect("TreePath::segments() is non-empty by type invariant");
-
-        // Walk forward to the deepest *contiguous* disk-observed prefix. Breaking at the first
-        // unobserved segment is load-bearing: observation flows strictly downward through a chain,
-        // but a mid-chain slot whose kind was cleared since (a symlink or a special file took its
-        // name) can leave a deeper observed slot stranded behind it — re-descending through the gap
-        // re-observes it, which is the disk-honest choice. The FS-root axiom guarantees
-        // `pre_existed[0] == true`, so `prefix_idx` is always at least `0` — no `Option<usize>`
-        // trichotomy is needed.
-        let mut prefix_idx: usize = 0;
-        for (i, &observed) in pre_existed.iter().enumerate() {
-            if observed {
-                prefix_idx = i;
-            } else {
-                break;
+        // The prefix stops at the first segment not observed, whatever lies below it: observation
+        // flows strictly downward through a chain, but a mid-chain slot whose kind was cleared since
+        // (a symlink or a special file took its name) can leave a deeper observed slot stranded
+        // behind it — re-descending through the gap re-observes it, which is the disk-honest choice.
+        let (mut prefix, mut depth) = (root, 0);
+        for segment in &path.segments()[1..] {
+            match self.tree.find(Some(prefix), segment) {
+                Some(child) if self.tree.get(child).is_some_and(Resource::is_disk_observed) => {
+                    prefix = child;
+                    depth += 1;
+                }
+                _ => break,
             }
         }
 
-        if prefix_idx + 1 == components.len() {
-            // Whole path is disk-observed — the immediate-Seed path.
-            MaterializeResult::Materialized(anchor)
-        } else {
-            // Segments [0..=prefix_idx] are disk-observed; [prefix_idx+1..] are unobserved scaffolds.
-            // `ensure_path` above created every segment, so `resolve_components` on any prefix is
-            // guaranteed to succeed — `expect` documents that contract rather than masking a
-            // violation behind `unwrap_or(anchor)`.
-            let prefix = self
-                .resolve_components(&components[..=prefix_idx])
-                .expect("ensure_path created every component; prefix slice must resolve");
-            // Reuse the already-validated `CompactString` segments from [`TreePath`] rather than
-            // re-allocating from `&str`. Bounded by path depth and lifts straight into
-            // [`DescentRemaining`].
-            let remaining_vec: Vec<CompactString> = path.segments()[prefix_idx + 1..].to_vec();
-            // `prefix_idx + 1 < components.len()` is structurally guaranteed by the outer `if`, so
-            // `from_vec` always succeeds here; `expect` documents the contract and gives a precise
-            // panic message if a future refactor weakens the outer guard.
-            let remaining = DescentRemaining::from_vec(remaining_vec).expect(
-                "materialize_path: Pending branch with empty remaining is \
-                 structurally impossible (prefix_idx + 1 < components.len())",
-            );
-            MaterializeResult::Pending { anchor, prefix, remaining }
+        let anchor = self.tree.ensure_path(path, ResourceRole::User);
+        match DescentRemaining::from_vec(path.segments()[depth + 1..].to_vec()) {
+            None => MaterializeResult::Materialized(anchor),
+            Some(remaining) => MaterializeResult::Pending { anchor, prefix, remaining },
         }
-    }
-
-    /// Resolve a sequence of path components to its leaf `ResourceId` without mutating the Tree.
-    /// Returns `None` if any segment doesn't resolve.
-    pub(crate) fn resolve_components(&self, components: &[&str]) -> Option<ResourceId> {
-        let mut current: Option<ResourceId> = None;
-        for comp in components {
-            current = Some(self.tree.find(current, comp)?);
-        }
-        current
     }
 
     /// Enter `ProfileState::Pending` against `prefix` with `remaining` path components
@@ -410,14 +343,9 @@ impl crate::Engine {
         &mut self, owner: ProfileId, observed: Option<EntryKind>, now: Instant,
         out: &mut StepOutput,
     ) {
-        // Sample the head segment + arity from descent state, then drop the borrow. We clone only
-        // the head (cheap when CompactString stays inline); the tail mutation runs in place via
-        // `descent_state_mut` later, no whole-vec rebuild.
-        //
         // Loud entry: the probe gate proved `Pending` and the consume-once disarm leaves the variant
         // intact, so a `None` is a state-machine breach — a silent skip would drop the response's
-        // advance / materialize / park and wedge the descent. Same discipline as the `_mut`
-        // re-projections below.
+        // advance / materialize / park and wedge the descent.
         let Some(descent) = self.descent_state_mut(owner) else {
             unreachable!(
                 "dispatch_descent_ok: owner {owner:?} not in descent at \
@@ -430,6 +358,7 @@ impl crate::Engine {
         // advance / rewind probes emitted below are non-signal-bearing and must not inherit a marker.
         descent.clear_signal_probe();
         let prefix = descent.current_prefix();
+        // Cloned, for the slot below `prefix` is ensured under it once the descent's borrow ends.
         let next_segment = descent.remaining_components().head().clone();
         let is_terminal = descent.remaining_components().is_terminal();
 
@@ -446,20 +375,12 @@ impl crate::Engine {
                 // the park: post-loss recovery flows through here when the replacement hasn't landed
                 // yet (delete-then-write saves), and a silent park would read as the recovery
                 // vanishing in a debug tail. Unwitnessed descents skip the narration — parking is
-                // their steady state. Loud arm: the entry resolution above proved the owner in
-                // descent and nothing in between mutated it, so a `None` here is a state-machine
-                // breach, not a benign race.
-                let Some(d) = self.descent_state_mut(owner) else {
-                    unreachable!(
-                        "dispatch_descent_ok: owner {owner:?} left descent between \
-                         the entry resolution and the park"
-                    );
-                };
+                // their steady state.
                 let unwatchable = match found {
                     Some(Err(kind)) if is_terminal => Some(kind),
                     _ => None,
                 };
-                d.note_observed_absent(unwatchable);
+                descent.note_observed_absent(unwatchable);
                 match unwatchable {
                     Some(kind) => {
                         out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
@@ -469,7 +390,7 @@ impl crate::Engine {
                             kind,
                         });
                     }
-                    None if d.witness() == DescentWitness::Appeared => {
+                    None if descent.witness() == DescentWitness::Appeared => {
                         out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
                             profile: owner,
                             prefix,
@@ -484,15 +405,8 @@ impl crate::Engine {
 
         // The awaited segment is present. Under a standing absence observation this completes the
         // absence→presence appearance witness — latched here, before the terminal arm reads it for
-        // the cold/triggered Seed split (the intermediate arm carries it forward unchanged). Loud
-        // arm for the same reason as the park above.
-        let Some(d) = self.descent_state_mut(owner) else {
-            unreachable!(
-                "dispatch_descent_ok: owner {owner:?} left descent between \
-                 the entry resolution and the found-segment latch"
-            );
-        };
-        d.note_observed_present();
+        // the cold/triggered Seed split (the intermediate arm carries it forward unchanged).
+        descent.note_observed_present();
 
         // The next segment's slot: the one the Tree holds, its role as it stands, or a fresh
         // `DescentScaffold` (the terminal arm may promote it to `User` via `promote_scaffold`).
@@ -740,41 +654,27 @@ impl crate::Engine {
     ) {
         // Loud entry: the probe gate proved `Pending` and the consume-once disarm leaves the variant
         // intact, so a `None` is a state-machine breach — a silent skip would swallow the failure
-        // diagnostic. Same discipline as the dispatch family's `_mut` re-projections. Both reads
-        // are `Copy`, so the borrow ends before the `_mut` re-projections in the arms below.
-        let Some(descent) = self.descent_state(owner) else {
+        // diagnostic.
+        let Some(descent) = self.descent_state_mut(owner) else {
             unreachable!(
                 "dispatch_descent_failed: owner {owner:?} not in descent at \
                  dispatch entry — on_probe_response's probe gate proved Pending"
             );
         };
         let prefix = descent.current_prefix();
-        let signal_retries = descent.signal_retries();
 
-        match (failure, signal_retries) {
+        match (failure, descent.signal_retries()) {
             (ProbeFailure::Pressure { .. }, Some(spent)) if spent < SIGNAL_PROBE_RETRY_BUDGET => {
                 // Signal-bearing, with budget left: re-latch the postdating probe (emitted by the
                 // repay hook) and spend one unit. Silent — a self-healing blip should not log; the
                 // terminal arm narrates only when the chain actually gives up.
-                let Some(d) = self.descent_state_mut(owner) else {
-                    unreachable!(
-                        "dispatch_descent_failed: owner {owner:?} left descent \
-                         between the entry resolution and the re-latch"
-                    );
-                };
-                d.note_reprobe_owed();
-                d.bump_signal_retry();
+                descent.note_reprobe_owed();
+                descent.bump_signal_retry();
             }
             (ProbeFailure::Pressure { errno }, Some(spent)) => {
                 // Budget spent: the signal-driven observation could not be made across the bounded
                 // retries. Give up loudly and clear the marker so a future event starts fresh.
-                let Some(d) = self.descent_state_mut(owner) else {
-                    unreachable!(
-                        "dispatch_descent_failed: owner {owner:?} left descent \
-                         between the entry resolution and the budget-spent clear"
-                    );
-                };
-                d.clear_signal_probe();
+                descent.clear_signal_probe();
                 out.diagnostics.push(Diagnostic::PendingPathRetriesExhausted {
                     profile: owner,
                     prefix,
@@ -784,17 +684,9 @@ impl crate::Engine {
             }
             _ => {
                 // Denied (path-fatal), or Pressure on a probe that bears no signal: retain Pending,
-                // narrate, await the next event. Clear a stale signal marker iff a signal-bearing
-                // probe reached this non-retry fate — a non-signal probe carries none.
-                if signal_retries.is_some() {
-                    let Some(d) = self.descent_state_mut(owner) else {
-                        unreachable!(
-                            "dispatch_descent_failed: owner {owner:?} left descent \
-                             between the entry resolution and the stale-marker clear"
-                        );
-                    };
-                    d.clear_signal_probe();
-                }
+                // narrate, await the next event. A signal-bearing probe's marker clears at this fate,
+                // which it will not retry, so a later signal re-budgets.
+                descent.clear_signal_probe();
                 out.diagnostics.push(Diagnostic::PendingPathProbeFailed {
                     profile: owner,
                     prefix,
@@ -937,11 +829,7 @@ mod tests {
         let mut e = Engine::new();
         // /foo exists as a Dir with no role-anchor — represents a real directory the engine has
         // discovered.
-        let foo = e
-            .tree_mut()
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree_mut().set_kind(foo, ResourceKind::Dir);
+        pre_place_dir(&mut e, &["foo"]);
 
         let (sub, profile) = attach(
             &mut e,
@@ -955,8 +843,8 @@ mod tests {
         (e, sub, profile)
     }
 
-    /// Resolve `/foo` after the helper's `ensure_path` placed it under the synthetic FS-root.
-    /// Centralises the two-step lookup so individual tests stay readable.
+    /// Resolve `/foo` after the helper placed it under the synthetic FS-root. Centralises the
+    /// two-step lookup so individual tests stay readable.
     fn find_foo(e: &Engine) -> ResourceId {
         let root =
             e.tree().find(None, FS_ROOT_SEGMENT).expect("FS-root bootstrapped by ensure_path");
@@ -1040,11 +928,7 @@ mod tests {
     #[test]
     fn descent_two_levels_advances_progressively() {
         let mut e = Engine::new();
-        let foo = e
-            .tree_mut()
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree_mut().set_kind(foo, ResourceKind::Dir);
+        let foo = pre_place_dir(&mut e, &["foo"]);
 
         let (_, profile) = attach(
             &mut e,
@@ -1092,11 +976,7 @@ mod tests {
     #[test]
     fn a_middle_segment_made_as_a_file_holds_the_descent_at_its_prefix() {
         let mut e = Engine::new();
-        let foo = e
-            .tree_mut()
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree_mut().set_kind(foo, ResourceKind::Dir);
+        let foo = pre_place_dir(&mut e, &["foo"]);
         let (_, profile) = attach(
             &mut e,
             "guard",
@@ -1471,11 +1351,7 @@ mod tests {
     #[test]
     fn descent_advance_with_latched_signal_does_not_spuriously_reprobe() {
         let mut e = Engine::new();
-        let foo = e
-            .tree_mut()
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree_mut().set_kind(foo, ResourceKind::Dir);
+        let foo = pre_place_dir(&mut e, &["foo"]);
         let (_, profile) = attach(
             &mut e,
             "guard",
@@ -1720,11 +1596,7 @@ mod tests {
     #[test]
     fn descent_probe_uses_descent_variant() {
         let mut e = Engine::new();
-        let foo = e
-            .tree_mut()
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree_mut().set_kind(foo, ResourceKind::Dir);
+        pre_place_dir(&mut e, &["foo"]);
 
         let user_cfg = specter_core::SubtreeScan::builder()
             .pattern(specter_core::GlobPattern::compile("*.c").unwrap())

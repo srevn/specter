@@ -839,11 +839,9 @@ pub struct DescentRemaining {
 }
 
 impl DescentRemaining {
-    /// Construct from a `Vec` in descent order. Returns `None` iff `v` is empty, preserving the
-    /// non-empty invariant. Sole intended producer is `materialize_path`'s Pending branch, where
-    /// the `prefix_idx + 1 < components.len()` gate already guarantees non-empty; the `None` arm is
-    /// defense-in-depth against future callers. The one-time reverse into storage order is O(depth)
-    /// on the cold descent-registration path.
+    /// Construct from a `Vec` in descent order. Returns `None` iff `v` is empty — nothing is left
+    /// to descend — preserving the non-empty invariant. The one-time reverse into storage order is
+    /// O(depth) on the cold descent-registration path.
     #[must_use]
     pub fn from_vec(v: Vec<CompactString>) -> Option<Self> {
         if v.is_empty() {

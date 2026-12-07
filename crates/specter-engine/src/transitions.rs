@@ -1521,7 +1521,8 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
-        attach_request, attach_returning, first_probe_correlation, probe_requests, probes,
+        attach_request, attach_returning, first_probe_correlation, pre_place_dir, probe_requests,
+        probes,
     };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
@@ -1533,8 +1534,8 @@ mod tests {
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
         ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
         DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
-        EntryKind, EntryNotes, FS_ROOT_SEGMENT, ForcedWindow, FsEvent, FsIdentity, Input,
-        LeafEntry, NonEmptyPathSet, OverflowScope, PathScope, PathSet, Placeholder, PostFirePhase,
+        EntryKind, EntryNotes, ForcedWindow, FsEvent, FsIdentity, Input, LeafEntry,
+        NonEmptyPathSet, OverflowScope, PathScope, PathSet, Placeholder, PostFirePhase,
         PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
         ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest,
@@ -1798,11 +1799,7 @@ mod tests {
     #[should_panic(expected = "walker contract violated")]
     fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
         let mut e = Engine::new();
-        let foo = e
-            .tree
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree.set_kind(foo, ResourceKind::Dir);
+        pre_place_dir(&mut e, &["foo"]);
         let now = Instant::now();
         let (_, profile) = attach(
             &mut e,
@@ -3239,11 +3236,7 @@ mod tests {
     fn watch_op_rejected_purges_pending_descent_at_rejected_prefix() {
         // Set up: pre-existing /foo, attach `/foo/bar` (descent at /foo).
         let mut e = Engine::new();
-        let foo = e
-            .tree
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree.set_kind(foo, ResourceKind::Dir);
+        let foo = pre_place_dir(&mut e, &["foo"]);
         let (_, profile) = attach(
             &mut e,
             "guard",
@@ -3327,11 +3320,7 @@ mod tests {
         // Two Profiles share a descent prefix (e.g., two Subs anchored at siblings under the same
         // scaffold). WatchOpRejected purges both.
         let mut e = Engine::new();
-        let foo = e
-            .tree
-            .ensure_path(&[FS_ROOT_SEGMENT, "foo"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree.set_kind(foo, ResourceKind::Dir);
+        let foo = pre_place_dir(&mut e, &["foo"]);
         let (_, profile_a) = attach(
             &mut e,
             "a",
@@ -3678,11 +3667,7 @@ mod tests {
         // prefix. Without the re-probe, an IN_CREATE lost to the unreliable window wedges the descent
         // forever — the stall this pins against.
         let mut e = Engine::new();
-        let a = e
-            .tree
-            .ensure_path(&[FS_ROOT_SEGMENT, "a"], ResourceRole::User)
-            .expect("non-empty fixture");
-        e.tree.set_kind(a, ResourceKind::Dir);
+        let a = pre_place_dir(&mut e, &["a"]);
         let (_, profile) = attach(
             &mut e,
             "guard",

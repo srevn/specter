@@ -247,9 +247,7 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     // (`ProfileState::Parked`); operator restart is required to recover (no automatic recovery via
     // parent's structure change because the parent watch failed).
     let mut e = Engine::new();
-    let foo =
-        e.tree_mut().ensure_path(&["/", "foo"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(foo, ResourceKind::Dir);
+    let foo = pre_place_dir(&mut e, &["foo"]);
 
     let (_, profile, attach_out) = attach_returning(
         &mut e,

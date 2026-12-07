@@ -285,9 +285,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
 #[test]
 fn config_diff_modified_identity_validate_failure_leaves_old_sub_in_place() {
     let mut e = Engine::new();
-    let resource =
-        e.tree_mut().ensure_path(&["/", "src"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(resource, ResourceKind::Dir);
+    pre_place_dir(&mut e, &["src"]);
     let now = Instant::now();
     let (sub, profile) = attach(
         &mut e,
@@ -387,9 +385,7 @@ fn effect_complete_after_detach_drops_silently() {
 #[test]
 fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
     let mut e = Engine::new();
-    let resource =
-        e.tree_mut().ensure_path(&["/", "src"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(resource, ResourceKind::Dir);
+    let resource = pre_place_dir(&mut e, &["src"]);
     let now = Instant::now();
     let (sub_a, profile_a) = attach(
         &mut e,

@@ -16,10 +16,10 @@ use specter_core::{
     EffectOutcome, EffectScope, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
     ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId,
+    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId, Tree,
 };
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -358,7 +358,8 @@ pub fn anchor_dir(e: &mut Engine, name: &str) -> ResourceId {
     resource
 }
 
-/// Pre-place a `User`-roled `Dir` chain (FS-root through `segments`), returning the deepest resource.
+/// Pre-place a chain of `Dir` slots (FS-root through `segments`, its leaf `User`-roled), returning
+/// the leaf.
 ///
 /// Every real (non-root) segment is classified `Dir`, so the chain models directories the engine
 /// has already discovered on disk — each slot reads [`specter_core::Resource::is_disk_observed`],
@@ -366,19 +367,13 @@ pub fn anchor_dir(e: &mut Engine, name: &str) -> ResourceId {
 /// Kinding only the leaf would leave intermediates looking unobserved, so a `Path` attach over them
 /// would descend from `/` rather than the pre-placed prefix.
 pub fn pre_place_dir(e: &mut Engine, segments: &[&str]) -> ResourceId {
-    let mut comps = Vec::with_capacity(segments.len() + 1);
-    comps.push(FS_ROOT_SEGMENT);
-    comps.extend_from_slice(segments);
-    let leaf = e.tree_mut().ensure_path(&comps, ResourceRole::User).expect("non-empty fixture");
-    let mut current = None;
-    for comp in &comps {
-        let id = e.tree().find(current, comp);
-        if *comp != FS_ROOT_SEGMENT
-            && let Some(id) = id
-        {
-            e.tree_mut().set_kind(id, ResourceKind::Dir);
-        }
-        current = id;
+    let path = Tree::parse_attach_path(&Path::new(FS_ROOT_SEGMENT).join(segments.join("/")))
+        .expect("an absolute fixture");
+    let leaf = e.tree_mut().ensure_path(&path, ResourceRole::User);
+    let mut resource = leaf;
+    while let Some(parent) = e.tree().parent(resource) {
+        e.tree_mut().set_kind(resource, ResourceKind::Dir);
+        resource = parent;
     }
     leaf
 }

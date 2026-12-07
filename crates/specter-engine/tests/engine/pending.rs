@@ -29,9 +29,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
     // remaining=[log, myapp]. Inject probe responses showing log appears, then myapp appears. Anchor
     // materializes; Seed burst starts.
     let mut e = Engine::new();
-    let var =
-        e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(var, ResourceKind::Dir);
+    let var = pre_place_dir(&mut e, &["var"]);
 
     let now = Instant::now();
     let (_, profile, attach_out) = attach_returning(
@@ -434,9 +432,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
 #[test]
 fn pending_path_failed_probe_retains_state() {
     let mut e = Engine::new();
-    let var =
-        e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(var, ResourceKind::Dir);
+    pre_place_dir(&mut e, &["var"]);
 
     let (_, profile, attach_out) = attach_returning(
         &mut e,
@@ -472,9 +468,7 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
     // Pending descent waiting for /var/missing/. Drain in-flight probe with a no-progress response,
     // then inject FsEvent at /var (the prefix) to trigger a fresh probe (no settle).
     let mut e = Engine::new();
-    let var =
-        e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(var, ResourceKind::Dir);
+    let var = pre_place_dir(&mut e, &["var"]);
 
     let (_, profile, attach_out) = attach_returning(
         &mut e,
@@ -566,9 +560,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
 #[test]
 fn detach_pending_profile_with_inflight_descent_emits_cancel() {
     let mut e = Engine::new();
-    let var =
-        e.tree_mut().ensure_path(&["/", "var"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(var, ResourceKind::Dir);
+    pre_place_dir(&mut e, &["var"]);
 
     let now = Instant::now();
     let (sub, profile, attach_out) = attach_returning(
@@ -692,17 +684,11 @@ fn pending_profile_event_at_anchor_lands_in_no_consumer_branch() {
 fn classifier_routes_descent_and_recovery_in_single_pass() {
     // /root and /root/bar exist; /root/foo does not. /elsewhere exists.
     let mut e = Engine::new();
-    let root_dir =
-        e.tree_mut().ensure_path(&["/", "root"], ResourceRole::User).expect("non-empty fixture");
-    e.tree_mut().set_kind(root_dir, ResourceKind::Dir);
+    let root_dir = pre_place_dir(&mut e, &["root"]);
     let bar =
         e.tree_mut().ensure_child(root_dir, "bar", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(bar, ResourceKind::Dir);
-    let elsewhere = e
-        .tree_mut()
-        .ensure_path(&["/", "elsewhere"], ResourceRole::User)
-        .expect("non-empty fixture");
-    e.tree_mut().set_kind(elsewhere, ResourceKind::Dir);
+    let elsewhere = pre_place_dir(&mut e, &["elsewhere"]);
 
     // Profile A: Pending at /root, descending toward `foo` (does not exist). Drain its initial
     // descent probe with a no-progress response so its `pending_probe` slot is empty before the test

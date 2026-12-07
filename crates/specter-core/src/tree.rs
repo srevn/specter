@@ -66,18 +66,15 @@ impl AttachPathError {
     }
 }
 
-/// Structural-precondition fault from [`Tree::ensure_child`] / [`Tree::ensure_path`].
+/// Structural-precondition fault from [`Tree::ensure_child`].
 ///
-/// Production callers reach both methods with live parents and non-empty inputs by construction and
-/// `.expect()` the `Result`; the typed variant pins which invariant the caller is claiming.
+/// Production callers reach it with live parents by construction and `.expect()` the `Result`; the
+/// typed variant pins which invariant the caller is claiming.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum StaleIdError {
     /// [`Tree::ensure_child`] called with a `parent` that doesn't name a live slot (reaped,
     /// never-existed, or the slotmap null key `ResourceId::default()`).
     StaleParent(ResourceId),
-
-    /// [`Tree::ensure_path`] called with `components.is_empty()`.
-    EmptyComponents,
 }
 
 /// Validated Tree-path produced by [`Tree::parse_attach_path`].
@@ -194,26 +191,21 @@ impl Tree {
         Ok(TreePath { segments })
     }
 
-    /// Walk `components` root-down, ensuring each segment. Non-leaf components default to
-    /// [`ResourceRole::DescentScaffold`] on creation; the leaf takes `leaf_role`. Existing slots'
-    /// roles are preserved (role-on-creation contract).
-    ///
-    /// Returns [`StaleIdError::EmptyComponents`] iff `components` is empty. Production callers pass
-    /// [`TreePath::segments`] (non-empty by type invariant) and `.expect()` the `Result`.
-    pub fn ensure_path(
-        &mut self, components: &[&str], leaf_role: ResourceRole,
-    ) -> Result<ResourceId, StaleIdError> {
-        let (first, rest) = components.split_first().ok_or(StaleIdError::EmptyComponents)?;
-        let root_role = if rest.is_empty() { leaf_role } else { ResourceRole::DescentScaffold };
-        let mut current = self.ensure_root(first, root_role);
-        let last_idx = rest.len().saturating_sub(1);
-        for (i, seg) in rest.iter().enumerate() {
+    /// Walk `path` root-down, ensuring each segment, and return its leaf's slot. Non-leaf segments
+    /// default to [`ResourceRole::DescentScaffold`] on creation; the leaf takes `leaf_role`. Existing
+    /// slots' roles are preserved (role-on-creation contract).
+    pub fn ensure_path(&mut self, path: &TreePath, leaf_role: ResourceRole) -> ResourceId {
+        let (root, below) = path.segments.split_first().expect("a TreePath is never empty");
+        let root_role = if below.is_empty() { leaf_role } else { ResourceRole::DescentScaffold };
+        let mut current = self.ensure_root(root, root_role);
+        let last_idx = below.len().saturating_sub(1);
+        for (i, seg) in below.iter().enumerate() {
             let role = if i == last_idx { leaf_role } else { ResourceRole::DescentScaffold };
             current = self
                 .ensure_child(current, seg, role)
                 .expect("current was minted by ensure_root or the previous loop iteration");
         }
-        Ok(current)
+        current
     }
 
     /// Promote a `DescentScaffold`-roled slot to `new_role`. No-op if the slot is already `User` /
@@ -559,18 +551,12 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{Release, StaleIdError, Tree};
+    use super::{Release, StaleIdError, Tree, TreePath};
     use crate::ids::{ProfileId, ResourceId};
     use crate::resource::{ContribKey, ResourceRole};
     use crate::sub::ClassSet;
     use proptest::prelude::*;
     use std::path::PathBuf;
-
-    #[test]
-    fn stale_id_error_variants_are_constructible() {
-        let _ = StaleIdError::EmptyComponents;
-        let _ = StaleIdError::StaleParent(ResourceId::default());
-    }
 
     #[test]
     fn ensure_root_is_idempotent_on_segment() {
@@ -630,13 +616,6 @@ mod tests {
         let null = ResourceId::default();
         let err = tree.ensure_child(null, "child", ResourceRole::User);
         assert_eq!(err, Err(StaleIdError::StaleParent(null)));
-    }
-
-    #[test]
-    fn ensure_path_returns_empty_components_for_empty_input() {
-        let mut tree = Tree::new();
-        let err = tree.ensure_path(&[], ResourceRole::User);
-        assert_eq!(err, Err(StaleIdError::EmptyComponents));
     }
 
     /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
@@ -971,18 +950,17 @@ mod tests {
     #[test]
     fn try_reap_cascades_through_role_only_ancestors() {
         let mut tree = Tree::new();
-        let leaf =
-            tree.ensure_path(&["a", "b", "c"], ResourceRole::User).expect("non-empty fixture");
-        let a = tree.find(None, "a").unwrap();
-        let b = tree.find(Some(a), "b").unwrap();
+        let leaf = tree.ensure_path(&tree_path("/a/b"), ResourceRole::User);
+        let root = tree.find(None, "/").unwrap();
+        let a = tree.find(Some(root), "a").unwrap();
+        assert!(matches!(tree.get(root).unwrap().role, ResourceRole::DescentScaffold));
         assert!(matches!(tree.get(a).unwrap().role, ResourceRole::DescentScaffold));
-        assert!(matches!(tree.get(b).unwrap().role, ResourceRole::DescentScaffold));
 
         assert!(tree.try_reap(leaf), "leaf reaps on the empty edge");
 
         assert!(tree.get(leaf).is_none());
-        assert!(tree.get(b).is_none(), "b cascaded — only the leaf held it");
-        assert!(tree.get(a).is_none(), "a cascaded — only b held it");
+        assert!(tree.get(a).is_none(), "a cascaded — only the leaf held it");
+        assert!(tree.get(root).is_none(), "the root cascaded — only a held it");
         assert!(tree.is_empty());
     }
 
@@ -1059,36 +1037,38 @@ mod tests {
         assert_eq!(tree.roots().len(), 2);
     }
 
+    fn tree_path(path: &str) -> TreePath {
+        Tree::parse_attach_path(Path::new(path)).expect("an absolute path")
+    }
+
     #[test]
     fn ensure_path_creates_intermediate_scaffolds() {
         let mut tree = Tree::new();
-        let leaf =
-            tree.ensure_path(&["a", "b", "c"], ResourceRole::User).expect("non-empty fixture");
+        let leaf = tree.ensure_path(&tree_path("/a/b"), ResourceRole::User);
 
-        assert_eq!(tree.name(leaf), Some("c"));
-        let b = tree.parent(leaf).unwrap();
-        let a = tree.parent(b).unwrap();
-        assert!(tree.parent(a).is_none(), "a is a root");
+        assert_eq!(tree.name(leaf), Some("b"));
+        let a = tree.parent(leaf).unwrap();
+        let root = tree.parent(a).unwrap();
+        assert!(tree.parent(root).is_none(), "the FS-root is a root");
 
+        assert!(matches!(tree.get(root).unwrap().role, ResourceRole::DescentScaffold));
         assert!(matches!(tree.get(a).unwrap().role, ResourceRole::DescentScaffold));
-        assert!(matches!(tree.get(b).unwrap().role, ResourceRole::DescentScaffold));
         assert!(matches!(tree.get(leaf).unwrap().role, ResourceRole::User));
     }
 
     #[test]
     fn ensure_path_preserves_existing_user_role() {
         let mut tree = Tree::new();
-        let _a = tree.ensure_root("a", ResourceRole::User);
-        let leaf = tree.ensure_path(&["a", "b"], ResourceRole::User).expect("non-empty fixture");
-        let a = tree.find(None, "a").unwrap();
-        assert!(matches!(tree.get(a).unwrap().role, ResourceRole::User));
+        let root = tree.ensure_root("/", ResourceRole::User);
+        let leaf = tree.ensure_path(&tree_path("/b"), ResourceRole::User);
+        assert!(matches!(tree.get(root).unwrap().role, ResourceRole::User));
         assert!(matches!(tree.get(leaf).unwrap().role, ResourceRole::User));
     }
 
     #[test]
     fn ensure_path_single_component_uses_leaf_role() {
         let mut tree = Tree::new();
-        let id = tree.ensure_path(&["only"], ResourceRole::User).expect("non-empty fixture");
+        let id = tree.ensure_path(&tree_path("/"), ResourceRole::User);
         assert!(matches!(tree.get(id).unwrap().role, ResourceRole::User));
     }
 
