@@ -150,15 +150,13 @@ impl std::fmt::Debug for WorkerProber {
 const PROBER_WORKER_STACK: usize = 32 << 20;
 
 impl WorkerProber {
-    /// Spawn the worker pool. `concurrency: NonZeroUsize` retires the runtime `.max(1)` clamp the
-    /// prior `usize` signature carried — a zero-worker pool is unrepresentable rather than silently
-    /// upgraded.
+    /// Spawn the worker pool, `concurrency` workers.
     ///
-    /// `out` is `Arc<dyn>`-in: the constructor owns one `Arc<dyn ProberResponseSender>` and
-    /// `Arc::clone`s it into each worker. The trait-object form keeps the pool non-generic at the
-    /// type level — symmetric with the `Arc<dyn Prober>` handle the bin clones onto its driver —
-    /// and lets the underlying transport (a crossbeam `Sender<Input>` in production; a test wrapper
-    /// in unit tests) stay invisible to the worker loop.
+    /// `out` is `Arc<dyn>`-in: each worker takes a clone of it, the last `out` itself. The
+    /// trait-object form keeps the pool non-generic at the type level — symmetric with the `Arc<dyn
+    /// Prober>` handle the bin clones onto its driver — and lets the underlying transport (a
+    /// crossbeam `Sender<Input>` in production; a test wrapper in unit tests) stay invisible to the
+    /// worker loop.
     ///
     /// On any worker spawn failure (typically `EAGAIN` from the process-wide thread limit), drops
     /// the queue sender so already-spawned workers exit on `Disconnected`, joins them, and returns
@@ -168,28 +166,17 @@ impl WorkerProber {
         let (queue_tx, queue_rx) = crossbeam::channel::unbounded::<ProbeRequest>();
         let expected: ExpectedMap = Arc::new(Mutex::new(BTreeMap::new()));
 
-        // Distribute the sink across workers: workers 0..N-1 take a clone, worker N-1 takes the moved
-        // original. This honours the by-value parameter contract ("the function consumes `out`")
-        // rather than letting clippy see N clones + a stale `out` drop at function-return — and saves
-        // one `Arc::clone` per pool as a side-effect.
-        let mut remaining_out: Option<Arc<dyn ProberResponseSender>> = Some(out);
-
         let mut workers = Vec::with_capacity(concurrency);
-        for i in 0..concurrency {
+        // `repeat_n` hands out clones and the original last, so the by-value `out` is consumed, not
+        // dropped beside its clones at return.
+        for (index, out) in std::iter::repeat_n(out, concurrency).enumerate() {
             let rx = queue_rx.clone();
-            let out_worker = if i + 1 == concurrency {
-                remaining_out.take().expect("present until taken on the final iteration")
-            } else {
-                Arc::clone(
-                    remaining_out.as_ref().expect("present until the final iteration takes it"),
-                )
-            };
             let expected_clone = Arc::clone(&expected);
             let spawned = thread::Builder::new()
-                .name(format!("sp-prober-{i}"))
+                .name(format!("sp-prober-{index}"))
                 .stack_size(PROBER_WORKER_STACK)
                 .spawn(move || {
-                    run_worker(&rx, &*out_worker, &expected_clone, run_probe);
+                    run_worker(&rx, &*out, &expected_clone, run_probe);
                 });
             match spawned {
                 Ok(h) => workers.push(h),
@@ -197,9 +184,8 @@ impl WorkerProber {
                     // Partial-spawn cleanup: drop the queue Sender so any worker already in `recv`
                     // exits on `Disconnected`, then join each spawned handle. A panic here means a
                     // worker died before it ever entered its loop body — log it so the operator sees
-                    // the real failure alongside the spawn error we're about to return. The remaining
-                    // (untaken) `out` drops naturally when `remaining_out` leaves scope at function
-                    // return.
+                    // the real failure alongside the spawn error we're about to return. The sink's
+                    // handles not yet handed out drop with the loop's iterator.
                     drop(queue_tx);
                     for (worker, h) in workers.into_iter().enumerate() {
                         if let Err(panic) = h.join() {
@@ -246,11 +232,9 @@ impl Prober for WorkerProber {
     fn submit(&self, req: ProbeRequest) {
         // Lock-then-send: the map insert commits before the channel send, so the worker that races
         // to `recv` cannot observe the request without also observing the expectation. The lock is
-        // released before the send; the BTreeMap insert is durable across the lock release.
-        {
-            let mut e = lock_expected(&self.expected);
-            e.insert(req.owner(), req.correlation());
-        }
+        // released at the statement's end, before the send; the BTreeMap insert is durable across
+        // the lock release.
+        lock_expected(&self.expected).insert(req.owner(), req.correlation());
         // `queue_tx` is `None` post-shutdown (explicit or Drop). A submit landing here means the
         // bin ordered Sub teardown after the prober teardown — a controller bug worth a `debug!`
         // rather than a panic. Routes to the same log statement as the `Err(SendError)` arm so an
