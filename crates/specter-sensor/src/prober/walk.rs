@@ -1210,6 +1210,27 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_renamed_under_a_stamp_put_back_is_listed_under_its_new_name() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("old.c"), b"x").unwrap();
+        let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
+        let (prior, _) = proven(first_walk(tmp.path(), &cfg));
+        // As the removal's stamp, for a rename no stamp shows. It moves nothing of its leaf either:
+        // the read finds as many entries as the listing holds, each equal to the one in its place.
+        std::fs::rename(tmp.path().join("old.c"), tmp.path().join("new.c")).unwrap();
+        std::fs::File::open(tmp.path()).unwrap().set_modified(prior.root_meta().mtime()).unwrap();
+        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(tmp.path()).unwrap());
+        assert_eq!(stamp, prior.root_meta(), "the stamp is put back");
+        // Chains = {tmp/old.c}: the burst its rename opened.
+        let obligation = chain(&tmp.path().join("old.c"));
+        let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &obligation);
+        let (arc2, _) = proven(second);
+        assert_eq!(entry(&arc2, "new.c"), entry(&prior, "old.c"), "the rename moves no leaf");
+        let names: Vec<&str> = arc2.entries().keys().map(CompactString::as_str).collect();
+        assert_eq!(names, ["new.c"], "a read lists each entry under the name it has");
+    }
+
+    #[test]
     fn chains_propagate_through_recursion_to_descendant() {
         // Chains = {target/dir_a/dir_b}: target enumerates → dir_a enumerates → dir_b enumerates.
         // sibling dir_c (mtime-stable) is mtime-skipped during the recursion, since no chain path
