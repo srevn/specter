@@ -19,8 +19,7 @@ use crate::snapshot::TreeSnapshot;
 use crate::sub::ClassSet;
 use crate::tree::Tree;
 use compact_str::CompactString;
-use slotmap::{SecondaryMap, SlotMap};
-use smallvec::SmallVec;
+use slotmap::SlotMap;
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
@@ -1134,12 +1133,10 @@ pub struct Profile {
     /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
     /// config_hash)` partition key.
     ///
-    /// **Write-once** at [`Profile::new`]: re-assigning this would desynchronise
-    /// [`ProfileMap::by_resource`] (the secondary index by [`ResourceId`]),
-    /// [`crate::Resource::profiles`] (the slot-side back-ref vector), and every reader of
-    /// [`Self::resource`]. The invariant is held by encapsulation — module-private with no setter —
-    /// matching the discipline on [`Self::cfg`] (`config_hash` is the other half of the partition
-    /// key, frozen the same way).
+    /// **Write-once** at [`Profile::new`]: re-assigning this would desynchronise the anchor slot's
+    /// record of the Profile ([`Tree::find_profile`]) and every reader of [`Self::resource`]. The
+    /// invariant is held by encapsulation — module-private with no setter — matching the discipline
+    /// on [`Self::cfg`] (`config_hash` is the other half of the partition key, frozen the same way).
     resource: ResourceId,
     /// Frozen config identity and its derived caches. Read via [`Self::config`] /
     /// [`Self::config_hash`] / [`Self::exclude_strings`] / [`Self::max_settle`] / [`Self::events`]
@@ -1935,7 +1932,6 @@ impl Profile {
 #[derive(Debug, Default)]
 pub struct ProfileMap {
     profiles: SlotMap<ProfileId, Profile>,
-    by_resource: SecondaryMap<ResourceId, SmallVec<[(u64, ProfileId); 1]>>,
     /// Live count of Profiles satisfying [`Profile::is_nonsteady`] — the O(1) carrier gate the engine
     /// reads before the O(P) `classify_event_carriers` scan. `is_nonsteady` is a pure `state`
     /// predicate (`Pending ∨ Parked`), so it is maintained at exactly the `state` chokepoints:
@@ -1955,16 +1951,9 @@ impl ProfileMap {
         Self::default()
     }
 
-    /// Look up an existing Profile by `(resource, config_hash)`. Returns `None` if no Profile at
-    /// this resource matches the hash.
-    #[must_use]
-    pub fn find(&self, resource: ResourceId, config_hash: u64) -> Option<ProfileId> {
-        self.by_resource.get(resource)?.iter().find(|(h, _)| *h == config_hash).map(|(_, id)| *id)
-    }
-
-    /// Insert a fresh Profile and write back-references on both the Tree (`Resource.profiles`) and
-    /// the `ProfileMap` (`by_resource`). Caller has verified `find` returns `None` for
-    /// `(profile.resource, profile.config_hash)`; a debug-build assertion guards against repeat.
+    /// Insert a fresh Profile and record it on its anchor's slot, where [`Tree::find_profile`] finds
+    /// it. Caller has verified that lookup returns `None` for `(profile.resource,
+    /// profile.config_hash)`; a debug-build assertion guards against repeat.
     ///
     /// Panics if `profile.resource` is stale (no live Tree slot). The Engine must construct the
     /// Resource before attaching a Profile to it.
@@ -1976,39 +1965,29 @@ impl ProfileMap {
         // a future construction path births a different state.
         let born_nonsteady = profile.is_nonsteady();
         debug_assert!(
-            self.find(resource, hash).is_none(),
-            "ProfileMap::attach called twice for the same (resource, config_hash) — caller must `find` first",
+            tree.find_profile(resource, hash).is_none(),
+            "ProfileMap::attach called twice for one (resource, config_hash)",
         );
         let id = self.profiles.insert(profile);
         if born_nonsteady {
             self.nonsteady += 1;
         }
-        // SecondaryMap::entry returns None only if the key has been removed from a primary-tracked
-        // SlotMap with a generation that no longer matches. For a freshly-minted ResourceId, we
-        // expect `Some`.
-        self.by_resource
-            .entry(resource)
-            .expect("ProfileMap::attach: resource is stale (slot was reaped)")
-            .or_default()
-            .push((hash, id));
         tree.get_mut(resource)
             .expect("ProfileMap::attach: resource has no live Tree slot")
-            .insert_profile_anchor(hash, id);
+            .profiles
+            .push((hash, id));
         id
     }
 
-    /// Remove a Profile and clear back-references on both indices. The caller is responsible for
-    /// any subsequent `tree.try_reap(resource)` once it confirms no other anchors remain.
+    /// Remove a Profile and its anchor slot's record of it. The caller is responsible for any
+    /// subsequent `tree.try_reap(resource)` once it confirms no other anchors remain.
     pub fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
         let p = self.profiles.remove(id)?;
         if p.is_nonsteady() {
             self.nonsteady = self.nonsteady.saturating_sub(1);
         }
-        if let Some(v) = self.by_resource.get_mut(p.resource) {
-            v.retain(|anchor| *anchor != (p.config_hash(), id));
-        }
         if let Some(r) = tree.get_mut(p.resource) {
-            r.remove_profile_anchor(p.config_hash(), id);
+            r.profiles.retain(|(_, anchored)| *anchored != id);
         }
         Some(p)
     }
@@ -2103,11 +2082,6 @@ impl ProfileMap {
 
     pub fn get_mut(&mut self, id: ProfileId) -> Option<&mut Profile> {
         self.profiles.get_mut(id)
-    }
-
-    /// Iterator over the Profiles attached at `resource`, in `Resource.profiles` insertion order.
-    pub fn at(&self, resource: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
-        self.by_resource.get(resource).into_iter().flatten().map(|(_, id)| *id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (ProfileId, &Profile)> {
@@ -2312,7 +2286,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_writes_both_indices() {
+    fn attach_records_the_profile_on_its_slot() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let resource = tree.ensure_root("anchor", ResourceRole::User);
@@ -2320,8 +2294,8 @@ mod tests {
         let h = p.config_hash();
         let profile = profiles.attach(&mut tree, p);
 
-        assert_eq!(profiles.find(resource, h), Some(profile));
-        assert_eq!(tree.get(resource).unwrap().profiles(), &[(h, profile)]);
+        assert_eq!(tree.find_profile(resource, h), Some(profile));
+        assert!(tree.profiles(resource).eq([profile]));
     }
 
     #[test]
@@ -2346,8 +2320,8 @@ mod tests {
 
         let detached = profiles.detach(&mut tree, profile);
         assert!(detached.is_some(), "detach yields the removed Profile");
-        assert!(profiles.find(resource, h).is_none());
-        assert_eq!(tree.get(resource).unwrap().profiles(), []);
+        assert!(tree.find_profile(resource, h).is_none());
+        assert_eq!(tree.profiles(resource).next(), None);
     }
 
     #[test]
@@ -2364,7 +2338,7 @@ mod tests {
     }
 
     #[test]
-    fn at_iterates_profiles_attached_at_resource() {
+    fn a_slot_lists_every_profile_attached_at_it() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let resource = tree.ensure_root("anchor", ResourceRole::User);
@@ -2379,7 +2353,7 @@ mod tests {
             mk_profile(resource, cfg(), Duration::from_secs(12), NO_EVENTS, None),
         );
 
-        let mut got: Vec<_> = profiles.at(resource).collect();
+        let mut got: Vec<_> = tree.profiles(resource).collect();
         got.sort();
         let mut expected = vec![profile_a, profile_b];
         expected.sort();
@@ -2410,7 +2384,7 @@ mod tests {
         let resource = tree.ensure_root("x", ResourceRole::User);
         let _profile =
             profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
-        // Caller failed to `find` first; second attach hits debug_assert.
+        // Caller failed to `find_profile` first; second attach hits debug_assert.
         let _profile2 =
             profiles.attach(&mut tree, mk_profile(resource, cfg(), MAX_SETTLE, NO_EVENTS, None));
     }

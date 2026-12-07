@@ -13,7 +13,7 @@
 //! The public API is `&str`-keyed; segment lookups are allocation-free (`CompactString:
 //! Borrow<str>`), and a segment string is materialised only when a slot is actually created.
 
-use crate::ids::ResourceId;
+use crate::ids::{ProfileId, ResourceId};
 use crate::resource::{ContribKey, Resource, ResourceKind, ResourceRole};
 use crate::sub::ClassSet;
 use compact_str::CompactString;
@@ -501,6 +501,20 @@ impl Tree {
     /// set-membership filter, so the order is correctness-irrelevant to them.
     pub fn children_ids(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
         self.nodes.get(id).into_iter().flat_map(|n| n.children.values().copied())
+    }
+
+    /// The Profiles anchored at `id`, in attach order.
+    pub fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
+        self.nodes.get(id).into_iter().flat_map(|n| n.profiles.iter().map(|&(_, profile)| profile))
+    }
+
+    /// The Profile anchored at `id` under `config_hash`: a Profile is one per `(resource,
+    /// config_hash)`. `None` where the slot holds none under that hash, or is gone.
+    #[must_use]
+    pub fn find_profile(&self, id: ResourceId, config_hash: u64) -> Option<ProfileId> {
+        let (_, profile) =
+            self.nodes.get(id)?.profiles.iter().find(|(hash, _)| *hash == config_hash)?;
+        Some(*profile)
     }
 
     /// Segment string of `id`, if the slot exists.

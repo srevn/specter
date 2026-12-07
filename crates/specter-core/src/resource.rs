@@ -1,11 +1,11 @@
 //! `Resource` and friends.
 //!
 //! `Resource` lives inside `Tree`'s `SlotMap`. The structurally load-bearing fields (`parent`,
-//! `segment`, `children`) are `pub(crate)`; `profiles` is module-private (the typed-mutator paragraph
-//! below). Mutating any of them outside the routes that maintain the corresponding indices corrupts
-//! the Tree. Cross-crate read access is via the accessor methods (`parent()`, `children()`,
-//! `profiles()`); a slot's own segment string is read through [`crate::Tree::name`] (no standalone
-//! `segment()` accessor — the key type is a Tree-internal detail).
+//! `segment`, `children`, `profiles`) are `pub(crate)`. Mutating any of them outside the routes that
+//! maintain the corresponding indices corrupts the Tree. Cross-crate read access is via the accessor
+//! methods (`parent()`, `children()`) and, for `profiles`, the Tree's [`crate::Tree::profiles`] and
+//! [`crate::Tree::find_profile`]; a slot's own segment string is read through [`crate::Tree::name`]
+//! (no standalone `segment()` accessor — the key type is a Tree-internal detail).
 //!
 //! `kind` is `pub(crate)` — external read sites disagree on what `Unknown` means (pattern bypass vs
 //! File-shape vs not-Dir). Forcing reads through [`Resource::kind`] (returns `Option<ResourceKind>`)
@@ -17,12 +17,9 @@
 //! it. Read access goes through [`Resource::contributions`], [`Resource::watch_demand`],
 //! [`Resource::events_union`] and [`Resource::is_claimed`].
 //!
-//! `profiles` is module-private — a back-ref vector kept in lockstep with `ProfileMap.by_resource`
-//! (the engine's Profile side). A raw push / retain could desynchronise the two halves of that join,
-//! so the sole mutators are the typed [`Resource::insert_profile_anchor`] /
-//! [`Resource::remove_profile_anchor`]; each returns the empty ↔ non-empty retention-edge `bool`.
-//! Read access is via [`Resource::profiles`]; the vector is also one of the three structural
-//! claimants on [`Resource::has_anchors`].
+//! `profiles` is the one record of which Profiles a slot anchors: its writers are
+//! [`crate::ProfileMap::attach`] and [`crate::ProfileMap::detach`] alone, and it is one of the three
+//! structural claimants on [`Resource::has_anchors`].
 //!
 //! `role` is `pub`; the engine writes it directly. Role is metadata (no refcount edges), so a typed
 //! setter would buy nothing.
@@ -98,14 +95,11 @@ pub struct Resource {
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
     /// dependency on global Tree attach history ([`crate::Tree::children_ids`]).
     pub(crate) children: BTreeMap<CompactString, ResourceId>,
-    /// Profile back-ref — the right side of the `ProfileMap.by_resource` join, one entry per
-    /// `(config_hash, ProfileId)` Profile anchored at this slot. The engine's `ProfileMap::attach`
-    /// inserts (via [`Resource::insert_profile_anchor`]) and `ProfileMap::detach` removes (via
-    /// [`Resource::remove_profile_anchor`]), keeping this vector and `ProfileMap.by_resource` in
-    /// lockstep. Module-private so a raw push / retain can't break that lockstep. Inline cap 1 covers
-    /// the typical case: most Resources have at most one Profile anchored at them; cross-`ScanConfig`
-    /// sharing on one slot is rare.
-    profiles: SmallVec<[(u64, ProfileId); 1]>,
+    /// The Profiles anchored at this slot, each beside its `config_hash`: a Profile is one per
+    /// `(resource, config_hash)`, and this is where the pair is looked up
+    /// ([`crate::Tree::find_profile`]). Inline cap 1 covers the typical case: most Resources have
+    /// at most one Profile anchored at them; cross-`ScanConfig` sharing on one slot is rare.
+    pub(crate) profiles: SmallVec<[(u64, ProfileId); 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` and descent scaffolds start
     /// here. The engine writes the classified kind via [`crate::Tree::set_kind`] once a probe
@@ -288,47 +282,6 @@ impl Resource {
         &self.children
     }
 
-    /// `(config_hash, profile)` pairs anchoring this Resource. Read-only view; the lockstep with
-    /// `ProfileMap.by_resource` is held through [`Resource::insert_profile_anchor`] /
-    /// [`Resource::remove_profile_anchor`].
-    #[must_use]
-    pub fn profiles(&self) -> &[(u64, ProfileId)] {
-        &self.profiles
-    }
-
-    /// Register a `(config_hash, profile)` Profile anchor at this slot, keeping `Resource.profiles`
-    /// in lockstep with `ProfileMap.by_resource`. Idempotent: a `(config_hash, profile)` pair already
-    /// present is left untouched and reports no edge. `ProfileMap::attach`'s upstream `debug_assert!`
-    /// already rules out the double-attach path in production; the dedup check is cheap on the
-    /// inline-cap-1 `SmallVec`.
-    ///
-    /// Returns `true` iff this call traversed the empty → non-empty retention edge (the slot just
-    /// gained its first Profile anchor), matching the contribution mutators' edge-reporting
-    /// convention.
-    pub fn insert_profile_anchor(&mut self, config_hash: u64, profile: ProfileId) -> bool {
-        if self.profiles.contains(&(config_hash, profile)) {
-            return false;
-        }
-        let was_empty = self.profiles.is_empty();
-        self.profiles.push((config_hash, profile));
-        was_empty
-    }
-
-    /// Drop the `(config_hash, profile)` Profile anchor at this slot, leaving every co-resident `(_,
-    /// _)` pair in place (filter, not clear). Idempotent: an absent pair, or an already-empty vector
-    /// (a double detach), is a no-op that reports no edge.
-    ///
-    /// Returns `true` iff this call traversed the non-empty → empty retention edge (the slot just
-    /// lost its last Profile anchor) — the symmetric inverse of [`Self::insert_profile_anchor`]'s
-    /// empty → non-empty edge.
-    pub fn remove_profile_anchor(&mut self, config_hash: u64, profile: ProfileId) -> bool {
-        if self.profiles.is_empty() {
-            return false;
-        }
-        self.profiles.retain(|anchor| *anchor != (config_hash, profile));
-        self.profiles.is_empty()
-    }
-
     /// Probed kind of this slot. `None` means the slot has not yet been classified — a descent prefix
     /// placeholder, a freshly-`ensure`'d slot before the first probe response, or a slot whose name
     /// a symlink or a special file holds. Consumers must explicitly handle the unprobed case.
@@ -398,7 +351,7 @@ mod tests {
     #[test]
     fn anchored_when_profiles_present() {
         let mut r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        r.insert_profile_anchor(42, crate::ids::ProfileId::default());
+        r.profiles.push((42, ProfileId::default()));
         assert!(r.has_anchors());
     }
 
@@ -417,7 +370,7 @@ mod tests {
         assert!(!r.is_disk_observed(), "Unknown + unclaimed ⇒ not disk-observed");
 
         // A profile back-ref (the parked anchor's retention) is not a disk signal on its own.
-        r.insert_profile_anchor(7, ProfileId::default());
+        r.profiles.push((7, ProfileId::default()));
         assert!(!r.is_disk_observed(), "a profile back-ref is retention, not a disk observation");
 
         // The claim disjunct: a contribution (e.g. a descent prefix's) marks the slot observed even

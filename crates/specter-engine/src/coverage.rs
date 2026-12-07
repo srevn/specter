@@ -214,8 +214,8 @@ pub(crate) fn nearest_covering_ancestor(
         // A live slot always carries its segment; `None` means `current` went stale, which a `&Tree`
         // walk cannot produce — and nothing above could classify across the gap anyway.
         segments.push(tree.name(current)?);
-        let nearest = profiles
-            .at(parent)
+        let nearest = tree
+            .profiles(parent)
             .filter(|&profile| profile != child)
             .filter(|&profile| {
                 profiles.get(profile).is_some_and(|p| {
@@ -267,7 +267,7 @@ pub(crate) fn covering_profiles(
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut anchor = resource;
     loop {
-        for profile in profiles.at(anchor) {
+        for profile in tree.profiles(anchor) {
             let Some(p) = profiles.get(profile) else {
                 continue;
             };

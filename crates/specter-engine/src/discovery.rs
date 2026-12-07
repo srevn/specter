@@ -262,8 +262,8 @@ impl Engine {
         // The identity is frozen for the template's lifetime — an edit of it replaces the template,
         // and a rebind is handed none — so every mint of it carries this hash.
         if self
-            .profiles
-            .find(m.resource, spec.identity().config_hash())
+            .tree
+            .find_profile(m.resource, spec.identity().config_hash())
             .and_then(|profile| self.subs.minted_at(template, profile))
             .is_some()
         {

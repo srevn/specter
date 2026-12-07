@@ -847,7 +847,7 @@ fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
 fn find_or_create_profile(
     profiles: &mut ProfileMap, tree: &mut Tree, anchor: ResourceId, identity: &ProfileIdentity,
 ) -> (ProfileId, ProfileOrigin) {
-    if let Some(existing) = profiles.find(anchor, identity.config_hash()) {
+    if let Some(existing) = tree.find_profile(anchor, identity.config_hash()) {
         let join = match profiles.get(existing).map(Profile::state) {
             Some(ProfileState::Active(_, BurstFinish::Reap { .. })) => Join::Zombie,
             Some(ProfileState::Parked) => Join::Parked,

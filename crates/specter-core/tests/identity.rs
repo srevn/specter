@@ -47,7 +47,7 @@ fn shared_profile_via_config_hash() {
     let hash = ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS).config_hash();
 
     // Sub A: creates the Profile (find = None).
-    let profile_a = profiles.find(resource, hash).unwrap_or_else(|| {
+    let profile_a = tree.find_profile(resource, hash).unwrap_or_else(|| {
         profiles.attach(
             &mut tree,
             Profile::new(resource, ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS), None),
@@ -63,11 +63,11 @@ fn shared_profile_via_config_hash() {
     ));
 
     // Sub B: same (resource, hash); reuses the Profile.
-    let profile_b = profiles.find(resource, hash).expect("Profile exists from Sub A's attach");
+    let profile_b = tree.find_profile(resource, hash).expect("Profile exists from Sub A's attach");
     assert_eq!(profile_a, profile_b, "shared Profile across matching configs");
 
     assert_eq!(profiles.len(), 1);
-    assert_eq!(tree.get(resource).unwrap().profiles().len(), 1);
+    assert_eq!(tree.profiles(resource).count(), 1);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn distinct_profile_for_distinct_max_settle() {
 
     assert_ne!(short_profile, long_profile);
     assert_eq!(profiles.len(), 2);
-    assert_eq!(tree.get(resource).unwrap().profiles().len(), 2);
+    assert_eq!(tree.profiles(resource).count(), 2);
 }
 
 #[test]
@@ -142,11 +142,13 @@ fn detach_clears_back_references_on_both_sides() {
 
     assert!(profiles.get(profile).is_none());
     assert!(
-        profiles
-            .find(resource, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS).config_hash())
-            .is_none()
+        tree.find_profile(
+            resource,
+            ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS).config_hash()
+        )
+        .is_none()
     );
-    assert_eq!(tree.get(resource).unwrap().profiles(), []);
+    assert_eq!(tree.profiles(resource).next(), None);
 }
 
 #[test]
