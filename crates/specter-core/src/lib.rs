@@ -58,8 +58,8 @@ pub use profile::{
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole, UnwatchableKind};
 pub use scan::{
-    DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, SubtreeScan,
-    SubtreeScanBuilder,
+    DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, ScanPath,
+    SubtreeScan, SubtreeScanBuilder,
 };
 pub use snapshot::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,

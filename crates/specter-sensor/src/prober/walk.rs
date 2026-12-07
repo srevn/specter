@@ -26,7 +26,7 @@ use crate::{ProbeFailureExt, uninterrupted};
 use compact_str::CompactString;
 use specter_core::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, LeafEntry, PriorDir,
-    ProbeFailure, ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig,
+    ProbeFailure, ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -35,7 +35,7 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// The most descriptors a walk holds at once: it reads a directory's level whole, its open closed
@@ -153,25 +153,29 @@ impl WalkContext<'_> {
 /// engine's `covers` measures it, even where the walk roots below it.
 struct Frame {
     path: PathBuf,
-    rel: PathBuf,
-    depth: u32,
+    rel: ScanPath,
 }
 
 impl Frame {
-    /// The frame of a walk rooted at `root`; `None` where `root` is not at or under `anchor`.
+    /// The frame of a walk rooted at `root`; `None` where `root` is not at or under `anchor`, or a
+    /// name between them is not plain UTF-8.
     fn new(root: &Path, anchor: &Path) -> Option<Self> {
-        let rel = root.strip_prefix(anchor).ok()?;
-        let depth = u32::try_from(rel.components().count()).unwrap_or(u32::MAX);
-        Some(Self { path: root.to_path_buf(), rel: rel.to_path_buf(), depth })
+        let mut rel = ScanPath::default();
+        for component in root.strip_prefix(anchor).ok()?.components() {
+            let Component::Normal(name) = component else {
+                return None;
+            };
+            rel.push(name.to_str()?);
+        }
+        Some(Self { path: root.to_path_buf(), rel })
     }
 
     /// This frame at `name`, an entry of its directory, until the guard drops.
     fn child(&mut self, name: &str) -> FrameGuard<'_> {
-        let (path_len, rel_len) = (self.path.as_os_str().len(), self.rel.as_os_str().len());
+        let path_len = self.path.as_os_str().len();
         self.path.push(name);
         self.rel.push(name);
-        self.depth += 1;
-        FrameGuard { frame: self, path_len, rel_len }
+        FrameGuard { frame: self, path_len }
     }
 }
 
@@ -181,7 +185,6 @@ impl Frame {
 struct FrameGuard<'f> {
     frame: &'f mut Frame,
     path_len: usize,
-    rel_len: usize,
 }
 
 impl Deref for FrameGuard<'_> {
@@ -200,16 +203,13 @@ impl DerefMut for FrameGuard<'_> {
 
 impl Drop for FrameGuard<'_> {
     fn drop(&mut self) {
-        // Cut each path to the length the directory's had: `PathBuf::pop` finds it by parsing the
+        // Cut the path to the length the directory's had: `PathBuf::pop` finds it by parsing the
         // last component back, once an entry, and `OsString::truncate` (`os_string_truncate`) is
         // unstable.
-        let Frame { path, rel, depth } = &mut *self.frame;
-        for (path, len) in [(path, self.path_len), (rel, self.rel_len)] {
-            let mut bytes = mem::take(path).into_os_string().into_vec();
-            bytes.truncate(len);
-            *path = PathBuf::from(OsString::from_vec(bytes));
-        }
-        *depth -= 1;
+        let mut bytes = mem::take(&mut self.frame.path).into_os_string().into_vec();
+        bytes.truncate(self.path_len);
+        self.frame.path = PathBuf::from(OsString::from_vec(bytes));
+        self.frame.rel.pop();
     }
 }
 
@@ -370,7 +370,7 @@ fn read_level(
     let mut level = Level::default();
     for name in names {
         let entry = frame.child(&name);
-        if !ctx.config.accepts_structural(&entry.rel, entry.depth) {
+        if !ctx.config.accepts_structural(&entry.rel) {
             // The engine chains only a path `covers` admits, by this gate from this basis.
             if ctx.chain_through(&entry.path) {
                 return Err(walker_fault(
@@ -392,7 +392,7 @@ fn read_level(
         };
         // A chained name's kind can flip under an atomic replace: the entry left scope, and its
         // absence differs from the prior that held it.
-        if !ctx.config.accepts_kinded(&entry.rel, meta.is_dir(), entry.depth) {
+        if !ctx.config.accepts_kinded(&entry.rel, meta.is_dir()) {
             tracing::trace!(path = ?entry.path, "probe_subtree: its kind is out of scope");
             continue;
         }
@@ -400,7 +400,7 @@ fn read_level(
             let inherit = prior.listing().and_then(|listing| listing.find_leaf(&name));
             let leaf = LeafEntry::from_metadata_or_inherit(&meta, inherit);
             level.entries.insert(name, ChildEntry::Leaf(leaf));
-        } else if ctx.should_recurse(entry.depth, meta.dev()) {
+        } else if ctx.should_recurse(entry.rel.depth(), meta.dev()) {
             level.subdirs.push(Subdir { name, meta: DirMeta::from_metadata(&meta) });
         } else {
             let boundary = DirChild::Uncovered(FsIdentity::from_metadata(&meta));

@@ -13,8 +13,8 @@ use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven}
 use specter_core::{
     ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input, ProbeCorrelation,
     ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity, ProfileMap,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, StepOutput, SubAttachAnchor, SubtreeScan,
-    Tree, WatchOp,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, ScanPath, StepOutput, SubAttachAnchor,
+    SubtreeScan, Tree, WatchOp,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, answer_probe, attach_returning,
@@ -22,7 +22,6 @@ use specter_engine::testkit::{
 };
 use specter_engine::{Engine, covers};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -69,9 +68,12 @@ fn covers_handles_pattern_with_dir_bypass_in_engine_context() {
     );
     let profile = profiles.get(id).unwrap();
 
-    assert!(covers(profile, src, &tree, &mut PathBuf::new()), "Dir bypasses pattern");
-    assert!(covers(profile, lib_rs, &tree, &mut PathBuf::new()), "matching File covered");
-    assert!(!covers(profile, lib_c, &tree, &mut PathBuf::new()), "non-matching File uncovered");
+    assert!(covers(profile, src, &tree, &mut ScanPath::default()), "Dir bypasses pattern");
+    assert!(covers(profile, lib_rs, &tree, &mut ScanPath::default()), "matching File covered");
+    assert!(
+        !covers(profile, lib_c, &tree, &mut ScanPath::default()),
+        "non-matching File uncovered"
+    );
 }
 
 // ---------- single-Profile lifecycle scenarios ----------

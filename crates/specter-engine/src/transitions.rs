@@ -6771,7 +6771,7 @@ mod tests {
                             &e.tree,
                             &e.profiles,
                             profile,
-                            &mut std::path::PathBuf::new(),
+                            &mut specter_core::ScanPath::default(),
                         ));
                     }
                 }

@@ -210,35 +210,29 @@ pub enum ScanConfig {
 }
 
 impl ScanConfig {
-    /// True iff an entry at cumulative relative path `rel` of `kind` at `depth` (anchor = 0, direct
-    /// child = 1, …) is in scope.
+    /// True iff an entry of `kind` at `rel` is in scope.
     ///
     /// The single source of the scope predicate, composed of its two halves
-    /// ([`Self::accepts_structural`] ∧ [`Self::accepts_kinded`]). Two callers:
-    /// - `specter_engine::coverage` tests every prefix from anchor → target — `kind` is in hand,
-    ///   single call.
-    /// - The walker (`specter-sensor::prober`) tests each dirent — `kind` is only known after
-    ///   `lstat`, so it calls the halves directly: [`Self::accepts_structural`] pre-`lstat`,
-    ///   [`Self::accepts_kinded`] post-`lstat`; see the structural half's doc for the rationale.
+    /// ([`Self::accepts_structural`] ∧ [`Self::accepts_kinded`]), which a caller that learns an
+    /// entry's kind only from its `lstat` calls one on each side of it.
     ///
-    /// **Depth 0 bypasses every filter.** The anchor is part of the Profile's scope by construction.
-    /// For `depth > 0`, `Subtree` folds `max_depth`, `hidden` (last-segment basename test), `exclude`
-    /// (full-`rel` test), and `pattern` (final-`File` only — directories are always covered; we
-    /// descend through them); `MatchChain` tests the last segment against its positional component
-    /// and applies the chain kind rule (mid-chain must be Dir; the terminus admits any kind).
+    /// **The anchor bypasses every filter**: it is part of the Profile's scope by construction. Below
+    /// it, `Subtree` folds `max_depth`, `hidden` (the entry's own name), `exclude` (its whole path),
+    /// and `pattern` (a file's whole path — directories are always covered; we descend through them);
+    /// `MatchChain` tests the entry's name against its positional component and applies the chain
+    /// kind rule (mid-chain must be Dir; the terminus admits any kind).
     ///
     /// `ResourceKind::Unknown` is collapsed by upstream callers (`Resource::kind_or_file`,
     /// `From<EntryKind>`) before reaching this method, so `kind != Dir` here means the same thing
     /// as the walker's `!is_dir`.
     #[must_use]
-    pub fn accepts(&self, rel: &Path, kind: ResourceKind, depth: u32) -> bool {
-        self.accepts_structural(rel, depth)
-            && self.accepts_kinded(rel, matches!(kind, ResourceKind::Dir), depth)
+    pub fn accepts(&self, rel: &ScanPath, kind: ResourceKind) -> bool {
+        self.accepts_structural(rel) && self.accepts_kinded(rel, matches!(kind, ResourceKind::Dir))
     }
 
     /// The kind-independent half of [`Self::accepts`]. For `Subtree`, folds the three gates that
     /// don't need a `ResourceKind`: `max_depth`, `hidden`, and `exclude`. For `MatchChain`, the
-    /// positional segment test — the last segment of `rel` against the pattern component at `depth`
+    /// positional segment test — the name `rel` ends in against the pattern component at its depth
     /// (the depth bound is [`PatternSpec::matches_at`]'s own totality: out-of-range depths are
     /// `false`).
     ///
@@ -255,36 +249,29 @@ impl ScanConfig {
     /// [`Self::accepts_kinded`], where `pattern` lives). A new *variant* is a non-exhaustive-match
     /// compile error across every predicate and the hash at once.
     #[must_use]
-    pub fn accepts_structural(&self, rel: &Path, depth: u32) -> bool {
+    pub fn accepts_structural(&self, rel: &ScanPath) -> bool {
         // Anchor depth bypasses every filter for every shape — the anchor is in scope by
         // construction.
-        if depth == 0 {
+        if rel.depth() == 0 {
             return true;
         }
         match self {
             // `pattern` lives here only to discharge the destructure; its gate is the kinded half.
             Self::Subtree(SubtreeScan { hidden, exclude, pattern: _, max_depth }) => {
-                if max_depth.is_some_and(|max| depth > max.get()) {
+                if max_depth.is_some_and(|max| rel.depth() > max.get()) {
                     return false;
                 }
-                if !*hidden
-                    && rel.file_name().and_then(|n| n.to_str()).is_some_and(|s| s.starts_with('.'))
-                {
+                if !*hidden && rel.name().starts_with('.') {
                     return false;
                 }
-                if exclude.iter().any(|g| g.matches_path(rel)) {
+                if exclude.iter().any(|g| g.matches_path(rel.as_path())) {
                     return false;
                 }
                 true
             }
             // The positional test is the whole arm: `matches_at` already folds the depth bound
-            // (beyond-terminus ⇒ false). Non-UTF-8 names are conservatively out of scope — the walker
-            // drops them before any predicate and Tree names are UTF-8 by construction, so the `None`
-            // arm is totality, not a live path.
-            Self::MatchChain(spec) => rel
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|seg| spec.matches_at(depth, seg)),
+            // (beyond-terminus ⇒ false).
+            Self::MatchChain(spec) => spec.matches_at(rel.depth(), rel.name()),
         }
     }
 
@@ -298,21 +285,19 @@ impl ScanConfig {
     /// One home for both consumers: [`Self::accepts`] passes `kind == Dir`, and the walker calls
     /// this directly post-`lstat` with the freshly-observed `is_dir` — the two agree because
     /// `ResourceKind` folds every non-directory (symlinks included) to `File`, so `kind != Dir` ⟺
-    /// `!is_dir` for every kind `accepts` can receive. `depth` shares the caller's one derivation
-    /// (the walker's `rel`-derived `entry_depth`; `covers`' chain position) — never recomputed here,
-    /// symmetric with [`Self::accepts_structural`].
+    /// `!is_dir` for every kind `accepts` can receive.
     #[must_use]
-    pub fn accepts_kinded(&self, rel: &Path, is_dir: bool, depth: u32) -> bool {
+    pub fn accepts_kinded(&self, rel: &ScanPath, is_dir: bool) -> bool {
         // Anchor depth bypasses the kinded gate too — same "in scope by construction" contract as
-        // the structural half, now expressible since the depth is in hand.
-        if depth == 0 {
+        // the structural half.
+        if rel.depth() == 0 {
             return true;
         }
         match self {
             Self::Subtree(SubtreeScan { pattern, .. }) => {
-                is_dir || pattern.as_ref().is_none_or(|pat| pat.matches_path(rel))
+                is_dir || pattern.as_ref().is_none_or(|pat| pat.matches_path(rel.as_path()))
             }
-            Self::MatchChain(spec) => is_dir || depth >= spec.terminus_depth(),
+            Self::MatchChain(spec) => is_dir || rel.depth() >= spec.terminus_depth(),
         }
     }
 
@@ -387,6 +372,60 @@ impl ScanConfig {
             Self::Subtree(_) => Denial::Hole,
             Self::MatchChain(_) => Denial::Bound,
         }
+    }
+}
+
+/// Where an entry lies under a Profile's anchor, as the scope predicates read it
+/// ([`ScanConfig::accepts`]): its path there, the name it ends in and its depth.
+///
+/// The anchor itself is the empty path at depth 0. One is built a name at a time, down from the
+/// anchor, so its path, its last name and its depth are one derivation, and every name in it is
+/// UTF-8, as a snapshot's keys and a slot's segment are.
+#[derive(Debug, Default)]
+pub struct ScanPath {
+    /// The names, a `/` before each but the first.
+    path: String,
+    /// Where each name begins in `path`.
+    starts: Vec<usize>,
+}
+
+impl ScanPath {
+    /// Step down to `name`, an entry of the directory this path names.
+    pub fn push(&mut self, name: &str) {
+        if !self.starts.is_empty() {
+            self.path.push('/');
+        }
+        self.starts.push(self.path.len());
+        self.path.push_str(name);
+    }
+
+    /// Step back up, [`Self::push`]'s opposite; the anchor has nothing above it.
+    pub fn pop(&mut self) {
+        if let Some(start) = self.starts.pop() {
+            self.path.truncate(start.saturating_sub(1));
+        }
+    }
+
+    /// Back to the anchor, the buffers kept.
+    pub fn clear(&mut self) {
+        self.path.clear();
+        self.starts.clear();
+    }
+
+    /// How many names lie from the anchor down to the entry: the anchor's own entries are at 1.
+    #[must_use]
+    pub fn depth(&self) -> u32 {
+        u32::try_from(self.starts.len()).unwrap_or(u32::MAX)
+    }
+
+    /// What a glob matches.
+    fn as_path(&self) -> &Path {
+        Path::new(&self.path)
+    }
+
+    /// The name the path ends in; empty at the anchor.
+    fn name(&self) -> &str {
+        &self.path[self.starts.last().copied().unwrap_or_default()..]
     }
 }
 
@@ -630,7 +669,7 @@ impl ProfileIdentity {
 mod tests {
     use super::{
         ClassSet, GlobError, GlobPattern, PatternSpec, ProfileIdentity, ResourceKind, ScanConfig,
-        SubtreeScan, hash_config,
+        ScanPath, SubtreeScan, hash_config,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -647,6 +686,13 @@ mod tests {
 
     fn chain(source: &str) -> ScanConfig {
         ScanConfig::MatchChain(pattern(source))
+    }
+
+    /// Where the entry at `path` lies, each of its names pushed in turn; the anchor is `""`.
+    fn rel(path: &str) -> ScanPath {
+        let mut rel = ScanPath::default();
+        path.split_terminator('/').for_each(|name| rel.push(name));
+        rel
     }
 
     const SETTLE: Duration = Duration::from_secs(6);
@@ -911,30 +957,30 @@ mod tests {
         let cfg = chain("/srv/*/data/*/log");
 
         // The matching chain, Dir-kinded, at every depth.
-        assert!(cfg.accepts(Path::new("app1"), ResourceKind::Dir, 1));
-        assert!(cfg.accepts(Path::new("app1/data"), ResourceKind::Dir, 2));
-        assert!(cfg.accepts(Path::new("app1/data/box1"), ResourceKind::Dir, 3));
-        assert!(cfg.accepts(Path::new("app1/data/box1/log"), ResourceKind::Dir, 4));
+        assert!(cfg.accepts(&rel("app1"), ResourceKind::Dir));
+        assert!(cfg.accepts(&rel("app1/data"), ResourceKind::Dir));
+        assert!(cfg.accepts(&rel("app1/data/box1"), ResourceKind::Dir));
+        assert!(cfg.accepts(&rel("app1/data/box1/log"), ResourceKind::Dir));
         // The terminus admits any kind — a match terminates there regardless.
-        assert!(cfg.accepts(Path::new("app1/data/box1/log"), ResourceKind::File, 4));
+        assert!(cfg.accepts(&rel("app1/data/box1/log"), ResourceKind::File));
 
         // A non-matching segment rejects at its position.
-        assert!(!cfg.accepts(Path::new("app1/etc"), ResourceKind::Dir, 2));
-        assert!(!cfg.accepts(Path::new("app1/data/box1/current"), ResourceKind::File, 4));
+        assert!(!cfg.accepts(&rel("app1/etc"), ResourceKind::Dir));
+        assert!(!cfg.accepts(&rel("app1/data/box1/current"), ResourceKind::File));
 
         // Beyond the terminus is out of scope for every kind.
-        assert!(!cfg.accepts(Path::new("app1/data/box1/log/below"), ResourceKind::Dir, 5));
-        assert!(!cfg.accepts(Path::new("app1/data/box1/log/below"), ResourceKind::File, 5));
+        assert!(!cfg.accepts(&rel("app1/data/box1/log/below"), ResourceKind::Dir));
+        assert!(!cfg.accepts(&rel("app1/data/box1/log/below"), ResourceKind::File));
 
         // Mid-chain non-dir: an intermediate position names a directory the chain descends through;
         // a file there leads nowhere.
-        assert!(!cfg.accepts(Path::new("app1"), ResourceKind::File, 1));
-        assert!(!cfg.accepts(Path::new("app1/data"), ResourceKind::File, 2));
+        assert!(!cfg.accepts(&rel("app1"), ResourceKind::File));
+        assert!(!cfg.accepts(&rel("app1/data"), ResourceKind::File));
 
         // Depth 0 bypasses both halves — the anchor is in scope by construction, even File-kinded
         // (the kinded bypass; the structural bypass alone would still reject this).
-        assert!(cfg.accepts(Path::new(""), ResourceKind::Dir, 0));
-        assert!(cfg.accepts(Path::new(""), ResourceKind::File, 0));
+        assert!(cfg.accepts(&rel(""), ResourceKind::Dir));
+        assert!(cfg.accepts(&rel(""), ResourceKind::File));
     }
 
     /// The recursion edge is shape policy over the walker's device observation: `MatchChain` is
@@ -1002,23 +1048,20 @@ mod tests {
                 .build()
         }
 
-        fn verdicts(scan: SubtreeScan, probes: &[(&str, ResourceKind, u32)]) -> Vec<bool> {
+        fn verdicts(scan: SubtreeScan, probes: &[(&str, ResourceKind)]) -> Vec<bool> {
             let cfg = ScanConfig::from(scan);
-            probes
-                .iter()
-                .map(|(rel, kind, depth)| cfg.accepts(Path::new(rel), *kind, *depth))
-                .collect()
+            probes.iter().map(|(path, kind)| cfg.accepts(&rel(path), *kind)).collect()
         }
 
-        // Grid of probes: (rel, kind, depth). Each probe is chosen so a *single* field toggle shifts
-        // its verdict — the other fields are picked to "pass" so the predicate stops on the field
-        // under test. Verdicts overlap by design (the predicate short-circuits), so a probe that's
-        // already rejected by a *different* field cannot discriminate.
-        let probes: &[(&str, ResourceKind, u32)] = &[
-            (".hidden_dir", ResourceKind::Dir, 1),
-            ("foo.rs", ResourceKind::File, 7),
-            ("excluded", ResourceKind::Dir, 1),
-            ("foo.txt", ResourceKind::File, 1),
+        // Grid of probes: (path, kind). Each probe is chosen so a *single* field toggle shifts its
+        // verdict — the other fields are picked to "pass" so the predicate stops on the field under
+        // test. Verdicts overlap by design (the predicate short-circuits), so a probe that's already
+        // rejected by a *different* field cannot discriminate.
+        let probes: &[(&str, ResourceKind)] = &[
+            (".hidden_dir", ResourceKind::Dir),
+            ("a/b/c/d/e/f/foo.rs", ResourceKind::File),
+            ("excluded", ResourceKind::Dir),
+            ("foo.txt", ResourceKind::File),
         ];
         let base_v = verdicts(populated(), probes);
         let shifted = |mutate: fn(&mut SubtreeScan)| {
@@ -1036,8 +1079,30 @@ mod tests {
         // "anchor is in scope by construction" property at the predicate's first line, so a future
         // structural rewrite that drops the short-circuit surfaces as a localised failure here.
         assert!(
-            ScanConfig::from(populated()).accepts(Path::new(""), ResourceKind::Dir, 0),
+            ScanConfig::from(populated()).accepts(&rel(""), ResourceKind::Dir),
             "depth 0 must accept regardless of filters"
         );
+    }
+
+    /// A path steps down and back up a name at a time, its path, the name it ends in and its depth
+    /// moving together; the anchor has nothing above it.
+    #[test]
+    fn a_scan_path_steps_down_and_back_up_a_name_at_a_time() {
+        fn read(rel: &ScanPath) -> (&Path, &str, u32) {
+            (rel.as_path(), rel.name(), rel.depth())
+        }
+
+        let mut rel = ScanPath::default();
+        assert_eq!(read(&rel), (Path::new(""), "", 0));
+
+        rel.push("src");
+        rel.push("lib.rs");
+        assert_eq!(read(&rel), (Path::new("src/lib.rs"), "lib.rs", 2));
+        rel.pop();
+        assert_eq!(read(&rel), (Path::new("src"), "src", 1));
+
+        rel.pop();
+        rel.pop();
+        assert_eq!(read(&rel), (Path::new(""), "", 0), "the anchor has nothing above it");
     }
 }

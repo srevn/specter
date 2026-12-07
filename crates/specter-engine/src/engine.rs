@@ -24,8 +24,8 @@ use specter_core::{
 };
 // Registries.
 use specter_core::{
-    ClassSet, MintEntry, MintSpec, ProfileIdentity, Sub, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubParams, SubRegistry,
+    ClassSet, MintEntry, MintSpec, ProfileIdentity, ScanPath, Sub, SubAttachAnchor,
+    SubAttachRequest, SubAttachTarget, SubParams, SubRegistry,
 };
 // Per-Resource bookkeeping.
 use specter_core::ResourceKind;
@@ -33,7 +33,7 @@ use specter_core::ResourceKind;
 use specter_core::{CorrelationId, ProbeCorrelation};
 // Engine step I/O.
 use specter_core::{Diagnostic, EntryNote, FsEvent, Input, StepOutput, SubRef};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -61,14 +61,14 @@ pub struct Engine {
     /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,
-    /// The relative-path buffer the coverage relation's two hot consults thread — per-event routing
-    /// and the per-fire Draining gate ([`crate::coverage`]) — owned at engine scope so its capacity
-    /// survives across `step` calls: under a keeps-up storm they reuse one allocation rather than
-    /// minting a `PathBuf` per classification. Cleared at the start of each build, so its cross-call
-    /// residue is never observable state; the engine stays a pure `Input -> StepOutput` machine.
-    /// Not thread-local, not interior-mutable: an explicit `&mut` threaded only into the two hot
-    /// paths; the cold pure-derivation queries keep a local.
-    pub(crate) coverage_scratch: PathBuf,
+    /// The scratch path the coverage relation's two hot consults thread — per-event routing and the
+    /// per-fire Draining gate ([`crate::coverage`]) — owned at engine scope so its capacity survives
+    /// across `step` calls: under a keeps-up storm they reuse its buffers rather than minting a
+    /// [`ScanPath`] per classification. Cleared at the start of each build, so its cross-call residue
+    /// is never observable state; the engine stays a pure `Input -> StepOutput` machine. Not
+    /// thread-local, not interior-mutable: an explicit `&mut` threaded only into the two hot paths;
+    /// the cold pure-derivation queries keep a local.
+    pub(crate) coverage_scratch: ScanPath,
     /// Debug-only consume-once tripwire — the cross-step witness that no [`ProbeCorrelation`] reaches
     /// a `dispatch_*` arm twice. The structural laws (core slot arm-once,
     /// [`Engine::take_owner_probe`] disarm-once) make the violation unconstructable; this records
@@ -766,7 +766,12 @@ impl Engine {
     /// The Profiles that hold `profile`'s fire back: each covered descendant that holds its covering
     /// ancestors ([`Profile::holds_ancestors`]), asked fresh at each call.
     pub fn holders(&self, profile: ProfileId) -> impl Iterator<Item = ProfileId> {
-        crate::coverage::holding_descendants(&self.tree, &self.profiles, profile, PathBuf::new())
+        crate::coverage::holding_descendants(
+            &self.tree,
+            &self.profiles,
+            profile,
+            ScanPath::default(),
+        )
     }
 
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's
