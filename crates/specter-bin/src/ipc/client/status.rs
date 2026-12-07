@@ -11,7 +11,7 @@
 use specter_config::StatusArgs;
 use std::process::ExitCode;
 
-use crate::ipc::client::connect;
+use crate::ipc::client::connect::Verb;
 use crate::ipc::protocol::{ResponsePayload, WireRequest};
 use crate::ipc::render::status;
 
@@ -28,16 +28,13 @@ use crate::ipc::render::status;
 /// - An unexpected response shape (anything other than Status / Err) exits `1` with a diagnostic;
 ///   this is a daemon-bug signal that an operator wants to see immediately, not silently coerce.
 pub(crate) fn run(args: &StatusArgs) -> ExitCode {
-    let resp = match connect::round_trip(&args.client, "status", &WireRequest::Status) {
-        Ok(r) => r,
+    let verb = Verb::new(&args.client, "status");
+    let status = match verb.round_trip(&WireRequest::Status) {
+        Ok(ResponsePayload::Status(status)) => status,
+        Ok(payload) => return verb.fail_response(payload),
         Err(code) => return code,
     };
-
-    let ResponsePayload::Status(status) = resp else {
-        return connect::fail_response(&args.client, "status", resp);
-    };
-
-    connect::render_response(&args.client, "status", args.output, &status, |buf, resp, sty| {
-        status::render(buf, resp, args.wide, sty);
+    verb.render_response(args.output, &status, |buf, response, styler| {
+        status::render(buf, response, args.wide, styler);
     })
 }

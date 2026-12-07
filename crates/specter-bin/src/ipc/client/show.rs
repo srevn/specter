@@ -8,10 +8,10 @@
 //! the `Unknown → 1` rule single-source across `-o human` and `-o json`.
 
 use compact_str::CompactString;
-use specter_config::{ClientArgs, OutputFormat, ShowArgs};
+use specter_config::{OutputFormat, ShowArgs};
 use std::process::ExitCode;
 
-use crate::ipc::client::connect;
+use crate::ipc::client::connect::Verb;
 use crate::ipc::protocol::{ResponsePayload, ShowResponse, WireRequest};
 use crate::ipc::render::show;
 
@@ -21,23 +21,21 @@ use crate::ipc::render::show;
 /// string shape the server's [`crate::ipc::protocol::WireRequest::Show`] holds.
 pub(crate) fn run(args: &ShowArgs) -> ExitCode {
     let req = WireRequest::Show { name: CompactString::from(args.name.as_str()) };
-    let resp = match connect::round_trip(&args.client, "show", &req) {
-        Ok(r) => r,
+    let verb = Verb::new(&args.client, "show");
+    let show = match verb.round_trip(&req) {
+        Ok(ResponsePayload::Show(show)) => show,
+        Ok(payload) => return verb.fail_response(payload),
         Err(code) => return code,
     };
-
-    let ResponsePayload::Show(show) = resp else {
-        return connect::fail_response(&args.client, "show", resp);
-    };
-    render_show(args.output, &show, &args.client)
+    render_show(verb, args.output, &show)
 }
 
 /// Render the [`ShowResponse`] and derive the exit code from its arm. Lifting the derivation above
 /// the format match keeps the rule single-source across `-o human` and `-o json`. The stdout
 /// [`Styler`](crate::ipc::render::style::Styler) resolves only on the `-o human` path — `-o json`
 /// bypasses color entirely.
-fn render_show(output: OutputFormat, show: &ShowResponse, client: &ClientArgs) -> ExitCode {
-    if let Err(code) = connect::try_render_response(client, "show", output, show, show::render) {
+fn render_show(verb: Verb<'_>, output: OutputFormat, show: &ShowResponse) -> ExitCode {
+    if let Err(code) = verb.try_render_response(output, show, show::render) {
         return code;
     }
     // Exit code derives from the response arm, not the output format — a delivered (or pipe-closed)

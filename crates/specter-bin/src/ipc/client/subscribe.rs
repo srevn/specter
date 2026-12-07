@@ -18,13 +18,12 @@
 //! surface here.
 
 use compact_str::CompactString;
-use specter_config::ClientArgs;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::ipc::client::connect;
+use crate::ipc::client::connect::{self, Verb};
 use crate::ipc::framing::parse_strict;
 use crate::ipc::protocol::{ResponsePayload, WireId, WireRequest};
 use crate::ipc::wire::WireLine;
@@ -44,8 +43,8 @@ pub(crate) struct Subscription {
 }
 
 /// Open the whole stream: every line the daemon narrates (the `tail` shape).
-pub(crate) fn open(client: &ClientArgs, verb: &'static str) -> Result<Subscription, ExitCode> {
-    handshake(client, verb, None).map(|(subscription, _)| subscription)
+pub(crate) fn open(verb: Verb<'_>) -> Result<Subscription, ExitCode> {
+    handshake(verb, None).map(|(subscription, _)| subscription)
 }
 
 /// Open the stream of the watch `name`, and the Sub the daemon resolved the name to. The name is
@@ -54,65 +53,48 @@ pub(crate) fn open(client: &ClientArgs, verb: &'static str) -> Result<Subscripti
 /// surfacing as `SubDetached` on the stream). An ack that names no Sub answers no named subscribe:
 /// it fails here, where a wait reading it would never see its watch's own detach.
 pub(crate) fn open_watch(
-    client: &ClientArgs, verb: &'static str, name: CompactString,
+    verb: Verb<'_>, name: CompactString,
 ) -> Result<(Subscription, WireId), ExitCode> {
-    match handshake(client, verb, Some(name))? {
+    match handshake(verb, Some(name))? {
         (subscription, Some(target)) => Ok((subscription, target)),
-        (_, None) => {
-            connect::emit_error(
-                client,
-                format_args!("specter {verb}: subscribe ack named no watch"),
-            );
-            Err(ExitCode::from(1))
-        }
+        (_, None) => Err(verb.fail(format_args!("subscribe ack named no watch"))),
     }
 }
 
 /// Open a daemon connection, ship the Subscribe request, validate the ack, and return a
 /// [`Subscription`] ready for the stream loop beside the Sub the ack names.
 ///
-/// `verb` is the operator-facing command name (`"tail"` / `"wait"`), the `specter <verb>:` prefix
-/// on every failure path: the connect stage routes through [`connect::dial`] (the seam shared with
-/// the one-shot verbs), the remaining transport stages through [`connect::emit_error`], the ack tail
-/// through [`connect::fail_response`]. Call sites `return code` directly.
+/// Every failure path fails `verb` (`tail` / `wait`) under its prefix: the connect stage through
+/// [`Verb::dial`] (the seam shared with the one-shot verbs), the remaining transport stages through
+/// [`Verb::fail`], the ack tail through [`Verb::fail_response`]. Call sites `return code` directly.
 fn handshake(
-    client: &ClientArgs, verb: &'static str, name: Option<CompactString>,
+    verb: Verb<'_>, name: Option<CompactString>,
 ) -> Result<(Subscription, Option<WireId>), ExitCode> {
-    let mut stream = connect::dial(client, verb)?;
+    let mut stream = verb.dial()?;
 
     // Ship the Subscribe through the same write helper status/list/show use — JSON line + LF in one
     // `write_all`. Symmetric with the one-shot verbs so a daemon-side parse-error path is identical.
-    connect::write_request(&mut stream, &WireRequest::Subscribe { name }).map_err(|e| {
-        connect::emit_error(client, format_args!("specter {verb}: send failed: {e}"));
-        ExitCode::from(1)
-    })?;
+    connect::write_request(&mut stream, &WireRequest::Subscribe { name })
+        .map_err(|error| verb.fail(format_args!("send failed: {error}")))?;
 
     // BufReader wraps the stream by ownership. The ack uses the connect-time 5s read deadline
-    // (mirrors `connect::round_trip`); the caller overrides it once the stream is open — `tail`
-    // clears to indefinite, `wait` re-applies the remaining `--timeout` budget before each read.
+    // (mirrors `Verb::round_trip`); the caller overrides it once the stream is open — `tail` clears
+    // to indefinite, `wait` re-applies the remaining `--timeout` budget before each read.
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let n = reader.read_line(&mut line).map_err(|e| {
-        connect::emit_error(client, format_args!("specter {verb}: receive failed: {e}"));
-        ExitCode::from(1)
-    })?;
-    if n == 0 {
-        connect::emit_error(
-            client,
-            format_args!("specter {verb}: daemon closed connection before ack"),
-        );
-        return Err(ExitCode::from(1));
+    let read = reader
+        .read_line(&mut line)
+        .map_err(|error| verb.fail(format_args!("receive failed: {error}")))?;
+    if read == 0 {
+        return Err(verb.fail(format_args!("daemon closed connection before ack")));
     }
-    let ack: ResponsePayload =
-        parse_strict(line.trim_end_matches('\n').as_bytes()).map_err(|e| {
-            connect::emit_error(client, format_args!("specter {verb}: parse ack failed: {e}"));
-            ExitCode::from(1)
-        })?;
-    match ack {
+    let payload: ResponsePayload = parse_strict(line.trim_end_matches('\n').as_bytes())
+        .map_err(|error| verb.fail(format_args!("parse ack failed: {error}")))?;
+    match payload {
         ResponsePayload::SubscribeAck { sub } => {
             Ok((Subscription { reader, line_buf: String::new() }, sub))
         }
-        other => Err(connect::fail_response(client, verb, other)),
+        other => Err(verb.fail_response(other)),
     }
 }
 
@@ -157,6 +139,7 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::open_watch;
+    use crate::ipc::client::connect::Verb;
     use specter_config::{ClientArgs, ColorWhen};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -179,7 +162,7 @@ mod tests {
                 .expect("write the ack");
         });
         let client = ClientArgs { socket: Some(socket), color: ColorWhen::Never };
-        assert!(open_watch(&client, "wait", "logs".into()).is_err());
+        assert!(open_watch(Verb::new(&client, "wait"), "logs".into()).is_err());
         daemon.join().expect("the stand-in daemon answered");
     }
 }

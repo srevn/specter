@@ -12,10 +12,10 @@ use compact_str::CompactString;
 use specter_config::NameTargetArgs;
 use std::process::ExitCode;
 
-use crate::ipc::client::connect;
+use crate::ipc::client::connect::Verb;
 use crate::ipc::protocol::WireRequest;
 
 pub(crate) fn run(args: &NameTargetArgs) -> ExitCode {
     let req = WireRequest::Disable { name: CompactString::from(args.name.as_str()) };
-    connect::one_shot_unit(&args.client, "disable", &req)
+    Verb::new(&args.client, "disable").one_shot_unit(&req)
 }

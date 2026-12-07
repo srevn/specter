@@ -9,9 +9,9 @@
 use specter_config::ClientArgs;
 use std::process::ExitCode;
 
-use crate::ipc::client::connect;
+use crate::ipc::client::connect::Verb;
 use crate::ipc::protocol::WireRequest;
 
 pub(crate) fn run(args: &ClientArgs) -> ExitCode {
-    connect::one_shot_unit(args, "reload", &WireRequest::Reload)
+    Verb::new(args, "reload").one_shot_unit(&WireRequest::Reload)
 }

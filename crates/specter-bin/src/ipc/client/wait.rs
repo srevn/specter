@@ -10,13 +10,12 @@
 //! - `0` — matched the requested kind. The matching event renders to stdout for the operator's
 //!   confirmation (one human line).
 //! - `1` — connect / subscribe failure (including the daemon's structured `WireErrorCode::UnknownSub`
-//!   error response).
+//!   error response), or the stream ended without a match (daemon shutdown closed the conn, peer
+//!   terminated mid-stream, etc.).
 //! - `2` — precondition violated mid-wait: `--kind fire` observed the watch's own
 //!   [`WireDiagnostic::SubDetached`] before the requested fire. The watch is gone; no fire is coming,
 //!   an indefinite wait would hang for an event that will never arrive.
 //! - `124` — deadline elapsed (POSIX `timeout(1)` convention).
-//! - other non-zero ([`ExitCode::FAILURE`]) — stream ended without a match (daemon shutdown closed
-//!   the conn, peer terminated mid-stream, etc.).
 //!
 //! # Deadline mechanics
 //!
@@ -45,22 +44,24 @@
 //! client; the per-syscall approximation is the right shape for the operator's typical use.
 
 use compact_str::CompactString;
-use specter_config::{ClientArgs, WaitArgs, WaitKind};
+use specter_config::{WaitArgs, WaitKind};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use crate::ipc::client::{connect, subscribe};
+use crate::ipc::client::connect::Verb;
+use crate::ipc::client::subscribe;
 use crate::ipc::protocol::WireId;
-use crate::ipc::render::{diag, style};
+use crate::ipc::render::diag;
 use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
 
 /// Run the `specter wait` stream loop.
 pub(crate) fn run(args: &WaitArgs) -> ExitCode {
+    let verb = Verb::new(&args.client, "wait");
     let deadline = args.timeout.map(|d| Instant::now() + d);
 
     let name = CompactString::from(args.name.as_str());
-    let (mut sub, target) = match subscribe::open_watch(&args.client, "wait", name) {
+    let (mut sub, target) = match subscribe::open_watch(verb, name) {
         Ok(opened) => opened,
         Err(code) => return code,
     };
@@ -68,13 +69,9 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     // Indefinite wait: clear the connect-time 5s deadline once. Re-clearing on every iteration would
     // waste a syscall per event with no observable effect.
     if deadline.is_none()
-        && let Err(e) = sub.set_read_timeout(None)
+        && let Err(error) = sub.set_read_timeout(None)
     {
-        connect::emit_error(
-            &args.client,
-            format_args!("specter wait: clear read deadline failed: {e}"),
-        );
-        return ExitCode::FAILURE;
+        return verb.fail(format_args!("clear read deadline failed: {error}"));
     }
 
     loop {
@@ -88,49 +85,30 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
             if remaining.is_zero() {
                 return ExitCode::from(124);
             }
-            if let Err(e) = sub.set_read_timeout(Some(remaining)) {
-                connect::emit_error(
-                    &args.client,
-                    format_args!("specter wait: set deadline failed: {e}"),
-                );
-                return ExitCode::FAILURE;
+            if let Err(error) = sub.set_read_timeout(Some(remaining)) {
+                return verb.fail(format_args!("set deadline failed: {error}"));
             }
         }
 
         match sub.read_next() {
             Ok(Some(line)) => match classify(args.kind, line.diag(), target) {
-                Match::Matched => return emit_matched(&args.client, &line),
+                Match::Matched => return emit_matched(verb, &line),
                 Match::DetachBeforeFire => {
-                    connect::emit_error(
-                        &args.client,
-                        format_args!("specter wait: target detached before fire"),
-                    );
+                    verb.emit_error(format_args!("target detached before fire"));
                     return ExitCode::from(2);
                 }
                 Match::Skip => {}
             },
-            Ok(None) => {
-                connect::emit_error(
-                    &args.client,
-                    format_args!("specter wait: daemon disconnected before match"),
-                );
-                return ExitCode::FAILURE;
-            }
-            Err(e)
-                if e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock =>
+            Ok(None) => return verb.fail(format_args!("daemon disconnected before match")),
+            Err(error)
+                if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) =>
             {
                 return ExitCode::from(124);
             }
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                connect::emit_error(
-                    &args.client,
-                    format_args!("specter wait: malformed diagnostic line: {e}"),
-                );
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                verb.emit_error(format_args!("malformed diagnostic line: {error}"));
             }
-            Err(e) => {
-                connect::emit_error(&args.client, format_args!("specter wait: read failed: {e}"));
-                return ExitCode::FAILURE;
-            }
+            Err(error) => return verb.fail(format_args!("read failed: {error}")),
         }
     }
 }
@@ -171,27 +149,25 @@ const fn classify(kind: WaitKind, wire: &WireDiagnostic, target: WireId) -> Matc
 }
 
 /// Render the matching event to stdout (one human line) and return `ExitCode::SUCCESS`. A stdout
-/// write failure surfaces as [`ExitCode::FAILURE`] — the match succeeded but the operator won't see
-/// the confirmation line, which is itself a signal worth preserving in the exit code.
+/// write failure fails the verb — the match succeeded but the operator won't see the confirmation
+/// line, which is itself a signal worth preserving in the exit code.
 ///
 /// One-shot — `wait` exits after the first match — so the render buffer is allocated locally rather
 /// than threaded from `run`. The 256-byte initial capacity mirrors `tail`'s reused buffer so a
 /// long-field event (e.g. [`WireDiagnostic::DiscoverySubReaped`] with a deep path) does not grow on
 /// the first hit.
-fn emit_matched(client: &ClientArgs, line: &WireLine) -> ExitCode {
-    let sty = style::resolve(client.color, style::Stream::Stdout);
+fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut rendered = String::with_capacity(256);
-    diag::render(&mut rendered, line, sty);
-    if let Err(e) = stdout.write_all(rendered.as_bytes()).and_then(|()| stdout.flush()) {
+    diag::render(&mut rendered, line, verb.stdout_styler());
+    if let Err(error) = stdout.write_all(rendered.as_bytes()).and_then(|()| stdout.flush()) {
         // A BrokenPipe on the confirmation line still represents a matched wait — operators piping
         // `wait` into something that closes early want the same `0` they'd get from a non-piped run.
         // Everything else is a write failure.
-        if e.kind() == io::ErrorKind::BrokenPipe {
+        if error.kind() == io::ErrorKind::BrokenPipe {
             return ExitCode::SUCCESS;
         }
-        connect::emit_error(client, format_args!("specter wait: write failed: {e}"));
-        return ExitCode::FAILURE;
+        return verb.fail(format_args!("write failed: {error}"));
     }
     ExitCode::SUCCESS
 }

@@ -1,11 +1,11 @@
 //! Client-side connect + framing helpers.
 //!
-//! Single source of socket-timeout policy: every verb handler reaches the daemon through [`dial`],
-//! which resolves the socket-path policy ([`crate::ipc::resolve`]) and connects — pinning the one
-//! explicit override, or probing the per-platform convention cascade and taking the first path that
-//! answers. The chosen connection is armed with a 5s read deadline and a 2s write deadline. A daemon
-//! that takes longer than either to respond is operator-visibly hung; surfacing the deadline is
-//! better than a silent indefinite park.
+//! Single source of socket-timeout policy: every verb handler reaches the daemon through
+//! [`Verb::dial`], which resolves the socket-path policy ([`crate::ipc::resolve`]) and connects —
+//! pinning the one explicit override, or probing the per-platform convention cascade and taking the
+//! first path that answers. The chosen connection is armed with a 5s read deadline and a 2s write
+//! deadline. A daemon that takes longer than either to respond is operator-visibly hung; surfacing
+//! the deadline is better than a silent indefinite park.
 //!
 //! # Framing
 //!
@@ -90,7 +90,7 @@ pub(crate) fn read_response(stream: &mut UnixStream) -> io::Result<ResponsePaylo
 /// message matches what they asked for: an explicit override that didn't answer, versus a convention
 /// cascade where no candidate did. Renders through the shared [`crate::ipc::resolve::SocketSource`]
 /// vocab — the same labels the daemon's `BindFailure` uses, so both sides name a path the same way.
-/// Never escapes [`dial`], which folds it to an [`ExitCode`] after rendering; module-private
+/// Never escapes [`Verb::dial`], which folds it to an [`ExitCode`] after rendering; module-private
 /// accordingly.
 #[derive(Debug)]
 enum ConnectFailure {
@@ -162,213 +162,174 @@ fn connect_daemon(resolution: Resolution) -> Result<UnixStream, ConnectFailure> 
     }
 }
 
-/// The single resolve-and-paint site for client-side stderr.
-///
-/// Stays content-agnostic: the caller forms the whole line with `format_args!` — including any
-/// `specter <verb>:` prefix — so every stderr diagnostic flows through one place without
-/// special-casing. [`fmt::Arguments`] keeps the call zero-allocation. Resolves the stderr [`Styler`]
-/// from the operator's `--color` choice + the stderr TTY / environment gate, then paints the semantic
-/// `role` over the whole line; under a plain Styler the painted adapter is a byte-identical
-/// passthrough. The caller still owns the exit code.
-///
-/// Two roles ride this core — [`emit_error`] ([`style::ERR`]) for operator-error text and
-/// [`emit_hint`] ([`style::SECONDARY`]) for a help continuation that is not itself an error.
-fn emit_stderr(client: &ClientArgs, role: Style, msg: fmt::Arguments<'_>) {
-    let sty = style::resolve(client.color, Stream::Stderr);
-    eprintln!("{}", sty.paint(role, msg));
+/// One whole stderr line in one semantic `role`: resolves the stderr [`Styler`] from the operator's
+/// `--color` choice + the stderr TTY / environment gate, then paints `role` over the line; under a
+/// plain Styler the painted adapter is a byte-identical passthrough. [`fmt::Arguments`] keeps the
+/// call zero-allocation.
+fn emit_stderr(client: &ClientArgs, role: Style, message: fmt::Arguments<'_>) {
+    let styler = style::resolve(client.color, Stream::Stderr);
+    eprintln!("{}", styler.paint(role, message));
 }
 
-/// Operator-error text on stderr — the `specter <verb>:` line, a transport-stage failure, an
-/// unknown-name report. Painted [`style::ERR`] (red).
-pub(crate) fn emit_error(client: &ClientArgs, msg: fmt::Arguments<'_>) {
-    emit_stderr(client, style::ERR, msg);
+/// One run of a client verb: the operator's client arguments, and the command's name (`"status"`,
+/// `"list"`, …), which opens every error line the verb prints (`specter <verb>: …`). Each helper
+/// that prints for a verb is a method of it, so the prefix is written here alone.
+///
+/// The name is `&'static str` so a borrowed runtime string cannot leak into the prefix.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Verb<'a> {
+    client: &'a ClientArgs,
+    name: &'static str,
 }
 
-/// A stderr *hint* — a help continuation that follows an error line but is not itself one (e.g.
-/// `tail`'s `Known filters: …` listing the wire vocabulary). Painted [`style::SECONDARY`] (dimmed)
-/// so it reads as guidance, not alarm, and stays visually distinct from the [`style::ERR`] line it
-/// trails.
-pub(crate) fn emit_hint(client: &ClientArgs, msg: fmt::Arguments<'_>) {
-    emit_stderr(client, style::SECONDARY, msg);
-}
+impl<'a> Verb<'a> {
+    pub(crate) const fn new(client: &'a ClientArgs, name: &'static str) -> Self {
+        Self { client, name }
+    }
 
-/// Render a [`ResponsePayload`] a verb cannot use — the daemon's structured [`ResponsePayload::Err`],
-/// or any variant other than the one expected — and yield the failure exit code (`1`). Callers
-/// `return fail_response(…)` directly.
-///
-/// The single source of the response-tail shape that `status`, `list`, `show`, [`one_shot_unit`],
-/// and `subscribe`'s ack validation would otherwise each restate:
-///
-/// - [`ResponsePayload::Err`] → `specter <verb>: <code>: <error>`. The closed-set `code` renders
-///   its stable wire token (scripts branch on it); `error` is the human amplification.
-/// - any other variant → `specter <verb>: unexpected response: <debug>` — a daemon-bug signal
-///   surfaced loudly, not coerced.
-///
-/// `verb` is `&'static str` so a borrowed runtime string cannot leak into the prefix. `client`
-/// resolves the stderr [`Styler`]: the `code` paints [`style::ERR_CODE`] (bold) so it stands out
-/// from the surrounding [`style::ERR`] amplification the operator scripts against; the three painted
-/// spans are siblings, never nested. Under a plain Styler the line is byte-identical to the pre-color
-/// form.
-pub(crate) fn fail_response(
-    client: &ClientArgs, verb: &'static str, resp: ResponsePayload,
-) -> ExitCode {
-    let sty = style::resolve(client.color, Stream::Stderr);
-    match resp {
-        ResponsePayload::Err { code, error } => {
-            eprintln!(
-                "{}{}{}",
-                sty.paint(style::ERR, format_args!("specter {verb}: ")),
-                sty.paint(style::ERR_CODE, code),
-                sty.paint(style::ERR, format_args!(": {error}")),
-            );
-        }
-        other => {
-            eprintln!(
-                "{}",
-                sty.paint(
-                    style::ERR,
-                    format_args!("specter {verb}: unexpected response: {other:?}"),
-                ),
-            );
+    /// Operator-error text on stderr, `specter <verb>: <message>` — a transport-stage failure, an
+    /// unknown-name report. Painted [`style::ERR`] (red). The caller owns the exit code.
+    pub(crate) fn emit_error(self, message: fmt::Arguments<'_>) {
+        emit_stderr(self.client, style::ERR, format_args!("specter {}: {message}", self.name));
+    }
+
+    /// [`Self::emit_error`], then the failure exit code (`1`): callers `return verb.fail(…)`.
+    pub(crate) fn fail(self, message: fmt::Arguments<'_>) -> ExitCode {
+        self.emit_error(message);
+        ExitCode::from(1)
+    }
+
+    /// A stderr *hint* — a help continuation that follows an error line but is not itself one (e.g.
+    /// `tail`'s `Known filters: …` listing the wire vocabulary), so it takes no prefix. Painted
+    /// [`style::SECONDARY`] (dimmed) so it reads as guidance, not alarm, and stays visually distinct
+    /// from the [`style::ERR`] line it trails.
+    pub(crate) fn emit_hint(self, message: fmt::Arguments<'_>) {
+        emit_stderr(self.client, style::SECONDARY, message);
+    }
+
+    /// The stdout [`Styler`] the operator's `--color` choice and the stdout TTY / environment gate
+    /// pick: every `-o human` render paints through it.
+    pub(crate) fn stdout_styler(self) -> Styler {
+        style::resolve(self.client.color, Stream::Stdout)
+    }
+
+    /// Render a [`ResponsePayload`] the verb cannot use — the daemon's structured
+    /// [`ResponsePayload::Err`], or any variant other than the one expected — and yield the failure
+    /// exit code (`1`):
+    ///
+    /// - [`ResponsePayload::Err`] → `specter <verb>: <code>: <error>`. The closed-set `code` renders
+    ///   its stable wire token (scripts branch on it); `error` is the human amplification.
+    /// - any other variant → `specter <verb>: unexpected response: <debug>` — a daemon-bug signal
+    ///   surfaced loudly, not coerced.
+    ///
+    /// The `code` paints [`style::ERR_CODE`] (bold) so it stands out from the surrounding
+    /// [`style::ERR`] amplification the operator scripts against; the three painted spans are
+    /// siblings, never nested. Under a plain Styler the line is byte-identical to the unpainted one.
+    pub(crate) fn fail_response(self, payload: ResponsePayload) -> ExitCode {
+        match payload {
+            ResponsePayload::Err { code, error } => {
+                let styler = style::resolve(self.client.color, Stream::Stderr);
+                eprintln!(
+                    "{}{}{}",
+                    styler.paint(style::ERR, format_args!("specter {}: ", self.name)),
+                    styler.paint(style::ERR_CODE, code),
+                    styler.paint(style::ERR, format_args!(": {error}")),
+                );
+                ExitCode::from(1)
+            }
+            other => self.fail(format_args!("unexpected response: {other:?}")),
         }
     }
-    ExitCode::from(1)
-}
 
-/// The single resolve-and-connect seam both client verb families route through — the one-shot family
-/// ([`round_trip`]) and the streaming family ([`crate::ipc::client::subscribe::open`],
-/// [`crate::ipc::client::subscribe::open_watch`]).
-///
-/// Resolve the socket-path policy ([`resolve::resolve`], reading `--socket` then `$SPECTER_SOCK`
-/// then the per-platform convention through the one [`resolve::env_os`] touchpoint the daemon
-/// shares), then [`connect_daemon`] it (pinning the override or probing the cascade, applying the
-/// read/write deadlines). Both stages render their own diagnostic through [`emit_error`] under one
-/// `specter <verb>: ` prefix — a [`resolve::ResolveError`] (a relative or over-long override) or a
-/// [`ConnectFailure`] (the override / every cascade candidate refusing) — before yielding the failure
-/// exit code (`1`). The error types own their messages, so no per-stage render helper is needed.
-///
-/// Centralising the connect keeps that surface single-source, so neither verb family can grow a
-/// divergent connect path. `verb` is `&'static str` so a borrowed runtime string cannot leak into
-/// the prefix. Callers `return code` directly on `Err`.
-pub(crate) fn dial(client: &ClientArgs, verb: &'static str) -> Result<UnixStream, ExitCode> {
-    let resolution = resolve::resolve(client.socket.as_deref(), resolve::env_os).map_err(|e| {
-        emit_error(client, format_args!("specter {verb}: {e}"));
-        ExitCode::from(1)
-    })?;
-    connect_daemon(resolution).map_err(|fail| {
-        emit_error(client, format_args!("specter {verb}: {fail}"));
-        ExitCode::from(1)
-    })
-}
-
-/// Stereotyped one-shot round trip — [`dial`] the daemon, write the request, read the response.
-///
-/// Every one-shot verb's network-side work has this shape; centralising it keeps the operator-visible
-/// error surface uniform (`specter <verb>: <stage>: <io::Error>`) and the per-stage prefixes
-/// single-source. The connect stage rides the shared [`dial`] seam; the send/receive stages hand-roll
-/// their `io::Error`→operator-prefix mapping because each path needs a distinct prefix — a single
-/// template doesn't fit.
-///
-/// `verb` is the operator-facing command name (`"status"`, `"list"`, …) and is constrained to
-/// `&'static str` so callers cannot accidentally pass a borrowed runtime string.
-///
-/// Returns `Ok(response)` on a successful round trip; `Err(code)` after reporting the cause through
-/// [`emit_error`] — callers `return code` directly.
-pub(crate) fn round_trip(
-    client: &ClientArgs, verb: &'static str, request: &WireRequest,
-) -> Result<ResponsePayload, ExitCode> {
-    let mut stream = dial(client, verb)?;
-    write_request(&mut stream, request).map_err(|e| {
-        emit_error(client, format_args!("specter {verb}: send failed: {e}"));
-        ExitCode::from(1)
-    })?;
-    read_response(&mut stream).map_err(|e| {
-        emit_error(client, format_args!("specter {verb}: receive failed: {e}"));
-        ExitCode::from(1)
-    })
-}
-
-/// One-shot round-trip for a verb whose successful response is the unit-shaped
-/// [`ResponsePayload::Ok`] — `disable`, `enable`, `reload`, `absorb`, and any future verb whose ack
-/// carries no payload.
-///
-/// [`ResponsePayload::Ok`] is exit `0`; every other variant — the structured [`ResponsePayload::Err`]
-/// or an unexpected shape — routes through [`fail_response`], which renders the tail and yields exit
-/// `1`.
-///
-/// Centralises the Ok/non-Ok dispatch the unit-ack verbs would otherwise duplicate, so the
-/// operator-visible error surface stays uniform across `disable` / `enable` / `reload` / `absorb`.
-pub(crate) fn one_shot_unit(
-    client: &ClientArgs, verb: &'static str, request: &WireRequest,
-) -> ExitCode {
-    let resp = match round_trip(client, verb, request) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
-    match resp {
-        ResponsePayload::Ok => ExitCode::SUCCESS,
-        other => fail_response(client, verb, other),
+    /// The single resolve-and-connect seam both client verb families route through — the one-shot
+    /// family ([`Self::round_trip`]) and the streaming family
+    /// ([`crate::ipc::client::subscribe::open`], [`crate::ipc::client::subscribe::open_watch`]).
+    ///
+    /// Resolve the socket-path policy ([`resolve::resolve`], reading `--socket` then `$SPECTER_SOCK`
+    /// then the per-platform convention through the one [`resolve::env_os`] touchpoint the daemon
+    /// shares), then [`connect_daemon`] it (pinning the override or probing the cascade, applying
+    /// the read/write deadlines). Either stage's failure — a [`resolve::ResolveError`] (a relative
+    /// or over-long override) or a [`ConnectFailure`] (the override / every cascade candidate
+    /// refusing) — fails the verb with the error's own message.
+    pub(crate) fn dial(self) -> Result<UnixStream, ExitCode> {
+        let resolution = resolve::resolve(self.client.socket.as_deref(), resolve::env_os)
+            .map_err(|error| self.fail(format_args!("{error}")))?;
+        connect_daemon(resolution).map_err(|failure| self.fail(format_args!("{failure}")))
     }
-}
 
-/// Render `value` to stdout in the operator's chosen format — the single source of the Human/Json +
-/// Styler-resolution + buffered-write triad every data verb (`status` / `list` / `show`) shares.
-///
-/// `Human` resolves the stdout [`Styler`] once (the `--color` choice + the stdout TTY / environment
-/// gate) and threads it into `render` — a pure writer that appends into a fresh buffer — then writes
-/// the buffer to a locked stdout in one pass. `Json` re-serialises `value` through its wire carrier
-/// so the bytes match the daemon's own emission, and never consults the Styler.
-///
-/// Returns `Ok(())` once the response is delivered — *or* once a downstream consumer closes the pipe
-/// (`head -1`, `grep -q`, …): a broken pipe is the operator's reader stopping, not a daemon fault,
-/// so it is the same graceful success the streaming verbs (`tail` / `wait`) already grant. Any other
-/// write failure reports through [`emit_error`] (`specter <verb>: write failed: …`) and yields
-/// `Err(exit 1)`. The caller owns the *success* exit code (`show` derives `Unknown → 1` from the
-/// response arm), so this never fabricates one.
-///
-/// Locking stdout once and writing through [`Write::write_all`] + [`Write::flush`] is deliberate:
-/// `print!` / `println!` panic on a broken pipe (Rust ignores `SIGPIPE`), whereas the explicit
-/// write/flush surfaces it as an `io::Error` this maps to a clean exit.
-pub(crate) fn try_render_response<T: Serialize>(
-    client: &ClientArgs, verb: &'static str, output: OutputFormat, value: &T,
-    render: impl FnOnce(&mut String, &T, Styler),
-) -> Result<(), ExitCode> {
-    let mut out = io::stdout().lock();
-    let written = match output {
-        OutputFormat::Human => {
-            let sty = style::resolve(client.color, Stream::Stdout);
-            let mut buf = String::new();
-            render(&mut buf, value, sty);
-            out.write_all(buf.as_bytes())
-        }
-        OutputFormat::Json => {
-            let json = serde_json::to_string(value).expect("response always serializes");
-            out.write_all(json.as_bytes()).and_then(|()| out.write_all(b"\n"))
-        }
-    };
-    match written.and_then(|()| out.flush()) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => {
-            emit_error(client, format_args!("specter {verb}: write failed: {e}"));
-            Err(ExitCode::from(1))
+    /// Stereotyped one-shot round trip — [`Self::dial`] the daemon, write the request, read the
+    /// response. A send or receive failure fails the verb under its stage's prefix (`specter <verb>:
+    /// <stage>: <io::Error>`).
+    pub(crate) fn round_trip(self, request: &WireRequest) -> Result<ResponsePayload, ExitCode> {
+        let mut stream = self.dial()?;
+        write_request(&mut stream, request)
+            .map_err(|error| self.fail(format_args!("send failed: {error}")))?;
+        read_response(&mut stream)
+            .map_err(|error| self.fail(format_args!("receive failed: {error}")))
+    }
+
+    /// One-shot round-trip for a verb whose successful response is the unit-shaped
+    /// [`ResponsePayload::Ok`] — `disable`, `enable`, `reload`, `absorb`, and any future verb whose
+    /// ack carries no payload. [`ResponsePayload::Ok`] is exit `0`; every other variant routes
+    /// through [`Self::fail_response`].
+    pub(crate) fn one_shot_unit(self, request: &WireRequest) -> ExitCode {
+        match self.round_trip(request) {
+            Ok(ResponsePayload::Ok) => ExitCode::SUCCESS,
+            Ok(payload) => self.fail_response(payload),
+            Err(code) => code,
         }
     }
-}
 
-/// [`try_render_response`] for a verb whose successful render is always exit `0` — `status` and
-/// `list`. Collapses the `Ok → SUCCESS, Err → code` tail those two would otherwise restate; the
-/// broken-pipe and write-failure policy already lives in the core.
-///
-/// `show` does not use this wrapper: its exit code derives from the response arm (`Unknown → 1`),
-/// so it calls [`try_render_response`] directly and falls through to the arm match after a delivered
-/// (or pipe-closed) render. Mirrors [`one_shot_unit`]'s relationship to [`round_trip`].
-pub(crate) fn render_response<T: Serialize>(
-    client: &ClientArgs, verb: &'static str, output: OutputFormat, value: &T,
-    render: impl FnOnce(&mut String, &T, Styler),
-) -> ExitCode {
-    match try_render_response(client, verb, output, value, render) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(code) => code,
+    /// Render `value` to stdout in the operator's chosen format — the single source of the
+    /// Human/Json + Styler-resolution + buffered-write triad every data verb (`status` / `list` /
+    /// `show`) shares.
+    ///
+    /// `Human` resolves the stdout [`Styler`] once ([`Self::stdout_styler`]) and threads it into
+    /// `render` — a pure writer that appends into a fresh buffer — then writes the buffer to a locked
+    /// stdout in one pass. `Json` re-serialises `value` through its wire carrier so the bytes match
+    /// the daemon's own emission, and never consults the Styler.
+    ///
+    /// Returns `Ok(())` once the response is delivered — *or* once a downstream consumer closes the
+    /// pipe (`head -1`, `grep -q`, …): a broken pipe is the operator's reader stopping, not a daemon
+    /// fault, so it is the same graceful success the streaming verbs (`tail` / `wait`) already grant.
+    /// Any other write failure fails the verb (`specter <verb>: write failed: …`). The caller owns
+    /// the *success* exit code (`show` derives `Unknown → 1` from the response arm), so this never
+    /// fabricates one.
+    ///
+    /// Locking stdout once and writing through [`Write::write_all`] + [`Write::flush`] is deliberate:
+    /// `print!` / `println!` panic on a broken pipe (Rust ignores `SIGPIPE`), whereas the explicit
+    /// write/flush surfaces it as an `io::Error` this maps to a clean exit.
+    pub(crate) fn try_render_response<T: Serialize>(
+        self, output: OutputFormat, value: &T, render: impl FnOnce(&mut String, &T, Styler),
+    ) -> Result<(), ExitCode> {
+        let mut out = io::stdout().lock();
+        let written = match output {
+            OutputFormat::Human => {
+                let mut buf = String::new();
+                render(&mut buf, value, self.stdout_styler());
+                out.write_all(buf.as_bytes())
+            }
+            OutputFormat::Json => {
+                let json = serde_json::to_string(value).expect("response always serializes");
+                out.write_all(json.as_bytes()).and_then(|()| out.write_all(b"\n"))
+            }
+        };
+        match written.and_then(|()| out.flush()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            Err(error) => Err(self.fail(format_args!("write failed: {error}"))),
+        }
+    }
+
+    /// [`Self::try_render_response`] for a verb whose successful render is always exit `0` — `status`
+    /// and `list`. `show` does not use it: its exit code derives from the response arm (`Unknown →
+    /// 1`).
+    pub(crate) fn render_response<T: Serialize>(
+        self, output: OutputFormat, value: &T, render: impl FnOnce(&mut String, &T, Styler),
+    ) -> ExitCode {
+        match self.try_render_response(output, value, render) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => code,
+        }
     }
 }

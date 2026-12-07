@@ -19,7 +19,7 @@
 //! Empty filter (the default) admits every variant. Filter validation lives in the handler, not in
 //! clap's `value_parser`, because the vocabulary is owned by the wire crate ([`KNOWN_WIRE_VARIANTS`])
 //! and `specter-config` should not depend on `specter-bin`'s wire shape. `run` reports an unknown
-//! tag through [`connect::emit_error`] ("specter tail: unknown filter …"), matching the other verbs'
+//! tag through [`Verb::emit_error`] ("specter tail: unknown filter …"), matching the other verbs'
 //! diagnostics.
 //!
 //! # Output buffering
@@ -33,41 +33,36 @@ use specter_config::{OutputFormat, TailArgs};
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use crate::ipc::client::{connect, subscribe};
+use crate::ipc::client::connect::Verb;
+use crate::ipc::client::subscribe;
 use crate::ipc::framing::encode_line;
 use crate::ipc::render::diag;
-use crate::ipc::render::style::{self, Styler};
+use crate::ipc::render::style::Styler;
 use crate::ipc::wire::{KNOWN_WIRE_VARIANTS, WireDiagnostic, WireLine};
 
 /// Run the `specter tail` stream loop.
 pub(crate) fn run(args: &TailArgs) -> ExitCode {
+    let verb = Verb::new(&args.client, "tail");
     if let Err(tag) = validate_filter(&args.filter) {
-        connect::emit_error(&args.client, format_args!("specter tail: unknown filter '{tag}'"));
-        connect::emit_hint(
-            &args.client,
-            format_args!("Known filters: {}", KNOWN_WIRE_VARIANTS.join(", ")),
-        );
+        verb.emit_error(format_args!("unknown filter '{tag}'"));
+        verb.emit_hint(format_args!("Known filters: {}", KNOWN_WIRE_VARIANTS.join(", ")));
         return ExitCode::from(2);
     }
 
-    let mut sub = match subscribe::open(&args.client, "tail") {
+    let mut sub = match subscribe::open(verb) {
         Ok(s) => s,
         Err(code) => return code,
     };
 
     // Indefinite tail: clear the connect-time 5s deadline so the read blocks until the next event
     // arrives (or EOF when the daemon closes the conn on shutdown).
-    if let Err(e) = sub.set_read_timeout(None) {
-        connect::emit_error(
-            &args.client,
-            format_args!("specter tail: clear read deadline failed: {e}"),
-        );
-        return ExitCode::from(1);
+    if let Err(error) = sub.set_read_timeout(None) {
+        return verb.fail(format_args!("clear read deadline failed: {error}"));
     }
 
     // Resolve the stdout Styler once for the loop's lifetime. The `-o json` path ignores it (it
     // re-emits the wire bytes verbatim); the `-o human` path threads it into every `diag::render`.
-    let sty = style::resolve(args.client.color, style::Stream::Stdout);
+    let styler = verb.stdout_styler();
 
     let mut stdout = io::stdout().lock();
     // One render buffer reused for the lifetime of the stream loop — amortizes the per-event
@@ -81,31 +76,21 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
                 if !should_emit(line.diag(), &args.filter) {
                     continue;
                 }
-                if let Err(e) = emit(&mut stdout, &line, args.output, &mut buf, sty) {
+                if let Err(error) = emit(&mut stdout, &line, args.output, &mut buf, styler) {
                     // Downstream pipe consumer closed (`BrokenPipe`) or any other stdout failure:
                     // graceful exit. The daemon's stream is healthy; the operator's consumer (`head
                     // -1`, etc.) just stopped reading.
-                    if e.kind() == io::ErrorKind::BrokenPipe {
+                    if error.kind() == io::ErrorKind::BrokenPipe {
                         return ExitCode::SUCCESS;
                     }
-                    connect::emit_error(
-                        &args.client,
-                        format_args!("specter tail: write failed: {e}"),
-                    );
-                    return ExitCode::from(1);
+                    return verb.fail(format_args!("write failed: {error}"));
                 }
             }
             Ok(None) => return ExitCode::SUCCESS,
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                connect::emit_error(
-                    &args.client,
-                    format_args!("specter tail: malformed diagnostic line: {e}"),
-                );
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                verb.emit_error(format_args!("malformed diagnostic line: {error}"));
             }
-            Err(e) => {
-                connect::emit_error(&args.client, format_args!("specter tail: read failed: {e}"));
-                return ExitCode::from(1);
-            }
+            Err(error) => return verb.fail(format_args!("read failed: {error}")),
         }
     }
 }
