@@ -7,8 +7,8 @@
 //! (lexicographic within a directory) plus fixed recursion, so a directory entry is immediately
 //! followed by its whole subtree, before the directory's lexical siblings. Deterministic and
 //! replay-stable (`Diff: PartialEq`) but **not** a flat lexicographic sort of `parent/child` paths.
-//! `renamed` follows the baseline-side (deleted) traversal order, not a sort by `from`. `modified`
-//! carries the *current* entry's `EntryRef` payload (downstream consumers read the new state).
+//! `renamed` follows the old side's (deleted) traversal order, not a sort by `from`. `modified`
+//! carries the *new* entry's `EntryRef` payload (downstream consumers read the new state).
 //!
 //! Hardlinks (same inode at multiple segments) collide in the `fs_id` rename map; later entry wins,
 //! a stated limit whose degradation the `hardlink_no_panic` property test pins as graceful.

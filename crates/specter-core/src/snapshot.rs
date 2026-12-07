@@ -65,7 +65,7 @@ use crate::tree::Tree;
 use compact_str::CompactString;
 use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -1180,7 +1180,8 @@ fn names(rel: &Path) -> Option<Vec<&str>> {
 // diff_tree
 // ---------------------------------------------------------------------------
 
-/// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at the same anchor / target.
+/// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at the same anchor / target: what `new`
+/// shows over `old`.
 ///
 /// Walks in lock-step, pruning equal-`dir_hash` subtrees. Each output list is in **stable depth-first
 /// pre-order**: `BTreeMap` iteration (lexicographic within a directory) then fixed recursion, so a
@@ -1188,7 +1189,7 @@ fn names(rel: &Path) -> Option<Vec<&str>> {
 /// siblings. Deterministic and replay-stable (`Diff: PartialEq`) but **not** a flat lexicographic
 /// sort of `parent/child` paths: the two diverge whenever a sibling sorts between a directory and
 /// its children (`d.txt` between `d` and `d/file`, since `/` = 0x2F sorts after `.` = 0x2E).
-/// `renamed` is in baseline-side traversal order, not sorted by `from` (see `pair_renames`).
+/// `renamed` is in old-side traversal order, not sorted by `from` (see `pair_renames`).
 ///
 /// Cross-level rename detection: the per-level walk collects deltas keyed by `fs_id`; a
 /// `pair_renames` post-pass then pairs `Created` and `Deleted` across the whole walk into `Renamed`.
@@ -1198,26 +1199,19 @@ fn names(rel: &Path) -> Option<Vec<&str>> {
 /// [`TreeSnapshot`]-keyed [`diff_tree`] is the other production surface (anchor-shape dispatch,
 /// consumed by [`crate::Profile::net_diff`]); both are real paths, not test-only.
 #[must_use]
-pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
+pub fn diff_dir_pair(old: &DirSnapshot, new: &DirSnapshot) -> Diff {
     let mut out = Diff::default();
-    if baseline.dir_hash() == current.dir_hash() {
+    if old.dir_hash() == new.dir_hash() {
         return out; // O(1) prune at root
     }
     let mut staged_created: Vec<StagedEntry> = Vec::new();
     let mut staged_deleted: Vec<StagedEntry> = Vec::new();
-    collect_dir_pair(
-        baseline,
-        current,
-        "",
-        &mut out.modified,
-        &mut staged_created,
-        &mut staged_deleted,
-    );
+    collect_dir_pair(old, new, "", &mut out.modified, &mut staged_created, &mut staged_deleted);
     pair_renames(staged_created, staged_deleted, &mut out);
     out
 }
 
-/// [`Diff`] over two parallel [`TreeSnapshot`] trees.
+/// [`Diff`] over two parallel [`TreeSnapshot`] trees: what `new` shows over `old`.
 ///
 /// Anchor-shape-dispatching surface: matches the [`TreeSnapshot`] variant pair to [`diff_dir_pair`]
 /// (Dir/Dir) or [`diff_leaf`] (File/File). The production consumer is [`crate::Profile::net_diff`]
@@ -1230,41 +1224,41 @@ pub fn diff_dir_pair(baseline: &DirSnapshot, current: &DirSnapshot) -> Diff {
 /// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
 /// the anchor's own leaf at its empty segment.
 #[must_use]
-pub fn diff_tree(baseline: &TreeSnapshot, current: &TreeSnapshot) -> Diff {
-    match (baseline, current) {
-        (TreeSnapshot::Dir(b), TreeSnapshot::Dir(c)) => diff_dir_pair(b, c),
-        (TreeSnapshot::File(b), TreeSnapshot::File(c)) => diff_leaf(Some(b), c),
-        (TreeSnapshot::Dir(b), TreeSnapshot::File(c)) => {
-            Diff { created: smallvec![at_anchor(c)], ..Diff::all_deleted(b) }
+pub fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
+    match (old, new) {
+        (TreeSnapshot::Dir(old), TreeSnapshot::Dir(new)) => diff_dir_pair(old, new),
+        (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(Some(old), new),
+        (TreeSnapshot::Dir(old), TreeSnapshot::File(new)) => {
+            Diff { created: smallvec![at_anchor(new)], ..Diff::all_deleted(old) }
         }
-        (TreeSnapshot::File(b), TreeSnapshot::Dir(c)) => {
-            Diff { deleted: smallvec![at_anchor(b)], ..Diff::all_created(c) }
+        (TreeSnapshot::File(old), TreeSnapshot::Dir(new)) => {
+            Diff { deleted: smallvec![at_anchor(old)], ..Diff::all_created(new) }
         }
     }
 }
 
-/// [`Diff`] of a file anchor's leaf `current` over `baseline`, the leaf it replaces: the leaf twin
-/// of [`diff_dir_pair`], and with no `baseline` of [`Diff::all_created`].
+/// [`Diff`] of a file anchor's leaf `new` over `old`, the leaf it replaces: the leaf twin of
+/// [`diff_dir_pair`], and with no `old` of [`Diff::all_created`].
 ///
-/// Each entry is at the anchor's own empty segment: `current` modified where it is the same object
-/// and moved, and `baseline` deleted and `current` created where the name holds another.
+/// Each entry is at the anchor's own empty segment: `new` modified where it is the same object and
+/// moved, and `old` deleted and `new` created where the name holds another.
 #[must_use]
-pub fn diff_leaf(baseline: Option<&LeafEntry>, current: &LeafEntry) -> Diff {
+pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
     let mut out = Diff::default();
-    match baseline {
-        Some(b) if b.fs_id == current.fs_id => {
-            if b.leaf_hash() != current.leaf_hash() {
-                out.modified.push(at_anchor(current));
+    match old {
+        Some(old) if old.fs_id == new.fs_id => {
+            if old.leaf_hash() != new.leaf_hash() {
+                out.modified.push(at_anchor(new));
             }
         }
         // Kernel-identity change at the file Profile's anchor: same-segment kind/identity flip. Emit
         // Deleted + Created (no Rename: a file Profile sees its anchor as one fact, not a moved
         // name).
-        Some(b) => {
-            out.deleted.push(at_anchor(b));
-            out.created.push(at_anchor(current));
+        Some(old) => {
+            out.deleted.push(at_anchor(old));
+            out.created.push(at_anchor(new));
         }
-        None => out.created.push(at_anchor(current)),
+        None => out.created.push(at_anchor(new)),
     }
     out
 }
@@ -1274,11 +1268,10 @@ fn at_anchor(leaf: &LeafEntry) -> EntryRef {
     EntryRef { segment: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
 }
 
+/// An entry the walk staged on one side of a diff, before renames are paired.
 #[derive(Clone, Debug)]
 struct StagedEntry {
-    rel: CompactString,
-    kind: EntryKind,
-    fs_id: FsIdentity,
+    entry: EntryRef,
     /// When `false`, `pair_renames` skips this entry's `fs_id` from rename matching and routes it
     /// directly to `out.created` / `out.deleted`. Used for parent slots whose identity has flipped
     /// (kind change at the same name, Dir replaced at a different inode): such slots represent
@@ -1289,126 +1282,140 @@ struct StagedEntry {
 }
 
 impl StagedEntry {
-    fn new(rel: CompactString, entry: &ChildEntry, pair_eligible: bool) -> Self {
-        Self { rel, kind: entry.kind(), fs_id: entry.fs_id(), pair_eligible }
+    fn new(relative: CompactString, child: &ChildEntry, pair_eligible: bool) -> Self {
+        let entry = EntryRef { segment: relative, kind: child.kind(), fs_id: child.fs_id() };
+        Self { entry, pair_eligible }
     }
 }
 
 fn collect_dir_pair(
-    prior: &DirSnapshot, new: &DirSnapshot, rel_prefix: &str,
-    modified: &mut SmallVec<[EntryRef; 4]>, staged_created: &mut Vec<StagedEntry>,
-    staged_deleted: &mut Vec<StagedEntry>,
+    old: &DirSnapshot, new: &DirSnapshot, prefix: &str, modified: &mut SmallVec<[EntryRef; 4]>,
+    staged_created: &mut Vec<StagedEntry>, staged_deleted: &mut Vec<StagedEntry>,
 ) {
-    if prior.dir_hash() == new.dir_hash() {
+    if old.dir_hash() == new.dir_hash() {
         return;
     }
 
-    let mut left = prior.entries.iter().peekable();
-    let mut right = new.entries.iter().peekable();
+    let mut old_entries = old.entries.iter().peekable();
+    let mut new_entries = new.entries.iter().peekable();
     loop {
-        match (left.peek(), right.peek()) {
+        match (old_entries.peek(), new_entries.peek()) {
             (None, None) => break,
-            (Some((ln, lc)), None) => {
-                stage(rel_prefix, ln, lc, true, staged_deleted);
-                left.next();
+            (Some((name, child)), None) => {
+                stage(prefix, name, child, true, staged_deleted);
+                old_entries.next();
             }
-            (None, Some((rn, rc))) => {
-                stage(rel_prefix, rn, rc, true, staged_created);
-                right.next();
+            (None, Some((name, child))) => {
+                stage(prefix, name, child, true, staged_created);
+                new_entries.next();
             }
-            (Some((ln, lc)), Some((rn, rc))) => match ln.as_str().cmp(rn.as_str()) {
-                std::cmp::Ordering::Less => {
-                    stage(rel_prefix, ln, lc, true, staged_deleted);
-                    left.next();
+            (Some((old_name, old_child)), Some((new_name, new_child))) => {
+                match old_name.as_str().cmp(new_name.as_str()) {
+                    std::cmp::Ordering::Less => {
+                        stage(prefix, old_name, old_child, true, staged_deleted);
+                        old_entries.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        stage(prefix, new_name, new_child, true, staged_created);
+                        new_entries.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        diff_same_name(
+                            old_name,
+                            old_child,
+                            new_child,
+                            prefix,
+                            modified,
+                            staged_created,
+                            staged_deleted,
+                        );
+                        old_entries.next();
+                        new_entries.next();
+                    }
                 }
-                std::cmp::Ordering::Greater => {
-                    stage(rel_prefix, rn, rc, true, staged_created);
-                    right.next();
-                }
-                std::cmp::Ordering::Equal => {
-                    diff_same_name(
-                        ln,
-                        lc,
-                        rc,
-                        rel_prefix,
-                        modified,
-                        staged_created,
-                        staged_deleted,
-                    );
-                    left.next();
-                    right.next();
-                }
-            },
+            }
         }
     }
 }
 
 fn diff_same_name(
-    name: &CompactString, pc: &ChildEntry, nc: &ChildEntry, rel_prefix: &str,
+    name: &CompactString, old: &ChildEntry, new: &ChildEntry, prefix: &str,
     modified: &mut SmallVec<[EntryRef; 4]>, staged_created: &mut Vec<StagedEntry>,
     staged_deleted: &mut Vec<StagedEntry>,
 ) {
     // Each arm that needs the entry's path composes it: composed here it would be built for every
     // name the two listings share, and most hold what they held.
-    match (pc, nc) {
-        (ChildEntry::Leaf(p), ChildEntry::Leaf(n)) => {
-            if p.fs_id != n.fs_id {
+    match (old, new) {
+        (ChildEntry::Leaf(old_leaf), ChildEntry::Leaf(new_leaf)) => {
+            if old_leaf.fs_id != new_leaf.fs_id {
                 // Same name, different kernel identity ⇒ delete-then-create. Stage as pair_eligible:
                 // each side may legitimately pair with a cross-level entry sharing its `fs_id` (the
                 // user moved the prior file out and a different one in).
-                stage(rel_prefix, name, pc, true, staged_deleted);
-                stage(rel_prefix, name, nc, true, staged_created);
-            } else if p.kind() != n.kind() {
+                stage(prefix, name, old, true, staged_deleted);
+                stage(prefix, name, new, true, staged_created);
+            } else if old_leaf.kind() != new_leaf.kind() {
                 // An inode never changes kind, so the kernel gave a freed number to a new entry.
-                stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted);
-            } else if p.leaf_hash() != n.leaf_hash() {
+                stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
+            } else if old_leaf.leaf_hash() != new_leaf.leaf_hash() {
                 modified.push(EntryRef {
-                    segment: compose_rel(rel_prefix, name),
-                    kind: n.kind(),
-                    fs_id: n.fs_id,
+                    segment: compose_rel(prefix, name),
+                    kind: new_leaf.kind(),
+                    fs_id: new_leaf.fs_id,
                 });
             }
         }
-        (ChildEntry::Dir(p), ChildEntry::Dir(n)) if p.fs_id() == n.fs_id() => match (p, n) {
-            (DirChild::Covered(ps), DirChild::Covered(ns)) => {
-                if ps.dir_hash() != ns.dir_hash() {
-                    let rel = compose_rel(rel_prefix, name);
-                    collect_dir_pair(ps, ns, &rel, modified, staged_created, staged_deleted);
+        (ChildEntry::Dir(old_dir), ChildEntry::Dir(new_dir))
+            if old_dir.fs_id() == new_dir.fs_id() =>
+        {
+            match (old_dir, new_dir) {
+                (DirChild::Covered(old_listing), DirChild::Covered(new_listing)) => {
+                    if old_listing.dir_hash() != new_listing.dir_hash() {
+                        let relative = compose_rel(prefix, name);
+                        collect_dir_pair(
+                            old_listing,
+                            new_listing,
+                            &relative,
+                            modified,
+                            staged_created,
+                            staged_deleted,
+                        );
+                    }
+                }
+                (DirChild::Uncovered(_), DirChild::Uncovered(_))
+                | (DirChild::Denied(_), DirChild::Denied(_)) => {
+                    // Neither side observed beyond the identity (a boundary, or a directory still
+                    // denied): no delta.
+                }
+                (DirChild::Denied(_), DirChild::Covered(_)) => {
+                    // The branch opened — the one same-fs_id flip that occurs. It stages as replaced,
+                    // and the denied side contributes nothing, so the directory and its listing
+                    // surface as created, which installs its watch through the ordinary path.
+                    stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
+                }
+                _ => {
+                    // Every other same-fs_id flip is unreachable. Between a listed variant and
+                    // `Uncovered` it would need a gate the config froze (`max_depth` and cross-fs
+                    // are `config_hash`-frozen per Profile or change `fs_id`); `Covered` → `Denied`
+                    // would be a walk denied a directory it held a listing of, where that listing
+                    // stands in.
+                    //
+                    // Degrade, don't abort: a panic here stalls the single-threaded engine driver
+                    // for a compounding routing breach. Release stages the name as replaced,
+                    // surfacing the dropped coverage delta rather than silently leaking Tree watches.
+                    debug_assert!(
+                        false,
+                        "diff_same_name: a same-fs_id coverage flip other than \
+                         (Denied, Covered) is unreachable — the shape's gates \
+                         are config-frozen, and a listing stands in for its own \
+                         denied directory",
+                    );
+                    stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
                 }
             }
-            (DirChild::Uncovered(_), DirChild::Uncovered(_))
-            | (DirChild::Denied(_), DirChild::Denied(_)) => {
-                // Neither side observed beyond the identity (a boundary, or a directory still
-                // denied): no delta.
-            }
-            (DirChild::Denied(_), DirChild::Covered(_)) => {
-                // The branch opened — the one same-fs_id flip that occurs. It stages as replaced,
-                // and the denied side contributes nothing, so the directory and its listing surface
-                // as created, which installs its watch through the ordinary path.
-                stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted);
-            }
-            _ => {
-                // Every other same-fs_id flip is unreachable. Between a listed variant and
-                // `Uncovered` it would need a gate the config froze (`max_depth` and cross-fs are
-                // `config_hash`-frozen per Profile or change `fs_id`); `Covered` → `Denied` would
-                // be a walk denied a directory it held a listing of, where that listing stands in.
-                //
-                // Degrade, don't abort: a panic here stalls the single-threaded engine driver for a
-                // compounding routing breach. Release stages the name as replaced, surfacing the
-                // dropped coverage delta rather than silently leaking Tree watches.
-                debug_assert!(
-                    false,
-                    "diff_same_name: a same-fs_id coverage flip other than \
-                     (Denied, Covered) is unreachable — the shape's gates \
-                     are config-frozen, and a listing stands in for its own \
-                     denied directory",
-                );
-                stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted);
-            }
-        },
+        }
         // The name changed entity: a Dir replaced at another kernel identity, or a kind change
         // (Leaf↔Dir).
-        _ => stage_replaced(rel_prefix, name, pc, nc, staged_created, staged_deleted),
+        _ => stage_replaced(prefix, name, old, new, staged_created, staged_deleted),
     }
 }
 
@@ -1417,32 +1424,32 @@ fn diff_same_name(
 /// reused the inode across the change — and its descendants stage eligible, so a genuine move into
 /// or out of the slot still pairs as a cross-level Rename against the rest of the walk.
 fn stage_replaced(
-    rel_prefix: &str, name: &CompactString, prior: &ChildEntry, new: &ChildEntry,
+    prefix: &str, name: &CompactString, old: &ChildEntry, new: &ChildEntry,
     staged_created: &mut Vec<StagedEntry>, staged_deleted: &mut Vec<StagedEntry>,
 ) {
-    stage(rel_prefix, name, prior, false, staged_deleted);
-    stage(rel_prefix, name, new, false, staged_created);
+    stage(prefix, name, old, false, staged_deleted);
+    stage(prefix, name, new, false, staged_created);
 }
 
-/// Stage `entry`, `name` under `rel_prefix`, on one side of a diff, then every entry of the listing
+/// Stage `entry`, `name` under `prefix`, on one side of a diff, then every entry of the listing
 /// beneath it, eligible — the one primitive every staged entry passes through, and so the one gate
 /// that keeps a denied directory out of every diff. Depth-first pre-order: an entry precedes its
 /// subtree, and each level is lex-ordered by its `BTreeMap`. The output is a flat Diff for the Effect
 /// API, which does not care about reap order.
 fn stage(
-    rel_prefix: &str, name: &CompactString, entry: &ChildEntry, pair_eligible: bool,
+    prefix: &str, name: &CompactString, entry: &ChildEntry, pair_eligible: bool,
     staged: &mut Vec<StagedEntry>,
 ) {
     match entry {
-        ChildEntry::Dir(DirChild::Covered(sub)) => {
-            let rel = compose_rel(rel_prefix, name);
-            staged.push(StagedEntry::new(rel.clone(), entry, pair_eligible));
-            for (name, child) in &sub.entries {
-                stage(&rel, name, child, true, staged);
+        ChildEntry::Dir(DirChild::Covered(listing)) => {
+            let relative = compose_rel(prefix, name);
+            staged.push(StagedEntry::new(relative.clone(), entry, pair_eligible));
+            for (name, child) in &listing.entries {
+                stage(&relative, name, child, true, staged);
             }
         }
         ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {
-            staged.push(StagedEntry::new(compose_rel(rel_prefix, name), entry, pair_eligible));
+            staged.push(StagedEntry::new(compose_rel(prefix, name), entry, pair_eligible));
         }
         // A denied directory stages nothing: a diff entry is a slot and, for an interior directory,
         // a watch — on a directory the process may not read, a watch the kernel refuses. It enters
@@ -1456,8 +1463,8 @@ fn stage(
 // ---------------------------------------------------------------------------
 //
 // `all_created` / `all_deleted` are the snapshot ↔ empty transformations. They exist as named methods
-// (rather than `diff_tree(empty, snap)` calls) to avoid allocating an empty `DirSnapshot` per
-// invocation; both reuse the same depth-first pre-order staging recursion as `diff_tree`.
+// (rather than `diff_tree(empty, snapshot)` calls) to avoid allocating an empty `DirSnapshot` per
+// invocation; both stage through the depth-first pre-order recursion `diff_tree` stages through.
 //
 // **Asymmetry vs `modified` / `renamed`.** The four `Diff` categories do not have symmetric
 // single-snapshot reductions:
@@ -1475,123 +1482,86 @@ fn stage(
 // omitted by design.
 
 impl Diff {
-    /// Construct a [`Diff`] where every entry of `snap` (recursively, into covered subtrees) appears
-    /// as a `Created` entry, in stable depth-first pre-order (the same order [`diff_dir_pair`]
-    /// emits).
-    ///
-    /// Equivalent to `diff_tree(empty_dirsnapshot, snap)` without the empty `DirSnapshot` allocation.
-    /// Sole intended caller is `specter_engine::graft::graft`'s first-graft path (`Profile::view ==
-    /// None` ⇒ every entry of the response is new from the engine's perspective).
+    /// Construct a [`Diff`] where every entry of `snapshot` (recursively, into covered subtrees)
+    /// appears as a `Created` entry, in stable depth-first pre-order (the same order
+    /// [`diff_dir_pair`] emits): what `snapshot` shows over nothing.
     ///
     /// `modified` / `renamed` are empty by construction — there is no prior snapshot to pair entries
     /// against; see the module-level asymmetry rationale.
     #[must_use]
-    pub fn all_created(snap: &DirSnapshot) -> Self {
+    pub fn all_created(snapshot: &DirSnapshot) -> Self {
         let mut staged: Vec<StagedEntry> = Vec::new();
-        for (name, child) in &snap.entries {
+        for (name, child) in &snapshot.entries {
             stage("", name, child, true, &mut staged);
         }
-        let mut out = Self::default();
-        out.created.reserve(staged.len());
-        for s in staged {
-            out.created.push(EntryRef { segment: s.rel, kind: s.kind, fs_id: s.fs_id });
-        }
-        out
+        Self { created: staged.into_iter().map(|staged| staged.entry).collect(), ..Self::default() }
     }
 
-    /// Symmetric counterpart of [`Diff::all_created`]: every entry of `snap` appears as a `Deleted`
-    /// entry, in stable depth-first pre-order. Used by
-    /// `specter_engine::Engine::release_descendant_claim` for whole-snapshot teardown.
+    /// Symmetric counterpart of [`Diff::all_created`]: every entry of `snapshot` appears as a
+    /// `Deleted` entry, in stable depth-first pre-order.
     ///
     /// See [`Diff::all_created`] for the modified/renamed asymmetry rationale.
     #[must_use]
-    pub fn all_deleted(snap: &DirSnapshot) -> Self {
+    pub fn all_deleted(snapshot: &DirSnapshot) -> Self {
         let mut staged: Vec<StagedEntry> = Vec::new();
-        for (name, child) in &snap.entries {
+        for (name, child) in &snapshot.entries {
             stage("", name, child, true, &mut staged);
         }
-        let mut out = Self::default();
-        out.deleted.reserve(staged.len());
-        for s in staged {
-            out.deleted.push(EntryRef { segment: s.rel, kind: s.kind, fs_id: s.fs_id });
-        }
-        out
+        Self { deleted: staged.into_iter().map(|staged| staged.entry).collect(), ..Self::default() }
     }
 }
 
 /// Pair Created/Deleted entries by `fs_id` to recover Renames.
 ///
-/// The index uses `BTreeMap::insert` semantics, so when an `fs_id` collides (the pathological
-/// hardlink case of multiple Created at the same inode) the *last* index wins. The `paired` set
-/// guarantees one Created can match at most one Deleted.
+/// The index is a map, so when an `fs_id` collides (the pathological hardlink case of multiple
+/// Created at the same inode) the *last* created entry wins it; a created entry pairs at most once.
 ///
 /// **Pairing rules.** A `(deleted, created)` pair becomes a `Rename` iff (1) both sides are
-/// `pair_eligible`, (2) the `fs_id` matches, (3) the `kind` matches, and (4) the `rel` differs.
-/// Same-`rel` candidates are structurally impossible for eligible entries (parent kind changes and
+/// `pair_eligible`, (2) the `fs_id` matches, (3) the `kind` matches, and (4) the path differs.
+/// Same-path candidates are structurally impossible for eligible entries (parent kind changes and
 /// Dir-replace-at-different-fs_id stage their parents ineligible; other staging paths cannot produce
-/// same-rel collisions in the global buffer) — pinned by the `debug_assert` below. Cross-kind
+/// same-path collisions in the global buffer) — pinned by the `debug_assert` below. Cross-kind
 /// candidates arise from kernel inode reuse across unrelated operations and are not renames; they
 /// fall through to Created+Deleted.
 ///
 /// Output order: unpaired Created/Deleted are emitted in collection order (depth-first pre-order on
-/// each side); Renamed entries are emitted in `staged_deleted`'s iteration order — the baseline-side
+/// each side); Renamed entries are emitted in `staged_deleted`'s iteration order — the old-side
 /// depth-first pre-order, not sorted by `from`.
 ///
 /// The `BTreeMap` is keyed lookup-only (never iterated), so the canonical `FsIdentity` ord
-/// (inode-first by declaration order) supersedes the pre-migration `(device, inode)` tuple ord with
-/// no observable effect.
+/// (inode-first by declaration order) has no observable effect.
 fn pair_renames(
     staged_created: Vec<StagedEntry>, staged_deleted: Vec<StagedEntry>, out: &mut Diff,
 ) {
-    let mut by_key: BTreeMap<FsIdentity, usize> = BTreeMap::new();
-    for (i, c) in staged_created.iter().enumerate() {
-        if c.pair_eligible {
-            by_key.insert(c.fs_id, i);
-        }
-    }
-    let mut paired: BTreeSet<usize> = BTreeSet::new();
-    let mut leftover_deleted: Vec<StagedEntry> = Vec::with_capacity(staged_deleted.len());
+    let by_fs_id: BTreeMap<FsIdentity, usize> = staged_created
+        .iter()
+        .enumerate()
+        .filter(|(_, created)| created.pair_eligible)
+        .map(|(index, created)| (created.entry.fs_id, index))
+        .collect();
+    // A created entry leaves `unpaired` as a rename takes it, so none pairs twice.
+    let mut unpaired: Vec<Option<StagedEntry>> = staged_created.into_iter().map(Some).collect();
 
-    for d in staged_deleted {
-        if !d.pair_eligible {
-            // Ineligible parent (kind change or Dir-replace): never a rename. Route to out.deleted
-            // in lex order via the shared leftover queue.
-            leftover_deleted.push(d);
-            continue;
-        }
-        match by_key.get(&d.fs_id) {
-            Some(&ci) if !paired.contains(&ci) => {
-                let c = &staged_created[ci];
+    for deleted in staged_deleted {
+        let paired = by_fs_id.get(&deleted.entry.fs_id).filter(|_| deleted.pair_eligible).and_then(
+            |&index| unpaired[index].take_if(|created| created.entry.kind == deleted.entry.kind),
+        );
+        match paired {
+            Some(created) => {
                 debug_assert!(
-                    c.rel != d.rel,
-                    "staging invariant: eligible same-rel pairs should be \
+                    created.entry.segment != deleted.entry.segment,
+                    "staging invariant: eligible same-path pairs should be \
                      reduced upstream (modified, dir-recursion, or marked \
                      ineligible) and never reach pair_renames",
                 );
-                if c.kind != d.kind {
-                    // Cross-kind inode collision (kernel reuse across unrelated operations). Not a
-                    // rename — let both sides surface as Created/Deleted.
-                    leftover_deleted.push(d);
-                    continue;
-                }
-                out.renamed.push(Rename {
-                    from: EntryRef { segment: d.rel, kind: d.kind, fs_id: d.fs_id },
-                    to: EntryRef { segment: c.rel.clone(), kind: c.kind, fs_id: c.fs_id },
-                });
-                paired.insert(ci);
+                out.renamed.push(Rename { from: deleted.entry, to: created.entry });
             }
-            _ => leftover_deleted.push(d),
+            // Ineligible (a replaced name), unmatched, or a cross-kind inode collision: not a rename,
+            // so each side surfaces as Created/Deleted.
+            None => out.deleted.push(deleted.entry),
         }
     }
-
-    for (i, c) in staged_created.into_iter().enumerate() {
-        if !paired.contains(&i) {
-            out.created.push(EntryRef { segment: c.rel, kind: c.kind, fs_id: c.fs_id });
-        }
-    }
-    for d in leftover_deleted {
-        out.deleted.push(EntryRef { segment: d.rel, kind: d.kind, fs_id: d.fs_id });
-    }
+    out.created.extend(unpaired.into_iter().flatten().map(|created| created.entry));
 }
 
 fn compose_rel(prefix: &str, name: &CompactString) -> CompactString {
