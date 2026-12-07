@@ -835,7 +835,7 @@ impl<'a> Sort<'a> {
             && !self.heard_gone(rel)
             && !self.heard_listing(parent(rel))
         {
-            return self.reopen_by_surprise(rel, parent(rel).unwrap_or_default());
+            return self.reopen_by_surprise(rel, parent(rel));
         }
         ControlFlow::Continue(())
     }
@@ -850,7 +850,7 @@ impl<'a> Sort<'a> {
             self.reopen_by_event(rel);
             ControlFlow::Continue(())
         } else {
-            self.reopen_by_surprise(rel, parent(rel).unwrap_or_default())
+            self.reopen_by_surprise(rel, parent(rel))
         }
     }
 
@@ -862,10 +862,10 @@ impl<'a> Sort<'a> {
             return ControlFlow::Continue(());
         }
         if !self.heard_listing(parent(from)) {
-            self.reopen_by_surprise(to, parent(from).unwrap_or_default())?;
+            self.reopen_by_surprise(to, parent(from))?;
         }
         if !is_under(to, &self.created) && !self.heard_listing(parent(to)) {
-            self.reopen_by_surprise(to, parent(to).unwrap_or_default())?;
+            self.reopen_by_surprise(to, parent(to))?;
         }
         ControlFlow::Continue(())
     }
@@ -892,16 +892,12 @@ impl<'a> Sort<'a> {
     /// Whether the entry renamed `from` → `to` moved with a directory the diff renamed, under its
     /// own name: its new directory is a renamed one whose old path holds `from`.
     fn is_carried(&self, from: &str, to: &str) -> bool {
-        name(from) == name(to)
-            && parent(to)
-                .and_then(|dir| self.moved.get(dir))
-                .is_some_and(|&old| parent(from) == Some(old))
+        name(from) == name(to) && self.moved.get(parent(to)).is_some_and(|&old| parent(from) == old)
     }
 
-    /// Whether an event at the directory `dir` (`None`: `base`) was heard, under its path or under
+    /// Whether an event at the directory `dir` (empty: `base`) was heard, under its path or under
     /// its old one.
-    fn heard_listing(&self, dir: Option<&str>) -> bool {
-        let dir = dir.unwrap_or_default();
+    fn heard_listing(&self, dir: &str) -> bool {
         self.listings.contains(dir)
             || self.moved.get(dir).is_some_and(|old| self.listings.contains(old))
     }
@@ -910,8 +906,9 @@ impl<'a> Sort<'a> {
     /// of its directory.
     fn heard_gone(&self, rel: &str) -> bool {
         self.gone.contains(rel)
-            || parent(rel)
-                .and_then(|dir| self.moved.get(dir))
+            || self
+                .moved
+                .get(parent(rel))
                 .is_some_and(|old| self.gone.contains(format!("{old}/{}", name(rel)).as_str()))
     }
 
@@ -969,12 +966,14 @@ fn directories(entries: &[EntryRef]) -> BTreeSet<&str> {
 
 /// Whether `rel` lies directly in one of `directories`.
 fn is_under(rel: &str, directories: &BTreeSet<&str>) -> bool {
-    parent(rel).is_some_and(|dir| directories.contains(dir))
+    directories.contains(parent(rel))
 }
 
-/// The directory `rel` lies in, `None` where it is `base`.
-fn parent(rel: &str) -> Option<&str> {
-    rel.rsplit_once('/').map(|(dir, _)| dir)
+/// The directory `rel` lies in: the empty path for an entry directly under `base`, the key [`keyed`]
+/// gives `base`. No directory a diff lists has that key: the one entry at the empty path is a file
+/// anchor's own leaf.
+fn parent(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// The last component of `rel`.
