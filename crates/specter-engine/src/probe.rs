@@ -497,8 +497,8 @@ impl Engine {
                     // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path`
                     // — a refcount bump, not a second tree walk; otherwise resolve the anchor's own
                     // path. `target` is at-or-under `anchor` — every walk's is the walk rule's
-                    // resolution ([`crate::burst::walk`]) — so the walker's
-                    // `strip_prefix(anchor_path)` is total over the subtree it reads.
+                    // resolution ([`crate::burst::walk`]) — so the walker finds its root's place
+                    // under the anchor.
                     let anchor_path = if target == anchor {
                         Arc::clone(&target_path)
                     } else {

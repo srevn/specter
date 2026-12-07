@@ -91,7 +91,7 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 /// Per-prefix evaluation through the same predicate the walker consumes is what makes
 /// pattern/exclude/depth/hidden semantics co-evolve across the two callers. Drift is structurally
 /// impossible only because both also measure from the same origin: this builds each prefix's `rel`
-/// from the anchor, and the walker strips every dirent against the anchor shipped on
+/// from the anchor, and the walker measures every dirent from the anchor shipped on
 /// `ProbeRequest::Subtree`'s `anchor_path` — same predicate body, same basis. A walker measuring
 /// `rel` from a deeper recursion root would silently diverge here.
 ///
@@ -155,8 +155,8 @@ fn classify_chain(
     // One incremental build into the caller-owned `scratch` (capacity retained across calls;
     // `clear()` per call so the cross-call residue is never observable). `scratch.as_path()` after
     // `push` is the cumulative relative path the predicate consumes — the same shape the walker
-    // passes (`child_path.strip_prefix(anchor_path)`). An early `return` mid-walk leaves `scratch`
-    // dirty; the next entry's `clear()` is the reset.
+    // passes. An early `return` mid-walk leaves `scratch` dirty; the next entry's `clear()` is the
+    // reset.
     scratch.clear();
     for (i, seg) in chain_rev.iter().rev().enumerate() {
         scratch.push(seg);

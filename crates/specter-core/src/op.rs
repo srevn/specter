@@ -121,11 +121,10 @@ pub enum ProbeRequest {
         /// An empty path is the lone failure mode (the engine's stale-id sentinel); the walker treats
         /// empty as `Vanished`.
         target_path: Arc<Path>,
-        /// The Profile anchor: the basis every dirent's scope is measured from
-        /// (`child_path.strip_prefix(anchor_path)`), as the engine's `covers` measures it. Measured
-        /// from `target_path` instead, an anchor-relative glob would drop an in-scope leaf whenever
-        /// the walk roots below the anchor. `target_path` is at-or-under it; a dirent outside it is
-        /// a walker fault that stops the walk.
+        /// The Profile anchor: the basis every dirent's scope is measured from, as the engine's
+        /// `covers` measures it. Measured from `target_path` instead, an anchor-relative glob would
+        /// drop an in-scope leaf whenever the walk roots below the anchor. `target_path` is
+        /// at-or-under it; a walk rooted outside it is a walker fault.
         anchor_path: Arc<Path>,
         /// The scan the walk honours: the Profile's frozen config behind its sharing handle — a
         /// refcount bump at emit time; workers read the same allocation concurrently across probes.

@@ -29,8 +29,11 @@ use specter_core::{
     ProbeFailure, ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io;
+use std::mem;
+use std::ops::{Deref, DerefMut};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,15 +74,12 @@ struct Level {
 /// A directory a level holds that the walk enters, with the `lstat` that named it.
 struct Subdir {
     name: CompactString,
-    path: PathBuf,
     meta: DirMeta,
 }
 
 /// The inputs every directory of one walk shares, built once by [`probe_subtree`].
 #[derive(Clone, Copy)]
 struct WalkContext<'a> {
-    /// The scope basis: every dirent's depth and gates are measured from the Profile anchor, as the
-    /// engine's `covers` measures them, even when the walk roots below it.
     anchor_path: &'a Path,
     config: &'a ScanConfig,
     /// Stamped on every listing, so that two Profiles sharing a directory under different shapes
@@ -147,6 +147,72 @@ impl WalkContext<'_> {
     }
 }
 
+/// Where a walk stands: a path on its way and that path's place under the Profile anchor — the
+/// directory it reads, or, at a child's name, one entry of that directory's level. The kernel is
+/// asked by the path; the shape's gates and its edge by the place, measured from the anchor as the
+/// engine's `covers` measures it, even where the walk roots below it.
+struct Frame {
+    path: PathBuf,
+    rel: PathBuf,
+    depth: u32,
+}
+
+impl Frame {
+    /// The frame of a walk rooted at `root`; `None` where `root` is not at or under `anchor`.
+    fn new(root: &Path, anchor: &Path) -> Option<Self> {
+        let rel = root.strip_prefix(anchor).ok()?;
+        let depth = u32::try_from(rel.components().count()).unwrap_or(u32::MAX);
+        Some(Self { path: root.to_path_buf(), rel: rel.to_path_buf(), depth })
+    }
+
+    /// This frame at `name`, an entry of its directory, until the guard drops.
+    fn child(&mut self, name: &str) -> FrameGuard<'_> {
+        let (path_len, rel_len) = (self.path.as_os_str().len(), self.rel.as_os_str().len());
+        self.path.push(name);
+        self.rel.push(name);
+        self.depth += 1;
+        FrameGuard { frame: self, path_len, rel_len }
+    }
+}
+
+/// A [`Frame`] at a child's name. Its drop takes the frame back to the directory, so no way out of
+/// a read made there misses it.
+#[must_use = "the frame is back at its directory once this drops"]
+struct FrameGuard<'f> {
+    frame: &'f mut Frame,
+    path_len: usize,
+    rel_len: usize,
+}
+
+impl Deref for FrameGuard<'_> {
+    type Target = Frame;
+
+    fn deref(&self) -> &Frame {
+        self.frame
+    }
+}
+
+impl DerefMut for FrameGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Frame {
+        self.frame
+    }
+}
+
+impl Drop for FrameGuard<'_> {
+    fn drop(&mut self) {
+        // Cut each path to the length the directory's had: `PathBuf::pop` finds it by parsing the
+        // last component back, once an entry, and `OsString::truncate` (`os_string_truncate`) is
+        // unstable.
+        let Frame { path, rel, depth } = &mut *self.frame;
+        for (path, len) in [(path, self.path_len), (rel, self.rel_len)] {
+            let mut bytes = mem::take(path).into_os_string().into_vec();
+            bytes.truncate(len);
+            *path = PathBuf::from(OsString::from_vec(bytes));
+        }
+        *depth -= 1;
+    }
+}
+
 /// One `lstat` of a file anchor. Anything but a regular file is `Vanished`, as is nothing at all.
 pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
     let meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
@@ -173,6 +239,9 @@ pub(super) fn probe_subtree(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
         Err(e) => return ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
     };
+    let Some(mut frame) = Frame::new(target_path, anchor_path) else {
+        return ProbeOutcome::Failed(walker_fault(target_path, "a walk rooted outside its anchor"));
+    };
     let ctx = WalkContext {
         anchor_path,
         config,
@@ -182,9 +251,9 @@ pub(super) fn probe_subtree(
     };
     let prior = PriorDir::root(prior, root_meta.fs_id());
     let mut denied = BTreeSet::new();
-    let reached = match ctx.mtime_skip(target_path, root_meta, prior) {
+    let reached = match ctx.mtime_skip(&frame.path, root_meta, prior) {
         Some(listing) => Ok(ReachedDir::Listed(Arc::clone(listing))),
-        None => read_dir(&ctx, target_path, root_meta, prior, &mut denied),
+        None => read_dir(&ctx, &mut frame, root_meta, prior, &mut denied),
     };
     match reached {
         Ok(ReachedDir::Listed(snapshot)) => {
@@ -217,26 +286,26 @@ pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
     }
 }
 
-/// The listing of the directory at `path` — `stamp` the `lstat` taken as the walk entered it, `prior`
-/// what the earlier snapshot holds for it — naming in `denied` each directory the walk had cause to
-/// read and could not.
+/// The listing of the directory `frame` stands in — `stamp` the `lstat` taken as the walk entered
+/// it, `prior` what the earlier snapshot holds for it — naming in `denied` each directory the walk
+/// had cause to read and could not.
 fn read_dir(
-    ctx: &WalkContext<'_>, path: &Path, stamp: DirMeta, prior: PriorDir<'_>,
+    ctx: &WalkContext<'_>, frame: &mut Frame, stamp: DirMeta, prior: PriorDir<'_>,
     denied: &mut BTreeSet<Arc<Path>>,
 ) -> Result<ReachedDir<Arc<DirSnapshot>>, ProbeFailure> {
-    Ok(match read_level(ctx, path, prior)? {
+    Ok(match read_level(ctx, frame, prior)? {
         // The level is known whole before any child is entered, so whatever a child answers can no
         // longer deny the level, and everything `denied` names is an entry of the snapshot.
         ReachedDir::Listed(Level { mut entries, subdirs }) => {
             for sub in subdirs {
-                if let Some(child) = enter(ctx, &sub, prior, denied)? {
+                if let Some(child) = enter(ctx, &mut frame.child(&sub.name), &sub, prior, denied)? {
                     entries.insert(sub.name, ChildEntry::Dir(child));
                 }
             }
             ReachedDir::Listed(Arc::new(DirSnapshot::new(stamp, ctx.captured_with, entries)))
         }
         ReachedDir::Gone => ReachedDir::Gone,
-        ReachedDir::Denied { errno } => stand_in(path, prior, errno, denied),
+        ReachedDir::Denied { errno } => stand_in(&frame.path, prior, errno, denied),
     })
 }
 
@@ -260,18 +329,20 @@ fn stand_in(
     }
 }
 
-/// What the listing of a level holds for `sub`, a directory it names, `level` being what the earlier
-/// snapshot holds for that level. The skip is decided on the `lstat` the level took. A read takes
-/// it again first: by then the level's is older than the listing by the walks of the siblings before
-/// it, and a stamp older than its listing would skip, at the next walk, what was made in between.
+/// What the listing of a level holds for `sub`, a directory it names, in `frame`, the frame at its
+/// name, `level` being what the earlier snapshot holds for that level. The skip is decided on the
+/// `lstat` the level took. A read takes it again first: by then the level's is older than the listing
+/// by the walks of the siblings before it, and a stamp older than its listing would skip, at the
+/// next walk, what was made in between.
 fn enter(
-    ctx: &WalkContext<'_>, sub: &Subdir, level: PriorDir<'_>, denied: &mut BTreeSet<Arc<Path>>,
+    ctx: &WalkContext<'_>, frame: &mut Frame, sub: &Subdir, level: PriorDir<'_>,
+    denied: &mut BTreeSet<Arc<Path>>,
 ) -> Result<Option<DirChild>, ProbeFailure> {
     let prior = level.child(&sub.name, sub.meta.fs_id());
-    if let Some(listing) = ctx.mtime_skip(&sub.path, sub.meta, prior) {
+    if let Some(listing) = ctx.mtime_skip(&frame.path, sub.meta, prior) {
         return Ok(Some(DirChild::Covered(Arc::clone(listing))));
     }
-    let stamp = match uninterrupted(|| std::fs::symlink_metadata(&sub.path)) {
+    let stamp = match uninterrupted(|| std::fs::symlink_metadata(&frame.path)) {
         Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
         Ok(_) => return Ok(None),
         // The listing's own read meets what this one met, and says what it means.
@@ -283,68 +354,54 @@ fn enter(
     } else {
         level.child(&sub.name, stamp.fs_id())
     };
-    Ok(read_dir(ctx, &sub.path, stamp, prior, denied)?.into_dir_child(stamp.fs_id()))
+    Ok(read_dir(ctx, frame, stamp, prior, denied)?.into_dir_child(stamp.fs_id()))
 }
 
-/// Read the level of the directory at `path` whole, through the shape's gates; a leaf is taken from
-/// `prior`'s listing where it holds what the `lstat` reads. It takes no denial set, so it can enter
-/// no other directory. The directory is closed once its listing is read.
+/// Read the level of the directory `frame` stands in whole, through the shape's gates; a leaf is
+/// taken from `prior`'s listing where it holds what the `lstat` reads. It takes no denial set, so
+/// it can enter no other directory. The directory is closed once its listing is read.
 fn read_level(
-    ctx: &WalkContext<'_>, path: &Path, prior: PriorDir<'_>,
+    ctx: &WalkContext<'_>, frame: &mut Frame, prior: PriorDir<'_>,
 ) -> Result<ReachedDir<Level>, ProbeFailure> {
-    let children = match uninterrupted(|| listing(path)) {
-        Ok(children) => children,
-        Err(e) => return ctx.level_fault(path, &e, prior),
+    let names = match uninterrupted(|| listing(&frame.path)) {
+        Ok(names) => names,
+        Err(e) => return ctx.level_fault(&frame.path, &e, prior),
     };
     let mut level = Level::default();
-    for child_path in children {
-        // No snapshot key, chain, pattern or attach path is anything but UTF-8, so nothing can name
-        // this entry or what lies beneath it: it is out of scope, and the level stays whole.
-        let Some(name) = child_path.file_name().and_then(OsStr::to_str) else {
-            tracing::debug!(?child_path, "probe_subtree: a name that is not UTF-8 is out of scope");
-            continue;
-        };
-        let Ok(rel) = child_path.strip_prefix(ctx.anchor_path) else {
-            return Err(walker_fault(&child_path, "a dirent outside the anchor"));
-        };
-        let depth = u32::try_from(rel.components().count()).unwrap_or(u32::MAX);
-        if !ctx.config.accepts_structural(rel, depth) {
+    for name in names {
+        let entry = frame.child(&name);
+        if !ctx.config.accepts_structural(&entry.rel, entry.depth) {
             // The engine chains only a path `covers` admits, by this gate from this basis.
-            if ctx.chain_through(&child_path) {
+            if ctx.chain_through(&entry.path) {
                 return Err(walker_fault(
-                    &child_path,
+                    &entry.path,
                     "scope regression: the structural gate dropped a dirent on an obligation chain",
                 ));
             }
             continue;
         }
-        let meta = match uninterrupted(|| std::fs::symlink_metadata(&child_path)) {
+        let meta = match uninterrupted(|| std::fs::symlink_metadata(&entry.path)) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                tracing::trace!(?child_path, "probe_subtree: gone before its lstat");
+                tracing::trace!(path = ?entry.path, "probe_subtree: gone before its lstat");
                 continue;
             }
             // Any other error speaks of the level: `lstat` does not follow the child, so `ENOTDIR`
             // and `ELOOP` say the level is no longer a directory, and the rest leave it unread whole.
-            Err(e) => return ctx.level_fault(&child_path, &e, prior),
+            Err(e) => return ctx.level_fault(&entry.path, &e, prior),
         };
         // A chained name's kind can flip under an atomic replace: the entry left scope, and its
         // absence differs from the prior that held it.
-        if !ctx.config.accepts_kinded(rel, meta.is_dir(), depth) {
-            tracing::trace!(?child_path, "probe_subtree: its kind is out of scope");
+        if !ctx.config.accepts_kinded(&entry.rel, meta.is_dir(), entry.depth) {
+            tracing::trace!(path = ?entry.path, "probe_subtree: its kind is out of scope");
             continue;
         }
-        let name = CompactString::new(name);
         if !meta.is_dir() {
             let inherit = prior.listing().and_then(|listing| listing.find_leaf(&name));
             let leaf = LeafEntry::from_metadata_or_inherit(&meta, inherit);
             level.entries.insert(name, ChildEntry::Leaf(leaf));
-        } else if ctx.should_recurse(depth, meta.dev()) {
-            level.subdirs.push(Subdir {
-                name,
-                path: child_path,
-                meta: DirMeta::from_metadata(&meta),
-            });
+        } else if ctx.should_recurse(entry.depth, meta.dev()) {
+            level.subdirs.push(Subdir { name, meta: DirMeta::from_metadata(&meta) });
         } else {
             let boundary = DirChild::Uncovered(FsIdentity::from_metadata(&meta));
             level.entries.insert(name, ChildEntry::Dir(boundary));
@@ -353,18 +410,33 @@ fn read_level(
     Ok(ReachedDir::Listed(level))
 }
 
-/// The paths the directory at `path` lists, read whole — its open and every entry — as one read that
+/// The names the directory at `path` lists, read whole — its open and every entry — as one read that
 /// can be made again: std's `ReadDir` ends at an entry read that fails, so that read cannot be made
 /// again alone.
-fn listing(path: &Path) -> io::Result<Vec<PathBuf>> {
-    std::fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.path())).collect()
+fn listing(path: &Path) -> io::Result<Vec<CompactString>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        match entry?.file_name().into_string() {
+            Ok(name) => names.push(CompactString::from(name)),
+            // No snapshot key, chain, pattern or attach path is anything but UTF-8, so nothing can
+            // name this entry or what lies beneath it: it is out of scope, and the level stays whole.
+            Err(name) => {
+                tracing::debug!(
+                    ?path,
+                    ?name,
+                    "probe_subtree: a name that is not UTF-8 is out of scope"
+                );
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// A walker fault — the walk finds its own scope broken, and no filesystem refused anything. Loud
 /// in a debug build; in release the walk stops with the answer a worker panic gives.
-fn walker_fault(child_path: &Path, fault: &str) -> ProbeFailure {
-    debug_assert!(false, "walker fault: {fault}: {}", child_path.display());
-    tracing::warn!(?child_path, fault, "probe_subtree: a walker fault; the walk stops");
+fn walker_fault(path: &Path, fault: &str) -> ProbeFailure {
+    debug_assert!(false, "walker fault: {fault}: {}", path.display());
+    tracing::warn!(?path, fault, "probe_subtree: a walker fault; the walk stops");
     PROBER_FAULT
 }
 
@@ -373,7 +445,8 @@ mod tests {
     //! The walks read real `tempfile::TempDir` fixtures — no mocking the filesystem.
 
     use super::{
-        ReachedDir, WalkContext, enter, probe_anchor_file, probe_descent, probe_subtree, read_level,
+        Frame, ReachedDir, WalkContext, enter, probe_anchor_file, probe_descent, probe_subtree,
+        read_level,
     };
     use compact_str::CompactString;
     use specter_core::{
@@ -389,12 +462,13 @@ mod tests {
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
 
-    /// A walk of `root` under an unbounded subtree scan that reads every directory.
+    /// A walk of `root`, its own anchor: its context, and its frame at the root.
     fn reading<'a>(
         root: &'a Path, config: &'a ScanConfig, obligation: &'a ProofObligation,
-    ) -> WalkContext<'a> {
+    ) -> (WalkContext<'a>, Frame) {
         let root_dev = std::fs::symlink_metadata(root).expect("the root").dev();
-        WalkContext { anchor_path: root, config, captured_with: 0, obligation, root_dev }
+        let ctx = WalkContext { anchor_path: root, config, captured_with: 0, obligation, root_dev };
+        (ctx, Frame::new(root, root).expect("a root is under itself"))
     }
 
     /// The level's `lstat` of a directory predates its listing by the walks of the siblings before
@@ -411,15 +485,16 @@ mod tests {
             .unwrap();
         let config = ScanConfig::from(SubtreeScan::builder().build());
         let obligation = ProofObligation::WholeSubtree;
-        let ctx = reading(tmp.path(), &config, &obligation);
-        let Ok(ReachedDir::Listed(level)) = read_level(&ctx, tmp.path(), PriorDir::Unseen) else {
+        let (ctx, mut frame) = reading(tmp.path(), &config, &obligation);
+        let Ok(ReachedDir::Listed(level)) = read_level(&ctx, &mut frame, PriorDir::Unseen) else {
             panic!("the level reads");
         };
 
         std::fs::write(sub.join("made"), b"x").unwrap();
         let after = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         let mut denied = BTreeSet::new();
-        let entered = enter(&ctx, &level.subdirs[0], PriorDir::Unseen, &mut denied);
+        let entered =
+            enter(&ctx, &mut frame.child("sub"), &level.subdirs[0], PriorDir::Unseen, &mut denied);
 
         let Ok(Some(DirChild::Covered(listing))) = entered else { panic!("sub is listed") };
         assert!(listing.entries().contains_key("made"));
@@ -438,9 +513,9 @@ mod tests {
         let config = ScanConfig::from(SubtreeScan::builder().build());
         let obligation = ProofObligation::WholeSubtree;
         let (earlier, _) = proven(first_walk(tmp.path(), &config));
-        let ctx = reading(tmp.path(), &config, &obligation);
+        let (ctx, mut frame) = reading(tmp.path(), &config, &obligation);
         let Ok(ReachedDir::Listed(level)) =
-            read_level(&ctx, tmp.path(), PriorDir::Listed(&earlier))
+            read_level(&ctx, &mut frame, PriorDir::Listed(&earlier))
         else {
             panic!("the level reads");
         };
@@ -451,7 +526,13 @@ mod tests {
         let replaced = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         let _locked = Mode::set(&sub, 0o000);
         let mut denied = BTreeSet::new();
-        let entered = enter(&ctx, &level.subdirs[0], PriorDir::Listed(&earlier), &mut denied);
+        let entered = enter(
+            &ctx,
+            &mut frame.child("sub"),
+            &level.subdirs[0],
+            PriorDir::Listed(&earlier),
+            &mut denied,
+        );
 
         assert!(
             matches!(entered, Ok(Some(DirChild::Denied(id))) if id == replaced.fs_id()),
@@ -474,11 +555,11 @@ mod tests {
 
         let config = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         let obligation = ProofObligation::WholeSubtree;
-        let ctx = reading(tmp.path(), &config, &obligation);
-        let read = |path: &Path| read_level(&ctx, path, PriorDir::Unseen);
-        let missing = read(&tmp.path().join("missing"));
-        let not_a_dir = read(&file);
-        let denied = read(&locked);
+        let (ctx, mut frame) = reading(tmp.path(), &config, &obligation);
+        let mut read = |name: &str| read_level(&ctx, &mut frame.child(name), PriorDir::Unseen);
+        let missing = read("missing");
+        let not_a_dir = read("file");
+        let denied = read("locked");
 
         assert!(matches!(missing, Ok(ReachedDir::Gone)));
         assert!(matches!(not_a_dir, Ok(ReachedDir::Gone)));
@@ -1355,13 +1436,13 @@ mod tests {
     // ---------------------------------------------------------------- anchor scope basis
     //
     // `ProbeRequest::Subtree` carries the Profile anchor distinct from the recursion-root
-    // `target_path`. The walker measures every dirent's `rel` (hence its depth) as
-    // `strip_prefix(anchor_path)`, so `exclude` / `pattern` / `max_depth` / `recursive` resolve
-    // against the same origin the engine's `covers` uses even when a burst roots the walk at its
-    // chains' common ancestor below the anchor. These pins drive `target` strictly below `anchor`,
-    // where measuring `rel` from the walk root instead of the anchor would diverge from `covers`: a
-    // false `Authoritative` for path-shaped filters (`exclude` / `pattern`), over-inclusion for
-    // depth-shaped ones (`max_depth` / `recursive`).
+    // `target_path`. The walk's frame starts at its root's place under the anchor, so every dirent's
+    // `rel` (hence its depth) is measured from the anchor, and `exclude` / `pattern` / `max_depth`
+    // / `recursive` resolve against the same origin the engine's `covers` uses even when a burst
+    // roots the walk at its chains' common ancestor below the anchor. These pins drive `target`
+    // strictly below `anchor`, where measuring `rel` from the walk root instead of the anchor would
+    // diverge from `covers`: a false `Authoritative` for path-shaped filters (`exclude` / `pattern`),
+    // over-inclusion for depth-shaped ones (`max_depth` / `recursive`).
 
     /// `<tmp>/sub/secret/a` under a recursive `exclude=["secret/**"]` config, plus the obligation
     /// chain through the nested leaf. The recursion root is `<tmp>/sub`; the *true* anchor is
@@ -1408,11 +1489,10 @@ mod tests {
         // The depth-shaped scope axis. Non-recursive, anchor = <tmp>; the lone dirty resource is
         // the depth-1 sub*directory* <tmp>/d, so the recursion root is <tmp>/d, below the anchor.
         // The file <tmp>/d/file is anchor-rel `d/file`, depth 2 → excluded by `depth > 1 &&
-        // !recursive`. Rooting the walk at <tmp>/d does not relax that: every dirent's depth is
-        // `strip_prefix(anchor).components().count()`, not walk-root-relative (an LCA-relative depth
-        // of 1 would wrongly admit it). One pin covers the whole axis: `accepts_structural` and
-        // `should_recurse` both read that single `entry_depth`, so the `max_depth` gate re-bases
-        // identically.
+        // !recursive`. Rooting the walk at <tmp>/d does not relax that: every dirent's depth is the
+        // frame's, counted from the anchor, not walk-root-relative (an LCA-relative depth of 1 would
+        // wrongly admit it). One pin covers the whole axis: `accepts_structural` and `should_recurse`
+        // both read that one depth, so the `max_depth` gate re-bases identically.
         let tmp = TempDir::new().unwrap();
         let target = tmp.path().join("d");
         std::fs::create_dir(&target).unwrap();
@@ -1425,6 +1505,31 @@ mod tests {
             "the depth-2 grandchild (anchor-rel `d/file`) is out of scope for a \
              non-recursive watch even though the walk roots at the subdir; got {segs:?}",
         );
+    }
+
+    /// The engine's stale root is the empty path, beside an anchor that may still stand: it is gone
+    /// before the walk measures it from that anchor.
+    #[test]
+    fn a_root_that_is_gone_is_vanished_whatever_its_anchor() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = ScanConfig::from(SubtreeScan::builder().build());
+        let outcome = probe_subtree(Path::new(""), tmp.path(), &cfg, 0, None, &chain_elsewhere());
+        assert!(matches!(outcome, ProbeOutcome::Vanished), "got {outcome:?}");
+    }
+
+    /// The engine roots every walk at or under its anchor, so a root elsewhere is the walk's own
+    /// scope broken: it faults before anything is read or left unread.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a walk rooted outside its anchor")]
+    fn a_walk_rooted_outside_its_anchor_faults_before_it_stands_on_a_listing() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = ScanConfig::from(SubtreeScan::builder().build());
+        let (prior, _) = proven(first_walk(tmp.path(), &cfg));
+        let anchor = tmp.path().join("anchor");
+        // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
+        // `Failed`.
+        let _ = probe_subtree(tmp.path(), &anchor, &cfg, 0, Some(&prior), &chain_elsewhere());
     }
 
     // ---------------------------------------------------------------- on-chain filter-drop tripwire
