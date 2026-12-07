@@ -44,11 +44,10 @@ impl PriorView {
     }
 }
 
-/// Walk `rel_path` component-by-component beneath `anchor`, ensuring each slot. Sets the leaf's
-/// `kind` to the slot kind of a `leaf_kind` entry — none for a symlink or a special file;
-/// intermediate components default to `ResourceKind::Dir` only when freshly created (kind was
-/// `Unknown`). Returns `None` if `rel_path` is empty (a degenerate case reachable only via
-/// spec-violating inputs).
+/// Walk `rel_path` component-by-component beneath `base`, ensuring each slot. Sets the leaf's `kind`
+/// to the slot kind of a `leaf_kind` entry — none for a symlink or a special file; intermediate
+/// components default to `ResourceKind::Dir` only when freshly created (kind was `Unknown`). Returns
+/// `None` if `rel_path` is empty (a degenerate case reachable only via spec-violating inputs).
 ///
 /// **Multi-component segments.** `Diff` entries may carry multi-segment rel-paths like
 /// `subdir/file.txt` for recursive Profiles. `ensure_child` is single-component by design (`(parent,
@@ -64,15 +63,15 @@ impl PriorView {
 ///
 /// `pub(crate)` so every diff-entry-to-Resource resolution agrees with what graft produced.
 pub(crate) fn ensure_descendant(
-    tree: &mut Tree, anchor: ResourceId, rel_path: &str, leaf_kind: EntryKind,
+    tree: &mut Tree, base: ResourceId, rel_path: &str, leaf_kind: EntryKind,
 ) -> Option<ResourceId> {
     let mut comps = rel_path.split('/').filter(|s| !s.is_empty()).peekable();
     comps.peek()?;
-    let mut current = anchor;
+    let mut current = base;
     while let Some(comp) = comps.next() {
         current = tree
             .ensure_child(current, comp, ResourceRole::User)
-            .expect("current is the anchor or just minted by a prior loop iteration");
+            .expect("current is the base or just minted by a prior loop iteration");
         let is_leaf = comps.peek().is_none();
         if is_leaf {
             tree.set_kind(
@@ -91,23 +90,20 @@ pub(crate) fn ensure_descendant(
 
 /// Walk `rel_path` component-by-component to find an existing slot. Returns `None` if any segment
 /// fails to resolve OR if `rel_path` contains no non-empty segments (symmetric with
-/// [`ensure_descendant`] — neither helper degrades to "return the anchor" for an empty relative
-/// path).
+/// [`ensure_descendant`] — neither helper degrades to "return the base" for an empty relative path).
 ///
-/// `pub(crate)` so descendant-aware sites outside graft can resolve a relative path under an anchor
+/// `pub(crate)` so descendant-aware sites outside graft can resolve a relative path under a base
 /// without duplicating the component-walk.
 ///
 /// **Empty-`rel_path` discipline.** `Diff` entry segments (`EntryRef.segment: CompactString`) are
-/// non-empty by walker construction, but the type admits empty. Returning `Some(anchor)` on the empty
-/// case would cascade into [`release_deleted`] releasing and reaping at the anchor itself — risking
-/// anchor reap from a malformed diff entry. The `peek` short-circuit removes that hazard at the entry
-/// gate.
-pub(crate) fn find_descendant(
-    tree: &Tree, anchor: ResourceId, rel_path: &str,
-) -> Option<ResourceId> {
+/// non-empty by walker construction, but the type admits empty. Returning `Some(base)` on the empty
+/// case would cascade into [`release_deleted`] releasing and reaping at the base itself — risking
+/// an anchor's reap from a malformed diff entry. The `peek` short-circuit removes that hazard at
+/// the entry gate.
+pub(crate) fn find_descendant(tree: &Tree, base: ResourceId, rel_path: &str) -> Option<ResourceId> {
     let mut comps = rel_path.split('/').filter(|s| !s.is_empty()).peekable();
     comps.peek()?;
-    let mut current = anchor;
+    let mut current = base;
     for comp in comps {
         current = tree.find(Some(current), comp)?;
     }
@@ -167,24 +163,48 @@ pub(crate) fn release_deleted(
 /// its watch for `p` where the entry, as `answer` lists it, holds one ([`watched_as`]). `answer` is
 /// the walk's answer at `base`, which is live (graft's target): [`ensure_descendant`]'s walk rests
 /// on it.
+///
+/// The slots are made in the diff's order, the created entries before those renamed to. No order is
+/// promised by it: a slot's number is its place in the Tree's allocation history, a reaped number
+/// is handed out again, and a per-file run starts its Effects by that number
+/// ([`specter_core::Effect::sort_key`]).
 fn claim_created(
     diff: &Diff, p: &Profile, profile: ProfileId, base: ResourceId, answer: &DirSnapshot,
     tree: &mut Tree, out: &mut StepOutput,
 ) {
     let key = ContribKey::Descendant(profile);
-    // `diff.created` is depth-first pre-order, a parent before its descendants; `renamed.to` follows
-    // the prior's order, which need not be. [`ensure_descendant`] ensures every component on its
-    // way, so an entry out of order only makes its parents' slots first.
+    // The frames the entry in hand lies under, outermost first: each a listed directory an earlier
+    // entry made, by its path under `base`, its slot, and the answer's listing of it. `diff.created`
+    // is depth-first pre-order, so an entry lies in the directory last pushed or in one above it,
+    // and resolves from there in one step. An entry out of that order — `renamed.to` follows the
+    // prior's, and a created entry may lie under a directory the view already held — resolves from
+    // the deepest frame it lies under, `base` where it lies under none, and [`ensure_descendant`]
+    // makes its parents' slots on the way.
+    let mut frames: SmallVec<[(&str, ResourceId, &DirSnapshot); 8]> = SmallVec::new();
     let created = diff.created.iter().chain(diff.renamed.iter().map(|r| &r.to));
     for entry in created {
         let rel = entry.segment.as_str();
-        let Some(resource) = ensure_descendant(tree, base, rel, entry.kind) else {
+        let (below, dir, listing) = loop {
+            let Some(&(path, dir, listing)) = frames.last() else {
+                break (rel, base, answer);
+            };
+            // Under the frame only past a separator: `d2` does not lie under `d`.
+            if let Some(below) = rel.strip_prefix(path).and_then(|rest| rest.strip_prefix('/')) {
+                break (below, dir, listing);
+            }
+            frames.pop();
+        };
+        let Some(resource) = ensure_descendant(tree, dir, below, entry.kind) else {
             continue;
         };
-        if let Some(mask) =
-            answer.entry_at(rel).and_then(|(listing, read)| watched_as(p, listing, read))
-        {
+        let Some((holder, read)) = listing.entry_at(below) else {
+            continue;
+        };
+        if let Some(mask) = watched_as(p, holder, read) {
             claim_watch(tree, resource, key, mask, out);
+        }
+        if let ChildEntry::Dir(DirChild::Covered(sub)) = read {
+            frames.push((rel, resource, sub));
         }
     }
 }
