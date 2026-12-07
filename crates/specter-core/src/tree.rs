@@ -253,13 +253,15 @@ impl Tree {
         Arc::from(pb.as_path())
     }
 
-    /// Path of a freshly-created child: the parent's materialised path with `seg` pushed. Equivalent
-    /// by induction to the root→child segment join the old `path_of` walked — the parent's `path`
-    /// is itself `join(root..=parent)` by construction, so pushing `seg` extends it to
-    /// `join(root..=child)`. `parent` is guaranteed live (the caller's stale check ran first); the
-    /// `&self` borrow of the parent slot ends at the `to_path_buf` clone, before any `&mut`.
+    /// Path of a freshly-created child: the parent's materialised path with `seg` pushed. The
+    /// parent's is the join of its segments from the root down, so the child's is too. `parent` is
+    /// live: the caller's stale check ran first.
     fn build_child_path(&self, parent: ResourceId, seg: &str) -> Arc<Path> {
-        let mut pb = self.nodes[parent].path.to_path_buf();
+        let parent = &self.nodes[parent].path;
+        // Sized once: pushed onto a copy of the parent's path, the separator grows the buffer and
+        // the segment may again (std `path.rs PathBuf::_push`).
+        let mut pb = PathBuf::with_capacity(parent.as_os_str().len() + 1 + seg.len());
+        pb.push(parent);
         pb.push(seg);
         Arc::from(pb.as_path())
     }
