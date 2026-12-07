@@ -17,6 +17,10 @@
 //! The certificate names every directory the walk had cause to read and could not. A subtree watch's
 //! lever over a directory it may not read is `exclude`, whose gate runs before the `lstat`.
 //!
+//! A level is read in name order beside its earlier listing, which is held in that order: each name
+//! meets what the listing holds under it, and nothing is searched for. A leaf is the earlier one
+//! where that holds what the `lstat` reads.
+//!
 //! A walk does not read a directory it owes no read — no obligation runs through it and its `lstat`
 //! has not moved since its earlier listing — and stands on that listing, at every depth. Symlinks
 //! are never followed.
@@ -28,7 +32,7 @@ use specter_core::{
     ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, LeafEntry, PriorDir,
     ProbeFailure, ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::mem;
@@ -62,19 +66,20 @@ impl ReachedDir<Arc<DirSnapshot>> {
     }
 }
 
-/// One level, read whole: what its listing holds without entering another directory.
-#[derive(Default)]
-struct Level {
-    /// The leaves, and the boundary directories the shape does not enter.
-    entries: BTreeMap<CompactString, ChildEntry>,
-    /// The directories the shape enters, once the level is read whole.
-    subdirs: Vec<Subdir>,
+/// What a level's read holds for one name, before any directory is read.
+enum LevelEntry<'p> {
+    /// The listing's entry as it stands: a leaf, a boundary directory the shape does not enter, or
+    /// a directory the walk stands on unread.
+    Child(ChildEntry),
+    /// A directory the walk reads once the level is whole.
+    Subdir(Subdir<'p>),
 }
 
-/// A directory a level holds that the walk enters, with the `lstat` that named it.
-struct Subdir {
-    name: CompactString,
+/// A directory a level holds that the walk reads: the `lstat` that named it, and what the earlier
+/// listing holds under its name.
+struct Subdir<'p> {
     meta: DirMeta,
+    held: Option<&'p ChildEntry>,
 }
 
 /// The inputs every directory of one walk shares, built once by [`probe_subtree`].
@@ -122,9 +127,9 @@ impl WalkContext<'_> {
 
     /// What a failed read says of the level it was reading — the one place a walk classifies an
     /// error. `read` is the path the read named: the level, or one of its children.
-    fn level_fault(
+    fn level_fault<T>(
         &self, read: &Path, e: &io::Error, prior: PriorDir<'_>,
-    ) -> Result<ReachedDir<Level>, ProbeFailure> {
+    ) -> Result<ReachedDir<T>, ProbeFailure> {
         let anchor = self.anchor_path;
         if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) {
             tracing::trace!(?anchor, ?read, ?e, "probe_subtree: the level is gone");
@@ -296,13 +301,23 @@ fn read_dir(
     Ok(match read_level(ctx, frame, prior)? {
         // The level is known whole before any child is entered, so whatever a child answers can no
         // longer deny the level, and everything `denied` names is an entry of the snapshot.
-        ReachedDir::Listed(Level { mut entries, subdirs }) => {
-            for sub in subdirs {
-                if let Some(child) = enter(ctx, &mut frame.child(&sub.name), &sub, prior, denied)? {
-                    entries.insert(sub.name, ChildEntry::Dir(child));
+        ReachedDir::Listed(level) => {
+            let mut entries = Vec::with_capacity(level.len());
+            for (name, entry) in level {
+                match entry {
+                    LevelEntry::Child(child) => entries.push((name, child)),
+                    LevelEntry::Subdir(sub) => {
+                        if let Some(child) = enter(ctx, &mut frame.child(&name), &sub, denied)? {
+                            entries.push((name, ChildEntry::Dir(child)));
+                        }
+                    }
                 }
             }
-            ReachedDir::Listed(Arc::new(DirSnapshot::new(stamp, ctx.captured_with, entries)))
+            ReachedDir::Listed(Arc::new(DirSnapshot::new(
+                stamp,
+                ctx.captured_with,
+                entries.into_iter().collect(),
+            )))
         }
         ReachedDir::Gone => ReachedDir::Gone,
         ReachedDir::Denied { errno } => stand_in(&frame.path, prior, errno, denied),
@@ -329,19 +344,13 @@ fn stand_in(
     }
 }
 
-/// What the listing of a level holds for `sub`, a directory it names, in `frame`, the frame at its
-/// name, `level` being what the earlier snapshot holds for that level. The skip is decided on the
-/// `lstat` the level took. A read takes it again first: by then the level's is older than the listing
-/// by the walks of the siblings before it, and a stamp older than its listing would skip, at the
-/// next walk, what was made in between.
+/// What the listing of a level holds for `sub`, a directory it names and the walk reads, in `frame`,
+/// the frame at its name; nothing, once it is no directory. The read takes the `lstat` again first:
+/// by then the level's is older than the listing by the walks of the siblings before it, and a stamp
+/// older than its listing would skip, at the next walk, what was made in between.
 fn enter(
-    ctx: &WalkContext<'_>, frame: &mut Frame, sub: &Subdir, level: PriorDir<'_>,
-    denied: &mut BTreeSet<Arc<Path>>,
+    ctx: &WalkContext<'_>, frame: &mut Frame, sub: &Subdir<'_>, denied: &mut BTreeSet<Arc<Path>>,
 ) -> Result<Option<DirChild>, ProbeFailure> {
-    let prior = level.child(&sub.name, sub.meta.fs_id());
-    if let Some(listing) = ctx.mtime_skip(&frame.path, sub.meta, prior) {
-        return Ok(Some(DirChild::Covered(Arc::clone(listing))));
-    }
     let stamp = match uninterrupted(|| std::fs::symlink_metadata(&frame.path)) {
         Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
         Ok(_) => return Ok(None),
@@ -349,25 +358,28 @@ fn enter(
         Err(_) => sub.meta,
     };
     // Another directory under the name is not the one the earlier listing is of.
-    let prior = if stamp.fs_id() == sub.meta.fs_id() {
-        prior
-    } else {
-        level.child(&sub.name, stamp.fs_id())
-    };
+    let prior = PriorDir::from_entry(sub.held, stamp.fs_id());
     Ok(read_dir(ctx, frame, stamp, prior, denied)?.into_dir_child(stamp.fs_id()))
 }
 
-/// Read the level of the directory `frame` stands in whole, through the shape's gates; a leaf is
-/// taken from `prior`'s listing where it holds what the `lstat` reads. It takes no denial set, so
-/// it can enter no other directory. The directory is closed once its listing is read.
-fn read_level(
-    ctx: &WalkContext<'_>, frame: &mut Frame, prior: PriorDir<'_>,
-) -> Result<ReachedDir<Level>, ProbeFailure> {
-    let names = match uninterrupted(|| listing(&frame.path)) {
+/// Read the level of the directory `frame` stands in whole, through the shape's gates, in name order:
+/// `prior`'s listing is walked beside the names, so each meets what it holds under it. A leaf is
+/// the earlier one where that holds what the `lstat` reads; a directory the walk owes no read stands
+/// on its earlier listing, and any other the shape enters is set aside to be read. It takes no denial
+/// set, so it can enter no other directory. The directory is closed once its listing is read.
+fn read_level<'p>(
+    ctx: &WalkContext<'_>, frame: &mut Frame, prior: PriorDir<'p>,
+) -> Result<ReachedDir<Vec<(CompactString, LevelEntry<'p>)>>, ProbeFailure> {
+    let mut names = match uninterrupted(|| listing(&frame.path)) {
         Ok(names) => names,
         Err(e) => return ctx.level_fault(&frame.path, &e, prior),
     };
-    let mut level = Level::default();
+    // Each entry of the earlier listing is passed once, so the names are put in its order, each once:
+    // a name a listing repeats would find its entry passed.
+    names.sort_unstable();
+    names.dedup();
+    let mut earlier = prior.listing().into_iter().flat_map(|listing| listing.entries()).peekable();
+    let mut level = Vec::with_capacity(names.len());
     for name in names {
         let entry = frame.child(&name);
         if !ctx.config.accepts_structural(&entry.rel) {
@@ -396,16 +408,23 @@ fn read_level(
             tracing::trace!(path = ?entry.path, "probe_subtree: its kind is out of scope");
             continue;
         }
-        if !meta.is_dir() {
-            let inherit = prior.listing().and_then(|listing| listing.find_leaf(&name));
-            let leaf = LeafEntry::from_metadata_or_inherit(&meta, inherit);
-            level.entries.insert(name, ChildEntry::Leaf(leaf));
-        } else if ctx.should_recurse(entry.rel.depth(), meta.dev()) {
-            level.subdirs.push(Subdir { name, meta: DirMeta::from_metadata(&meta) });
-        } else {
+        while earlier.next_if(|(listed, _)| **listed < name).is_some() {}
+        let held = earlier.next_if(|(listed, _)| **listed == name).map(|(_, held)| held);
+        let read = if !meta.is_dir() {
+            LevelEntry::Child(ChildEntry::Leaf(LeafEntry::from_metadata_or_inherit(&meta, held)))
+        } else if !ctx.should_recurse(entry.rel.depth(), meta.dev()) {
             let boundary = DirChild::Uncovered(FsIdentity::from_metadata(&meta));
-            level.entries.insert(name, ChildEntry::Dir(boundary));
-        }
+            LevelEntry::Child(ChildEntry::Dir(boundary))
+        } else {
+            let meta = DirMeta::from_metadata(&meta);
+            match ctx.mtime_skip(&entry.path, meta, PriorDir::from_entry(held, meta.fs_id())) {
+                Some(listing) => {
+                    LevelEntry::Child(ChildEntry::Dir(DirChild::Covered(Arc::clone(listing))))
+                }
+                None => LevelEntry::Subdir(Subdir { meta, held }),
+            }
+        };
+        level.push((name, read));
     }
     Ok(ReachedDir::Listed(level))
 }
@@ -445,8 +464,8 @@ mod tests {
     //! The walks read real `tempfile::TempDir` fixtures — no mocking the filesystem.
 
     use super::{
-        Frame, ReachedDir, WalkContext, enter, probe_anchor_file, probe_descent, probe_subtree,
-        read_level,
+        Frame, LevelEntry, ReachedDir, WalkContext, enter, probe_anchor_file, probe_descent,
+        probe_subtree, read_level,
     };
     use compact_str::CompactString;
     use specter_core::{
@@ -489,16 +508,18 @@ mod tests {
         let Ok(ReachedDir::Listed(level)) = read_level(&ctx, &mut frame, PriorDir::Unseen) else {
             panic!("the level reads");
         };
+        let [(_, LevelEntry::Subdir(subdir))] = &level[..] else {
+            panic!("the level sets sub aside to be read");
+        };
 
         std::fs::write(sub.join("made"), b"x").unwrap();
         let after = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         let mut denied = BTreeSet::new();
-        let entered =
-            enter(&ctx, &mut frame.child("sub"), &level.subdirs[0], PriorDir::Unseen, &mut denied);
+        let entered = enter(&ctx, &mut frame.child("sub"), subdir, &mut denied);
 
         let Ok(Some(DirChild::Covered(listing))) = entered else { panic!("sub is listed") };
         assert!(listing.entries().contains_key("made"));
-        assert_ne!(after, level.subdirs[0].meta, "the entry moved the directory's stamp");
+        assert_ne!(after, subdir.meta, "the entry moved the directory's stamp");
         assert_eq!(listing.root_meta(), after, "the listing is stamped by its entry's lstat");
     }
 
@@ -519,6 +540,9 @@ mod tests {
         else {
             panic!("the level reads");
         };
+        let [(_, LevelEntry::Subdir(subdir))] = &level[..] else {
+            panic!("the level sets sub aside to be read");
+        };
 
         // The old directory stays alive under another name, so the new one takes another inode.
         std::fs::rename(&sub, tmp.path().join("old")).unwrap();
@@ -526,13 +550,7 @@ mod tests {
         let replaced = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         let _locked = Mode::set(&sub, 0o000);
         let mut denied = BTreeSet::new();
-        let entered = enter(
-            &ctx,
-            &mut frame.child("sub"),
-            &level.subdirs[0],
-            PriorDir::Listed(&earlier),
-            &mut denied,
-        );
+        let entered = enter(&ctx, &mut frame.child("sub"), subdir, &mut denied);
 
         assert!(
             matches!(entered, Ok(Some(DirChild::Denied(id))) if id == replaced.fs_id()),

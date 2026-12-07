@@ -196,16 +196,19 @@ impl LeafEntry {
         Self::from_parts(LeafBody::from_metadata(meta), FsIdentity::from_metadata(meta))
     }
 
-    /// As [`LeafEntry::from_metadata`], but answers `baseline` itself where it holds what this
-    /// `lstat` reads — eliding one SipHash-2-4 fold per unchanged leaf in a dirent-bumped directory.
-    /// Equal to recomputation: `baseline` was built through `from_parts`, so its hash is what its
-    /// fields fold. Same non-directory precondition as [`LeafEntry::from_metadata`].
+    /// As [`LeafEntry::from_metadata`], but answers the leaf `held` is — what an earlier listing
+    /// holds under the name — where that leaf holds what this `lstat` reads, eliding one SipHash-2-4
+    /// fold per unchanged leaf in a dirent-bumped directory. Equal to recomputation: the leaf was
+    /// built through `from_parts`, so its hash is what its fields fold. Same non-directory
+    /// precondition as [`LeafEntry::from_metadata`].
     #[must_use]
-    pub fn from_metadata_or_inherit(meta: &std::fs::Metadata, baseline: Option<&Self>) -> Self {
+    pub fn from_metadata_or_inherit(meta: &std::fs::Metadata, held: Option<&ChildEntry>) -> Self {
         let body = LeafBody::from_metadata(meta);
         let fs_id = FsIdentity::from_metadata(meta);
-        match baseline {
-            Some(baseline) if baseline.body == body && baseline.fs_id == fs_id => baseline.clone(),
+        match held {
+            Some(ChildEntry::Leaf(held)) if held.body == body && held.fs_id == fs_id => {
+                held.clone()
+            }
             _ => Self::from_parts(body, fs_id),
         }
     }
@@ -486,19 +489,26 @@ impl<'a> PriorDir<'a> {
         }
     }
 
-    /// The entry under `name`, if it holds a directory of identity `fs_id`. `Denied` and `Unseen`
-    /// descend to `Unseen`: an earlier snapshot saw nothing below a directory it could not read.
+    /// What `held`, the entry an earlier listing holds under a directory's name, is of the directory
+    /// of identity `fs_id`: its listing, its denial, or nothing known.
     #[must_use]
-    pub fn child(self, name: &str, fs_id: FsIdentity) -> Self {
-        let Self::Listed(listing) = self else {
-            return Self::Unseen;
-        };
-        match listing.entries.get(name) {
+    pub fn from_entry(held: Option<&'a ChildEntry>, fs_id: FsIdentity) -> Self {
+        match held {
             Some(ChildEntry::Dir(DirChild::Covered(sub))) if sub.root_meta.fs_id == fs_id => {
                 Self::Listed(sub)
             }
             Some(ChildEntry::Dir(DirChild::Denied(id))) if *id == fs_id => Self::Denied,
             _ => Self::Unseen,
+        }
+    }
+
+    /// The entry under `name`, if it holds a directory of identity `fs_id`. `Denied` and `Unseen`
+    /// descend to `Unseen`: an earlier snapshot saw nothing below a directory it could not read.
+    #[must_use]
+    pub fn child(self, name: &str, fs_id: FsIdentity) -> Self {
+        match self {
+            Self::Listed(listing) => Self::from_entry(listing.entries.get(name), fs_id),
+            Self::Denied | Self::Unseen => Self::Unseen,
         }
     }
 
@@ -614,22 +624,6 @@ impl DirSnapshot {
     #[must_use]
     pub const fn dir_hash(&self) -> u128 {
         self.dir_hash
-    }
-
-    /// Look up `name` and return the entry's `LeafEntry` iff present and the entry is a leaf. Returns
-    /// `None` for missing entries and for `Dir` entries.
-    ///
-    /// Sole intended caller is the walker's per-leaf cache-transfer site, which feeds the result
-    /// into [`LeafEntry::from_metadata_or_inherit`] to elide the SipHash-2-4 fold on
-    /// identity-matching baselines. The identity check that gates the inheritance lives in
-    /// `from_metadata_or_inherit`, not here — this primitive returns the raw reference; callers
-    /// compose the gate.
-    #[must_use]
-    pub fn find_leaf(&self, name: &str) -> Option<&LeafEntry> {
-        match self.entries.get(name)? {
-            ChildEntry::Leaf(l) => Some(l),
-            ChildEntry::Dir(_) => None,
-        }
     }
 
     /// Look up `name` and return the covered subtree iff present and the entry is a
@@ -1985,10 +1979,10 @@ mod tests {
     // ---------------------------------------------------------------------------
     // LeafEntry inherit-equivalence (no core unit test by design)
     //
-    // `from_metadata_or_inherit` answers the baseline itself where the `lstat` reads what it holds,
-    // so the answer equals recomputation by construction. The `&Metadata` entry point cannot be
-    // exercised fs-free in `core`; the walker's inherit path is covered in
-    // `specter-sensor::prober::tests` (`cache_transfer_*`).
+    // `from_metadata_or_inherit` answers the earlier leaf itself where the `lstat` reads what it
+    // holds, so the answer equals recomputation by construction. The `&Metadata` entry point cannot
+    // be exercised fs-free in `core`; the walker's inherit path is covered in `specter-sensor`'s
+    // `prober::walk::tests` (`cache_transfer_*`).
     // ---------------------------------------------------------------------------
 
     // ---------------------------------------------------------------------------
@@ -2016,35 +2010,6 @@ mod tests {
             EntryKind::File,
             "is_file dominates is_symlink"
         );
-    }
-
-    // ---------------------------------------------------------------------------
-    // DirSnapshot::find_leaf
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn find_leaf_returns_leaf_when_present() {
-        let mut entries = BTreeMap::new();
-        let l = leaf(EntryKind::File, 10, 1, 7, 0);
-        let h = l.leaf_hash();
-        entries.insert(name("a.c"), ChildEntry::Leaf(l));
-        let d = make_dir(meta(1, 100, 1), 0, entries);
-        let got = d.find_leaf("a.c").expect("a.c present");
-        assert_eq!(got.leaf_hash(), h);
-    }
-
-    #[test]
-    fn find_leaf_returns_none_when_missing() {
-        let d = make_dir(meta(1, 100, 1), 0, BTreeMap::new());
-        assert!(d.find_leaf("missing").is_none());
-    }
-
-    #[test]
-    fn find_leaf_returns_none_for_dir_entry() {
-        let mut entries = BTreeMap::new();
-        entries.insert(name("a"), dir(7, 0, None));
-        let d = make_dir(meta(1, 100, 1), 0, entries);
-        assert!(d.find_leaf("a").is_none());
     }
 
     // ---------------------------------------------------------------------------
