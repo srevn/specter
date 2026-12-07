@@ -14,7 +14,9 @@
 
 pub mod kernel;
 
-use crate::{FsWatcher, OverflowScope, Prober, WatchCount, WatchFailure, WatcherEvent};
+use crate::{
+    FsWatcher, OverflowScope, Prober, WatchCount, WatchFailure, WatcherEvent, uninterrupted,
+};
 use slotmap::SecondaryMap;
 use specter_core::{
     ClassSet, DirMeta, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
@@ -201,26 +203,12 @@ impl FsWatcher for MockFsWatcher {
 
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
         // 1. Drain the readiness substrate to empty. Edge-triggered reactors require this: leaving
-        //    residual bytes strands the next event behind a missing not-readable→readable edge.
+        //    residual bytes strands the next event behind a missing not-readable→readable edge. The
+        //    drain ends at EAGAIN under O_NONBLOCK, the substrate empty; at `Ok(0)`, socket EOF,
+        //    which cannot come while `self` owns `write_fd`; and at any other error, which the mock
+        //    swallows, the queued-events path below delivering still.
         let mut sink = [0u8; 64];
-        loop {
-            match (&self.read_fd).read(&mut sink) {
-                // Got bytes — re-loop to drain more.
-                Ok(n) if n > 0 => {}
-                // `Ok(0)` is socket EOF — unreachable here because we own `write_fd` and it lives
-                // as long as `self`. Treat as drained anyway to keep the loop terminal under any
-                // future refactor.
-                Ok(_) => break,
-                // EAGAIN under O_NONBLOCK: substrate is empty.
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                // Spurious EINTR — re-loop. Highly improbable on a non-blocking socket (the kernel
-                // returns before any signal can preempt), but cheap defence-in-depth.
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                // Mock — swallow any other error rather than fail the drain; the queued-events path
-                // below still delivers.
-                Err(_) => break,
-            }
-        }
+        while uninterrupted(|| (&self.read_fd).read(&mut sink)).is_ok_and(|count| count > 0) {}
         // 2. Hand over what the mock owes, then drain queued events, each injection a record read.
         let owed = std::mem::take(&mut self.owed);
         out.extend(owed.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }));
