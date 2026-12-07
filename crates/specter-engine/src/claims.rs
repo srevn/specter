@@ -175,24 +175,17 @@ impl Engine {
     /// through the `lose_anchor` coordinator in `transitions.rs`). Completes the four-claim release
     /// symmetry: the three 1-to-1 claims (anchor / watch-root parent / descent prefix) plus the
     /// 1-to-N descendant claims encoded in `Profile::view`.
-    pub(crate) fn release_descendant_claim(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        // Take the snapshot atomically. Idempotent: subsequent calls find `None` and short-circuit
-        // without further work.
-        let taken = self.profiles.get_mut(profile).and_then(specter_core::Profile::take_view);
-        let Some(snapshot) = taken else {
+    pub(crate) fn release_descendant_claim(&mut self, id: ProfileId, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-
-        // File-anchored Profiles hold no descendant claims (a Leaf has no descendants); the Dir arm
-        // is the only contributor.
-        let TreeSnapshot::Dir(arc) = snapshot else {
+        let anchor = profile.resource();
+        // The view is taken whatever it holds, so a later call finds `None`. File-anchored Profiles
+        // hold no descendant claims (a Leaf has no descendants); the Dir arm is the only contributor.
+        let Some(TreeSnapshot::Dir(listing)) = profile.take_view() else {
             return;
         };
-
-        let Some(anchor) = self.profiles.get(profile).map(specter_core::Profile::resource) else {
-            return;
-        };
-        release_deleted(&Diff::all_deleted(&arc), profile, anchor, &mut self.tree, out);
+        release_deleted(&Diff::all_deleted(&listing), id, anchor, &mut self.tree, out);
     }
 
     /// Discard every anchor-derived state when the anchor is lost or kernel-rejected: no claim, no

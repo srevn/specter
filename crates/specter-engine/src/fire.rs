@@ -155,10 +155,9 @@ impl Engine {
             };
             let pushed: u32 = match spec.scope() {
                 EffectScope::SubtreeRoot => {
-                    let diff = spec.needs_diff().then(|| Arc::clone(&*diff));
                     out.push_effect(Effect::subtree(
                         effect_common(self.effect_correlations.next()),
-                        diff,
+                        spec.needs_diff().then(|| Arc::clone(&*diff)),
                     ));
                     1
                 }

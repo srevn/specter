@@ -104,43 +104,35 @@ impl Engine {
     /// An event during a read is noted ([`Self::note`]): the read is kept, and its answer meets the
     /// window the event opened, so the burst rests until that window closes and reads again.
     pub(crate) fn start_seed_burst(
-        &mut self, profile: ProfileId, trigger: Option<EntryNote>, now: Instant,
-        out: &mut StepOutput,
+        &mut self, id: ProfileId, trigger: Option<EntryNote>, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require(profile, BurstHelper::StartSeedBurst, out) {
+        if !self.require(id, BurstHelper::StartSeedBurst, out) {
             return;
         }
+        // `require` proved the Profile live and Idle; a Profile with no Sub has no floor.
+        let (Some(settle), Some(profile)) = (self.settle_floor(id), self.profiles.get_mut(id))
+        else {
+            return;
+        };
         // Every legitimate Idle entry holds the anchor claim: `seed_at_anchor` installs it before
         // seeding, and a burst-end Idle never released it. An anchorless Profile is `Parked` (which
         // `require` rejected above), so a claim-less Profile here is a consumer that re-derived
         // "which Idle?" wrongly — the next forgotten consumer trips in CI instead of fabricating a
         // baseline.
         debug_assert!(
-            self.profiles
-                .get(profile)
-                .is_some_and(|p| matches!(p.anchor_claim(), specter_core::AnchorClaim::Held)),
-            "start_seed_burst: Idle entry without the anchor claim (profile = {profile:?})",
+            matches!(profile.anchor_claim(), specter_core::AnchorClaim::Held),
+            "start_seed_burst: Idle entry without the anchor claim (profile = {id:?})",
         );
-        // Re-borrow for captures; the precondition has already confirmed the Profile is live + Idle.
-        let (Some(p), Some(settle)) = (self.profiles.get(profile), self.settle_floor(profile))
-        else {
-            return;
-        };
-        let max_settle = p.max_settle();
-        // Birth consult, on the borrow already in hand: a Seed burst born under a live `absorb`
-        // window freezes the fold latch, so a conclusion that would have run folds instead.
-        let fold_latched = p.is_absorb_window_live(now);
-        let deadline = self.timers.schedule(now + max_settle, profile, TimerKind::BurstDeadline);
-
+        // Birth consult: a Seed burst born under a live `absorb` window freezes the fold latch, so
+        // a conclusion that would have run folds instead.
+        let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
         // Every pre-fire burst birth begins from the drained standing obligation — a semantic feature
         // on the Seed path, not defensive padding: what was parked testifies to activity no run
         // answered, so it asks this Seed for quiet — preserving the testimony across an Abandon →
         // anchor-loss → recovery chain. The whole subtree it owes holds whatever was parked. A
         // genuinely cold attach has nothing parked (fresh Profile).
-        let parked = self
-            .profiles
-            .get_mut(profile)
-            .map_or_else(PathScope::default, Profile::take_standing_obligation);
+        let parked = profile.take_standing_obligation();
+        let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let path = trigger.as_ref().map(|trigger| Arc::clone(trigger.path()));
         let opened = (path.is_some() || !parked.is_empty()).then_some(WindowOpening {
             at: now,
@@ -153,7 +145,7 @@ impl Engine {
         }
 
         self.profiles.transition_state(
-            profile,
+            id,
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     deadline,
@@ -163,7 +155,7 @@ impl Engine {
                     now,
                     fold_latched,
                     settle,
-                    |at| self.timers.schedule(at, profile, TimerKind::Settle),
+                    |at| self.timers.schedule(at, id, TimerKind::Settle),
                 ))),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
                 // `mark_deferred_reap`.
@@ -172,7 +164,7 @@ impl Engine {
         );
 
         // Its closing read goes at once, over the rest it was born to, whose timer drops unread.
-        self.transition_to_verifying(profile, Reach::Close, now, out);
+        self.transition_to_verifying(id, Reach::Close, now, out);
     }
 
     /// Start a Standard burst: its window opened at `now` by what `trigger` says, at its entry, which
@@ -183,29 +175,24 @@ impl Engine {
     /// query ([`crate::coverage::has_holding_descendant`]) over the live tree, so a burst start
     /// contributes nothing to maintain.
     pub(crate) fn start_standard_burst(
-        &mut self, profile: ProfileId, trigger: EntryNote, now: Instant, out: &mut StepOutput,
+        &mut self, id: ProfileId, trigger: EntryNote, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require(profile, BurstHelper::StartStandardBurst, out) {
+        if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
-        // Re-borrow for captures; the precondition has already confirmed the Profile is live + Idle.
-        let (Some(p), Some(settle)) = (self.profiles.get(profile), self.settle_floor(profile))
+        // `require` proved the Profile live and Idle; a Profile with no Sub has no floor.
+        let (Some(settle), Some(profile)) = (self.settle_floor(id), self.profiles.get_mut(id))
         else {
             return;
         };
-        let max_settle = p.max_settle();
-        // Birth consult, on the borrow already in hand: a Standard burst born under a live `absorb`
-        // window freezes the fold latch, so its eventual fire folds into the baseline instead.
-        let fold_latched = p.is_absorb_window_live(now);
-        let deadline = self.timers.schedule(now + max_settle, profile, TimerKind::BurstDeadline);
-
+        // Birth consult: a Standard burst born under a live `absorb` window freezes the fold latch,
+        // so its eventual fire folds into the baseline instead.
+        let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
         // Every pre-fire burst birth begins from the drained standing obligation: what a prior
         // terminal that read nothing parked is owed every closing read of this burst, so the region
         // it named cannot mtime-skip against the stale baseline.
-        let owed = self
-            .profiles
-            .get_mut(profile)
-            .map_or_else(PathScope::default, Profile::take_standing_obligation);
+        let parked = profile.take_standing_obligation();
+        let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let opened = WindowOpening {
             at: now,
             by: WindowTrigger::Event,
@@ -215,17 +202,17 @@ impl Engine {
         named.note(trigger);
 
         self.profiles.transition_state(
-            profile,
+            id,
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     deadline,
                     named,
-                    owed,
+                    parked,
                     Some(opened),
                     now,
                     fold_latched,
                     settle,
-                    |at| self.timers.schedule(at, profile, TimerKind::Settle),
+                    |at| self.timers.schedule(at, id, TimerKind::Settle),
                 ))),
                 // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
                 // `mark_deferred_reap`.
@@ -322,18 +309,12 @@ impl Engine {
         let Some(settle) = self.settle_floor(profile) else {
             return;
         };
-        let Some((reach, at)) = self
-            .profiles
-            .get(profile)
-            .and_then(Profile::pre_fire_burst)
-            .map(|pre| pre.rest(settle))
-        else {
+        let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
             return;
         };
+        let (reach, at) = pre.rest(settle);
         let timer = self.timers.schedule(at, profile, TimerKind::Settle);
-        if let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
-            pre.phase = PreFirePhase::Batching { reach, timer };
-        }
+        pre.phase = PreFirePhase::Batching { reach, timer };
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
@@ -553,21 +534,21 @@ impl Engine {
         }
     }
 
-    /// The walk `profile`'s rebase, sent now, takes: what the run left to read
+    /// The walk Profile `id`'s rebase, sent now, takes: what the run left to read
     /// ([`specter_core::PostFireBurst::rebase`]), rooted as a closing read is ([`walk`]) — at the
     /// anchor, a run that wrote one file at depth would list every level above it at each exit;
     /// `None` where it left nothing. Asked at the run's last completion, where the Profile is past
     /// its fire: a miss there is a broken state machine, never a run that left nothing to read.
     #[must_use]
-    pub(crate) fn rebase_walk(&self, profile: ProfileId) -> Option<(ResourceId, ProofObligation)> {
-        let p = self.profiles.get(profile);
-        let Some((p, post)) = p.zip(p.and_then(Profile::post_fire_burst)) else {
+    pub(crate) fn rebase_walk(&self, id: ProfileId) -> Option<(ResourceId, ProofObligation)> {
+        let Some((profile, post)) =
+            self.profiles.get(id).and_then(|p| Some((p, p.post_fire_burst()?)))
+        else {
             unreachable!(
-                "rebase_walk: Profile {profile:?} not Active(PostFire) at its run's last \
-                 completion"
+                "rebase_walk: Profile {id:?} not Active(PostFire) at its run's last completion"
             );
         };
-        walk(p, post.rebase(|| self.unwatched_entries(profile).into_scope()), &self.tree)
+        walk(profile, post.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
