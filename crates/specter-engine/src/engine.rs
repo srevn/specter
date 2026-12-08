@@ -286,8 +286,7 @@ impl Engine {
         self.tree.set_kind(terminus, kind);
         let (profile, origin) =
             find_or_create_profile(&mut self.profiles, &mut self.tree, terminus, spec.identity());
-        let sub = Sub::minted(profile, name, template, spec);
-        self.register_sub(sub, out);
+        self.register_sub(Sub::minted(profile, name, template, spec), out);
         match origin {
             ProfileOrigin::Fresh => self.seed_at_anchor(profile, entry.into(), now, out),
             ProfileOrigin::Existing(join) => {
