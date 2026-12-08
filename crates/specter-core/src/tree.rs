@@ -25,10 +25,10 @@ use std::sync::Arc;
 /// Synthetic segment representing the filesystem root `/`.
 ///
 /// Every absolute attach stands under the one root slot of this name ([`Tree::ensure_path`]), so
-/// descents have a guaranteed-existing starting ancestor; [`Tree::path_of`] reconstructs an absolute
-/// path back out because `PathBuf::push("/")` resets the buffer to absolute. The constant lives in
-/// [`Tree`] rather than in the engine because the path-parsing invariant it anchors is Tree-shape,
-/// not engine-lifecycle.
+/// descents have a guaranteed-existing starting ancestor, and every slot's path is absolute
+/// ([`Tree::path_of`]): the root's is this segment's own, and each slot's below it its parent's with
+/// its segment pushed. The constant lives in [`Tree`] rather than in the engine because the
+/// path-parsing invariant it anchors is Tree-shape, not engine-lifecycle.
 pub const FS_ROOT_SEGMENT: &str = "/";
 
 /// Why [`Tree::parse_attach_path`] refused a path.
@@ -134,8 +134,7 @@ impl Tree {
 
     /// Parse an absolute, UTF-8 attach path into a validated [`TreePath`]: its normal components.
     /// `Component::RootDir` yields none: the root is the one slot every absolute attach shares
-    /// ([`FS_ROOT_SEGMENT`]), and [`Tree::path_of`] reconstructs an absolute path on the way back
-    /// out (`PathBuf::push("/")` resets to absolute).
+    /// ([`FS_ROOT_SEGMENT`]).
     ///
     /// **Why on [`Tree`].** The validated invariants — root-anchored, segment shape — are Tree-shape
     /// invariants, not engine-lifecycle invariants. The parser lives next to the type that consumes
@@ -222,14 +221,6 @@ impl Tree {
         }
     }
 
-    /// Path of a freshly-created root: a single pushed segment built as `PathBuf::new().push(seg)`,
-    /// so `PathBuf::push`'s absolute-segment replace semantics apply.
-    fn build_root_path(seg: &str) -> Arc<Path> {
-        let mut pb = PathBuf::new();
-        pb.push(seg);
-        Arc::from(pb.as_path())
-    }
-
     /// Path of a freshly-created child: the parent's materialised path with `seg` pushed. The
     /// parent's is the join of its segments from the root down, so the child's is too. `parent` is
     /// live: the caller's stale check ran first.
@@ -251,7 +242,7 @@ impl Tree {
         }
         // Slot creation is the only place the segment string is materialised; the idempotent hit
         // above keys on `&str`.
-        let path = Self::build_root_path(segment);
+        let path = Arc::from(Path::new(segment));
         let id = self.nodes.insert(Resource::new(None, CompactString::from(segment), role, path));
         self.roots.push(id);
         id

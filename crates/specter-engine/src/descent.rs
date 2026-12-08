@@ -1446,8 +1446,7 @@ mod tests {
         assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
         assert_eq!(e.tree().get(tmp).unwrap().watch_demand(), 0);
 
-        // The emitted Watch op carries an *absolute* path — `Tree::path_of` reconstructs `/` because
-        // `PathBuf::push("/")` resets to absolute.
+        // The emitted Watch op carries an *absolute* path: the FS-root's slot holds `/` as its own.
         let watch_for_root = out.watch_ops.iter().find_map(|op| match op {
             specter_core::WatchOp::Watch { resource, path, .. } if *resource == root => {
                 Some(path.as_ref())

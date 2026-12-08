@@ -189,9 +189,9 @@ impl Engine {
     ///    here rather than enforced at the Tree type level — unit tests for lower-level Tree
     ///    functions (`coverage`, `watch`) still construct multi-root trees outside of the attach
     ///    pipeline.
-    /// 3. **`Tree::path_of` reconstructs absolute paths.** `PathBuf::push("/")` resets the buffer
-    ///    to absolute, so the Sensor's `WatchOp::Watch { path }` always carries an absolute path
-    ///    for any Profile registered through this pipeline.
+    /// 3. **`Tree::path_of` gives absolute paths.** The FS-root's slot holds `/` as its path and
+    ///    each slot below it its parent's with its segment pushed, so the Sensor's `WatchOp::Watch
+    ///    { path }` always carries an absolute path for any Profile registered through this pipeline.
     ///
     /// # Pipeline
     ///
