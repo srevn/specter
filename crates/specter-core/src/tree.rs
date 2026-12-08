@@ -470,15 +470,6 @@ impl Tree {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
-    /// Iterator over direct children of `id`. Order is the `BTreeMap`'s iteration order over the
-    /// child segment strings — **lexicographic by segment**: deterministic and local to this
-    /// directory, with no dependency on global Tree attach history. Consumers that need a different
-    /// order sort at the point of use; every current consumer is an exhaustive traversal or a
-    /// set-membership filter, so the order is correctness-irrelevant to them.
-    pub fn children_ids(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
-        self.nodes.get(id).into_iter().flat_map(|n| n.children.values().copied())
-    }
-
     /// The Profiles anchored at `id`, in attach order.
     pub fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
         self.nodes.get(id).into_iter().flat_map(|n| n.profiles.iter().map(|&(_, profile)| profile))

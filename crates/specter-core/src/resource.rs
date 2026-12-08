@@ -93,7 +93,7 @@ pub struct Resource {
     pub(crate) path: Arc<Path>,
     /// Direct children keyed by segment string. Each key equals the child's own `segment`. `BTreeMap`
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
-    /// dependency on global Tree attach history ([`crate::Tree::children_ids`]).
+    /// dependency on global Tree attach history.
     pub(crate) children: BTreeMap<CompactString, ResourceId>,
     /// The Profiles anchored at this slot, each beside its `config_hash`: a Profile is one per
     /// `(resource, config_hash)`, and this is where the pair is looked up
