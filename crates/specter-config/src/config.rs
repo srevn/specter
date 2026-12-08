@@ -519,9 +519,8 @@ fn validate_action_list(
     if errors.is_empty() { Ok(tree) } else { Err(errors) }
 }
 
-/// Validate a single action entry. The "exactly one variant set" rule is the single source of truth
-/// across `exec`, the conditional triple (`when` + `then` + optional `else`), and (future) `pipe` —
-/// it stays the same shape as new variants land.
+/// Validate a single action entry, which sets exactly one variant: `exec`, `pipe`, or the
+/// conditional, opened by any of `when`, `then` and `else`.
 ///
 /// `path` is the action's breadcrumb-style label (`"actions[0]"`, `"actions[0].then[1]"`, etc). Error
 /// messages quote it so operators can locate the offending entry without re-counting nested arrays.
@@ -530,20 +529,35 @@ fn validate_action_list(
 fn validate_one_action(
     watch_index: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
-    let is_exec = raw.exec.is_some();
-    let is_pipe = raw.pipe.is_some();
     let is_conditional = raw.when.is_some() || raw.then.is_some() || raw.otherwise.is_some();
-    let variants_set = usize::from(is_exec) + usize::from(is_pipe) + usize::from(is_conditional);
-    if variants_set == 0 {
-        return Err(vec![ValidationIssue::new(
+    match (raw.exec.as_deref(), raw.pipe.as_deref(), is_conditional) {
+        (None, None, false) => Err(vec![ValidationIssue::new(
             Some(watch_index),
             "actions",
             IssueKind::ActionMissingVariant,
             format!("{path}: must specify a variant (`exec`, `pipe`, or `when`/`then`)"),
-        )]);
-    }
-    if variants_set > 1 {
-        return Err(vec![ValidationIssue::new(
+        )]),
+        // `timeout` at the action level applies only to `exec`. Predicates (`when`) carry their own
+        // per-step `timeout` inside the nested `RawExec`; `pipe` stages each carry their own on the
+        // nested `RawExec` of each stage.
+        (None, Some(_), false) | (None, None, true) if raw.timeout.is_some() => {
+            Err(vec![ValidationIssue::new(
+                Some(watch_index),
+                "actions",
+                IssueKind::TimeoutNotApplicable,
+                format!(
+                    "{path}: top-level `timeout` requires `exec` \
+                     (predicates set `when.timeout`; pipe stages each set their own `timeout`)",
+                ),
+            )])
+        }
+        (Some(raw_argv), None, false) => {
+            validate_exec_argv(watch_index, path, "exec", raw_argv, raw.timeout, default_timeout)
+                .map(Action::Exec)
+        }
+        (None, Some(stages), false) => validate_pipe(watch_index, path, stages, default_timeout),
+        (None, None, true) => validate_conditional(watch_index, path, raw, depth, default_timeout),
+        _ => Err(vec![ValidationIssue::new(
             Some(watch_index),
             "actions",
             IssueKind::ActionAmbiguousVariant,
@@ -551,40 +565,8 @@ fn validate_one_action(
                 "{path}: must specify exactly one variant \
                  (`exec`, `pipe`, and `when`/`then` are mutually exclusive)",
             ),
-        )]);
+        )]),
     }
-    // `timeout` at the action level applies only to `exec`. Predicates (`when`) carry their own
-    // per-step `timeout` inside the nested `RawExec`; `pipe` stages each carry their own on the
-    // nested `RawExec` of each stage.
-    if raw.timeout.is_some() && !is_exec {
-        return Err(vec![ValidationIssue::new(
-            Some(watch_index),
-            "actions",
-            IssueKind::TimeoutNotApplicable,
-            format!(
-                "{path}: top-level `timeout` requires `exec` \
-                 (predicates set `when.timeout`; pipe stages each set their own `timeout`)",
-            ),
-        )]);
-    }
-    if let Some(raw_argv) = raw.exec.as_deref() {
-        return validate_exec_argv(
-            watch_index,
-            path,
-            "exec",
-            raw_argv,
-            raw.timeout,
-            default_timeout,
-        )
-        .map(Action::Exec);
-    }
-    if let Some(stages) = raw.pipe.as_deref() {
-        return validate_pipe(watch_index, path, stages, default_timeout);
-    }
-    if is_conditional {
-        return validate_conditional(watch_index, path, raw, depth, default_timeout);
-    }
-    unreachable!("variants_set ∈ {{1}} and exec/pipe/conditional are exhaustive")
 }
 
 /// Validate the `pipe = [{ exec = [...], timeout = "..." }, ...]` variant of a [`RawAction`].

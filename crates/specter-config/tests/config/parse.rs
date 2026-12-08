@@ -386,6 +386,17 @@ fn conditional_top_level_timeout_is_rejected() {
     assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutNotApplicable), "got {errors:?}");
 }
 
+/// An action that sets no variant is rejected as [`IssueKind::ActionMissingVariant`], and as that
+/// alone where it sets a top-level `timeout`: the timeout has no variant to be misplaced on.
+#[test]
+fn action_without_variant_is_rejected() {
+    let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
+                actions = [{ timeout = \"5s\" }]";
+    let error = Config::from_str(toml).unwrap_err();
+    let kinds: Vec<_> = validation_errors(error).iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [IssueKind::ActionMissingVariant]);
+}
+
 /// Nested conditional inside `then` lowers recursively — each nesting level produces its own
 /// predicate op with edges patched to the right surrounding context. Pinned to detect off-by-one
 /// drift in [`crate::action::lower_actions`] under nested input.
