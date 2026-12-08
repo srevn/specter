@@ -145,19 +145,13 @@ pub fn hasher_128() -> StableHasher<Sip128> {
 /// `put_u64` / `put_u32`. Pre-epoch instants take the `0u8` sign byte and encode the magnitude
 /// returned by `SystemTimeError::duration`; post-epoch take `1u8`.
 pub fn put_systemtime_into<H: Hasher>(t: SystemTime, h: &mut StableHasher<H>) {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => {
-            h.put_u8(1);
-            h.put_u64(d.as_secs());
-            h.put_u32(d.subsec_nanos());
-        }
-        Err(e) => {
-            let d = e.duration();
-            h.put_u8(0);
-            h.put_u64(d.as_secs());
-            h.put_u32(d.subsec_nanos());
-        }
-    }
+    let (sign, duration) = match t.duration_since(UNIX_EPOCH) {
+        Ok(duration) => (1, duration),
+        Err(error) => (0, error.duration()),
+    };
+    h.put_u8(sign);
+    h.put_u64(duration.as_secs());
+    h.put_u32(duration.subsec_nanos());
 }
 
 #[cfg(test)]
