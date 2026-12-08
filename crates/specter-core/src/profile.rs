@@ -1,9 +1,9 @@
 //! `Profile`, `ProfileMap`, and the state machine a Profile runs.
 //!
 //! `Profile.config_hash` is sealed onto the [`ProfileIdentity`] at its construction (one fold over
-//! `(config, max_settle, events)`) and is the lifetime-stable identity of the Profile. `ProfileMap`
-//! keeps `(resource, config_hash) → ProfileId` and updates `Resource.profiles` in lockstep —
-//! `attach`/`detach` are the only mutators of either index.
+//! `(config, max_settle, events)`) and is the lifetime-stable identity of the Profile. A Profile is
+//! one per `(resource, config_hash)`, the pair its anchor's slot records ([`Tree::find_profile`]):
+//! `ProfileMap::attach` and `ProfileMap::detach` are that record's only writers.
 
 use crate::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,

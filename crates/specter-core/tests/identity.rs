@@ -1,5 +1,5 @@
 //! The identity tiers together: shared Profile via `config_hash`, distinct Profile across
-//! `max_settle`/`pattern`, detach clears both indices, slot semantics under Profile anchoring.
+//! `max_settle`/`pattern`, detach clears the slot's record, slot semantics under Profile anchoring.
 //!
 //! These tests intentionally exercise the Sub addition flow (find then attach if absent) so any
 //! future shape change here is visible at this seam.
@@ -128,7 +128,7 @@ fn distinct_profile_for_distinct_pattern() {
 }
 
 #[test]
-fn detach_clears_back_references_on_both_sides() {
+fn detach_removes_the_profile_and_its_slots_record() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
