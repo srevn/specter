@@ -3,7 +3,7 @@
 
 use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::{key, nz};
+use specter_core::testkit::{key, non_zero};
 use specter_core::{
     EntryKind, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProfileId, ProofObligation,
     ScanConfig, Stamp, SubtreeScan,
@@ -43,7 +43,7 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     std::fs::write(&path, b"hello").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
 
     let profile = key(1);
     prober.submit(anchor_request(profile, path, 1));
@@ -68,7 +68,7 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     std::fs::write(tmp.path().join("sub/b.c"), b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
 
     let profile = key(1);
     prober.submit(subtree_request(profile, tmp.path().to_path_buf(), 7));
@@ -93,7 +93,7 @@ fn anchor_file_missing_yields_vanished() {
     let path = tmp.path().join("nope");
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(anchor_request(profile, path, 1));
 
@@ -109,7 +109,7 @@ fn subtree_missing_yields_vanished() {
     let path = tmp.path().join("nope");
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(subtree_request(profile, path, 1));
 
@@ -124,7 +124,7 @@ fn anchor_file_on_directory_yields_vanished() {
     let tmp = TempDir::new().unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(anchor_request(profile, tmp.path().to_path_buf(), 1));
 
@@ -141,7 +141,7 @@ fn subtree_on_file_yields_vanished() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(subtree_request(profile, path, 1));
 
@@ -158,7 +158,7 @@ fn correlation_is_echoed_unchanged() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(anchor_request(profile, path, 99));
 

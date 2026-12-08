@@ -3,11 +3,11 @@
 //! neither backs off — so a storm's burst converges a `settle` after the storm stops, unforced.
 
 use compact_str::CompactString;
-use specter_core::testkit::{dir_snap, dir_snap_nested};
+use specter_core::testkit::{dir_snapshot, dir_snapshot_nested};
 use specter_core::{
-    ChildEntry, ClassSet, DirMeta, DirSnapshot, EntryKind, FsEvent, FsIdentity, Input, LeafEntry,
-    ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole, SubAttachAnchor,
-    SubtreeScan,
+    ChildEntry, ClassSet, DirMetadata, DirSnapshot, EntryKind, FsEvent, FsIdentity, Input,
+    LeafEntry, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole,
+    SubAttachAnchor, SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -34,7 +34,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
         now,
     );
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
     let seed_settled = seed_to_idle(&mut e, profile, &snap, now);
@@ -75,7 +75,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     // The verify shows `a.rs` grown, a move its events announced over the baseline the Seed pinned:
     // the response folds to `Stable(StableReason::Natural)` on the first sample — single dispatch
     // fires the Effect.
-    let grown = dir_snap_nested(&[(
+    let grown = dir_snapshot_nested(&[(
         "a.rs",
         ChildEntry::Leaf(LeafEntry::synthetic(
             EntryKind::File,
@@ -145,7 +145,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_settled = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Kick off a Standard burst with one event, rebased past the Seed-establishment window.
     let t_event = seed_settled + Duration::from_millis(10);
@@ -184,7 +184,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
             )),
         );
         let degraded_snap = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
+            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
             0,
             entries,
         ));

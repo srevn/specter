@@ -4,7 +4,7 @@
 
 use super::{Harness, next_corr};
 use specter_actuator::testkit::{per_file_effect, pipe_program};
-use specter_core::testkit::{key, nz};
+use specter_core::testkit::{key, non_zero};
 use specter_core::{EffectOutcome, Input, Termination};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// `Exit(7)`, not the SIGTERM that stopped stage 0.
 #[test]
 fn pipe_drain_does_not_block_on_hung_stage_0() {
-    let mut harness = Harness::new(nz(2));
+    let mut harness = Harness::new(non_zero(2));
     let program =
         pipe_program([vec!["/bin/sleep", "60"], vec!["/bin/sh", "-c", "sleep 2; exit 7"]]);
     let sub_seed: u64 = 0xf1_0001;
@@ -51,7 +51,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
 /// when `echo` exits, and the pipe is `Ok`.
 #[test]
 fn pipe_drain_all_ok_completes_ok() {
-    let mut harness = Harness::new(nz(2));
+    let mut harness = Harness::new(non_zero(2));
     let program = pipe_program([vec!["/bin/echo", "hi"], vec!["/bin/cat"]]);
     let sub_seed: u64 = 0xf1_0002;
     harness.submit(per_file_effect(
@@ -78,7 +78,7 @@ fn pipe_drain_all_ok_completes_ok() {
 /// the reader did.
 #[test]
 fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
-    let mut harness = Harness::new(nz(2));
+    let mut harness = Harness::new(non_zero(2));
     let program = pipe_program([
         vec![
             "/bin/sh",

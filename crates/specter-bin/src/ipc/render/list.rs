@@ -22,10 +22,10 @@ use crate::ipc::render::style::{self, PadRight, Rule, Styler};
 /// Render the response as one operator-readable block into the caller's buffer.
 ///
 /// `wide = true` includes the four extra columns. Writes `no watches declared\n` for an empty
-/// response so the operator sees a definite signal, not blank output. `sty` gates ANSI styling on
-/// the resolved stdout stream.
-pub(crate) fn render(out: &mut String, resp: &ListResponse, wide: bool, sty: Styler) {
-    if resp.rows.is_empty() {
+/// response so the operator sees a definite signal, not blank output. `styler` gates ANSI styling
+/// on the resolved stdout stream.
+pub(crate) fn render(out: &mut String, response: &ListResponse, wide: bool, styler: Styler) {
+    if response.rows.is_empty() {
         out.push_str("no watches declared\n");
         return;
     }
@@ -34,7 +34,7 @@ pub(crate) fn render(out: &mut String, resp: &ListResponse, wide: bool, sty: Sty
     // Render every cell once into a `cols × rows` grid. Indexed by `[col][row]` so the width fold
     // is a single linear pass per column.
     let grid: Vec<Vec<Cell>> =
-        columns.iter().map(|col| resp.rows.iter().map(col.render).collect()).collect();
+        columns.iter().map(|col| response.rows.iter().map(col.render).collect()).collect();
 
     let widths: Vec<usize> = columns
         .iter()
@@ -44,11 +44,11 @@ pub(crate) fn render(out: &mut String, resp: &ListResponse, wide: bool, sty: Sty
         })
         .collect();
 
-    out.reserve(256 + 64 * resp.rows.len());
-    write_header(out, columns, &widths, sty);
-    write_separator(out, &widths, sty);
-    for row_idx in 0..resp.rows.len() {
-        write_row(out, &grid, &widths, row_idx, sty);
+    out.reserve(256 + 64 * response.rows.len());
+    write_header(out, columns, &widths, styler);
+    write_separator(out, &widths, styler);
+    for row_index in 0..response.rows.len() {
+        write_row(out, &grid, &widths, row_index, styler);
     }
 }
 
@@ -88,11 +88,11 @@ impl Cell {
     }
 }
 
-/// Map an `Option` to a cell: `Some` through `f`, `None` to the shared [`Cell::missing`] marker.
-/// Collapses the `Option → "-"` arm every optional column would otherwise restate — including the
-/// styled present-arms (`state`, `disabled`, the ids), since `f` returns any [`Cell`].
-fn present_or_missing<T>(value: Option<T>, f: impl FnOnce(T) -> Cell) -> Cell {
-    value.map_or_else(Cell::missing, f)
+/// Map an `Option` to a cell: `Some` through `present`, `None` to the shared [`Cell::missing`]
+/// marker. Collapses the `Option → "-"` arm every optional column would otherwise restate — including
+/// the styled present-arms (`state`, `disabled`, the ids), since `present` returns any [`Cell`].
+fn present_or_missing<T>(value: Option<T>, present: impl FnOnce(T) -> Cell) -> Cell {
+    value.map_or_else(Cell::missing, present)
 }
 
 const DEFAULT_COLUMNS: &[Column] = &[
@@ -125,37 +125,39 @@ const ALL_COLUMNS: &[Column] = &[
 /// invisible in fixed-width terminals; the separator row only joins its rules with it.
 const COL_GAP: &str = "  ";
 
-fn write_header(out: &mut String, columns: &[Column], widths: &[usize], sty: Styler) {
-    for (col, &w) in columns.iter().zip(widths) {
-        let _ = write!(out, "{}{COL_GAP}", sty.paint(style::LABEL, PadRight(col.header, w)));
+fn write_header(out: &mut String, columns: &[Column], widths: &[usize], styler: Styler) {
+    for (col, &width) in columns.iter().zip(widths) {
+        let _ = write!(out, "{}{COL_GAP}", styler.paint(style::LABEL, PadRight(col.header, width)));
     }
     out.push('\n');
 }
 
 /// One box-drawing dash per column-width cell, joined by [`COL_GAP`]. Each column's dash row matches
 /// the header / data widths exactly, so the separator lines up under the labels regardless of cell
-/// length. The dash run is a [`Rule`] per column painted [`style::DELIM`] — the N-rules-joined-by-gap
-/// shape, not one rule.
-fn write_separator(out: &mut String, widths: &[usize], sty: Styler) {
+/// length. The dash run is a [`Rule`] per column painted [`style::DELIMITER`] — the
+/// N-rules-joined-by-gap shape, not one rule.
+fn write_separator(out: &mut String, widths: &[usize], styler: Styler) {
     let mut joiner = "";
-    for &w in widths {
-        let _ = write!(out, "{joiner}{}", sty.paint(style::DELIM, Rule(w)));
+    for &width in widths {
+        let _ = write!(out, "{joiner}{}", styler.paint(style::DELIMITER, Rule(width)));
         joiner = COL_GAP;
     }
     out.push('\n');
 }
 
-fn write_row(out: &mut String, grid: &[Vec<Cell>], widths: &[usize], row_idx: usize, sty: Styler) {
-    for (col_idx, &w) in widths.iter().enumerate() {
-        let cell = &grid[col_idx][row_idx];
-        let _ = write!(out, "{}{COL_GAP}", sty.paint(cell.style, PadRight(&cell.text, w)));
+fn write_row(
+    out: &mut String, grid: &[Vec<Cell>], widths: &[usize], row_index: usize, styler: Styler,
+) {
+    for (col_index, &width) in widths.iter().enumerate() {
+        let cell = &grid[col_index][row_index];
+        let _ = write!(out, "{}{COL_GAP}", styler.paint(cell.style, PadRight(&cell.text, width)));
     }
     out.push('\n');
 }
 
 // --- Per-column renderers. Each returns a [`Cell`]; `-` (painted [`style::MISSING`]) is the
 // operator-visible "missing" marker shared with `show`'s vocabulary. `state` carries its phase hue,
-// `disabled` is [`style::OFF`], a failed last run [`style::ERR`], the ids are [`style::SECONDARY`];
+// `disabled` is [`style::OFF`], a failed last run [`style::ERROR`], the ids are [`style::SECONDARY`];
 // every other value is unstyled data.
 
 fn col_name(row: &ListRow) -> Cell {
@@ -178,10 +180,10 @@ fn col_fires(row: &ListRow) -> Cell {
     present_or_missing(row.fire_count, |n| Cell::data(n.to_string()))
 }
 
-/// `ok`, or `failed`, painted [`style::ERR`], where a command of the watch's last run failed.
+/// `ok`, or `failed`, painted [`style::ERROR`], where a command of the watch's last run failed.
 fn col_last_run(row: &ListRow) -> Cell {
     present_or_missing(row.last_run.as_ref(), |run| match run.failures {
-        Some(_) => Cell::styled("failed".to_string(), style::ERR),
+        Some(_) => Cell::styled("failed".to_string(), style::ERROR),
         None => Cell::data("ok".to_string()),
     })
 }
@@ -193,7 +195,7 @@ fn col_reaction(row: &ListRow) -> Cell {
 }
 
 fn col_disabled(row: &ListRow) -> Cell {
-    present_or_missing(row.disabled, |src| Cell::styled(src.to_string(), style::OFF))
+    present_or_missing(row.disabled, |source| Cell::styled(source.to_string(), style::OFF))
 }
 
 fn col_profile_id(row: &ListRow) -> Cell {
@@ -209,7 +211,7 @@ fn col_dedup(row: &ListRow) -> Cell {
 }
 
 fn col_settle(row: &ListRow) -> Cell {
-    present_or_missing(row.settle_ms, |ms| Cell::data(format!("{ms}ms")))
+    present_or_missing(row.settle_ms, |millis| Cell::data(format!("{millis}ms")))
 }
 
 #[cfg(test)]

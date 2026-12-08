@@ -34,10 +34,10 @@
 //!
 //! `set_read_timeout(Some(remaining))` writes `SO_RCVTIMEO`, which the kernel applies per `recv(2)`
 //! syscall — every recv that returns `Ok(n > 0)` resets the per-syscall timer. A daemon trickling
-//! diag bytes one-at-a-time could in principle exceed the loop's cumulative `remaining` budget by
-//! many seconds inside a single `read_line` (which may issue multiple `recv`s to fill the line).
+//! diagnostic bytes one-at-a-time could in principle exceed the loop's cumulative `remaining` budget
+//! by many seconds inside a single `read_line` (which may issue multiple `recv`s to fill the line).
 //!
-//! In practice, the daemon's diag emission is one-line-per-write
+//! In practice, the daemon's diagnostic emission is one-line-per-write
 //! ([`crate::ipc::framing::encode_line`] returns a single `Vec<u8>` that `write_all` ships in one
 //! syscall), so the per-syscall and cumulative budgets agree to within scheduler jitter. A
 //! cumulative-deadline implementation (mio on the client side) is heavyweight for a single-stream
@@ -52,7 +52,7 @@ use std::time::Instant;
 use crate::ipc::client::connect::Verb;
 use crate::ipc::client::subscribe;
 use crate::ipc::protocol::WireId;
-use crate::ipc::render::diag;
+use crate::ipc::render::diagnostic;
 use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
 
 /// Run the `specter wait` stream loop.
@@ -61,7 +61,7 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     let deadline = args.timeout.map(|d| Instant::now() + d);
 
     let name = CompactString::from(args.name.as_str());
-    let (mut sub, target) = match subscribe::open_watch(verb, name) {
+    let (mut subscription, target) = match subscribe::open_watch(verb, name) {
         Ok(opened) => opened,
         Err(code) => return code,
     };
@@ -69,7 +69,7 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
     // Indefinite wait: clear the connect-time 5s deadline once. Re-clearing on every iteration would
     // waste a syscall per event with no observable effect.
     if deadline.is_none()
-        && let Err(error) = sub.set_read_timeout(None)
+        && let Err(error) = subscription.set_read_timeout(None)
     {
         return verb.fail(format_args!("clear read deadline failed: {error}"));
     }
@@ -85,13 +85,13 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
             if remaining.is_zero() {
                 return ExitCode::from(124);
             }
-            if let Err(error) = sub.set_read_timeout(Some(remaining)) {
+            if let Err(error) = subscription.set_read_timeout(Some(remaining)) {
                 return verb.fail(format_args!("set deadline failed: {error}"));
             }
         }
 
-        match sub.read_next() {
-            Ok(Some(line)) => match classify(args.kind, line.diag(), target) {
+        match subscription.read_next() {
+            Ok(Some(line)) => match classify(args.kind, line.diagnostic(), target) {
                 Match::Matched => return emit_matched(verb, &line),
                 Match::DetachBeforeFire => {
                     verb.emit_error(format_args!("target detached before fire"));
@@ -159,7 +159,7 @@ const fn classify(kind: WaitKind, wire: &WireDiagnostic, target: WireId) -> Matc
 fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut rendered = String::with_capacity(256);
-    diag::render(&mut rendered, line, verb.stdout_styler());
+    diagnostic::render(&mut rendered, line, verb.stdout_styler());
     if let Err(error) = stdout.write_all(rendered.as_bytes()).and_then(|()| stdout.flush()) {
         // A BrokenPipe on the confirmation line still represents a matched wait — operators piping
         // `wait` into something that closes early want the same `0` they'd get from a non-piped run.
@@ -265,8 +265,9 @@ mod tests {
         assert!(matches!(classify(WaitKind::Detach, &sub_fired(), TARGET), Match::Skip));
     }
 
-    /// `SubRebound` (a `modified_params` rebind, per-Sub but neither a fire nor a detach) is `Skip`
-    /// for both kinds — the Sub is alive and in the engine, the operator's wait should continue.
+    /// `SubRebound` (a `modified_parameters` rebind, per-Sub but neither a fire nor a detach) is
+    /// `Skip` for both kinds — the Sub is alive and in the engine, the operator's wait should
+    /// continue.
     #[test]
     fn classify_subrebound_is_skip_for_both_kinds() {
         assert!(matches!(classify(WaitKind::Fire, &sub_rebound(), TARGET), Match::Skip));

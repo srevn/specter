@@ -9,7 +9,7 @@
 //! Labels align through the shared [`super::label_cell`] primitive, so operators reading `status`
 //! and `show` see the same vertical anchor for the value column. Labels paint [`style::LABEL`]; the
 //! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`] and the `Unknown`
-//! arm is [`style::ERR`]. Under `Styler::Plain` the output is byte-identical to the pre-color view.
+//! arm is [`style::ERROR`]. Under `Styler::Plain` the output is byte-identical to the pre-color view.
 
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
@@ -25,21 +25,21 @@ use crate::ipc::wire::{
     WireTermination, WireUnwatchableKind, WireWindowTrigger,
 };
 
-/// Render the response as one operator-readable block into the caller's buffer. `sty` gates ANSI
+/// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
 /// styling on the resolved stdout stream.
-pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
-    match resp {
-        ShowResponse::Active(d) => render_active(out, d, sty),
+pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) {
+    match response {
+        ShowResponse::Active(d) => render_active(out, d, styler),
         ShowResponse::Disabled { name, source } => {
-            let _ = writeln!(out, "{name}: {} ({source})", sty.paint(style::OFF, "disabled"));
+            let _ = writeln!(out, "{name}: {} ({source})", styler.paint(style::OFF, "disabled"));
         }
         ShowResponse::Unknown { name } => {
             let _ = writeln!(
                 out,
                 "{}: {} {}",
-                sty.paint(style::ERR, name),
-                sty.paint(style::ERR, "unknown"),
-                sty.paint(style::SECONDARY, "— not in config, not runtime-disabled"),
+                styler.paint(style::ERROR, name),
+                styler.paint(style::ERROR, "unknown"),
+                styler.paint(style::SECONDARY, "— not in config, not runtime-disabled"),
             );
         }
     }
@@ -99,23 +99,28 @@ pub(crate) fn render(out: &mut String, resp: &ShowResponse, sty: Styler) {
 /// minted program (1 op):
 ///   [0] exec /bin/rotate (timeout 4h)  ok→escape fail→terminate
 /// ```
-fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
+fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     out.reserve(512);
-    let _ = writeln!(out, "{}", sty.paint(style::LABEL, d.name.as_str()));
-    let _ = writeln!(out, "{}", sty.paint(style::DELIM, Rule(d.name.len().max(40))));
-    state_lines(out, d.state.as_ref(), sty);
-    match d.anchor.as_ref() {
-        Some(p) => {
-            let _ = writeln!(out, "{}{}", label_cell(sty, "anchor"), p);
+    let _ = writeln!(out, "{}", styler.paint(style::LABEL, details.name.as_str()));
+    let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(details.name.len().max(40))));
+    state_lines(out, details.state.as_ref(), styler);
+    match details.anchor.as_ref() {
+        Some(anchor) => {
+            let _ = writeln!(out, "{}{}", label_cell(styler, "anchor"), anchor);
         }
-        None => missing_line(out, sty, "anchor"),
+        None => missing_line(out, styler, "anchor"),
     }
     // The reaction token shares `WireReactionKind`'s wire vocabulary, so the human view and `list`'s
     // REACTION column read identically.
-    let _ = writeln!(out, "{}{}", label_cell(sty, "reaction"), WireReactionKind::from(&d.reaction));
+    let _ = writeln!(
+        out,
+        "{}{}",
+        label_cell(styler, "reaction"),
+        WireReactionKind::from(&details.reaction)
+    );
     // Per-variant block, then the shared tail; the program section renders last under a
     // variant-attributed header.
-    let (program, program_header) = match &d.reaction {
+    let (program, program_header) = match &details.reaction {
         WireReaction::Spawn {
             scope,
             max_settle_ms,
@@ -129,49 +134,50 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
             absorb,
             absorb_count,
         } => {
-            let _ = writeln!(out, "{}{}", label_cell(sty, "scope"), effect_scope_str(*scope));
-            let _ = writeln!(out, "{}{}", label_cell(sty, "settle"), configured(d.settle_ms));
+            let _ = writeln!(out, "{}{}", label_cell(styler, "scope"), effect_scope_str(*scope));
             let _ =
-                writeln!(out, "{}{}", label_cell(sty, "max_settle"), configured(*max_settle_ms));
-            events_line(out, sty, "events", *events);
+                writeln!(out, "{}{}", label_cell(styler, "settle"), configured(details.settle_ms));
+            let _ =
+                writeln!(out, "{}{}", label_cell(styler, "max_settle"), configured(*max_settle_ms));
+            events_line(out, styler, "events", *events);
             let entries = &unwatched.entries;
             if entries.count > 0 {
                 let count = counted(entries.count, "entry holds", "entries hold");
-                let _ = writeln!(out, "{}{count} no kernel watch", label_cell(sty, "unwatched"));
+                let _ = writeln!(out, "{}{count} no kernel watch", label_cell(styler, "unwatched"));
                 path_lines(out, &entries.first, entries.unnamed());
             }
             let _ = writeln!(
                 out,
                 "{}{} (suppressed: {}, absorbed: {})",
-                label_cell(sty, "fires"),
+                label_cell(styler, "fires"),
                 fire_count,
                 dedup_suppressed_count,
                 absorb_count,
             );
             match last_fired_at.as_ref() {
-                Some(t) => {
-                    let _ = writeln!(out, "{}{}", label_cell(sty, "last fired"), t);
+                Some(at) => {
+                    let _ = writeln!(out, "{}{}", label_cell(styler, "last fired"), at);
                 }
-                None => missing_line(out, sty, "last fired"),
+                None => missing_line(out, styler, "last fired"),
             }
             match last_run {
                 Some(WireLastRun { at, commands, failures }) => {
                     let commands = counted(commands.get() as usize, "command", "commands");
-                    let label = label_cell(sty, "last run");
+                    let label = label_cell(styler, "last run");
                     let _ = match failures {
                         Some(WireFailures { failed, last }) => writeln!(
                             out,
                             "{label}{at}  {}: {failed} of {commands} ({})",
-                            sty.paint(style::ERR, "failed"),
+                            styler.paint(style::ERROR, "failed"),
                             ending(*last),
                         ),
                         None => writeln!(out, "{label}{at}  ok: {commands}"),
                     };
                 }
-                None => missing_line(out, sty, "last run"),
+                None => missing_line(out, styler, "last run"),
             }
             if let Some(window) = absorb {
-                absorbing_line(out, sty, "", window);
+                absorbing_line(out, styler, "", window);
             }
             (program, "program")
         }
@@ -184,49 +190,50 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
             minted_live,
             minted_absorbing,
         } => {
-            let _ = writeln!(out, "{}{}", label_cell(sty, "settle"), configured(d.settle_ms));
-            let _ = writeln!(out, "{}{}", label_cell(sty, "minted live"), minted_live);
+            let _ =
+                writeln!(out, "{}{}", label_cell(styler, "settle"), configured(details.settle_ms));
+            let _ = writeln!(out, "{}{}", label_cell(styler, "minted live"), minted_live);
             let _ = writeln!(
                 out,
                 "{}{}",
-                label_cell(sty, "minted settle"),
+                label_cell(styler, "minted settle"),
                 configured(*minted_settle_ms),
             );
             let _ = writeln!(
                 out,
                 "{}{}",
-                label_cell(sty, "minted max_settle"),
+                label_cell(styler, "minted max_settle"),
                 configured(*minted_max_settle_ms),
             );
             let _ = writeln!(
                 out,
                 "{}{}",
-                label_cell(sty, "minted scope"),
+                label_cell(styler, "minted scope"),
                 effect_scope_str(*minted_scope),
             );
-            events_line(out, sty, "minted events", *minted_events);
+            events_line(out, styler, "minted events", *minted_events);
             if let Some(absorbing) = minted_absorbing {
                 let matches = counted(*minted_live, "match", "matches");
                 let lead = format_args!("{} of {matches}, ", absorbing.armed);
-                absorbing_line(out, sty, lead, &absorbing.last);
+                absorbing_line(out, styler, lead, &absorbing.last);
             }
             (minted_program, "minted program")
         }
     };
     // Label matches the wire key, so an operator correlating `-o human` with `-o json` reads one
     // vocabulary.
-    if let Some(src) = d.minted_by {
-        let _ = writeln!(out, "{}{}", label_cell(sty, "minted_by"), src.0);
+    if let Some(template) = details.minted_by {
+        let _ = writeln!(out, "{}{}", label_cell(styler, "minted_by"), template.0);
     }
-    let _ = writeln!(out, "{}{}", label_cell(sty, "sub_id"), d.sub.0);
-    let _ = writeln!(out, "{}{}", label_cell(sty, "profile_id"), d.profile.0);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "sub_id"), details.sub.0);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "profile_id"), details.profile.0);
     out.push('\n');
     // The program header is a section label, painted `LABEL` like the others; the lines below it
     // stay plain — the daemon pre-renders each as an opaque string the renderer does not re-tokenize.
     let _ = writeln!(
         out,
         "{}",
-        sty.paint(
+        styler.paint(
             style::LABEL,
             format_args!("{program_header} ({}):", counted(program.len(), "op", "ops"))
         ),
@@ -240,12 +247,13 @@ fn render_active(out: &mut String, d: &SubDetails, sty: Styler) {
 /// before its run, what else bounds the wait: its deadline, what last opened its window, and the
 /// directories it cannot read. A missing state — the projection surfaces a gone Profile rather than
 /// panicking the daemon — is `-`, as `list`'s `STATE` has it.
-fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
+fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
     let Some(state) = state else {
-        return missing_line(out, sty, "state");
+        return missing_line(out, styler, "state");
     };
     let label = WireStateLabel::from(state);
-    let _ = write!(out, "{}{}", label_cell(sty, "state"), sty.paint(style::state(label), label));
+    let _ =
+        write!(out, "{}{}", label_cell(styler, "state"), styler.paint(style::state(label), label));
     match state {
         WireState::Idle { left_unread: None } | WireState::Parked { resumes_at: None } => {
             out.push('\n');
@@ -277,11 +285,11 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
                 }
                 _ => reason(out, format_args!("reads again in {}", measured(*reads_in_ms))),
             }
-            burst_lines(out, sty, burst);
+            burst_lines(out, styler, burst);
         }
         WireState::Verifying { burst, read_ms } => {
             reason(out, format_args!("reading for {}", measured(*read_ms)));
-            burst_lines(out, sty, burst);
+            burst_lines(out, styler, burst);
         }
         WireState::Draining { burst, held_by } => {
             if held_by.count == 0 {
@@ -289,7 +297,7 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
             } else {
                 reason(out, format_args!("held by {}", holders(held_by)));
             }
-            burst_lines(out, sty, burst);
+            burst_lines(out, styler, burst);
         }
         WireState::Awaiting { commands, ended } => {
             let commands = counted(commands.get() as usize, "command", "commands");
@@ -303,11 +311,11 @@ fn state_lines(out: &mut String, state: Option<&WireState>, sty: Styler) {
 
 /// Write the `label` line: the classes of `events`, as a `[[watch]]` names them. An empty mask, which
 /// no `[[watch]]` can set, is the projection's word for a gone Profile: `-`, as its `state` is.
-fn events_line(out: &mut String, sty: Styler, label: &str, events: WireClassSet) {
+fn events_line(out: &mut String, styler: Styler, label: &str, events: WireClassSet) {
     if events.0.is_empty() {
-        return missing_line(out, sty, label);
+        return missing_line(out, styler, label);
     }
-    let _ = write!(out, "{}", label_cell(sty, label));
+    let _ = write!(out, "{}", label_cell(styler, label));
     let mut joiner = "";
     for word in events.words() {
         let _ = write!(out, "{joiner}{word}");
@@ -328,10 +336,10 @@ fn continued_line(out: &mut String, text: impl Display) {
 
 /// What a burst before its run waits on besides the state's own wait: its deadline, what last opened
 /// its window, and the directories it had cause to read and could not.
-fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
+fn burst_lines(out: &mut String, styler: Styler, burst: &WireBurst) {
     match burst.deadline_in_ms {
         0 => continued_line(out, "deadline reached"),
-        ms => continued_line(out, format_args!("deadline in {}", measured(ms))),
+        millis => continued_line(out, format_args!("deadline in {}", measured(millis))),
     }
     if let Some(opened) = &burst.opened {
         let what = match (opened.opened_by, &opened.opened_path) {
@@ -340,13 +348,13 @@ fn burst_lines(out: &mut String, sty: Styler, burst: &WireBurst) {
             (WireWindowTrigger::Event, None) => "changes were announced",
             (WireWindowTrigger::Surprise, None) => "what an earlier read left is read again",
         };
-        let _ = writeln!(out, "{}{what}", label_cell(sty, "last"));
+        let _ = writeln!(out, "{}{what}", label_cell(styler, "last"));
         if let Some(path) = &opened.opened_path {
             continued_line(out, path);
         }
     }
     if let [first, rest @ ..] = &burst.unread.first[..] {
-        let _ = writeln!(out, "{}{first}", label_cell(sty, "cannot read"));
+        let _ = writeln!(out, "{}{first}", label_cell(styler, "cannot read"));
         path_lines(out, rest, burst.unread.unnamed());
     }
 }
@@ -363,20 +371,20 @@ fn path_lines(out: &mut String, paths: &[WirePath], unnamed: usize) {
 
 /// The watches `held_by` names, a removed one said so, then how many more it counts.
 fn holders(held_by: &WireSome<WireHolder>) -> impl Display + '_ {
-    fmt::from_fn(move |f| {
+    fmt::from_fn(move |formatter| {
         let mut joiner = "";
         for holder in &held_by.first {
             match holder {
-                WireHolder::Watch(name) => write!(f, "{joiner}{name}")?,
+                WireHolder::Watch(name) => write!(formatter, "{joiner}{name}")?,
                 WireHolder::Removed(name) => {
-                    write!(f, "{joiner}{name} (removed; its commands still run)")?;
+                    write!(formatter, "{joiner}{name} (removed; its commands still run)")?;
                 }
             }
             joiner = ", ";
         }
         match held_by.unnamed() {
             0 => Ok(()),
-            unnamed => write!(f, " and {unnamed} more"),
+            unnamed => write!(formatter, " and {unnamed} more"),
         }
     })
 }
@@ -389,25 +397,25 @@ const fn unwatchable_kind(kind: WireUnwatchableKind) -> &'static str {
     }
 }
 
-/// `ms`, a duration a `[[watch]]` set, in the grammar it is set in, exactly.
-const fn configured(ms: u64) -> DisplayDuration {
-    DisplayDuration(Duration::from_millis(ms))
+/// `millis`, a duration a `[[watch]]` set, in the grammar it is set in, exactly.
+const fn configured(millis: u64) -> DisplayDuration {
+    DisplayDuration(Duration::from_millis(millis))
 }
 
-/// `ms`, a time the daemon measured, in the grammar a `[[watch]]` takes: milliseconds under a second,
-/// whole seconds from one.
-const fn measured(ms: u64) -> DisplayDuration {
-    let duration = Duration::from_millis(ms);
-    DisplayDuration(if ms < 1_000 { duration } else { Duration::from_secs(duration.as_secs()) })
+/// `millis`, a time the daemon measured, in the grammar a `[[watch]]` takes: milliseconds under a
+/// second, whole seconds from one.
+const fn measured(millis: u64) -> DisplayDuration {
+    let duration = Duration::from_millis(millis);
+    DisplayDuration(if millis < 1_000 { duration } else { Duration::from_secs(duration.as_secs()) })
 }
 
 /// Write the `absorbing` line for a live window — the projection drops an inert one: `lead` (a mint
 /// row's count of its matches), then when the window ends and how it retires.
-fn absorbing_line(out: &mut String, sty: Styler, lead: impl Display, window: &WireAbsorbWindow) {
+fn absorbing_line(out: &mut String, styler: Styler, lead: impl Display, window: &WireAbsorbWindow) {
     let _ = writeln!(
         out,
         "{}{lead}until {} ({})",
-        label_cell(sty, "absorbing"),
+        label_cell(styler, "absorbing"),
         window.expiry,
         absorb_mode_str(window.mode),
     );
@@ -416,15 +424,15 @@ fn absorbing_line(out: &mut String, sty: Styler, lead: impl Display, window: &Wi
 /// Write a `label   -` line for a value the projection surfaced as `None` — the `-` painted
 /// [`style::MISSING`]. Shared by the optional `Active` fields (`state` / `anchor` / `last fired` /
 /// `last run`).
-fn missing_line(out: &mut String, sty: Styler, label: &str) {
-    let _ = writeln!(out, "{}{}", label_cell(sty, label), sty.paint(style::MISSING, "-"));
+fn missing_line(out: &mut String, styler: Styler, label: &str) {
+    let _ = writeln!(out, "{}{}", label_cell(styler, label), styler.paint(style::MISSING, "-"));
 }
 
 /// View-local label for a [`WireEffectScope`] — hyphenated form already familiar from the config
 /// TOML (`scope = "subtree-root"`). The wire's own snake-case projection lives on
 /// [`WireEffectScope::as_str`]; `show.rs` chooses to diverge for the detail block.
-const fn effect_scope_str(s: WireEffectScope) -> &'static str {
-    match s {
+const fn effect_scope_str(scope: WireEffectScope) -> &'static str {
+    match scope {
         WireEffectScope::SubtreeRoot => "subtree-root",
         WireEffectScope::PerStableFile => "per-stable-file",
     }
@@ -444,9 +452,9 @@ fn ending(ended: WireTermination) -> impl Display {
 /// View-local mode label for the `absorbing until …` line. Hyphenated to match this view's label
 /// table (`subtree-root`, `per-stable-file`); `persist` is the bare form since the expiry instant
 /// already sits on the same line. The wire's own snake-case projection lives on
-/// [`WireAbsorbMode::as_str`]; `diag`/`tail` reach it through `Display`.
-const fn absorb_mode_str(m: WireAbsorbMode) -> &'static str {
-    match m {
+/// [`WireAbsorbMode::as_str`]; `diagnostic`/`tail` reach it through `Display`.
+const fn absorb_mode_str(mode: WireAbsorbMode) -> &'static str {
+    match mode {
         WireAbsorbMode::ConsumeOnFirst => "consume-on-first",
         WireAbsorbMode::PersistUntil => "persist",
     }

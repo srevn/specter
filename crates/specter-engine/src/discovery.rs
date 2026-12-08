@@ -128,16 +128,16 @@ impl MatchSet {
         }
         for (name, child) in dir.entries() {
             match child {
-                ChildEntry::Dir(DirChild::Covered(sub)) => {
+                ChildEntry::Dir(DirChild::Covered(listing)) => {
                     // `Opened` holds down the branch: below a directory the baseline could not read
                     // it saw nothing, so `before` turns `Unseen` there while the branch stays opened.
-                    let before = before.child(name, sub.root_meta().fs_id());
+                    let before = before.child(name, listing.root_metadata().fs_id());
                     let branch = match before {
                         PriorDir::Denied => Branch::Opened,
                         PriorDir::Listed(_) | PriorDir::Unseen => branch,
                     };
                     let resource = listed_slot(tree, resource, name);
-                    self.resolve_level(tree, resource, sub, before, branch, depth - 1);
+                    self.resolve_level(tree, resource, listing, before, branch, depth - 1);
                 }
                 ChildEntry::Dir(DirChild::Denied(_)) => {
                     self.denied.extend(tree.find(Some(resource), name));
@@ -235,12 +235,12 @@ impl Engine {
             profile.resource(),
             root,
             // The seal that follows rebases the baseline onto `root`; until then it is the prior.
-            PriorDir::root(profile.baseline_dir(), root.root_meta().fs_id()),
+            PriorDir::root(profile.baseline_dir(), root.root_metadata().fs_id()),
             pattern.terminus_depth(),
         );
-        for &m in &matches.matched {
+        for &matched in &matches.matched {
             for &template in &templates {
-                self.mint_missing(template, m, now, out);
+                self.mint_missing(template, matched, now, out);
             }
         }
         for &template in &templates {
@@ -251,9 +251,12 @@ impl Engine {
         }
     }
 
-    /// Seat `template`'s Sub at `m` unless it holds one there. In a branch that stood the miss enters
-    /// as the template's miss; in one that opened it is an enumeration, whatever the template holds.
-    fn mint_missing(&mut self, template: SubId, m: Match, now: Instant, out: &mut StepOutput) {
+    /// Seat `template`'s Sub at `matched` unless it holds one there. In a branch that stood the miss
+    /// enters as the template's miss; in one that opened it is an enumeration, whatever the template
+    /// holds.
+    fn mint_missing(
+        &mut self, template: SubId, matched: Match, now: Instant, out: &mut StepOutput,
+    ) {
         let Some(Reaction::Mint { spec, state }) = self.subs.get(template).map(Sub::reaction)
         else {
             return;
@@ -263,17 +266,17 @@ impl Engine {
         // and a rebind is handed none — so every mint of it carries this hash.
         if self
             .tree
-            .find_profile(m.resource, spec.identity().config_hash())
+            .find_profile(matched.resource, spec.identity().config_hash())
             .and_then(|profile| self.subs.minted_at(template, profile))
             .is_some()
         {
             return;
         }
-        let entry = match m.branch {
+        let entry = match matched.branch {
             Branch::Standing => state.miss(),
             Branch::Opened => MintEntry::Enumerated,
         };
-        self.mint_sub(template, m.resource, m.kind, entry, now, out);
+        self.mint_sub(template, matched.resource, matched.kind, entry, now, out);
     }
 
     /// Detach each Sub `template` minted that `matches` certifies absent, in slot order, each after
@@ -355,7 +358,7 @@ mod tests {
     use crate::Engine;
     use crate::testkit::{attach_discovery, minted_subs_of, pre_place_dir};
     use specter_core::testkit::{
-        covered, covered_at, denied, dir_snap, dir_snap_nested, leaf, uncovered,
+        covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
     use specter_core::{
         EntryKind, FS_ROOT_SEGMENT, MintEntry, PriorDir, ResourceId, ResourceKind, ResourceRole,
@@ -378,7 +381,7 @@ mod tests {
     #[test]
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
         let (mut tree, srv) = anchored();
-        let now = dir_snap(&[
+        let now = dir_snapshot(&[
             ("c", EntryKind::Special, 3),
             ("a", EntryKind::Dir, 1),
             ("d", EntryKind::Symlink, 4),
@@ -419,8 +422,8 @@ mod tests {
         let kept = ["locked", "q", "m"].iter().fold(srv, |dir, name| {
             tree.ensure_child(dir, name, ResourceRole::User).expect("live parent")
         });
-        let before = dir_snap_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
-        let now = dir_snap_nested(&[
+        let before = dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
+        let now = dir_snapshot_nested(&[
             ("early.txt", leaf(EntryKind::File, 1)),
             ("sealed", uncovered(2)),
             ("locked", denied(3)),
@@ -435,7 +438,7 @@ mod tests {
                             11,
                             &[
                                 ("log", uncovered(12)),
-                                ("w", covered(dir_snap(&[("deep", EntryKind::File, 99)]))),
+                                ("w", covered(dir_snapshot(&[("deep", EntryKind::File, 99)]))),
                                 ("z.txt", leaf(EntryKind::File, 13)),
                             ],
                         ),
@@ -449,7 +452,7 @@ mod tests {
             &mut tree,
             srv,
             &now,
-            PriorDir::root(Some(&before), now.root_meta().fs_id()),
+            PriorDir::root(Some(&before), now.root_metadata().fs_id()),
             3,
         );
 

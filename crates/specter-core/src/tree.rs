@@ -153,11 +153,11 @@ impl Tree {
         }
 
         let mut segments: Vec<CompactString> = Vec::new();
-        for c in path.components() {
-            match c {
+        for component in path.components() {
+            match component {
                 Component::RootDir => {}
-                Component::Normal(s) => {
-                    let name = s.to_str().expect("path UTF-8 verified above");
+                Component::Normal(segment) => {
+                    let name = segment.to_str().expect("path UTF-8 verified above");
                     if name.is_empty() {
                         return Err(AttachPathError::EmptyComponent);
                     }
@@ -205,10 +205,10 @@ impl Tree {
     /// exists to keep the four-line "get + role-match + role-write" idiom from drifting across call
     /// sites.
     pub fn promote_scaffold(&mut self, id: ResourceId, new_role: ResourceRole) {
-        if let Some(r) = self.nodes.get_mut(id)
-            && matches!(r.role, ResourceRole::DescentScaffold)
+        if let Some(resource) = self.nodes.get_mut(id)
+            && matches!(resource.role, ResourceRole::DescentScaffold)
         {
-            r.role = new_role;
+            resource.role = new_role;
         }
     }
 
@@ -216,22 +216,22 @@ impl Tree {
     /// it. No-op for stale `id`. Mirrors the `Resource.kind` field's `pub(crate)` visibility (see
     /// the rustdoc on [`crate::Resource`]).
     pub fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
-        if let Some(r) = self.nodes.get_mut(id) {
-            r.kind = kind;
+        if let Some(resource) = self.nodes.get_mut(id) {
+            resource.kind = kind;
         }
     }
 
-    /// Path of a freshly-created child: the parent's materialised path with `seg` pushed. The
+    /// Path of a freshly-created child: the parent's materialised path with `segment` pushed. The
     /// parent's is the join of its segments from the root down, so the child's is too. `parent` is
     /// live: the caller's stale check ran first.
-    fn build_child_path(&self, parent: ResourceId, seg: &str) -> Arc<Path> {
+    fn build_child_path(&self, parent: ResourceId, segment: &str) -> Arc<Path> {
         let parent = &self.nodes[parent].path;
         // Sized once: pushed onto a copy of the parent's path, the separator grows the buffer and
         // the segment may again (std `path.rs PathBuf::_push`).
-        let mut pb = PathBuf::with_capacity(parent.as_os_str().len() + 1 + seg.len());
-        pb.push(parent);
-        pb.push(seg);
-        Arc::from(pb.as_path())
+        let mut path = PathBuf::with_capacity(parent.as_os_str().len() + 1 + segment.len());
+        path.push(parent);
+        path.push(segment);
+        Arc::from(path.as_path())
     }
 
     /// Get-or-create a root-level Resource. Idempotent on `segment`; `role` applies only on creation.
@@ -305,30 +305,30 @@ impl Tree {
     /// [`Self::reask`]). A stale `id` owes nothing.
     #[must_use]
     pub fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
-        let slot = self.nodes.get_mut(id)?;
+        let resource = self.nodes.get_mut(id)?;
         // The union a bound watch was registered for: none where the slot held no claim or was
         // unbound, its mark going with this claim, which then asks.
-        let held =
-            (self.unbound.remove(&id).is_none() && slot.is_claimed()).then(|| slot.events_union());
-        let arrived = slot.contributions.insert(key, mask).is_none();
-        let union = slot.events_union();
+        let held = (self.unbound.remove(&id).is_none() && resource.is_claimed())
+            .then(|| resource.events_union());
+        let arrived = resource.contributions.insert(key, mask).is_none();
+        let union = resource.events_union();
         (held != Some(union) || arrived && key.reads_first()).then_some(union)
     }
 
     /// `key` lets go of `id`'s watch. A key `id` does not hold, or a stale `id`, owes nothing.
     pub fn release(&mut self, id: ResourceId, key: ContribKey) -> Release {
-        let Some(slot) = self.nodes.get_mut(id) else {
+        let Some(resource) = self.nodes.get_mut(id) else {
             return Release::Unchanged;
         };
-        let held = slot.events_union();
-        if slot.contributions.remove(&key).is_none() {
+        let held = resource.events_union();
+        if resource.contributions.remove(&key).is_none() {
             return Release::Unchanged;
         }
-        if !slot.is_claimed() {
+        if !resource.is_claimed() {
             self.unbound.remove(&id);
             return Release::Emptied;
         }
-        let union = slot.events_union();
+        let union = resource.events_union();
         // An unbound slot is asked again by a claim that arrives, never by a narrowing: a refused
         // watch is not retried, and a departure's own releases would ask at a name holding nothing.
         if union == held || self.unbound.contains_key(&id) {
@@ -361,15 +361,15 @@ impl Tree {
     /// read. A stale or unbound `id` owes nothing.
     #[must_use]
     pub fn reask(&mut self, id: ResourceId) -> Option<ClassSet> {
-        let slot = self
+        let resource = self
             .nodes
             .get(id)
-            .filter(|slot| slot.is_claimed() && !self.unbound.contains_key(&id))?;
-        if slot.contributions.keys().all(|key| key.reads_first()) {
+            .filter(|resource| resource.is_claimed() && !self.unbound.contains_key(&id))?;
+        if resource.contributions.keys().all(|key| key.reads_first()) {
             self.unbound.insert(id, UnboundReason::Departed);
             return None;
         }
-        Some(slot.events_union())
+        Some(resource.events_union())
     }
 
     /// The claimed slots whose object left its name, or an overflow lost word of it
@@ -386,8 +386,8 @@ impl Tree {
 
     /// The claimed slots whose watch is taken to be on the object under their name.
     pub fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.nodes.iter().filter_map(|(id, slot)| {
-            (slot.is_claimed() && !self.unbound.contains_key(&id)).then_some(id)
+        self.nodes.iter().filter_map(|(id, resource)| {
+            (resource.is_claimed() && !self.unbound.contains_key(&id)).then_some(id)
         })
     }
 
@@ -407,10 +407,10 @@ impl Tree {
     /// anchors (the normal case — a sibling child, a co-resident Profile, or another contribution
     /// keeps it alive) or reaches a root (parent = `None`).
     pub fn try_reap(&mut self, id: ResourceId) -> bool {
-        let Some(r) = self.nodes.get(id) else {
+        let Some(resource) = self.nodes.get(id) else {
             return false;
         };
-        if r.has_anchors() {
+        if resource.has_anchors() {
             return false;
         }
 

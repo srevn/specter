@@ -94,34 +94,34 @@ impl StableHasher<Sip128> {
 
 impl<H: Hasher> StableHasher<H> {
     /// Fold one byte.
-    pub fn put_u8(&mut self, v: u8) {
-        self.0.write(&[v]);
+    pub fn put_u8(&mut self, value: u8) {
+        self.0.write(&[value]);
     }
 
     /// Fold a `u32` as its little-endian byte image.
-    pub fn put_u32(&mut self, v: u32) {
-        self.0.write(&v.to_le_bytes());
+    pub fn put_u32(&mut self, value: u32) {
+        self.0.write(&value.to_le_bytes());
     }
 
     /// Fold a `u64` as its little-endian byte image.
-    pub fn put_u64(&mut self, v: u64) {
-        self.0.write(&v.to_le_bytes());
+    pub fn put_u64(&mut self, value: u64) {
+        self.0.write(&value.to_le_bytes());
     }
 
     /// Fold a `u128` as its little-endian byte image.
     ///
-    /// The byte image equals `put_u64(v as u64); put_u64((v >> 64) as u64)` and, on a little-endian
-    /// target, a native-endian `write_u128` — but it is endian-explicit, so it is also correct on
-    /// big-endian, where a native-endian fold would diverge.
-    pub fn put_u128(&mut self, v: u128) {
-        self.0.write(&v.to_le_bytes());
+    /// The byte image equals `put_u64(value as u64); put_u64((value >> 64) as u64)` and, on a
+    /// little-endian target, a native-endian `write_u128` — but it is endian-explicit, so it is also
+    /// correct on big-endian, where a native-endian fold would diverge.
+    pub fn put_u128(&mut self, value: u128) {
+        self.0.write(&value.to_le_bytes());
     }
 
     /// Fold a string: its UTF-8 bytes followed by the `0xff` prefix-free terminator — byte-identical
     /// to `std`'s `Hash for str` / `write_str` default, made explicit so the encoding cannot drift
     /// with a `std`/`siphasher` change.
-    pub fn put_str(&mut self, s: &str) {
-        self.0.write(s.as_bytes());
+    pub fn put_str(&mut self, value: &str) {
+        self.0.write(value.as_bytes());
         self.0.write(&[0xFF]);
     }
 }
@@ -144,14 +144,14 @@ pub fn hasher_128() -> StableHasher<Sip128> {
 /// Decomposes to `(sign, secs, subsec_nanos)` relative to `UNIX_EPOCH`, folded as `put_u8` /
 /// `put_u64` / `put_u32`. Pre-epoch instants take the `0u8` sign byte and encode the magnitude
 /// returned by `SystemTimeError::duration`; post-epoch take `1u8`.
-pub fn put_systemtime_into<H: Hasher>(t: SystemTime, h: &mut StableHasher<H>) {
-    let (sign, duration) = match t.duration_since(UNIX_EPOCH) {
+pub fn put_systemtime_into<H: Hasher>(time: SystemTime, hasher: &mut StableHasher<H>) {
+    let (sign, duration) = match time.duration_since(UNIX_EPOCH) {
         Ok(duration) => (1, duration),
         Err(error) => (0, error.duration()),
     };
-    h.put_u8(sign);
-    h.put_u64(duration.as_secs());
-    h.put_u32(duration.subsec_nanos());
+    hasher.put_u8(sign);
+    hasher.put_u64(duration.as_secs());
+    hasher.put_u32(duration.subsec_nanos());
 }
 
 #[cfg(test)]

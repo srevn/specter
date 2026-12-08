@@ -57,7 +57,7 @@ impl fmt::Display for Answer {
 pub(super) enum Event {
     Run {
         sub: CompactString,
-        k: u32,
+        nth: u32,
         forced: bool,
         held: String,
         view: Option<String>,
@@ -121,14 +121,14 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
     let mut lines: Vec<String> = events
         .iter()
         .map(|(t, event)| match event {
-            Event::Run { sub, k, forced, held, view, target } => {
+            Event::Run { sub, nth, forced, held, view, target } => {
                 let forced = if *forced { " forced" } else { "" };
                 let view = view.as_ref().map_or_default(|view| format!(" view {view}"));
                 let target = match target {
                     RunTarget::Subtree(diff) => format!(" diff {diff}"),
                     RunTarget::PerFile(files) => format!(" per-file[{}]", files.join(",")),
                 };
-                format!("{t}{} #{k}{forced} held {held}{view}{target}", who(sub))
+                format!("{t}{} #{nth}{forced} held {held}{view}{target}", who(sub))
             }
             Event::Rest { who: w, label } => format!("{t}{} {}", who(w), state(*label)),
             Event::Gone { who: w } => format!("{t}{} gone", who(w)),
@@ -188,9 +188,9 @@ fn listing(dir: &DirSnapshot) -> String {
 pub(super) fn disk(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Err(_) => "-".to_owned(),
-        Ok(meta) if meta.is_dir() => disk_listing(path),
-        Ok(meta) if meta.is_file() => format!("file={}", meta.len()),
-        Ok(meta) => rest(kind_of(&meta), 0),
+        Ok(metadata) if metadata.is_dir() => disk_listing(path),
+        Ok(metadata) if metadata.is_file() => format!("file={}", metadata.len()),
+        Ok(metadata) => rest(kind_of(&metadata), 0),
     }
 }
 
@@ -199,11 +199,11 @@ fn disk_listing(path: &Path) -> String {
     let mut entries: Vec<(String, String)> = read
         .map(|entry| {
             let entry = entry.expect("a listed entry reads");
-            let meta = fs::symlink_metadata(entry.path()).expect("a listed entry stats");
-            let rest = if meta.is_dir() {
+            let metadata = fs::symlink_metadata(entry.path()).expect("a listed entry stats");
+            let rest = if metadata.is_dir() {
                 format!("/{}", disk_listing(&entry.path()))
             } else {
-                rest(kind_of(&meta), meta.len())
+                rest(kind_of(&metadata), metadata.len())
             };
             (entry.file_name().to_string_lossy().into_owned(), rest)
         })
@@ -261,8 +261,8 @@ fn follows(name: &str, next: &str) -> bool {
     }
 }
 
-fn kind_of(meta: &fs::Metadata) -> EntryKind {
-    let kind = meta.file_type();
+fn kind_of(metadata: &fs::Metadata) -> EntryKind {
+    let kind = metadata.file_type();
     if kind.is_file() {
         EntryKind::File
     } else if kind.is_dir() {
@@ -289,10 +289,10 @@ pub(super) fn diff(diff: Option<&Diff>) -> String {
     if diff.is_empty() {
         return "∅".to_owned();
     }
-    // A file anchor's own entry has no segment below it.
-    let segment = |segment: &str| if segment.is_empty() { "." } else { segment }.to_owned();
+    // A file anchor's own entry has no path below it.
+    let show = |relative: &str| if relative.is_empty() { "." } else { relative }.to_owned();
     let names = |refs: &[specter_core::EntryRef]| {
-        counted(refs.iter().map(|r| (segment(&r.segment), String::new()))).join(",")
+        counted(refs.iter().map(|r| (show(&r.relative), String::new()))).join(",")
     };
     let mut parts = Vec::new();
     for (tag, refs) in [("c", &diff.created), ("d", &diff.deleted), ("m", &diff.modified)] {
@@ -304,7 +304,7 @@ pub(super) fn diff(diff: Option<&Diff>) -> String {
         let renames: Vec<String> = diff
             .renamed
             .iter()
-            .map(|r| format!("{}>{}", segment(&r.from.segment), segment(&r.to.segment)))
+            .map(|r| format!("{}>{}", show(&r.from.relative), show(&r.to.relative)))
             .collect();
         parts.push(format!("r:[{}]", renames.join(",")));
     }

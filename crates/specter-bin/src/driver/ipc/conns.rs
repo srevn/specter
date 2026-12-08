@@ -1,7 +1,7 @@
 //! Per-connection state owned by [`super::hub::Hub`] via `BTreeMap<Token, ConnState>`.
 //!
 //! Each conn is one mio-registered [`mio::net::UnixStream`] plus the read accumulator, the
-//! partial-write residue, and the per-conn role (`Reqs` pre-subscribe, `Sub` after).
+//! partial-write residue, and the per-conn role (`Requests` pre-subscribe, `Sub` after).
 //!
 //! # State-transition ownership
 //!
@@ -28,18 +28,18 @@ use std::collections::VecDeque;
 /// [`crate::ipc::framing::MAX_LINE_BYTES`] cap so a single oversize response (a saturated `list`
 /// projection on a busy daemon) wedging the queue has the same backpressure footprint as a hostile
 /// read. The two constants own different invariants (framing envelope vs per-conn backpressure) and
-/// stay split so a future divergence (chunked diag fan-out with a larger queue, etc.) doesn't have
-/// to untangle them.
+/// stay split so a future divergence (chunked diagnostic fan-out with a larger queue, etc.) doesn't
+/// have to untangle them.
 ///
 /// # Two-cap discipline
 ///
 /// `WRITE_QUEUE_HIGH_WATER` is the *hard* ceiling. The *soft* cap every legitimate push honours is
 /// [`ACCEPT_CAP`], which sits [`RESPONSE_TOO_BIG_RESERVE`] bytes below the hard ceiling. The reserve
-/// is sacrosanct: only [`ConnState::push_err_in_reserve`] reaches it, and only with a single
+/// is sacrosanct: only [`ConnState::push_error_in_reserve`] reaches it, and only with a single
 /// structured [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err line. Every other writer
-/// ([`ConnState::push_response`], [`ConnState::try_dispatch_diag`]) refuses bytes that would push
-/// the queue past `ACCEPT_CAP`. Reaching the hard ceiling is then a structural invariant of the
-/// reserve writer — not a runtime check against pathological accumulation.
+/// ([`ConnState::push_response`], [`ConnState::try_dispatch_diagnostic`]) refuses bytes that would
+/// push the queue past `ACCEPT_CAP`. Reaching the hard ceiling is then a structural invariant of
+/// the reserve writer — not a runtime check against pathological accumulation.
 pub(in crate::driver) const WRITE_QUEUE_HIGH_WATER: usize = 256 * 1024;
 
 /// Bytes held at the top of [`WRITE_QUEUE_HIGH_WATER`] for the structured
@@ -52,7 +52,7 @@ pub(in crate::driver) const WRITE_QUEUE_HIGH_WATER: usize = 256 * 1024;
 ///
 /// (~120 bytes worst case at u64-sized byte counts) — the 1 KiB figure is 8× headroom against the
 /// actual line width, structurally witnessed by the `debug_assert!` in
-/// [`ConnState::push_err_in_reserve`]. The reserve is owned by the `ResponseTooBig` path — no other
+/// [`ConnState::push_error_in_reserve`]. The reserve is owned by the `ResponseTooBig` path — no other
 /// writer reaches it — so the headroom also absorbs the pathological case where a peer pipelines
 /// several over-water requests on one conn and stacks multiple Err lines into the reserve before
 /// the first flush.
@@ -60,20 +60,20 @@ pub(in crate::driver) const RESPONSE_TOO_BIG_RESERVE: usize = 1024;
 
 /// Soft cap every legitimate write path honours. Bytes above this drop into the structured-Err path
 /// ([`ConnState::push_response`]'s Refused arm via the upstream [`super::hub::Hub::enqueue_response`]
-/// Refused arm) or the missed-marker accumulator ([`ConnState::try_dispatch_diag`]'s Dropped arm).
-/// Computed as [`WRITE_QUEUE_HIGH_WATER`] − [`RESPONSE_TOO_BIG_RESERVE`] so the arithmetic
+/// Refused arm) or the missed-marker accumulator ([`ConnState::try_dispatch_diagnostic`]'s Dropped
+/// arm). Computed as [`WRITE_QUEUE_HIGH_WATER`] − [`RESPONSE_TOO_BIG_RESERVE`] so the arithmetic
 /// relationship between the two cap surfaces is single-source: bumping either constant moves
 /// `ACCEPT_CAP` with it.
 pub(in crate::driver) const ACCEPT_CAP: usize = WRITE_QUEUE_HIGH_WATER - RESPONSE_TOO_BIG_RESERVE;
 
 /// What a line is about, as a filtered stream reads it: a Sub, and the template that minted it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::driver) struct DiagSub {
+pub(in crate::driver) struct DiagnosticSub {
     pub(in crate::driver) sub: SubId,
     pub(in crate::driver) minted_by: Option<SubId>,
 }
 
-impl DiagSub {
+impl DiagnosticSub {
     /// Whether a stream filtered on `filter` takes the line: the line is about that Sub, or about
     /// one it minted.
     fn reaches(self, filter: SubId) -> bool {
@@ -101,12 +101,12 @@ pub(in crate::driver) struct ConnState {
     /// `Show` verb size while keeping the cold start allocation small.
     pub(in crate::driver) read_buf: Vec<u8>,
     /// Pending write residue: response bytes the previous `drain_writable` could not flush due to
-    /// kernel-side backpressure, plus any diag bytes queued by the fan-out path in this tick.
+    /// kernel-side backpressure, plus any diagnostic bytes queued by the fan-out path in this tick.
     /// `VecDeque` lets `drain_writable` slice off the consumed prefix without copying the tail
     /// forward.
     pub(in crate::driver) write_queue: VecDeque<u8>,
-    /// Conn role — pre-subscribe `Reqs` or post-subscribe `Sub`. The role gate controls whether the
-    /// fan-out path delivers diags into `write_queue`: only `Sub` conns receive them.
+    /// Conn role — pre-subscribe `Requests` or post-subscribe `Sub`. The role gate controls whether
+    /// the fan-out path delivers diagnostics into `write_queue`: only `Sub` conns receive them.
     pub(in crate::driver) role: ConnRole,
     /// Set when the next successful flush of `write_queue` should terminate the conn. Lifecycle:
     ///
@@ -115,7 +115,7 @@ pub(in crate::driver) struct ConnState {
     /// - **Over-cap response** (a verb projection serializes into a payload that would push the queue
     ///   past [`ACCEPT_CAP`]): set true via [`ConnState::push_response`]'s overflow arm. The
     ///   structured [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err line is queued into
-    ///   the reserve via [`ConnState::push_err_in_reserve`] by the upstream
+    ///   the reserve via [`ConnState::push_error_in_reserve`] by the upstream
     ///   [`super::hub::Hub::enqueue_response`], so the flush carries the operator-actionable signal
     ///   ahead of the close.
     ///
@@ -126,39 +126,39 @@ pub(in crate::driver) struct ConnState {
     pub(in crate::driver) close_after_flush: bool,
 }
 
-/// Per-conn role axis. A fresh conn enters [`ConnRole::Reqs`]; the Subscribe verb's handler flips
+/// Per-conn role axis. A fresh conn enters [`ConnRole::Requests`]; the Subscribe verb's handler flips
 /// it to [`ConnRole::Sub`] via [`ConnState::transition_to_sub`] *after* the `SubscribeAck` bytes
 /// are already in the `write_queue` — the ack-before-fanout ordering the wire-side regression test
 /// pins.
 pub(in crate::driver) enum ConnRole {
     /// Request/response shape: every line is parsed as a `WireRequest` and answered with a
-    /// `ResponsePayload`. The fan-out path skips `Reqs` conns.
-    Reqs,
+    /// `ResponsePayload`. The fan-out path skips `Requests` conns.
+    Requests,
     /// Diagnostic subscriber shape: the fan-out path appends [`WireLine`]s to the `write_queue`.
     /// `filter` scopes the stream to a watch when set (the `wait <name>` use case); `missed`
-    /// accumulates dropped-due-to-backpressure diags for the next `Missed` marker emission.
+    /// accumulates dropped-due-to-backpressure diagnostics for the next `Missed` marker emission.
     Sub {
         /// `Some(sub)` ⇒ deliver only the lines a stream filtered on `sub` takes
-        /// ([`DiagSub::reaches`]): a watch's stream, `wait`'s. `None` ⇒ unfiltered (`tail`). Resolved
-        /// server-side at Subscribe time so a typo never reaches the fan-out path.
+        /// ([`DiagnosticSub::reaches`]): a watch's stream, `wait`'s. `None` ⇒ unfiltered (`tail`).
+        /// Resolved server-side at Subscribe time so a typo never reaches the fan-out path.
         filter: Option<SubId>,
         /// Back-pressure marker window — count + start-of-window timestamp pair, or the closed state.
-        /// Flushed lazily as a [`WireDiagnostic::Missed`] line before the next dispatched diag so
-        /// causal order is preserved on the wire. Written by [`ConnState::try_dispatch_diag`] alone:
-        /// opened or bumped at a capacity refusal ([`MissedWindow::record_drop`]), closed as its
-        /// marker flushes.
+        /// Flushed lazily as a [`WireDiagnostic::Missed`] line before the next dispatched diagnostic
+        /// so causal order is preserved on the wire. Written by
+        /// [`ConnState::try_dispatch_diagnostic`] alone: opened or bumped at a capacity refusal
+        /// ([`MissedWindow::record_drop`]), closed as its marker flushes.
         missed: MissedWindow,
     },
 }
 
 /// Back-pressure marker window. Either no drops are pending since the last flush
-/// ([`MissedWindow::Closed`]), or one-or-more diags have been dropped since `since`, the time of
-/// the line the `0 → 1` transition dropped ([`MissedWindow::Open`]).
+/// ([`MissedWindow::Closed`]), or one-or-more diagnostics have been dropped since `since`, the time
+/// of the line the `0 → 1` transition dropped ([`MissedWindow::Open`]).
 ///
 /// The sum type makes the impossible state (`count > 0 ∧ since.is_none()`) structurally
 /// unrepresentable — the `count > 0 ⇒ since.is_some()` invariant is enforced by the type, not a
-/// rustdoc rule, so [`ConnState::try_dispatch_diag`] needs no defensive `unwrap_or(at)` at marker
-/// construction.
+/// rustdoc rule, so [`ConnState::try_dispatch_diagnostic`] needs no defensive `unwrap_or(at)` at
+/// marker construction.
 ///
 /// Operators reading a `_missed` marker see start-of-window time (when the drops began), not flush
 /// time (when the daemon got around to mentioning them) — the marker's `at` is the captured `since`,
@@ -168,12 +168,12 @@ pub(in crate::driver) enum MissedWindow {
     /// No drops pending since the last successful marker flush.
     #[default]
     Closed,
-    /// `count` diags dropped since `since`, the wall-clock captured at the 0→1 transition. `count`
-    /// is `saturating_add`-bumped on every subsequent drop; a wedged subscriber dropping `2^32`
-    /// events would saturate at `u32::MAX`, though in practice the per-conn write-side disconnect
-    /// fires long before.
+    /// `count` diagnostics dropped since `since`, the wall-clock captured at the 0→1 transition.
+    /// `count` is `saturating_add`-bumped on every subsequent drop; a wedged subscriber dropping
+    /// `2^32` events would saturate at `u32::MAX`, though in practice the per-conn write-side
+    /// disconnect fires long before.
     Open {
-        /// Number of diags dropped in the open window.
+        /// Number of diagnostics dropped in the open window.
         count: u32,
         /// The first dropped line's time, the marker's own when the window flushes — operators see
         /// when drops began, not flush time.
@@ -193,9 +193,9 @@ impl MissedWindow {
     }
 }
 
-/// Outcome of one [`ConnState::try_dispatch_diag`] attempt. The Hub's fan-out loop discards the value
-/// (per-conn missed accounting is internal to the method); the discriminant is exposed for unit-test
-/// observation of the axis the call took.
+/// Outcome of one [`ConnState::try_dispatch_diagnostic`] attempt. The Hub's fan-out loop discards
+/// the value (per-conn missed accounting is internal to the method); the discriminant is exposed
+/// for unit-test observation of the axis the call took.
 #[must_use]
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::driver) enum DispatchOutcome {
@@ -238,28 +238,28 @@ impl ConnState {
             token,
             read_buf: Vec::with_capacity(1024),
             write_queue: VecDeque::with_capacity(1024),
-            role: ConnRole::Reqs,
+            role: ConnRole::Requests,
             close_after_flush: false,
         }
     }
 
     /// Flip the conn's role to [`ConnRole::Sub`].
     ///
-    /// The ack-ordering contract (`SubscribeAck` bytes precede every future diag on the wire) is
-    /// enforced *at the call site* by enqueueing the ack into `write_queue` BEFORE invoking this
-    /// method. The fan-out path skips `Reqs` conns, so any diag emission between the ack enqueue
-    /// and this role flip is structurally absent from this conn's queue.
+    /// The ack-ordering contract (`SubscribeAck` bytes precede every future diagnostic on the wire)
+    /// is enforced *at the call site* by enqueueing the ack into `write_queue` BEFORE invoking this
+    /// method. The fan-out path skips `Requests` conns, so any diagnostic emission between the ack
+    /// enqueue and this role flip is structurally absent from this conn's queue.
     ///
-    /// One-shot-per-conn is the contract: a fresh conn enters `Reqs`, flips to `Sub` once, and never
-    /// flips back. The *structural* gate lives at the [`super::dispatch`] Subscribe handler — a
-    /// repeat Subscribe on a `Sub` conn returns
+    /// One-shot-per-conn is the contract: a fresh conn enters `Requests`, flips to `Sub` once, and
+    /// never flips back. The *structural* gate lives at the [`super::dispatch`] Subscribe handler —
+    /// a repeat Subscribe on a `Sub` conn returns
     /// [`crate::ipc::protocol::WireErrorCode::AlreadySubscribed`] before reaching this method. The
     /// `debug_assert!` here is the contract witness: any future caller that bypasses the handler
     /// gate fails loudly in debug builds.
     pub(in crate::driver) fn transition_to_sub(&mut self, filter: Option<SubId>) {
         debug_assert!(
-            matches!(self.role, ConnRole::Reqs),
-            "transition_to_sub on non-Reqs role — the Subscribe handler gate is bypassed",
+            matches!(self.role, ConnRole::Requests),
+            "transition_to_sub on non-Requests role — the Subscribe handler gate is bypassed",
         );
         self.role = ConnRole::Sub { filter, missed: MissedWindow::Closed };
     }
@@ -276,30 +276,30 @@ impl ConnState {
         self.close_after_flush = true;
     }
 
-    /// Try to enqueue `diag_line` (one LF-terminated JSON line) into this conn's `write_queue`.
+    /// Try to enqueue `diagnostic_line` (one LF-terminated JSON line) into this conn's `write_queue`.
     ///
     /// Sole mutator of [`ConnRole::Sub::missed`]; the open-window invariant lives on [`MissedWindow`]
     /// itself, so this method's concern is the dispatch / capacity verdict, not the field shape.
     ///
     /// Axes evaluated in order:
-    /// 1. `close_after_flush` → `Skipped` (closing conn doesn't accumulate fresh diags).
+    /// 1. `close_after_flush` → `Skipped` (closing conn doesn't accumulate fresh diagnostics).
     /// 2. `role != Sub` → `Skipped` (pre-subscribe conn).
-    /// 3. A `filter` the line does not reach ([`DiagSub::reaches`]) → `Skipped`.
-    /// 4. Capacity gate: combined `(queue_len + marker + diag_line)` must fit under [`ACCEPT_CAP`].
-    ///    The diag fan-out path honours the response-cap reserve too — a streaming diag that could
-    ///    fill the reserve would deny the next
+    /// 3. A `filter` the line does not reach ([`DiagnosticSub::reaches`]) → `Skipped`.
+    /// 4. Capacity gate: combined `(queue_len + marker + diagnostic_line)` must fit under
+    ///    [`ACCEPT_CAP`]. The diagnostic fan-out path honours the response-cap reserve too — a
+    ///    streaming diagnostic that could fill the reserve would deny the next
     ///    [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err its guaranteed-fit space. When
-    ///    the combined size does not fit, the diag drops and [`MissedWindow::record_drop`] bumps
-    ///    the window — opening one on the `Closed → Open` edge or `saturating_add`-bumping `count`
-    ///    on a subsequent drop.
+    ///    the combined size does not fit, the diagnostic drops and [`MissedWindow::record_drop`]
+    ///    bumps the window — opening one on the `Closed → Open` edge or `saturating_add`-bumping
+    ///    `count` on a subsequent drop.
     /// 5. Otherwise: flush any pending Missed marker (carrying the open window's `since` as the
     ///    marker's `at` so operators see start-of-window time, not flush time), close the window,
-    ///    then push the diag bytes.
+    ///    then push the diagnostic bytes.
     ///
     /// `at` is the line's own time: a drop that opens the window keeps it as `since`, and the marker
     /// carries that, never the time of the line that flushes it.
-    pub(in crate::driver) fn try_dispatch_diag(
-        &mut self, diag_line: &[u8], about: Option<DiagSub>, at: &WireTime,
+    pub(in crate::driver) fn try_dispatch_diagnostic(
+        &mut self, diagnostic_line: &[u8], about: Option<DiagnosticSub>, at: &WireTime,
     ) -> DispatchOutcome {
         if self.close_after_flush {
             return DispatchOutcome::Skipped;
@@ -323,7 +323,7 @@ impl ConnState {
         };
 
         let queue_len = self.write_queue.len();
-        let combined = queue_len.saturating_add(marker.len()).saturating_add(diag_line.len());
+        let combined = queue_len.saturating_add(marker.len()).saturating_add(diagnostic_line.len());
         if combined > ACCEPT_CAP {
             missed.record_drop(at);
             return DispatchOutcome::Dropped;
@@ -331,7 +331,7 @@ impl ConnState {
 
         *missed = MissedWindow::Closed;
         self.write_queue.extend(marker);
-        self.write_queue.extend(diag_line);
+        self.write_queue.extend(diagnostic_line);
         DispatchOutcome::Accepted
     }
 
@@ -341,7 +341,7 @@ impl ConnState {
     /// (the soft cap, sitting [`RESPONSE_TOO_BIG_RESERVE`] bytes below [`WRITE_QUEUE_HIGH_WATER`]),
     /// the queue is left untouched and `close_after_flush` is armed via
     /// [`Self::arm_close_after_flush`]. The Hub-level [`super::hub::Hub::enqueue_response`] pairs
-    /// the `Refused` outcome with [`Self::push_err_in_reserve`] (queueing the structured
+    /// the `Refused` outcome with [`Self::push_error_in_reserve`] (queueing the structured
     /// `ResponseTooBig` Err into the reserve so operators see an actionable signal ahead of the
     /// close) and then [`super::hub::Hub::try_terminate_if_idle`] (a no-op once the Err line
     /// populated the queue — the flush-then-terminate path on the next WRITABLE drain handles
@@ -375,7 +375,7 @@ impl ConnState {
     /// future Err rendering that grew past the reserve would trip the assert in debug builds,
     /// prompting the operator to widen `RESPONSE_TOO_BIG_RESERVE` rather than silently overrun
     /// [`WRITE_QUEUE_HIGH_WATER`].
-    pub(in crate::driver) fn push_err_in_reserve(&mut self, bytes: &[u8]) {
+    pub(in crate::driver) fn push_error_in_reserve(&mut self, bytes: &[u8]) {
         debug_assert!(
             bytes.len() <= RESPONSE_TOO_BIG_RESERVE,
             "ResponseTooBig Err line ({} bytes) exceeds RESPONSE_TOO_BIG_RESERVE ({} bytes); \
@@ -402,7 +402,7 @@ impl std::fmt::Debug for ConnState {
 impl std::fmt::Debug for ConnRole {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Reqs => f.write_str("Reqs"),
+            Self::Requests => f.write_str("Requests"),
             Self::Sub { filter, missed } => {
                 f.debug_struct("Sub").field("filter", filter).field("missed", missed).finish()
             }
@@ -430,12 +430,12 @@ mod tests {
         (ConnState::new(a, mio::Token(0x100)), b)
     }
 
-    /// A fresh conn lands in `Reqs` with empty buffers and no pending close — the structural floor
-    /// every other test builds on.
+    /// A fresh conn lands in `Requests` with empty buffers and no pending close — the structural
+    /// floor every other test builds on.
     #[test]
     fn new_conn_starts_in_reqs_with_empty_buffers() {
         let (conn, _peer) = fresh_conn();
-        assert!(matches!(conn.role, ConnRole::Reqs));
+        assert!(matches!(conn.role, ConnRole::Requests));
         assert_eq!(conn.read_buf, [] as [u8; 0]);
         assert!(conn.write_queue.is_empty());
         assert!(!conn.close_after_flush);
@@ -453,7 +453,7 @@ mod tests {
                 assert_eq!(filter, None);
                 assert_eq!(missed, MissedWindow::Closed);
             }
-            ConnRole::Reqs => panic!("expected Sub role after transition"),
+            ConnRole::Requests => panic!("expected Sub role after transition"),
         }
     }
 
@@ -469,32 +469,32 @@ mod tests {
         assert!(conn.close_after_flush);
     }
 
-    /// `try_dispatch_diag` returns `Skipped` when the conn is armed for close — closing conns drain
-    /// their existing residue then terminate; no fresh diags accumulate on the way out.
+    /// `try_dispatch_diagnostic` returns `Skipped` when the conn is armed for close — closing conns
+    /// drain their existing residue then terminate; no fresh diags accumulate on the way out.
     #[test]
     fn try_dispatch_diag_skips_on_close_after_flush() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.arm_close_after_flush();
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let outcome = conn.try_dispatch_diag(line, None, &at(0));
+        let outcome = conn.try_dispatch_diagnostic(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty(), "no bytes leak past the gate");
     }
 
-    /// `try_dispatch_diag` returns `Skipped` when the conn is still in `Reqs` role — pre-subscribe
-    /// conns don't receive diags.
+    /// `try_dispatch_diagnostic` returns `Skipped` when the conn is still in `Requests` role —
+    /// pre-subscribe conns don't receive diags.
     #[test]
     fn try_dispatch_diag_skips_on_reqs_role() {
         let (mut conn, _peer) = fresh_conn();
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let outcome = conn.try_dispatch_diag(line, None, &at(0));
+        let outcome = conn.try_dispatch_diagnostic(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty());
     }
 
-    /// `try_dispatch_diag` returns `Skipped` when the filter is on another Sub than the line is
-    /// about. The unfiltered-tail (filter=None) path is covered by
+    /// `try_dispatch_diagnostic` returns `Skipped` when the filter is on another Sub than the line
+    /// is about. The unfiltered-tail (filter=None) path is covered by
     /// `try_dispatch_diag_pushes_on_unfiltered_sub`.
     #[test]
     fn try_dispatch_diag_skips_on_filter_mismatch() {
@@ -502,8 +502,8 @@ mod tests {
         let want = key(0x42);
         conn.transition_to_sub(Some(want));
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let other = DiagSub { sub: key(0x99), minted_by: None };
-        let outcome = conn.try_dispatch_diag(line, Some(other), &at(0));
+        let other = DiagnosticSub { sub: key(0x99), minted_by: None };
+        let outcome = conn.try_dispatch_diagnostic(line, Some(other), &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty());
     }
@@ -516,10 +516,16 @@ mod tests {
         let template = key(0x42);
         conn.transition_to_sub(Some(template));
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let minted = DiagSub { sub: key(0x43), minted_by: Some(template) };
-        assert_eq!(conn.try_dispatch_diag(line, Some(minted), &at(0)), DispatchOutcome::Accepted,);
-        let foreign = DiagSub { sub: key(0x44), minted_by: Some(key(0x99)) };
-        assert_eq!(conn.try_dispatch_diag(line, Some(foreign), &at(0)), DispatchOutcome::Skipped,);
+        let minted = DiagnosticSub { sub: key(0x43), minted_by: Some(template) };
+        assert_eq!(
+            conn.try_dispatch_diagnostic(line, Some(minted), &at(0)),
+            DispatchOutcome::Accepted,
+        );
+        let foreign = DiagnosticSub { sub: key(0x44), minted_by: Some(key(0x99)) };
+        assert_eq!(
+            conn.try_dispatch_diagnostic(line, Some(foreign), &at(0)),
+            DispatchOutcome::Skipped,
+        );
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         assert_eq!(queued, line, "the minted Sub's line alone is queued");
     }
@@ -531,7 +537,7 @@ mod tests {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let outcome = conn.try_dispatch_diag(line, None, &at(0));
+        let outcome = conn.try_dispatch_diagnostic(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Accepted);
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         assert_eq!(queued, line);
@@ -549,14 +555,14 @@ mod tests {
         let line: &[u8] = b"{\"diag\":\"too_big_to_fit_in_remaining_capacity\"}\n";
         assert!(line.len() > 10, "test precondition");
 
-        let outcome = conn.try_dispatch_diag(line, None, &at(0));
+        let outcome = conn.try_dispatch_diagnostic(line, None, &at(0));
         assert_eq!(outcome, DispatchOutcome::Dropped);
         assert_eq!(conn.write_queue.len(), queue_len_before, "queue untouched");
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
                 assert_eq!(*missed, MissedWindow::Open { count: 1, since: at(0) });
             }
-            ConnRole::Reqs => panic!("expected Sub role"),
+            ConnRole::Requests => panic!("expected Sub role"),
         }
     }
 
@@ -573,9 +579,9 @@ mod tests {
         let at1 = at(100);
         let at2 = at(200);
         let at3 = at(301);
-        assert_eq!(conn.try_dispatch_diag(line, None, &at1), DispatchOutcome::Dropped);
-        assert_eq!(conn.try_dispatch_diag(line, None, &at2), DispatchOutcome::Dropped);
-        assert_eq!(conn.try_dispatch_diag(line, None, &at3), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(line, None, &at1), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(line, None, &at2), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(line, None, &at3), DispatchOutcome::Dropped);
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
                 assert_eq!(
@@ -584,7 +590,7 @@ mod tests {
                     "open window pins count to 3 and since to the 0→1 transition's at",
                 );
             }
-            ConnRole::Reqs => panic!("expected Sub role"),
+            ConnRole::Requests => panic!("expected Sub role"),
         }
     }
 
@@ -599,7 +605,7 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
         let at_drop = at(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(big, None, &at_drop), DispatchOutcome::Dropped);
 
         // Drain to simulate the wire making room.
         conn.write_queue.clear();
@@ -607,7 +613,7 @@ mod tests {
         // Dispatch a small diag — it fits, AND the marker must precede it.
         let small: &[u8] = b"{\"diag\":\"placeholder\"}\n";
         let at_flush = at(200);
-        assert_eq!(conn.try_dispatch_diag(small, None, &at_flush), DispatchOutcome::Accepted);
+        assert_eq!(conn.try_dispatch_diagnostic(small, None, &at_flush), DispatchOutcome::Accepted);
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let lines: Vec<&[u8]> = queued.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 2, "marker then diag");
@@ -629,13 +635,13 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
         let at_drop = at(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(big, None, &at_drop), DispatchOutcome::Dropped);
 
         conn.write_queue.clear();
 
         let small: &[u8] = b"{\"diag\":\"placeholder\"}\n";
         let at_flush = at(500);
-        assert_eq!(conn.try_dispatch_diag(small, None, &at_flush), DispatchOutcome::Accepted);
+        assert_eq!(conn.try_dispatch_diagnostic(small, None, &at_flush), DispatchOutcome::Accepted);
 
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let marker_line: &[u8] =
@@ -660,14 +666,14 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
         let at_drop = at(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(big, None, &at_drop), DispatchOutcome::Dropped);
 
         // Keep the queue near the cap. The marker bytes + a fresh diag both have to fit — even with
         // the marker alone fitting, the combined size overflows.
         let queue_len_before = conn.write_queue.len();
         let line: &[u8] = b"{\"diag\":\"still_too_big\"}\n";
         let at2 = at(200);
-        assert_eq!(conn.try_dispatch_diag(line, None, &at2), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(line, None, &at2), DispatchOutcome::Dropped);
         assert_eq!(
             conn.write_queue.len(),
             queue_len_before,
@@ -682,7 +688,7 @@ mod tests {
                      since sticks to the original 0→1 capture",
                 );
             }
-            ConnRole::Reqs => panic!("expected Sub role"),
+            ConnRole::Requests => panic!("expected Sub role"),
         }
     }
 
@@ -694,13 +700,13 @@ mod tests {
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
         let big: &[u8] = b"{\"diag\":\"too_big_to_fit\"}\n";
         let at_drop = at(100);
-        assert_eq!(conn.try_dispatch_diag(big, None, &at_drop), DispatchOutcome::Dropped);
+        assert_eq!(conn.try_dispatch_diagnostic(big, None, &at_drop), DispatchOutcome::Dropped);
 
         conn.write_queue.clear();
 
         let small: &[u8] = b"{\"diag\":\"placeholder\"}\n";
         let at_flush = at(200);
-        assert_eq!(conn.try_dispatch_diag(small, None, &at_flush), DispatchOutcome::Accepted);
+        assert_eq!(conn.try_dispatch_diagnostic(small, None, &at_flush), DispatchOutcome::Accepted);
         match &conn.role {
             ConnRole::Sub { missed, .. } => {
                 assert_eq!(
@@ -709,7 +715,7 @@ mod tests {
                     "window resets to Closed on the flush edge",
                 );
             }
-            ConnRole::Reqs => panic!("expected Sub role"),
+            ConnRole::Requests => panic!("expected Sub role"),
         }
     }
 
@@ -753,7 +759,7 @@ mod tests {
         assert_eq!(queued, bytes);
     }
 
-    /// `push_err_in_reserve` extends the `write_queue` unconditionally — the reserve carries no
+    /// `push_error_in_reserve` extends the `write_queue` unconditionally — the reserve carries no
     /// soft-cap gate. The pre-existing queue state is preserved; the new bytes append at the tail.
     /// Pins the total-fn contract `Hub::enqueue_response`'s Refused arm depends on (the reserve
     /// invariant `ACCEPT_CAP + RESPONSE_TOO_BIG_RESERVE = WRITE_QUEUE_HIGH_WATER` makes refusal
@@ -769,7 +775,7 @@ mod tests {
             err_line.len() <= RESPONSE_TOO_BIG_RESERVE,
             "sample Err line fits the reserve invariant",
         );
-        conn.push_err_in_reserve(err_line);
+        conn.push_error_in_reserve(err_line);
         assert_eq!(
             conn.write_queue.len(),
             ACCEPT_CAP + err_line.len(),
@@ -778,7 +784,7 @@ mod tests {
     }
 
     /// In debug builds, an Err line wider than [`RESPONSE_TOO_BIG_RESERVE`] trips the
-    /// [`ConnState::push_err_in_reserve`] `debug_assert!`. Pins the structural witness that the
+    /// [`ConnState::push_error_in_reserve`] `debug_assert!`. Pins the structural witness that the
     /// reserve sizing assumption is checked in lockstep with the rendered Err shape — a future
     /// rendering that grew past the reserve would fail this test loudly, prompting the operator to
     /// widen `RESPONSE_TOO_BIG_RESERVE` before silently overrunning `WRITE_QUEUE_HIGH_WATER` in
@@ -789,6 +795,6 @@ mod tests {
     fn push_err_in_reserve_oversize_panics_in_debug() {
         let (mut conn, _peer) = fresh_conn();
         let oversize = vec![b'x'; RESPONSE_TOO_BIG_RESERVE + 1];
-        conn.push_err_in_reserve(&oversize);
+        conn.push_error_in_reserve(&oversize);
     }
 }

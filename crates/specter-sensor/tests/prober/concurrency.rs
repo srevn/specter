@@ -4,7 +4,7 @@
 
 use super::{anchor_request, sink};
 use crossbeam::channel::unbounded;
-use specter_core::testkit::{key, nz};
+use specter_core::testkit::{key, non_zero};
 use specter_core::{Input, ProbeCorrelation};
 use specter_sensor::{Prober, WorkerProber};
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ fn single_worker_drains_more_than_concurrency_serially() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(1)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
 
     for n in 1..=5 {
         prober.submit(anchor_request(key(n), path.clone(), n));
@@ -53,7 +53,7 @@ fn pool_with_four_workers_handles_burst() {
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), nz(4)).unwrap();
+    let mut prober = WorkerProber::new(sink(tx), non_zero(4)).unwrap();
 
     for n in 1..=20 {
         prober.submit(anchor_request(key(n), path.clone(), n));

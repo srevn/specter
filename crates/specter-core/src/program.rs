@@ -14,11 +14,11 @@
 //!     ProgramBuilder, BranchTarget, SpawnBody,
 //! };
 //!
-//! let mut b = ProgramBuilder::new();
-//! let h = b.emit(SpawnBody::Exec(/* exec */));
-//! b.patch_on_ok(h, BranchTarget::Escape)?;
-//! b.patch_on_failed(h, BranchTarget::Terminate)?;
-//! let program = b.build()?;
+//! let mut builder = ProgramBuilder::new();
+//! let handle = builder.emit(SpawnBody::Exec(/* exec */));
+//! builder.patch_on_ok(handle, BranchTarget::Escape)?;
+//! builder.patch_on_failed(handle, BranchTarget::Terminate)?;
+//! let program = builder.build()?;
 //! ```
 
 mod builder;

@@ -50,7 +50,7 @@ impl Diff {
 /// waits on a paired `$SPECTER_DEVICE` resolver decision.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct EntryRef {
-    pub segment: CompactString,
+    pub relative: CompactString,
     pub kind: EntryKind,
     pub fs_id: FsIdentity,
 }

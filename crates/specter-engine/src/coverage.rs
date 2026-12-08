@@ -89,10 +89,10 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 ///
 /// Per-prefix evaluation through the same predicate the walker consumes is what makes
 /// pattern/exclude/depth/hidden semantics co-evolve across the two callers. Drift is structurally
-/// impossible only because both also measure from the same origin: this builds each prefix's `rel`
-/// from the anchor, and the walker measures every dirent from the anchor shipped on
+/// impossible only because both also measure from the same origin: this builds each prefix's
+/// `relative` from the anchor, and the walker measures every dirent from the anchor shipped on
 /// `ProbeRequest::Subtree`'s `anchor_path` — same predicate body, same basis. A walker measuring
-/// `rel` from a deeper recursion root would silently diverge here.
+/// `relative` from a deeper recursion root would silently diverge here.
 ///
 /// Returns [`CoverageClass::Outside`] if `target` is not on the descendant chain of
 /// `profile.resource` (sibling, ancestor, or unrelated subtree), or if any node along the chain is
@@ -216,11 +216,11 @@ pub(crate) fn nearest_covering_ancestor(
         segments.push(tree.name(current)?);
         let nearest = tree
             .profiles(parent)
-            .filter(|&profile| profile != child)
-            .filter(|&profile| {
-                profiles.get(profile).is_some_and(|p| {
+            .filter(|&id| id != child)
+            .filter(|&id| {
+                profiles.get(id).is_some_and(|profile| {
                     !matches!(
-                        classify_chain(p.config(), &segments, target_kind, scratch),
+                        classify_chain(profile.config(), &segments, target_kind, scratch),
                         CoverageClass::Outside
                     )
                 })
@@ -267,11 +267,11 @@ pub(crate) fn covering_profiles(
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut anchor = resource;
     loop {
-        for profile in tree.profiles(anchor) {
-            let Some(p) = profiles.get(profile) else {
+        for id in tree.profiles(anchor) {
+            let Some(profile) = profiles.get(id) else {
                 continue;
             };
-            if matches!(p.state(), ProfileState::Pending(_) | ProfileState::Parked) {
+            if matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Parked) {
                 continue;
             }
             // Depth 0 — the event landed on this Profile's own anchor — is Interior by construction,
@@ -279,10 +279,10 @@ pub(crate) fn covering_profiles(
             let class = if segments.is_empty() {
                 CoverageClass::Interior
             } else {
-                classify_chain(p.config(), &segments, target_kind, scratch)
+                classify_chain(profile.config(), &segments, target_kind, scratch)
             };
             if !matches!(class, CoverageClass::Outside) {
-                out.push((profile, class));
+                out.push((id, class));
             }
         }
         // A live slot always carries its segment; a miss means nothing above could classify across

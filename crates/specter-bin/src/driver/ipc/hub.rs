@@ -32,7 +32,7 @@
 //! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
 //!    neither registered.
 
-use super::conns::{self, ConnRole, ConnState, DiagSub, PushOutcome};
+use super::conns::{self, ConnRole, ConnState, DiagnosticSub, PushOutcome};
 use crate::ipc::framing::{InfallibleSerialize, MAX_LINE_BYTES, encode_line};
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode};
 use crate::ipc::wire::WireLine;
@@ -168,7 +168,7 @@ impl Hub {
     /// Construct the server from a bound listener + the Registry clone the Reactor handed back.
     ///
     /// `listener` is the bound `std::os::unix::net::UnixListener` from
-    /// [`crate::ipc::sockpath::bind_socket_atomic`]; we re-wrap it into mio's flavor after setting
+    /// [`crate::ipc::socket::bind_socket_atomic`]; we re-wrap it into mio's flavor after setting
     /// non-blocking. `registry` is the [`Registry::try_clone()`] handle minted via
     /// [`crate::driver::Reactor::registry_clone`]; it shares the underlying selector with the
     /// Reactor's Poll.
@@ -252,21 +252,21 @@ impl Hub {
                     refuse(stream, "max concurrent connections");
                 }
                 Ok((stream, _)) => self.admit(stream),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return self.resume(),
-                Err(e)
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return self.resume(),
+                Err(error)
                     if matches!(
-                        e.kind(),
+                        error.kind(),
                         io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
                     ) => {}
-                Err(e) => return self.pause(now, &e),
+                Err(error) => return self.pause(now, &error),
             }
         }
-        if let Err(e) = self.registry.reregister(
+        if let Err(error) = self.registry.reregister(
             &mut self.listener,
             super::super::reactor::TOKEN_LISTENER,
             Interest::READABLE,
         ) {
-            self.pause(now, &e);
+            self.pause(now, &error);
         }
     }
 
@@ -285,15 +285,18 @@ impl Hub {
             Ok(()) => {
                 self.conns.insert(token, conn);
             }
-            Err(e) => tracing::warn!(?token, ?e, "ipc connection unregistrable; dropped"),
+            Err(error) => tracing::warn!(?token, ?error, "ipc connection unregistrable; dropped"),
         }
     }
 
-    /// Hold the listener back for [`ACCEPT_PAUSE`] after its accept failed with `e`, said once a
-    /// stretch of failures.
-    fn pause(&mut self, now: Instant, e: &io::Error) {
+    /// Hold the listener back for [`ACCEPT_PAUSE`] after its accept failed with `error`, said once
+    /// a stretch of failures.
+    fn pause(&mut self, now: Instant, error: &io::Error) {
         if self.paused_until.is_none() {
-            tracing::warn!(?e, "ipc accept failed; the listener is read again after each pause");
+            tracing::warn!(
+                ?error,
+                "ipc accept failed; the listener is read again after each pause"
+            );
         }
         self.paused_until = Some(now + ACCEPT_PAUSE);
     }
@@ -329,17 +332,17 @@ impl Hub {
     /// [`ConnState::write_queue`] on the reactor thread — no envelope, no worker-thread re-serialize
     /// hop.
     ///
-    /// **`about` is caller-computed** — the projection `&Diagnostic → Option<DiagSub>` is an
+    /// **`about` is caller-computed** — the projection `&Diagnostic → Option<DiagnosticSub>` is an
     /// exhaustive walk of the core enum that lives next to its only call site
-    /// ([`crate::driver::forward::diag_sub`]); this method takes the resolved value to keep the
-    /// Diagnostic-walking concern out of the Hub module.
+    /// ([`crate::driver::forward::diagnostic_sub`]); this method takes the resolved value to keep
+    /// the Diagnostic-walking concern out of the Hub module.
     ///
     /// **A line is its own time.** A subscriber that drops `line` opens its missed window at the
     /// line's `at`, which the window's `_missed` marker carries when it flushes.
     ///
     /// **One serialize per dispatch.** The JSON bytes are built once before the conn loop and
-    /// appended verbatim per subscriber via [`super::conns::ConnState::try_dispatch_diag`], which
-    /// owns the per-conn five-axis verdict (close, role, filter, capacity, marker flush).
+    /// appended verbatim per subscriber via [`super::conns::ConnState::try_dispatch_diagnostic`],
+    /// which owns the per-conn five-axis verdict (close, role, filter, capacity, marker flush).
     ///
     /// **Interest re-arming is deferred** to [`Self::arm_writable_interests`], which runs once at
     /// the end of the tick's drain pass. Per-tick byte pushes therefore translate into one interest
@@ -352,7 +355,7 @@ impl Hub {
     /// below catches a future caller that bypasses the outer gate; the cost is one `O(MAX_IPC_CONNS)`
     /// discriminator walk before bailing, well below the `encode_line` build it stands in front of.
     pub(in crate::driver) fn dispatch_to_subscribers(
-        &mut self, line: &WireLine, about: Option<DiagSub>,
+        &mut self, line: &WireLine, about: Option<DiagnosticSub>,
     ) {
         if !self.has_any_subscriber() {
             return;
@@ -362,7 +365,7 @@ impl Hub {
             // The five-axis verdict (close, role, filter, capacity, marker dance) and the per-conn
             // missed-window bookkeeping live on ConnState — the Hub's job here is serialize-once +
             // iterate.
-            let _ = conn.try_dispatch_diag(&bytes, about, line.at());
+            let _ = conn.try_dispatch_diagnostic(&bytes, about, line.at());
         }
     }
 
@@ -372,7 +375,7 @@ impl Hub {
     ///
     /// Composed by [`crate::driver::EngineDriver::forward_diagnostics`] once per `StepOutput` so
     /// the no-subscriber common path skips the per-emission clock read, its rendering, the line and
-    /// its [`crate::driver::forward::diag_sub`] entirely. The walk is bounded above by
+    /// its [`crate::driver::forward::diagnostic_sub`] entirely. The walk is bounded above by
     /// [`MAX_IPC_CONNS`] enum-discriminator reads — well below the syscall + timestamp-render
     /// allocation the outer gate would otherwise pay per emission.
     ///
@@ -412,9 +415,9 @@ impl Hub {
     /// any other read error returns `PeerGone` too (the peer-side is gone, no further bytes will
     /// arrive).
     ///
-    /// Complete lines are sliced off the front of `conn.read_buf` via `drain(..=nl)` (one allocation
-    /// per line, no tail copy). Each line carries its trailing `\n` — the dispatcher trims it once
-    /// before serde sees the bytes (mirroring `BufRead::read_line`'s convention).
+    /// Complete lines are sliced off the front of `conn.read_buf` via `drain(..=newline)` (one
+    /// allocation per line, no tail copy). Each line carries its trailing `\n` — the dispatcher trims
+    /// it once before serde sees the bytes (mirroring `BufRead::read_line`'s convention).
     ///
     /// **Oversize line guard.** A line exceeding [`MAX_LINE_BYTES`] is structurally hostile (operator
     /// IPC verbs are small JSON objects; the largest verb is `Subscribe { name: <CompactString> }`
@@ -453,20 +456,20 @@ impl Hub {
                     break;
                 }
                 Ok(n) => conn.read_buf.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    tracing::debug!(?token, ?e, "ipc read failed; closing conn");
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    tracing::debug!(?token, ?error, "ipc read failed; closing conn");
                     peer_gone = true;
                     break;
                 }
             }
         }
-        while let Some(nl) = conn.read_buf.iter().position(|&b| b == b'\n') {
-            // `drain(..=nl)` consumes the inclusive prefix in O(n) — the tail of `read_buf` shifts
-            // forward once per line. For the steady-state "one verb per line" cadence the tail is
-            // empty, so the shift is a no-op.
-            let line: Vec<u8> = conn.read_buf.drain(..=nl).collect();
+        while let Some(newline) = conn.read_buf.iter().position(|&b| b == b'\n') {
+            // `drain(..=newline)` consumes the inclusive prefix in O(n) — the tail of `read_buf`
+            // shifts forward once per line. For the steady-state "one verb per line" cadence the
+            // tail is empty, so the shift is a no-op.
+            let line: Vec<u8> = conn.read_buf.drain(..=newline).collect();
             if line.len() > MAX_LINE_BYTES {
                 tracing::warn!(
                     ?token,
@@ -498,7 +501,7 @@ impl Hub {
     /// [`super::conns::WRITE_QUEUE_HIGH_WATER`]), the queue is left untouched, `close_after_flush`
     /// is armed, and this returns [`EnqueueOutcome::Refused`]. The refusal arm then emits a
     /// structured [`crate::ipc::protocol::WireErrorCode::ResponseTooBig`] Err line into the per-conn
-    /// reserve via [`super::conns::ConnState::push_err_in_reserve`] — the reserve's existence
+    /// reserve via [`super::conns::ConnState::push_error_in_reserve`] — the reserve's existence
     /// guarantees the Err line fits regardless of queue state, so the operator branches on
     /// `response_too_big` instead of decoding an `UnexpectedEof`. With the Err line queued, the conn
     /// is no longer idle, so the trailing [`Self::try_terminate_if_idle`] is a structural no-op;
@@ -533,7 +536,7 @@ impl Hub {
                     accept_cap = conns::ACCEPT_CAP,
                     "ipc response over accept cap; emitting ResponseTooBig + arming close",
                 );
-                let err_payload = ResponsePayload::Err {
+                let error_payload = ResponsePayload::Err {
                     code: WireErrorCode::ResponseTooBig,
                     error: format!(
                         "response of {} bytes exceeds per-conn cap of {} bytes",
@@ -541,7 +544,7 @@ impl Hub {
                         conns::ACCEPT_CAP,
                     ),
                 };
-                let err_bytes = encode_line(&err_payload);
+                let error_bytes = encode_line(&error_payload);
                 // push_response just refused (so conn was in the map and close_after_flush is armed).
                 // The same &mut self borrow continues here — nothing between the two reaches has
                 // had the opportunity to remove the entry. The reserve invariant (ACCEPT_CAP +
@@ -551,7 +554,7 @@ impl Hub {
                     .expect(
                         "conn was in map at push_response — same &mut self.conns borrow continues",
                     )
-                    .push_err_in_reserve(&err_bytes);
+                    .push_error_in_reserve(&error_bytes);
                 // No-op once the Err line populated the queue (queue is no longer empty) — a
                 // defensive call against the unreachable queue-empty post-condition costs one map
                 // lookup and a flag read.
@@ -617,18 +620,18 @@ impl Hub {
         };
         while !conn.write_queue.is_empty() {
             // `as_slices().0` is the contiguous front slice — no need to defragment for the write.
-            // `VecDeque::drain(..n)` peels off the consumed prefix in O(n) (the tail shifts forward);
-            // under steady-state the queue is small and the shift is negligible.
+            // `VecDeque::drain(..written)` peels off the consumed prefix in O(n) (the tail shifts
+            // forward); under steady-state the queue is small and the shift is negligible.
             let front = conn.write_queue.as_slices().0;
             match conn.stream.write(front) {
                 Ok(0) => break,
-                Ok(n) => {
-                    conn.write_queue.drain(..n);
+                Ok(written) => {
+                    conn.write_queue.drain(..written);
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    tracing::debug!(?token, ?e, "ipc write failed; closing conn");
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    tracing::debug!(?token, ?error, "ipc write failed; closing conn");
                     return DrainWritableOutcome::Terminate;
                 }
             }
@@ -640,8 +643,10 @@ impl Hub {
             if conn.close_after_flush {
                 return DrainWritableOutcome::Terminate;
             }
-            if let Err(e) = self.registry.reregister(&mut conn.stream, token, Interest::READABLE) {
-                tracing::debug!(?token, ?e, "ipc reregister-to-READABLE failed; closing");
+            if let Err(error) =
+                self.registry.reregister(&mut conn.stream, token, Interest::READABLE)
+            {
+                tracing::debug!(?token, ?error, "ipc reregister-to-READABLE failed; closing");
                 return DrainWritableOutcome::Terminate;
             }
         }
@@ -666,8 +671,8 @@ impl Hub {
         let Some(mut conn) = self.conns.remove(&token) else {
             return;
         };
-        if let Err(e) = self.registry.deregister(&mut conn.stream) {
-            tracing::debug!(?token, ?e, "ipc deregister failed (fd likely already closed)");
+        if let Err(error) = self.registry.deregister(&mut conn.stream) {
+            tracing::debug!(?token, ?error, "ipc deregister failed (fd likely already closed)");
         }
         // `conn` drops here — `ConnState::stream`'s Drop closes the fd; the read/write buffers drop
         // their allocations.
@@ -701,14 +706,14 @@ impl Hub {
             if conn.write_queue.is_empty() {
                 continue;
             }
-            if let Err(e) = self.registry.reregister(
+            if let Err(error) = self.registry.reregister(
                 &mut conn.stream,
                 conn.token,
                 Interest::READABLE | Interest::WRITABLE,
             ) {
                 tracing::debug!(
                     token = ?conn.token,
-                    ?e,
+                    ?error,
                     "ipc writable-interest rearm failed; terminating conn",
                 );
                 to_terminate.push(conn.token);

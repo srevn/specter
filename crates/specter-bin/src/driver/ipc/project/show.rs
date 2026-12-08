@@ -12,7 +12,7 @@ use compact_str::CompactString;
 use specter_config::Config;
 use specter_core::{
     AbsorbWindow, ActiveBurst, ClassSet, PathScope, PostFirePhase, PreFireBurst, PreFirePhase,
-    Profile, ProfileId, ProfileState, Reaction, Sub, SubId, SubParams,
+    Profile, ProfileId, ProfileState, Reaction, Sub, SubId, SubParameters,
 };
 use specter_engine::{Engine, UnwatchedEntries};
 
@@ -37,15 +37,15 @@ use super::{millis, program, project_last_run, project_wall};
 /// 3. `config.watches[*].name == name && !enabled` → `Disabled { Toml }`
 /// 4. otherwise → `Unknown`
 pub(crate) fn show(
-    engine: &Engine, ds: &DriverState, disabled_runtime: &BTreeSet<CompactString>, config: &Config,
-    name: &str, now: Instant,
+    engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
+    config: &Config, name: &str, now: Instant,
 ) -> ShowResponse {
     if let Some(id) = engine.subs().find_by_name(name) {
         let sub = engine
             .subs()
             .get(id)
             .expect("by_name resolves to live SubId — registry lockstep invariant");
-        return ShowResponse::Active(Box::new(project_details(id, sub, engine, ds, now)));
+        return ShowResponse::Active(Box::new(project_details(id, sub, engine, driver_state, now)));
     }
 
     if disabled_runtime.contains(name) {
@@ -68,34 +68,38 @@ pub(crate) fn show(
 /// every other concurrent session during incidents. The engine's own panic discipline (the
 /// `ProbeSlot` tripwire, the registry `debug_assert!`s) catches the breach loudly engine-side.
 fn project_details(
-    id: SubId, sub: &Sub, engine: &Engine, ds: &DriverState, now: Instant,
+    id: SubId, sub: &Sub, engine: &Engine, driver_state: &DriverState, now: Instant,
 ) -> SubDetails {
     let profile = engine.profiles().get(sub.profile());
     let state = profile.and_then(|p| project_state(engine, sub.profile(), p, now));
     let anchor =
         profile.and_then(|p| engine.tree().path_of(p.resource())).map(|arc| WirePath::from(&arc));
     let reaction = match sub.reaction() {
-        Reaction::Spawn { params: SubParams { spawn, .. }, history, .. } => WireReaction::Spawn {
-            scope: WireEffectScope::from(spawn.scope()),
-            max_settle_ms: profile.map_or(0, |p| millis(p.max_settle())),
-            events: WireClassSet(profile.map_or(ClassSet::EMPTY, Profile::events)),
-            unwatched: unwatched(engine, sub.profile()),
-            program: program::render(spawn.program()),
-            last_fired_at: history.last_fired_at.map(|t| project_wall(ds, t)),
-            last_run: history.last_run.map(|run| project_last_run(ds, run)),
-            fire_count: history.fire_count,
-            dedup_suppressed_count: profile.map_or(0, Profile::suppressed_count),
-            absorb: profile.and_then(|p| p.absorb_window_if_live(now)).map(|w| wire_window(ds, w)),
-            absorb_count: profile.map_or(0, Profile::absorb_count),
-        },
+        Reaction::Spawn { parameters: SubParameters { spawn, .. }, history, .. } => {
+            WireReaction::Spawn {
+                scope: WireEffectScope::from(spawn.scope()),
+                max_settle_ms: profile.map_or(0, |p| millis(p.max_settle())),
+                events: WireClassSet(profile.map_or(ClassSet::EMPTY, Profile::events)),
+                unwatched: unwatched(engine, sub.profile()),
+                program: program::render(spawn.program()),
+                last_fired_at: history.last_fired_at.map(|t| project_wall(driver_state, t)),
+                last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
+                fire_count: history.fire_count,
+                dedup_suppressed_count: profile.map_or(0, Profile::suppressed_count),
+                absorb: profile
+                    .and_then(|p| p.absorb_window_if_live(now))
+                    .map(|w| wire_window(driver_state, w)),
+                absorb_count: profile.map_or(0, Profile::absorb_count),
+            }
+        }
         Reaction::Mint { spec, .. } => WireReaction::Mint {
-            minted_settle_ms: millis(spec.params().settle),
+            minted_settle_ms: millis(spec.parameters().settle),
             minted_max_settle_ms: millis(spec.identity().max_settle()),
-            minted_scope: WireEffectScope::from(spec.params().spawn.scope()),
+            minted_scope: WireEffectScope::from(spec.parameters().spawn.scope()),
             minted_events: WireClassSet(spec.identity().events()),
-            minted_program: program::render(spec.params().spawn.program()),
+            minted_program: program::render(spec.parameters().spawn.program()),
             minted_live: engine.subs().minted(id).len(),
-            minted_absorbing: minted_absorbing(engine, id, ds, now),
+            minted_absorbing: minted_absorbing(engine, id, driver_state, now),
         },
     };
     SubDetails {
@@ -128,7 +132,7 @@ fn project_state(
             },
         },
         ProfileState::Pending(descent) => WireState::Pending {
-            awaits: descent.remaining_components().head().clone(),
+            awaits: descent.remaining_segments().head().clone(),
             under: path(descent.current_prefix())?,
             unwatchable: descent.unwatchable().map(WireUnwatchableKind::from),
         },
@@ -227,7 +231,7 @@ fn unwatched(engine: &Engine, profile: ProfileId) -> WireUnwatchedEntries {
 /// ([`specter_core::SubRegistry::firing_profiles`]), and the window that lapses last; `None` while
 /// none does.
 fn minted_absorbing(
-    engine: &Engine, template: SubId, ds: &DriverState, now: Instant,
+    engine: &Engine, template: SubId, driver_state: &DriverState, now: Instant,
 ) -> Option<WireMintedAbsorbing> {
     let live = || {
         engine
@@ -236,12 +240,12 @@ fn minted_absorbing(
             .filter_map(|profile| engine.profiles().get(profile)?.absorb_window_if_live(now))
     };
     let last = live().max_by_key(|w| w.expiry)?;
-    Some(WireMintedAbsorbing { armed: live().count(), last: wire_window(ds, last) })
+    Some(WireMintedAbsorbing { armed: live().count(), last: wire_window(driver_state, last) })
 }
 
-fn wire_window(ds: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
+fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
     WireAbsorbWindow {
-        expiry: project_wall(ds, window.expiry),
+        expiry: project_wall(driver_state, window.expiry),
         mode: WireAbsorbMode::from(window.mode),
     }
 }
@@ -261,7 +265,9 @@ mod tests {
     };
     use compact_str::CompactString;
     use specter_config::Config;
-    use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, proven, segment_observed};
+    use specter_core::testkit::{
+        covered_at, dir_snapshot, dir_snapshot_nested, proven, segment_observed,
+    };
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent, FsIdentity, Input,
         LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor, SubtreeScan,
@@ -300,7 +306,7 @@ mod tests {
             at = seed_to_idle(
                 engine,
                 profile_of(engine, sub),
-                &dir_snap(&[("a", EntryKind::File, 1)]),
+                &dir_snapshot(&[("a", EntryKind::File, 1)]),
                 now,
             );
         }
@@ -360,7 +366,7 @@ mod tests {
         let fired = answer_probe(
             &mut engine,
             profile,
-            proven(dir_snap_nested(&[("a", ChildEntry::Leaf(grown))])),
+            proven(dir_snapshot_nested(&[("a", ChildEntry::Leaf(grown))])),
             sent,
         );
         let effect = fired.effects().first().expect("the grown file runs the watch").clone();
@@ -381,7 +387,7 @@ mod tests {
             &mut engine,
             profile,
             ProbeOutcome::SubtreeProven {
-                snapshot: dir_snap(&[("a", EntryKind::File, 1)]),
+                snapshot: dir_snapshot(&[("a", EntryKind::File, 1)]),
                 authority: ProofAuthority::certify(BTreeSet::from([locked])),
             },
             ended,
@@ -464,7 +470,7 @@ mod tests {
             scan(),
             ClassSet::METADATA,
             MAX_SETTLE,
-            &dir_snap(&[]),
+            &dir_snapshot(&[]),
             now,
         );
         let (inner_sub, inner_profile, inner_done) = attach_seeded(
@@ -474,7 +480,7 @@ mod tests {
             scan(),
             ClassSet::CONTENT,
             MAX_SETTLE,
-            &dir_snap(&[("a", EntryKind::File, 1)]),
+            &dir_snapshot(&[("a", EntryKind::File, 1)]),
             outer_done,
         );
         let t1 = inner_done + Duration::from_millis(10);
@@ -488,7 +494,7 @@ mod tests {
         );
         let t2 = t1 + SETTLE * 2;
         let _ = drain_due(&mut engine, t2);
-        let grown = dir_snap(&[("b", EntryKind::File, 2)]);
+        let grown = dir_snapshot(&[("b", EntryKind::File, 2)]);
         let settled =
             conclude_with(&mut engine, outer_profile, || proven(Arc::clone(&grown)), t2).at;
 
@@ -505,7 +511,7 @@ mod tests {
             },
         );
 
-        let changed = dir_snap(&[("a", EntryKind::File, 1), ("c", EntryKind::File, 3)]);
+        let changed = dir_snapshot(&[("a", EntryKind::File, 1), ("c", EntryKind::File, 3)]);
         let ran = conclude_with(&mut engine, inner_profile, || proven(Arc::clone(&changed)), t2).at;
         assert_eq!(
             held_by(&engine),
@@ -536,8 +542,8 @@ mod tests {
         let now = Instant::now();
         let scan = || SubtreeScan::builder().build();
         for (name, events, seen, entry) in [
-            ("both", ClassSet::SUBTREE_CHANGES, dir_snap(&[("a", EntryKind::File, 1)]), "a"),
-            ("dirs", ClassSet::STRUCTURE, dir_snap_nested(&[("d", covered_at(7, &[]))]), "d"),
+            ("both", ClassSet::SUBTREE_CHANGES, dir_snapshot(&[("a", EntryKind::File, 1)]), "a"),
+            ("dirs", ClassSet::STRUCTURE, dir_snapshot_nested(&[("d", covered_at(7, &[]))]), "d"),
         ] {
             let anchor = pre_place_dir(&mut engine, &[name]);
             let (_, profile, _) = attach_seeded(

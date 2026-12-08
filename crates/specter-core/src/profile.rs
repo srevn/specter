@@ -345,7 +345,7 @@ impl ProfileState {
     /// True iff the live pre-fire burst carries the fold latch — the read side of the cascade, the
     /// engine's verdict-time override consult (`PreFireBurst::fold_latched`). Read via `.state()`,
     /// exactly as [`Self::is_draining`] (no `Profile` delegate — the accessor convention is
-    /// `.state().<pred>()`).
+    /// `.state().<predicate>()`).
     ///
     /// `Active(PreFire) ⇒` the burst's latch; every other state ⇒ `false`. The latch lives on
     /// [`PreFireBurst`] only, so post-fire folds to `false` structurally — and the sole consult site
@@ -526,8 +526,8 @@ pub struct DescentState {
     current_prefix: ResourceId,
     /// Path components from `current_prefix` (exclusive) down to the anchor (inclusive). Non-empty
     /// by type construction; single-component segments (no `/`). Module-private: reached via
-    /// [`Self::remaining_components`] / [`Self::remaining_components_mut`].
-    remaining_components: DescentRemaining,
+    /// [`Self::remaining_segments`] / [`Self::remaining_segments_mut`].
+    remaining_segments: DescentRemaining,
     /// The descent probe slot — a linear [`ProbeSlot`]. Armed while a probe is in flight at
     /// `current_prefix` (carrying the correlation the response must echo); empty while descent awaits
     /// the next structural event. Module-private: the linear protocol is the only access path —
@@ -610,7 +610,7 @@ impl DescentState {
     /// after an anchor-terminal event.
     ///
     /// Field-private; callers route through this constructor so the invariants on `current_prefix`
-    /// (Watched, refcounted), `remaining_components` (non-empty by [`DescentRemaining`]'s own
+    /// (Watched, refcounted), `remaining_segments` (non-empty by [`DescentRemaining`]'s own
     /// constructor), and `probe` (the descent's single in-flight slot) are pinned at a single
     /// boundary. Every fresh descent entry mints a correlation and emits a probe, so an honest
     /// constructor takes the `probe` slot — typically [`ProbeSlot::armed`] with the just-minted
@@ -623,12 +623,12 @@ impl DescentState {
     /// at all.
     #[must_use]
     pub const fn new(
-        current_prefix: ResourceId, remaining_components: DescentRemaining, probe: ProbeSlot,
+        current_prefix: ResourceId, remaining_segments: DescentRemaining, probe: ProbeSlot,
         entry: DescentEntry,
     ) -> Self {
         Self {
             current_prefix,
-            remaining_components,
+            remaining_segments,
             probe,
             entry,
             unwatchable: None,
@@ -650,16 +650,16 @@ impl DescentState {
 
     /// Read-only handle to the remaining-path-component chain.
     #[must_use]
-    pub const fn remaining_components(&self) -> &DescentRemaining {
-        &self.remaining_components
+    pub const fn remaining_segments(&self) -> &DescentRemaining {
+        &self.remaining_segments
     }
 
     /// Mutable handle to the remaining-path-component chain. Sole callers are the engine's descent
     /// dispatcher (`engine::descent::advance_descent` consumes the head via
     /// [`DescentRemaining::advance`]) and the rewind path (`dispatch_descent_vanished` re-injects
     /// the prefix's segment via [`DescentRemaining::prepend`]).
-    pub const fn remaining_components_mut(&mut self) -> &mut DescentRemaining {
-        &mut self.remaining_components
+    pub const fn remaining_segments_mut(&mut self) -> &mut DescentRemaining {
+        &mut self.remaining_segments
     }
 
     /// Why the descent began.
@@ -750,8 +750,8 @@ impl DescentState {
     /// signal-bearing (the engine only reaches here under a `Some` budget; the guard is pure
     /// defense). Saturating — the engine's ceiling stops the chain long before `u8` overflow.
     pub const fn bump_signal_retry(&mut self) {
-        if let Some(n) = self.signal_retries {
-            self.signal_retries = Some(n.saturating_add(1));
+        if let Some(retries) = self.signal_retries {
+            self.signal_retries = Some(retries.saturating_add(1));
         }
     }
 
@@ -838,15 +838,15 @@ pub struct DescentRemaining {
 }
 
 impl DescentRemaining {
-    /// Construct from a `Vec` in descent order. Returns `None` iff `v` is empty — nothing is left
-    /// to descend — preserving the non-empty invariant. The one-time reverse into storage order is
-    /// O(depth) on the cold descent-registration path.
+    /// Construct from a `Vec` in descent order. Returns `None` iff `segments` is empty — nothing is
+    /// left to descend — preserving the non-empty invariant. The one-time reverse into storage order
+    /// is O(depth) on the cold descent-registration path.
     #[must_use]
-    pub fn from_vec(v: Vec<CompactString>) -> Option<Self> {
-        if v.is_empty() {
+    pub fn from_vec(segments: Vec<CompactString>) -> Option<Self> {
+        if segments.is_empty() {
             None
         } else {
-            let mut inner = v;
+            let mut inner = segments;
             inner.reverse();
             Some(Self { inner })
         }
@@ -1136,13 +1136,14 @@ pub struct Profile {
     /// **Write-once** at [`Profile::new`]: re-assigning this would desynchronise the anchor slot's
     /// record of the Profile ([`Tree::find_profile`]) and every reader of [`Self::resource`]. The
     /// invariant is held by encapsulation — module-private with no setter — matching the discipline
-    /// on [`Self::cfg`] (`config_hash` is the other half of the partition key, frozen the same way).
+    /// on [`Self::config`] (`config_hash` is the other half of the partition key, frozen the same
+    /// way).
     resource: ResourceId,
     /// Frozen config identity and its derived caches. Read via [`Self::config`] /
     /// [`Self::config_hash`] / [`Self::exclude_strings`] / [`Self::max_settle`] / [`Self::events`]
     /// / [`Self::has_per_file_fds`]; never independently writable (sole constructor
     /// [`ProfileConfig::new`]).
-    cfg: ProfileConfig,
+    config: ProfileConfig,
     /// The anchor's kind and its view as one sum; the discriminant *is* the kind, and "no view while
     /// unclassified" holds by construction. `Resource.kind` is a separate Tree-side parallel cache
     /// the engine never consults for the anchor's own kind in any post-attach path.
@@ -1237,7 +1238,7 @@ impl Profile {
         };
         Self {
             resource,
-            cfg: ProfileConfig::new(identity),
+            config: ProfileConfig::new(identity),
             anchor,
             baseline: Baseline::Unset,
             state: ProfileState::Idle,
@@ -1409,27 +1410,27 @@ impl Profile {
         std::mem::replace(&mut self.state, new)
     }
 
-    /// Transform `state` in place: extract the prior by value, hand it to `f`, and install the
-    /// [`ProfileState`] `f` returns (alongside its auxiliary `R`, threaded back out). The
-    /// **transform** dual of [`Self::transition_state`]'s **push** — for the callers that must
+    /// Transform `state` in place: extract the prior by value, hand it to `transform`, and install
+    /// the [`ProfileState`] `transform` returns (alongside its auxiliary `R`, threaded back out).
+    /// The **transform** dual of [`Self::transition_state`]'s **push** — for the callers that must
     /// *consume* the prior to compute the next: the typed fire move [`PreFireBurst::into_post_fire`],
     /// a restart born from what a burst left ([`crate::Residual::into_pre_fire`]) and the burst-end
     /// `finish_burst_to_idle`. `transition_state` cannot serve them — it wants `new` up front, but
-    /// `new = f(old)` needs `old` extracted first.
+    /// `new = transform(old)` needs `old` extracted first.
     ///
-    /// The `Idle` the `mem::replace` parks while `f` runs is never observed: the engine step is
-    /// synchronous and single-threaded, and `f`'s returned state overwrites it before this returns.
-    /// A panic inside `f` would leave `state == Idle` with the prior burst dropped — but in release
-    /// the typed moves don't panic, and the swap-to-Idle dance this replaces had the identical
-    /// property, so no regression and no `catch_unwind`.
+    /// The `Idle` the `mem::replace` parks while `transform` runs is never observed: the engine step
+    /// is synchronous and single-threaded, and `transform`'s returned state overwrites it before
+    /// this returns. A panic inside `transform` would leave `state == Idle` with the prior burst
+    /// dropped — but in release the typed moves don't panic, and the swap-to-Idle dance this replaces
+    /// had the identical property, so no regression and no `catch_unwind`.
     ///
-    /// Not `const` — it invokes `f`, which `const fn` cannot; `transition_state` stays `const`.
-    /// Preconditions live at the engine boundary, not here.
-    pub fn map_state<R>(&mut self, f: impl FnOnce(ProfileState) -> (ProfileState, R)) -> R {
+    /// Not `const` — it invokes `transform`, which `const fn` cannot; `transition_state` stays
+    /// `const`. Preconditions live at the engine boundary, not here.
+    pub fn map_state<R>(&mut self, transform: impl FnOnce(ProfileState) -> (ProfileState, R)) -> R {
         let prior = std::mem::replace(&mut self.state, ProfileState::Idle);
-        let (next, r) = f(prior);
+        let (next, auxiliary) = transform(prior);
         self.state = next;
-        r
+        auxiliary
     }
 
     /// Install the anchor claim — the one writer of [`AnchorClaim::Held`]. Idempotent against `Held`.
@@ -1564,7 +1565,7 @@ impl Profile {
     /// into `config_hash`). Stable read seam over the frozen identity.
     #[must_use]
     pub const fn events(&self) -> ClassSet {
-        self.cfg.identity.events()
+        self.config.identity.events()
     }
 
     /// The frozen [`ScanConfig`] half of the Profile identity. Borrow for the named scope predicates
@@ -1573,7 +1574,7 @@ impl Profile {
     /// wire takes the sharing handle via [`Self::config_shared`] instead.
     #[must_use]
     pub fn config(&self) -> &ScanConfig {
-        self.cfg.identity.config()
+        self.config.identity.config()
     }
 
     /// The same frozen [`ScanConfig`] behind its sharing handle — for the probe-emission choke, which
@@ -1581,7 +1582,7 @@ impl Profile {
     /// reader borrows through [`Self::config`] instead.
     #[must_use]
     pub const fn config_shared(&self) -> &Arc<ScanConfig> {
-        self.cfg.identity.config_shared()
+        self.config.identity.config_shared()
     }
 
     /// The Tree slot this Profile anchors at — the slot axis of the `(resource, config_hash)`
@@ -1596,7 +1597,7 @@ impl Profile {
     /// partition key. A read through the frozen identity, which seals the hash when it is built.
     #[must_use]
     pub const fn config_hash(&self) -> u64 {
-        self.cfg.identity.config_hash()
+        self.config.identity.config_hash()
     }
 
     /// The settle-deadline ceiling — the identity half of the burst timings (folds into
@@ -1604,7 +1605,7 @@ impl Profile {
     /// `settle`).
     #[must_use]
     pub const fn max_settle(&self) -> Duration {
-        self.cfg.identity.max_settle()
+        self.config.identity.max_settle()
     }
 
     /// True iff covered Leaves need their own FDs (the event mask carries CONTENT or METADATA).
@@ -1612,7 +1613,7 @@ impl Profile {
     /// installation.
     #[must_use]
     pub const fn has_per_file_fds(&self) -> bool {
-        self.cfg.has_per_file_fds
+        self.config.has_per_file_fds
     }
 
     /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
@@ -1629,7 +1630,7 @@ impl Profile {
     /// order). Returned by reference so the effect emitter `Arc::clone`s it rather than rebuilding.
     #[must_use]
     pub const fn exclude_strings(&self) -> &Arc<[CompactString]> {
-        &self.cfg.exclude_strings
+        &self.config.exclude_strings
     }
 
     /// The baseline ([`Baseline`]).
@@ -1982,14 +1983,14 @@ impl ProfileMap {
     /// Remove a Profile and its anchor slot's record of it. The caller is responsible for any
     /// subsequent `tree.try_reap(resource)` once it confirms no other anchors remain.
     pub fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
-        let p = self.profiles.remove(id)?;
-        if p.is_nonsteady() {
+        let profile = self.profiles.remove(id)?;
+        if profile.is_nonsteady() {
             self.nonsteady = self.nonsteady.saturating_sub(1);
         }
-        if let Some(r) = tree.get_mut(p.resource) {
-            r.profiles.retain(|(_, anchored)| *anchored != id);
+        if let Some(resource) = tree.get_mut(profile.resource) {
+            resource.profiles.retain(|(_, anchored)| *anchored != id);
         }
-        Some(p)
+        Some(profile)
     }
 
     /// Live carrier-eligibility count — the O(1) value `Engine::classify_event_carriers` consults
@@ -2026,33 +2027,33 @@ impl ProfileMap {
     /// reconcile is perf-only — the debug full-scan tripwire in `Engine::classify_event_carriers`
     /// surfaces a desync in CI.
     pub fn transition_state(&mut self, id: ProfileId, new: ProfileState) -> Option<ProfileState> {
-        let p = self.profiles.get_mut(id)?;
-        let before = p.is_nonsteady();
-        let prior = p.transition_state(new);
-        let after = p.is_nonsteady();
+        let profile = self.profiles.get_mut(id)?;
+        let before = profile.is_nonsteady();
+        let prior = profile.transition_state(new);
+        let after = profile.is_nonsteady();
         self.apply_nonsteady_edge(before, after);
         Some(prior)
     }
 
     /// The counter-reconciling path for a **transform** state edge — the [`Self::transition_state`]
-    /// sibling that delegates to [`Profile::map_state`] (consume the prior, install `f`'s result)
-    /// rather than [`Profile::transition_state`] (install a given `new`). Reconciles
+    /// sibling that delegates to [`Profile::map_state`] (consume the prior, install `transform`'s
+    /// result) rather than [`Profile::transition_state`] (install a given `new`). Reconciles
     /// [`Self::nonsteady`] across the edge identically: read [`Profile::is_nonsteady`] before and
     /// after the swap, apply the one edge via `Self::apply_nonsteady_edge`. The auxiliary `R` that
-    /// `f` computed from the prior is threaded back out.
+    /// `transform` computed from the prior is threaded back out.
     ///
     /// Returns `None` for a stale id — the same `?` short-circuit `transition_state` offers, which
     /// the typed-move callers branch on. A missed reconcile is perf-only, caught by the debug
     /// full-scan tripwire in `Engine::classify_event_carriers`.
     pub fn map_state<R>(
-        &mut self, id: ProfileId, f: impl FnOnce(ProfileState) -> (ProfileState, R),
+        &mut self, id: ProfileId, transform: impl FnOnce(ProfileState) -> (ProfileState, R),
     ) -> Option<R> {
-        let p = self.profiles.get_mut(id)?;
-        let before = p.is_nonsteady();
-        let r = p.map_state(f);
-        let after = p.is_nonsteady();
+        let profile = self.profiles.get_mut(id)?;
+        let before = profile.is_nonsteady();
+        let auxiliary = profile.map_state(transform);
+        let after = profile.is_nonsteady();
         self.apply_nonsteady_edge(before, after);
-        Some(r)
+        Some(auxiliary)
     }
 
     /// The counter-reconciling wrapper over [`Profile::materialize_anchor`]'s two-field atomic
@@ -2066,12 +2067,12 @@ impl ProfileMap {
     /// sole caller (`Engine::materialize_profile_anchor`, the descent terminus) operates on an owner
     /// the probe gate just proved live.
     pub fn materialize_anchor(&mut self, id: ProfileId, kind: ResourceKind) {
-        let Some(p) = self.profiles.get_mut(id) else {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let before = p.is_nonsteady();
-        p.materialize_anchor(kind);
-        let after = p.is_nonsteady();
+        let before = profile.is_nonsteady();
+        profile.materialize_anchor(kind);
+        let after = profile.is_nonsteady();
         self.apply_nonsteady_edge(before, after);
     }
 
@@ -2117,8 +2118,8 @@ impl ProfileMap {
     #[must_use]
     pub fn active_count(&self) -> usize {
         self.iter()
-            .filter(|(_, p)| {
-                matches!(p.state(), ProfileState::Pending(_) | ProfileState::Active(_, _))
+            .filter(|(_, profile)| {
+                matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Active(_, _))
             })
             .count()
     }
@@ -2138,7 +2139,7 @@ mod tests {
     use crate::scan::hash_config;
     use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
-    use crate::snapshot::{ChildEntry, DirMeta, DirSnapshot, LeafEntry, TreeSnapshot};
+    use crate::snapshot::{ChildEntry, DirMetadata, DirSnapshot, LeafEntry, TreeSnapshot};
     use crate::tree::Tree;
     use compact_str::CompactString;
     use std::collections::BTreeMap;
@@ -2432,7 +2433,7 @@ mod tests {
 
     fn empty_dir_snapshot() -> Arc<DirSnapshot> {
         Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
+            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
             0,
             BTreeMap::new(),
         ))
@@ -2455,7 +2456,7 @@ mod tests {
     /// A listing of the directory whose identity is 1.
     fn listing<'a>(entries: impl IntoIterator<Item = (&'a str, ChildEntry)>) -> Arc<DirSnapshot> {
         Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
+            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
             0,
             entries.into_iter().map(|(name, entry)| (CompactString::new(name), entry)).collect(),
         ))
@@ -2507,7 +2508,7 @@ mod tests {
         };
         let listing = |f, g| {
             Arc::new(DirSnapshot::new(
-                DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
+                DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
                 0,
                 BTreeMap::from_iter([(CompactString::new("f"), f), (CompactString::new("g"), g)]),
             ))
@@ -2574,7 +2575,7 @@ mod tests {
         p.install_view_dir(listing([("a", file(1, 10)), ("b", file(1, 11))]));
         assert_eq!(p.baseline(), &Baseline::Absent, "a view over absence is no first read");
         assert!(p.differs());
-        let created: Vec<_> = p.net_diff().created.iter().map(|e| e.segment.clone()).collect();
+        let created: Vec<_> = p.net_diff().created.iter().map(|e| e.relative.clone()).collect();
         assert_eq!(created, ["a", "b"]);
 
         run_failed(&mut p, PathScope::Paths(path_set(&["/anchor"])));
@@ -2728,7 +2729,7 @@ mod tests {
     use crate::ids::{CorrelationId, ProbeCorrelation};
     use crate::op::ProofObligation;
     use crate::testkit::{
-        awaiting_post, batching_burst, held, path_set, rebasing, run, tid, unit_pre,
+        awaiting_post, batching_burst, held, path_set, rebasing, run, timer, unit_pre,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -2761,11 +2762,11 @@ mod tests {
     #[test]
     fn profile_state_timer_token_active_delegates_to_burst() {
         let state = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(tid(11), tid(12)))),
+            ActiveBurst::PreFire(Box::new(batching_burst(timer(11), timer(12)))),
             BurstFinish::ReturnToIdle,
         );
-        assert_eq!(state.timer_token(TimerKind::Settle), Some(tid(11)));
-        assert_eq!(state.timer_token(TimerKind::BurstDeadline), Some(tid(12)));
+        assert_eq!(state.timer_token(TimerKind::Settle), Some(timer(11)));
+        assert_eq!(state.timer_token(TimerKind::BurstDeadline), Some(timer(12)));
     }
 
     /// `is_draining` is true exactly on `Active(PreFire(Draining), _)`.
@@ -2776,14 +2777,14 @@ mod tests {
 
         // Active PreFire Draining — true.
         let draining = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, tid(1)))),
+            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, timer(1)))),
             BurstFinish::ReturnToIdle,
         );
         assert!(draining.is_draining());
 
         // BurstFinish doesn't influence the predicate.
         let draining_reap = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, tid(1)))),
+            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, timer(1)))),
             BurstFinish::Reap { settle: SETTLE },
         );
         assert!(draining_reap.is_draining());
@@ -2807,12 +2808,12 @@ mod tests {
                         obligation: ProofObligation::WholeSubtree,
                         sent: Instant::now(),
                     },
-                    tid(1),
+                    timer(1),
                 ))),
                 BurstFinish::ReturnToIdle,
             ),
             ProfileState::Active(
-                ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
+                ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
                 BurstFinish::ReturnToIdle,
             ),
             ProfileState::Active(
@@ -2851,7 +2852,7 @@ mod tests {
                 by: WindowTrigger::Event,
                 path: None,
             }),
-            ..batching_burst(tid(1), tid(2))
+            ..batching_burst(timer(1), timer(2))
         };
         let folding = || {
             let mut pre = asked();
@@ -2876,7 +2877,7 @@ mod tests {
         assert!(holds(subtree(), post(zombie)), "a zombie's run in flight holds: its command runs");
         assert!(holds(subtree(), pre(asked(), live)), "a burst asked for quiet holds");
         assert!(
-            !holds(subtree(), pre(batching_burst(tid(1), tid(2)), live)),
+            !holds(subtree(), pre(batching_burst(timer(1), timer(2)), live)),
             "a cold one does not"
         );
         assert!(!holds(subtree(), pre(asked(), zombie)), "a zombie's burst runs nothing");
@@ -2901,7 +2902,7 @@ mod tests {
 
         assert!(ProfileState::Idle.descent_state().is_none());
         let active = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
+            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
             BurstFinish::ReturnToIdle,
         );
         assert!(active.descent_state().is_none());
@@ -2922,12 +2923,12 @@ mod tests {
 
         {
             let d = state.descent_state_mut().expect("Pending carries descent");
-            d.remaining_components_mut().advance();
+            d.remaining_segments_mut().advance();
         }
 
         let d = state.descent_state().expect("still Pending");
         assert_eq!(
-            d.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            d.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("b")]
         );
 
@@ -2976,7 +2977,7 @@ mod tests {
         assert_eq!(ProfileState::Idle.probe_correlation(), None);
         assert_eq!(ProfileState::Idle.take_probe(), None);
         let mut active = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
+            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
             BurstFinish::ReturnToIdle,
         );
         assert_eq!(active.probe_correlation(), None);
@@ -3002,7 +3003,7 @@ mod tests {
 
     fn active_prefire() -> ProfileState {
         ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
+            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
             BurstFinish::ReturnToIdle,
         )
     }
@@ -3066,7 +3067,7 @@ mod tests {
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),
             },
-            tid(2),
+            timer(2),
         );
         pre.named.note(EntryNote::Gone(at("/w/d/x")));
         pre.owed = PathScope::Paths(path_set(&["/w/c0"]));
@@ -3079,7 +3080,7 @@ mod tests {
         assert!(parked.named.is_empty() && parked.owed.is_empty(), "the park empties the burst");
 
         // A second pre-fire park unions onto the first.
-        let mut told = batching_burst(tid(1), tid(2));
+        let mut told = batching_burst(timer(1), timer(2));
         told.named.note(EntryNote::File(at("/w/c4")));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(told)),
@@ -3099,7 +3100,7 @@ mod tests {
         );
 
         // Post-fire: what the run absorbed, beside what is parked already; the residual stays.
-        let mut owing = batching_burst(tid(1), tid(2));
+        let mut owing = batching_burst(timer(1), timer(2));
         owing.owed = PathScope::Paths(path_set(&["/w/c5"]));
         let _ = p.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(owing)),
@@ -3156,7 +3157,7 @@ mod tests {
 
         // Active(PreFire): latch flips the read.
         let mut prefire = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(tid(1), tid(2)))),
+            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
             BurstFinish::ReturnToIdle,
         );
         assert!(!prefire.is_fold_latched(), "fresh PreFire reads unlatched");
@@ -3447,7 +3448,7 @@ mod tests {
         assert!(p.differs());
         let diff = p.net_diff();
         let segments = |entries: &[crate::diff::EntryRef]| -> Vec<CompactString> {
-            entries.iter().map(|e| e.segment.clone()).collect()
+            entries.iter().map(|e| e.relative.clone()).collect()
         };
         assert_eq!(
             (segments(&diff.deleted), segments(&diff.created)),
@@ -3584,14 +3585,11 @@ mod tests {
             ProbeSlot::empty(),
             DescentEntry::Attach,
         )));
-        p.descent_state_mut()
-            .expect("Pending carries descent")
-            .remaining_components_mut()
-            .advance();
+        p.descent_state_mut().expect("Pending carries descent").remaining_segments_mut().advance();
         assert_eq!(
             p.descent_state_mut()
                 .expect("still Pending")
-                .remaining_components()
+                .remaining_segments()
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>(),

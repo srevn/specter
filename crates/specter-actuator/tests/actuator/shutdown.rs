@@ -2,7 +2,7 @@
 
 use super::Harness;
 use specter_actuator::testkit::{per_file_effect, steps_program};
-use specter_core::testkit::nz;
+use specter_core::testkit::non_zero;
 use specter_core::{EffectOutcome, Input, Termination};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 fn shutdown_sigkills_term_resistant_child() {
     // Child traps SIGTERM (ignores it) and loops forever. Shutdown forces SIGKILL after the 5s grace,
     // and the child, told to stop, ends stopped.
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     let dir = tempfile::tempdir().expect("tempdir");
     // Trap TERM (no-op) and loop until the SIGKILL.
     let script = "trap '' TERM; while :; do sleep 0.05; done";

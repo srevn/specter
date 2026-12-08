@@ -18,8 +18,8 @@ static PRINTER: SpanPrinter = SpanPrinter::new();
 
 /// Parse one duration token. The error's `Display` is operator-facing — clap and the TOML layer both
 /// surface it verbatim.
-pub(crate) fn parse(s: &str) -> Result<Duration, jiff::Error> {
-    PARSER.parse_unsigned_duration(s)
+pub(crate) fn parse(token: &str) -> Result<Duration, jiff::Error> {
+    PARSER.parse_unsigned_duration(token)
 }
 
 /// Renders a [`Duration`] in the grammar `parse` accepts (`5s`, `1m 30s`, `1s 500ms`), writing

@@ -5,7 +5,7 @@ pub mod world;
 
 use serde_json::{Value, json};
 use specter_config::Config;
-use specter_core::testkit::{dir_snap, key, proven};
+use specter_core::testkit::{dir_snapshot, key, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, DescentEntry, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures, ForcedWindow,
@@ -35,10 +35,10 @@ pub(crate) fn fresh_state() -> crate::driver::DriverState {
 /// to a dynamic watch, as in any config.
 #[must_use]
 pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
-    let mut s = String::new();
+    let mut text = String::new();
     for (name, path, enabled) in watches {
         let _ = write!(
-            s,
+            text,
             r#"
     [[watch]]
     name      = "{name}"
@@ -48,7 +48,7 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
     "#,
         );
     }
-    Config::from_str(&s).expect("test config parses")
+    Config::from_str(&text).expect("test config parses")
 }
 
 /// An engine with every active watch in `config` attached, in source order. The attach outputs are
@@ -99,7 +99,7 @@ pub fn woken_over_its_baseline() -> (Engine, Config) {
     }
     let sub = engine.subs().find_by_name("w").expect("the watch attaches");
     let profile = engine.subs().get(sub).expect("a live Sub").profile();
-    let tree = dir_snap(&[]);
+    let tree = dir_snapshot(&[]);
     let seeded = seed_to_idle(&mut engine, profile, &tree, now);
     let woken = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
     let _ = engine.step(woken, seeded);
@@ -120,10 +120,10 @@ pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant) {
     }
     let sub = engine.subs().find_by_name("w").expect("the watch attaches");
     let profile = engine.subs().get(sub).expect("a live Sub").profile();
-    let seeded = seed_to_idle(&mut engine, profile, &dir_snap(&[]), now);
+    let seeded = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
     let made = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
     let _ = engine.step(made, seeded);
-    let grown = dir_snap(&[("a", EntryKind::File, 1)]);
+    let grown = dir_snapshot(&[("a", EntryKind::File, 1)]);
     let Verify { out, at } =
         conclude_with(&mut engine, profile, || proven(Arc::clone(&grown)), seeded);
     let effect = out.effects().first().expect("the file runs the watch");
@@ -143,7 +143,7 @@ pub fn mint<const N: usize>(engine: &mut Engine, matches: [&str; N]) -> [SubId; 
     let (_, discovery) = attach_discovery(engine, "disc", "/srv/*", now);
     let listing: Vec<_> =
         matches.iter().zip(1..).map(|(&name, inode)| (name, EntryKind::Dir, inode)).collect();
-    let _ = seed_to_idle(engine, discovery, &dir_snap(&listing), now);
+    let _ = seed_to_idle(engine, discovery, &dir_snapshot(&listing), now);
     matches.map(|name| {
         engine
             .subs()
@@ -152,21 +152,21 @@ pub fn mint<const N: usize>(engine: &mut Engine, matches: [&str; N]) -> [SubId; 
     })
 }
 
-/// `s` with every ANSI SGR sequence (`ESC [ … m`) taken out: what a styled render reads as once its
-/// paint is gone, to be compared with the plain render.
+/// `styled` with every ANSI SGR sequence (`ESC [ … m`) taken out: what a styled render reads as once
+/// its paint is gone, to be compared with the plain render.
 #[must_use]
-pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c2 in chars.by_ref() {
-                if c2 == 'm' {
+pub fn strip_ansi(styled: &str) -> String {
+    let mut out = String::with_capacity(styled.len());
+    let mut chars = styled.chars();
+    while let Some(character) = chars.next() {
+        if character == '\x1b' {
+            for skipped in chars.by_ref() {
+                if skipped == 'm' {
                     break;
                 }
             }
         } else {
-            out.push(c);
+            out.push(character);
         }
     }
     out
@@ -180,7 +180,7 @@ pub fn strip_ansi(s: &str) -> String {
 /// one, so a projection or a renderer that drops a field or swaps two makes another line.
 #[must_use]
 pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
-    let path = |p: &str| -> Arc<Path> { Arc::from(Path::new(p)) };
+    let path = |text: &str| -> Arc<Path> { Arc::from(Path::new(text)) };
     [
         (
             Diagnostic::StaleProbeResponse {
@@ -638,7 +638,7 @@ fn at_the_epoch(mut line: Value) -> Value {
     line
 }
 
-/// The number the wire carries for slot `n`'s first key.
-fn id(n: u64) -> u64 {
-    key::<SubId>(n).as_u64()
+/// The number the wire carries for slot `number`'s first key.
+fn id(number: u64) -> u64 {
+    key::<SubId>(number).as_u64()
 }

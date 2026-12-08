@@ -21,7 +21,7 @@
 //!   re-classifying descent feeds the kind-agnostic Subtree arm of the materialised Seed.
 
 use super::{assert_seed_verifying, fire_standard_once};
-use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, proven, segment_observed};
+use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven, segment_observed};
 use specter_core::{
     AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input,
     ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId,
@@ -196,7 +196,7 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     let (_sub_q, profile_q, out_q) =
         attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
     assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
-    let _ = seed_to_idle(&mut e, profile_q, &dir_snap(&[]), t_q);
+    let _ = seed_to_idle(&mut e, profile_q, &dir_snapshot(&[]), t_q);
 
     // P attaches strictly after Q's two settle windows. `Profile.kind` is pinned at construction
     // from the anchor's classified kind, independent of the Seed's read.
@@ -372,8 +372,12 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
     let now = Instant::now();
     let (sub, profile, _) =
         attach_at(&mut e, "descendant-lca", dir, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 =
-        seed_to_idle_with(&mut e, profile, proven(dir_snap(&[("f.txt", EntryKind::File, 1)])), now);
+    let t0 = seed_to_idle_with(
+        &mut e,
+        profile,
+        proven(dir_snapshot(&[("f.txt", EntryKind::File, 1)])),
+        now,
+    );
     let child =
         e.tree().find(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
 
@@ -394,7 +398,7 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
     // read at its birth and its closing read a settle on -> the rm's change fires once settled.
     let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t2);
     assert!(out.effects().is_empty());
-    let Verify { out, .. } = conclude_with(&mut e, profile, || proven(dir_snap(&[])), t2);
+    let Verify { out, .. } = conclude_with(&mut e, profile, || proven(dir_snapshot(&[])), t2);
     assert_eq!(
         out.effects().len(),
         1,

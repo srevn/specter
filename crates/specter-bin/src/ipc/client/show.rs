@@ -20,9 +20,9 @@ use crate::ipc::render::show;
 /// `name` is converted into [`CompactString`] at the call site so the wire request reuses the same
 /// string shape the server's [`crate::ipc::protocol::WireRequest::Show`] holds.
 pub(crate) fn run(args: &ShowArgs) -> ExitCode {
-    let req = WireRequest::Show { name: CompactString::from(args.name.as_str()) };
+    let request = WireRequest::Show { name: CompactString::from(args.name.as_str()) };
     let verb = Verb::new(&args.client, "show");
-    let show = match verb.round_trip(&req) {
+    let show = match verb.round_trip(&request) {
         Ok(ResponsePayload::Show(show)) => show,
         Ok(payload) => return verb.fail_response(payload),
         Err(code) => return code,

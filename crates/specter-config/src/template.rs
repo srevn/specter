@@ -5,18 +5,18 @@ use std::fmt;
 
 /// Namespace prefix that opens the Specter placeholder grammar. Anything not matching this exact
 /// byte sequence (including the trailing dot) falls through as a literal `$`.
-const NS_SPECTER: &str = "${specter.";
+const NAMESPACE_SPECTER: &str = "${specter.";
 
 /// Namespace prefix for the operator-env placeholder grammar (`${env.NAME}` /
 /// `${env.NAME:-default}`). Resolved against the actuator's `EnvSnapshot` at spawn time; the lexer's
 /// job is to distinguish a well-formed env reference from arbitrary `$`-bearing shell syntax.
-const NS_ENV: &str = "${env.";
+const NAMESPACE_ENV: &str = "${env.";
 
 /// `:-` is the boundary between an `${env.NAME}` and an optional literal default. Mirrors POSIX shell
 /// `${VAR:-default}` for operator familiarity. The default is a frozen literal — nested placeholders
 /// are rejected at the lexer (no `${env.HOME:-${env.USER}}`); operators wanting composition wrap
 /// with shell.
-const ENV_DEFAULT_SEP: &str = ":-";
+const ENV_DEFAULT_SEPARATOR: &str = ":-";
 
 /// Failures the lexer can surface from inside a recognised namespace placeholder.
 ///
@@ -36,16 +36,16 @@ pub enum TemplateError {
     EmptyPlaceholderName,
     /// `${specter.<name>}` where `<name>` contains a character outside `[a-z0-9_]`. The first
     /// offending character is reported.
-    InvalidPlaceholderChar { name: String, ch: char },
+    InvalidPlaceholderChar { name: String, character: char },
     /// `${env.<NAME>}` where `<NAME>` is not a well-formed env-var identifier
     /// (`[A-Za-z_][A-Za-z0-9_]*`). The first offending character is reported.
-    InvalidEnvName { name: String, ch: char },
+    InvalidEnvName { name: String, character: char },
     /// `${env.<NAME>:-<default>}` whose default contains a reserved single character (`$`, `{`) or
     /// any ASCII / Unicode control character (`is_control()`). Nested substitution inside defaults
     /// isn't supported — the default is a literal byte sequence up to the first closing `}`.
     /// Operators wanting composition wrap with shell. Control chars are rejected so an unintended
     /// newline or tab in a default doesn't silently make it into argv.
-    InvalidEnvDefault { default: String, ch: char },
+    InvalidEnvDefault { default: String, character: char },
     /// `${env.<NAME>:-<default>}` whose default contains the literal `:-` separator substring. The
     /// separator is reserved for the name/default split itself; allowing it inside defaults would
     /// invite ambiguity (`${env.X:-a:-b}` could read as name=X / default=`a:-b` or name=X /
@@ -66,38 +66,39 @@ impl fmt::Display for TemplateError {
             Self::EmptyPlaceholderName => f.write_str(
                 "empty placeholder name (expected `${specter.<name>}` or `${env.<name>}`)",
             ),
-            Self::InvalidPlaceholderChar { name, ch } => {
+            Self::InvalidPlaceholderChar { name, character } => {
                 write!(
                     f,
-                    "invalid character `{ch}` in placeholder name `{name}` \
+                    "invalid character `{character}` in placeholder name `{name}` \
                      (expected `[a-z0-9_]`)",
                 )
             }
-            Self::InvalidEnvName { name, ch } => {
+            Self::InvalidEnvName { name, character } => {
                 write!(
                     f,
-                    "invalid character `{ch}` in `${{env.{name}}}` \
+                    "invalid character `{character}` in `${{env.{name}}}` \
                      (expected `[A-Za-z_][A-Za-z0-9_]*`)",
                 )
             }
-            Self::InvalidEnvDefault { default, ch } => {
+            Self::InvalidEnvDefault { default, character } => {
                 // Render both the offending char and the surrounding default via `escape_default`
                 // so control chars (e.g., `\n`, `\t`, DEL) appear as readable escapes rather than
                 // literal bytes that would wreck the log line. Printable chars like `$` / `{` pass
                 // through unchanged.
-                let ch_repr: String = ch.escape_default().collect();
-                let default_repr: String = default.escape_default().collect();
+                let escaped_character: String = character.escape_default().collect();
+                let escaped_default: String = default.escape_default().collect();
                 write!(
                     f,
-                    "invalid character `{ch_repr}` in `${{env.<NAME>:-<default>}}` literal `{default_repr}` \
-                     (defaults are literal-only; `$`, `{{`, and control characters are reserved)",
+                    "invalid character `{escaped_character}` in `${{env.<NAME>:-<default>}}` \
+                     literal `{escaped_default}` (defaults are literal-only; `$`, `{{`, and \
+                     control characters are reserved)",
                 )
             }
             Self::EnvDefaultContainsSeparator { default } => {
-                let default_repr: String = default.escape_default().collect();
+                let escaped_default: String = default.escape_default().collect();
                 write!(
                     f,
-                    "default `{default_repr}` contains reserved separator `:-` \
+                    "default `{escaped_default}` contains reserved separator `:-` \
                      in `${{env.<NAME>:-<default>}}` (defaults containing `:-` are \
                      unrepresentable; wrap with shell for composition)",
                 )
@@ -128,47 +129,49 @@ impl std::error::Error for TemplateError {}
 /// (no dot), `${SPECTER.path}` (uppercase), `${capture.foo}` (unrecognised namespace) all pass
 /// through verbatim. The strict typo guard fires only inside the recognised namespaces; the shell
 /// can expand the rest as it likes.
-pub fn parse_arg(s: &str) -> Result<ArgTemplate, TemplateError> {
+pub fn parse_arg(slot: &str) -> Result<ArgTemplate, TemplateError> {
     let mut parts: smallvec::SmallVec<[ArgPart; 2]> = smallvec![];
     let mut buf = CompactString::new("");
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
+    let bytes = slot.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
         // Fast-forward to the next `$`. Bytes are pure ASCII for `$` and `{`, so byte-level scanning
         // is correct without char boundary checks; non-ASCII content lives in `buf` as bytes which
         // re-assemble into valid UTF-8 because we never split a code point.
-        if bytes[i] != b'$' {
+        if bytes[index] != b'$' {
             // Push as a single char to preserve UTF-8 boundaries.
-            let ch_start = i;
-            let ch_end = next_char_boundary(s, i);
-            buf.push_str(&s[ch_start..ch_end]);
-            i = ch_end;
+            let character_start = index;
+            let character_end = next_char_boundary(slot, index);
+            buf.push_str(&slot[character_start..character_end]);
+            index = character_end;
             continue;
         }
 
         // `$$` — escape to literal `$`.
-        if matches!(bytes.get(i + 1), Some(&b'$')) {
+        if matches!(bytes.get(index + 1), Some(&b'$')) {
             buf.push('$');
-            i += 2;
+            index += 2;
             continue;
         }
 
         // Recognised namespace opener?
-        if let Some((kind, body_start)) = try_open_namespace(s, i) {
-            let Some(rel_end) = s[body_start..].find('}') else {
-                return Err(TemplateError::UnterminatedPlaceholder { partial: s[i..].to_owned() });
+        if let Some((kind, body_start)) = try_open_namespace(slot, index) {
+            let Some(body_len) = slot[body_start..].find('}') else {
+                return Err(TemplateError::UnterminatedPlaceholder {
+                    partial: slot[index..].to_owned(),
+                });
             };
-            let body = &s[body_start..body_start + rel_end];
+            let body = &slot[body_start..body_start + body_len];
             let part = dispatch_namespace(kind, body)?;
             flush_literal(&mut parts, &mut buf);
             parts.push(part);
-            i = body_start + rel_end + 1;
+            index = body_start + body_len + 1;
             continue;
         }
 
         // Lone `$` — literal pass-through.
         buf.push('$');
-        i += 1;
+        index += 1;
     }
 
     if !buf.is_empty() || parts.is_empty() {
@@ -186,14 +189,14 @@ enum NamespaceKind {
     Env,
 }
 
-/// Look for a recognised namespace opener at byte offset `i`. Returns `(kind, body_start)` where
+/// Look for a recognised namespace opener at byte offset `index`. Returns `(kind, body_start)` where
 /// `body_start` is the byte index of the first character after the namespace dot (the start of
 /// `<name>`).
-fn try_open_namespace(s: &str, i: usize) -> Option<(NamespaceKind, usize)> {
-    if s[i..].starts_with(NS_SPECTER) {
-        Some((NamespaceKind::Specter, i + NS_SPECTER.len()))
-    } else if s[i..].starts_with(NS_ENV) {
-        Some((NamespaceKind::Env, i + NS_ENV.len()))
+fn try_open_namespace(slot: &str, index: usize) -> Option<(NamespaceKind, usize)> {
+    if slot[index..].starts_with(NAMESPACE_SPECTER) {
+        Some((NamespaceKind::Specter, index + NAMESPACE_SPECTER.len()))
+    } else if slot[index..].starts_with(NAMESPACE_ENV) {
+        Some((NamespaceKind::Env, index + NAMESPACE_ENV.len()))
     } else {
         None
     }
@@ -216,10 +219,10 @@ fn parse_specter_name(name: &str) -> Result<Placeholder, TemplateError> {
     if name.is_empty() {
         return Err(TemplateError::EmptyPlaceholderName);
     }
-    for ch in name.chars() {
-        let ok = ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_';
+    for character in name.chars() {
+        let ok = character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_';
         if !ok {
-            return Err(TemplateError::InvalidPlaceholderChar { name: name.to_owned(), ch });
+            return Err(TemplateError::InvalidPlaceholderChar { name: name.to_owned(), character });
         }
     }
     find_placeholder(name)
@@ -236,8 +239,8 @@ fn parse_specter_name(name: &str) -> Result<Placeholder, TemplateError> {
 /// terminates the placeholder before this function ever sees it; a default that wants `}` is
 /// unrepresentable.
 fn parse_env_body(body: &str) -> Result<ArgPart, TemplateError> {
-    let (name, default) = match body.find(ENV_DEFAULT_SEP) {
-        Some(idx) => (&body[..idx], Some(&body[idx + ENV_DEFAULT_SEP.len()..])),
+    let (name, default) = match body.find(ENV_DEFAULT_SEPARATOR) {
+        Some(index) => (&body[..index], Some(&body[index + ENV_DEFAULT_SEPARATOR.len()..])),
         None => (body, None),
     };
     validate_env_name(name)?;
@@ -255,11 +258,11 @@ fn validate_env_name(name: &str) -> Result<(), TemplateError> {
         .next()
         .expect("non-empty checked immediately above; iterator yields at least one char");
     if !(first.is_ascii_alphabetic() || first == '_') {
-        return Err(TemplateError::InvalidEnvName { name: name.to_owned(), ch: first });
+        return Err(TemplateError::InvalidEnvName { name: name.to_owned(), character: first });
     }
-    for ch in chars {
-        if !(ch.is_ascii_alphanumeric() || ch == '_') {
-            return Err(TemplateError::InvalidEnvName { name: name.to_owned(), ch });
+    for character in chars {
+        if !(character.is_ascii_alphanumeric() || character == '_') {
+            return Err(TemplateError::InvalidEnvName { name: name.to_owned(), character });
         }
     }
     Ok(())
@@ -279,12 +282,12 @@ fn validate_env_name(name: &str) -> Result<(), TemplateError> {
 ///
 /// The closing `}` cannot appear inside the default because the placeholder lexer terminates on the
 /// first one — this branch never sees it.
-fn validate_env_default(d: &str) -> Result<(), TemplateError> {
-    if d.contains(ENV_DEFAULT_SEP) {
-        return Err(TemplateError::EnvDefaultContainsSeparator { default: d.to_owned() });
+fn validate_env_default(default: &str) -> Result<(), TemplateError> {
+    if default.contains(ENV_DEFAULT_SEPARATOR) {
+        return Err(TemplateError::EnvDefaultContainsSeparator { default: default.to_owned() });
     }
-    if let Some(ch) = d.chars().find(|c| matches!(c, '$' | '{') || c.is_control()) {
-        return Err(TemplateError::InvalidEnvDefault { default: d.to_owned(), ch });
+    if let Some(character) = default.chars().find(|c| matches!(c, '$' | '{') || c.is_control()) {
+        return Err(TemplateError::InvalidEnvDefault { default: default.to_owned(), character });
     }
     Ok(())
 }
@@ -321,16 +324,16 @@ fn flush_literal(parts: &mut smallvec::SmallVec<[ArgPart; 2]>, buf: &mut Compact
     }
 }
 
-/// Return the byte index just past the UTF-8 character starting at `i`. `s.is_char_boundary` is the
-/// canonical Rust API; we trust the input `s` is valid UTF-8 (it came from a `&str`) so a forward
-/// scan over continuation bytes is sufficient.
-const fn next_char_boundary(s: &str, i: usize) -> usize {
-    let bytes = s.as_bytes();
-    let mut j = i + 1;
-    while j < bytes.len() && (bytes[j] & 0b1100_0000) == 0b1000_0000 {
-        j += 1;
+/// Return the byte index just past the UTF-8 character starting at `index`. `slot.is_char_boundary`
+/// is the canonical Rust API; we trust the input `slot` is valid UTF-8 (it came from a `&str`) so a
+/// forward scan over continuation bytes is sufficient.
+const fn next_char_boundary(slot: &str, index: usize) -> usize {
+    let bytes = slot.as_bytes();
+    let mut boundary = index + 1;
+    while boundary < bytes.len() && (bytes[boundary] & 0b1100_0000) == 0b1000_0000 {
+        boundary += 1;
     }
-    j
+    boundary
 }
 
 #[cfg(test)]
@@ -528,7 +531,10 @@ mod tests {
     #[test]
     fn invalid_placeholder_char_uppercase() {
         let err = parse_arg("${specter.PATH}").unwrap_err();
-        assert_eq!(err, TemplateError::InvalidPlaceholderChar { name: "PATH".to_owned(), ch: 'P' });
+        assert_eq!(
+            err,
+            TemplateError::InvalidPlaceholderChar { name: "PATH".to_owned(), character: 'P' }
+        );
     }
 
     #[test]
@@ -538,7 +544,10 @@ mod tests {
         let err = parse_arg("${specter.renamed.from}").unwrap_err();
         assert_eq!(
             err,
-            TemplateError::InvalidPlaceholderChar { name: "renamed.from".to_owned(), ch: '.' }
+            TemplateError::InvalidPlaceholderChar {
+                name: "renamed.from".to_owned(),
+                character: '.'
+            }
         );
     }
 
@@ -548,7 +557,10 @@ mod tests {
         let err = parse_arg("${specter.${specter.foo}}").unwrap_err();
         assert_eq!(
             err,
-            TemplateError::InvalidPlaceholderChar { name: "${specter.foo".to_owned(), ch: '$' }
+            TemplateError::InvalidPlaceholderChar {
+                name: "${specter.foo".to_owned(),
+                character: '$'
+            }
         );
     }
 
@@ -565,7 +577,7 @@ mod tests {
             "empty placeholder name (expected `${specter.<name>}` or `${env.<name>}`)"
         );
         assert_eq!(
-            TemplateError::InvalidEnvName { name: "1HOME".to_owned(), ch: '1' }.to_string(),
+            TemplateError::InvalidEnvName { name: "1HOME".to_owned(), character: '1' }.to_string(),
             "invalid character `1` in `${env.1HOME}` (expected `[A-Za-z_][A-Za-z0-9_]*`)"
         );
     }
@@ -629,13 +641,16 @@ mod tests {
     #[test]
     fn env_var_name_must_not_start_with_digit() {
         let err = parse_arg("${env.1HOME}").unwrap_err();
-        assert_eq!(err, TemplateError::InvalidEnvName { name: "1HOME".to_owned(), ch: '1' });
+        assert_eq!(err, TemplateError::InvalidEnvName { name: "1HOME".to_owned(), character: '1' });
     }
 
     #[test]
     fn env_var_name_rejects_dash() {
         let err = parse_arg("${env.MY-VAR}").unwrap_err();
-        assert_eq!(err, TemplateError::InvalidEnvName { name: "MY-VAR".to_owned(), ch: '-' });
+        assert_eq!(
+            err,
+            TemplateError::InvalidEnvName { name: "MY-VAR".to_owned(), character: '-' }
+        );
     }
 
     #[test]
@@ -655,7 +670,7 @@ mod tests {
         let err = parse_arg("${env.HOME:-${env.USER}}").unwrap_err();
         assert_eq!(
             err,
-            TemplateError::InvalidEnvDefault { default: "${env.USER".to_owned(), ch: '$' }
+            TemplateError::InvalidEnvDefault { default: "${env.USER".to_owned(), character: '$' }
         );
     }
 
@@ -664,7 +679,10 @@ mod tests {
         // Lone `{` is also reserved — even without a leading `$`, it's a signal that the operator
         // might be confused about the literal-only contract.
         let err = parse_arg("${env.HOME:-{foo}").unwrap_err();
-        assert_eq!(err, TemplateError::InvalidEnvDefault { default: "{foo".to_owned(), ch: '{' });
+        assert_eq!(
+            err,
+            TemplateError::InvalidEnvDefault { default: "{foo".to_owned(), character: '{' }
+        );
     }
 
     /// `${env.X:-a:-b}` — the first `:-` consumed as the name/default split leaves `default =
@@ -688,8 +706,11 @@ mod tests {
         ] {
             let err = parse_arg(input).unwrap_err();
             match err {
-                TemplateError::InvalidEnvDefault { ch, .. } => {
-                    assert_eq!(ch, expected_ch, "input `{input}` should reject `{expected_ch:?}`");
+                TemplateError::InvalidEnvDefault { character, .. } => {
+                    assert_eq!(
+                        character, expected_ch,
+                        "input `{input}` should reject `{expected_ch:?}`"
+                    );
                 }
                 other => panic!("input `{input}`: expected InvalidEnvDefault, got {other:?}"),
             }
@@ -701,8 +722,8 @@ mod tests {
     /// line-oriented parsing.
     #[test]
     fn invalid_env_default_display_escapes_control_chars() {
-        let msg =
-            TemplateError::InvalidEnvDefault { default: "x\ny".to_owned(), ch: '\n' }.to_string();
+        let msg = TemplateError::InvalidEnvDefault { default: "x\ny".to_owned(), character: '\n' }
+            .to_string();
         assert!(msg.contains(r"\n"), "Display should escape `\\n` literally, got `{msg}`");
         assert!(!msg.contains('\n'), "Display message must not contain a raw newline, got `{msg}`");
     }

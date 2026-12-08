@@ -56,23 +56,24 @@ impl PressureWarning {
     }
 }
 
-/// What a bind answers where a read of its name, or of the object it found there, failed with `e`:
-/// nothing at the name where the read found none — the name empty, or its object gone — else what
-/// the read met. The slot keeps whatever it held either way.
-pub(crate) fn unbound(e: &io::Error) -> WatchOutcome {
-    if means_absent(e) { WatchOutcome::Vanished } else { failed(e) }
+/// What a bind answers where a read of its name, or of the object it found there, failed with
+/// `error`: nothing at the name where the read found none — the name empty, or its object gone —
+/// else what the read met. The slot keeps whatever it held either way.
+pub(crate) fn unbound(error: &io::Error) -> WatchOutcome {
+    if means_absent(error) { WatchOutcome::Vanished } else { failed(error) }
 }
 
-/// What a bind answers where its registration failed with `e`: what the call met. A registration is
-/// made on a descriptor already open, so its failure says nothing of the name, and is never its
+/// What a bind answers where its registration failed with `error`: what the call met. A registration
+/// is made on a descriptor already open, so its failure says nothing of the name, and is never its
 /// absence.
-pub(crate) fn failed(e: &io::Error) -> WatchOutcome {
-    WatchOutcome::Failed(WatchFailure::from_io(e))
+pub(crate) fn failed(error: &io::Error) -> WatchOutcome {
+    WatchOutcome::Failed(WatchFailure::from_io(error))
 }
 
-/// Whether `e` says a name holds nothing: no entry, or a component on the way that is no directory.
-fn means_absent(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
+/// Whether `error` says a name holds nothing: no entry, or a component on the way that is no
+/// directory.
+fn means_absent(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
 /// What `file` is on, beside the whole stat that says it.
@@ -82,10 +83,12 @@ pub(crate) fn stat(file: &File) -> Result<(EntryStat, Metadata), WatchOutcome> {
 
 /// What a stat says a watch can be on, beside the stat itself, or the bind's answer where it says
 /// anything else.
-pub(crate) fn watchable(meta: io::Result<Metadata>) -> Result<(EntryStat, Metadata), WatchOutcome> {
-    let meta = meta.map_err(|e| unbound(&e))?;
-    let stat = EntryStat::from_metadata(&meta).ok_or(UNWATCHABLE_KIND)?;
-    Ok((stat, meta))
+pub(crate) fn watchable(
+    metadata: io::Result<Metadata>,
+) -> Result<(EntryStat, Metadata), WatchOutcome> {
+    let metadata = metadata.map_err(|e| unbound(&e))?;
+    let stat = EntryStat::from_metadata(&metadata).ok_or(UNWATCHABLE_KIND)?;
+    Ok((stat, metadata))
 }
 
 /// The stat a watch just registered through `file`, its flags picked for `kind`, answers with, beside
@@ -96,11 +99,11 @@ pub(crate) fn watchable(meta: io::Result<Metadata>) -> Result<(EntryStat, Metada
 pub(crate) fn placed(
     file: &File, path: &Path, kind: WatchKind,
 ) -> Result<(EntryStat, Metadata), WatchOutcome> {
-    let (stat, meta) = stat(file)?;
+    let (stat, metadata) = stat(file)?;
     if WatchKind::from_stat(stat) == kind
         && named(path, stat.fs_id()).map_err(|e| failed(&e))?.is_some()
     {
-        Ok((stat, meta))
+        Ok((stat, metadata))
     } else {
         Err(WatchOutcome::Vanished)
     }
@@ -110,7 +113,7 @@ pub(crate) fn placed(
 /// the name holds another object, or nothing.
 pub(crate) fn named(path: &Path, id: FsIdentity) -> io::Result<Option<Metadata>> {
     match uninterrupted(|| std::fs::symlink_metadata(path)) {
-        Ok(meta) => Ok((FsIdentity::from_metadata(&meta) == id).then_some(meta)),
+        Ok(metadata) => Ok((FsIdentity::from_metadata(&metadata) == id).then_some(metadata)),
         Err(e) if means_absent(&e) => Ok(None),
         Err(e) => Err(e),
     }

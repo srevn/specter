@@ -5,14 +5,14 @@
 use crate::action::{Action, lower_to_program};
 use crate::duration::DisplayDuration;
 use crate::error::{ConfigError, IssueKind, ValidationIssue};
-use crate::meta::FileMeta;
+use crate::metadata::FileMetadata;
 use crate::path::{PathError, canonicalize_lenient};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use crate::template;
 use compact_str::CompactString;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, ClassSet, EffectScope, ExecAction, GlobPattern,
-    PatternSpec, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
+    PatternSpec, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters,
     SubtreeScan,
 };
 use std::collections::BTreeMap;
@@ -187,7 +187,7 @@ impl SubSpec {
             scan: self.scan.clone(),
             max_settle: self.max_settle,
             events: self.events,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: self.settle,
                 spawn: SpawnSpec::new(Arc::clone(&self.program), self.scope),
             },
@@ -196,9 +196,9 @@ impl SubSpec {
 
     /// True iff the edit from `self` to `other` moves the watch to another Profile: its target, or
     /// one of the three axes a firing Profile's identity folds. What is left lowers to the request's
-    /// [`SubParams`] and rebinds in place; `name` is the diff's key and `enabled` its filter, so
-    /// neither reaches here. Field-derived, so no [`core::ProfileIdentity`] is built to be compared
-    /// and dropped.
+    /// [`SubParameters`] and rebinds in place; `name` is the diff's key and `enabled` its filter,
+    /// so neither reaches here. Field-derived, so no [`core::ProfileIdentity`] is built to be
+    /// compared and dropped.
     #[must_use]
     pub(crate) fn requires_new_profile(&self, other: &Self) -> bool {
         self.target != other.target
@@ -219,8 +219,8 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
-    fn parse(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
+    fn parse(raw_level: &str) -> Option<Self> {
+        match raw_level.to_ascii_lowercase().as_str() {
             "trace" => Some(Self::Trace),
             "debug" => Some(Self::Debug),
             "info" => Some(Self::Info),
@@ -277,43 +277,44 @@ impl Config {
         self.watches.iter().filter(|s| !s.enabled).map(|s| s.name.as_str()).collect()
     }
 
-    /// Atomic content + filesystem-identity capture: opens `path`, captures [`FileMeta`] from the
-    /// bound inode, then reads the content from the same handle. The inode is pinned by `f`, so a
-    /// concurrent `rename(2)` over `path` (atomic-save) cannot rotate the meta out from under the
-    /// bytes — the next `FileMeta::from_path` observes the path-level rotation as a meta delta.
+    /// Atomic content + filesystem-identity capture: opens `path`, captures [`FileMetadata`] from
+    /// the bound inode, then reads the content from the same handle. The inode is pinned by `file`,
+    /// so a concurrent `rename(2)` over `path` (atomic-save) cannot rotate the metadata out from
+    /// under the bytes — the next `FileMetadata::from_path` observes the path-level rotation as a
+    /// metadata delta.
     ///
-    /// `f.metadata()` is called **before** the `read_to_string` so that any in-place mutation of
+    /// `file.metadata()` is called **before** the `read_to_string` so that any in-place mutation of
     /// the still-bound inode during the read surfaces on the next path-level lstat as `stored !=
-    /// current`. Reversing the order would absorb the mutation into the stored meta and silently
+    /// current`. Reversing the order would absorb the mutation into the stored metadata and silently
     /// pin the loader to stale content.
-    pub fn from_path_with_meta(path: &Path) -> Result<(Self, FileMeta), ConfigError> {
+    pub fn from_path_with_metadata(path: &Path) -> Result<(Self, FileMetadata), ConfigError> {
         use std::io::Read as _;
-        let mut f = std::fs::File::open(path)
+        let mut file = std::fs::File::open(path)
             .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        let meta = FileMeta::from_metadata(
-            &f.metadata().map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?,
+        let metadata = FileMetadata::from_metadata(
+            &file.metadata().map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?,
         );
-        let mut s = String::new();
-        f.read_to_string(&mut s)
+        let mut text = String::new();
+        file.read_to_string(&mut text)
             .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        let cfg = Self::from_toml(&s, Some(path))?;
+        let config = Self::from_toml(&text, Some(path))?;
         // `disabled_watches` names the entries `enabled = false` suppressed, `[]` when none rather
         // than a branch in the format: an operator asking why a watch never fires finds its name in
         // the log rather than re-reading the TOML. `discovery` counts the dynamic entries, the
         // operator's "how many patterns" view.
-        let disabled_watches = cfg.disabled_names();
+        let disabled_watches = config.disabled_names();
         tracing::info!(
             path = %path.display(),
-            watches = cfg.watches.len(),
-            discovery = cfg.dynamic_count(),
+            watches = config.watches.len(),
+            discovery = config.dynamic_count(),
             ?disabled_watches,
             "config loaded",
         );
-        Ok((cfg, meta))
+        Ok((config, metadata))
     }
 
-    fn from_toml(s: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
-        let raw: RawConfig = toml::from_str(s).map_err(|e| ConfigError::parse(path, &e))?;
+    fn from_toml(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
+        let raw: RawConfig = toml::from_str(text).map_err(|e| ConfigError::parse(path, &e))?;
         validate(&raw, path)
     }
 }
@@ -333,29 +334,29 @@ fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError>
     // `LogConfig` is irrelevant — `errors.is_empty()` below short-circuits to `Err`.
     let log = match validate_log(&raw.log) {
         Ok(log) => log,
-        Err(mut errs) => {
-            errors.append(&mut errs);
+        Err(mut issues) => {
+            errors.append(&mut issues);
             LogConfig::default()
         }
     };
 
     let mut watches: Vec<SubSpec> = Vec::new();
     let mut seen_names: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, raw_w) in raw.watches.iter().enumerate() {
-        if let Some(prev) = seen_names.get(raw_w.name.as_str()) {
+    for (watch_index, raw_watch) in raw.watches.iter().enumerate() {
+        if let Some(previous) = seen_names.get(raw_watch.name.as_str()) {
             errors.push(ValidationIssue::new(
-                Some(i),
+                Some(watch_index),
                 "name",
                 IssueKind::DuplicateName,
-                format!("name `{}` already used by watch[{prev}]", raw_w.name),
+                format!("name `{}` already used by watch[{previous}]", raw_watch.name),
             ));
         } else {
-            seen_names.insert(raw_w.name.as_str(), i);
+            seen_names.insert(raw_watch.name.as_str(), watch_index);
         }
 
-        match validate_watch(i, raw_w) {
+        match validate_watch(watch_index, raw_watch) {
             Ok(spec) => watches.push(spec),
-            Err(mut errs) => errors.append(&mut errs),
+            Err(mut issues) => errors.append(&mut issues),
         }
     }
 
@@ -379,7 +380,7 @@ fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
     let level = match raw.level.as_deref() {
         None => LogLevel::Info,
         Some(s) => match LogLevel::parse(s) {
-            Some(lvl) => lvl,
+            Some(parsed) => parsed,
             None => {
                 errors.push(ValidationIssue::new(
                     None,
@@ -426,10 +427,10 @@ fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
 /// Both static and dynamic validators call this so the rule lives in one place. Duplicate-name
 /// detection is handled at the outer dispatch loop (it spans both kinds and so cannot be a per-watch
 /// helper concern).
-fn validate_name(idx: usize, raw_name: &str) -> Result<(), ValidationIssue> {
+fn validate_name(watch_index: usize, raw_name: &str) -> Result<(), ValidationIssue> {
     if raw_name.is_empty() {
         return Err(ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "name",
             IssueKind::EmptyName,
             "name must not be empty".to_owned(),
@@ -437,7 +438,7 @@ fn validate_name(idx: usize, raw_name: &str) -> Result<(), ValidationIssue> {
     }
     if raw_name.contains('@') {
         return Err(ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "name",
             IssueKind::InvalidName,
             format!(
@@ -460,20 +461,20 @@ fn validate_name(idx: usize, raw_name: &str) -> Result<(), ValidationIssue> {
 /// The returned Arc is the same allocation the engine's `Sub.program` and every emitted
 /// `Effect.program` references — one shared bytecode IR per validated Sub.
 fn validate_actions(
-    idx: usize, raw_actions: &[RawAction], default_timeout: Duration,
+    watch_index: usize, raw_actions: &[RawAction], default_timeout: Duration,
 ) -> Result<Arc<ActionProgram>, Vec<ValidationIssue>> {
     if raw_actions.is_empty() {
         return Err(vec![ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "actions",
             IssueKind::EmptyActions,
             "actions must have at least one entry".to_owned(),
         )]);
     }
 
-    let tree = validate_action_list(idx, "actions", raw_actions, 0, default_timeout)?;
+    let tree = validate_action_list(watch_index, "actions", raw_actions, 0, default_timeout)?;
     lower_to_program(&tree)
-        .map_err(|e| vec![ValidationIssue::from_program_error(&e, Some(idx), "actions")])
+        .map_err(|e| vec![ValidationIssue::from_program_error(&e, Some(watch_index), "actions")])
 }
 
 /// Recursive validation of a `[RawAction]` slice. `path` is the breadcrumb-style label of the slice
@@ -494,11 +495,11 @@ fn validate_actions(
 /// validator past the bound, and the lowering pass downstream can rely on the guarantee without a
 /// mirror check.
 fn validate_action_list(
-    watch_idx: usize, path: &str, raw_actions: &[RawAction], depth: u8, default_timeout: Duration,
+    watch_index: usize, path: &str, raw_actions: &[RawAction], depth: u8, default_timeout: Duration,
 ) -> Result<Vec<Action>, Vec<ValidationIssue>> {
     if depth > MAX_CONDITIONAL_DEPTH {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::ConditionalNestedTooDeep,
             format!(
@@ -508,11 +509,11 @@ fn validate_action_list(
     }
     let mut tree: Vec<Action> = Vec::with_capacity(raw_actions.len());
     let mut errors: Vec<ValidationIssue> = Vec::new();
-    for (j, raw) in raw_actions.iter().enumerate() {
-        let child_path = format!("{path}[{j}]");
-        match validate_one_action(watch_idx, &child_path, raw, depth, default_timeout) {
+    for (index, raw) in raw_actions.iter().enumerate() {
+        let child_path = format!("{path}[{index}]");
+        match validate_one_action(watch_index, &child_path, raw, depth, default_timeout) {
             Ok(action) => tree.push(action),
-            Err(mut es) => errors.append(&mut es),
+            Err(mut issues) => errors.append(&mut issues),
         }
     }
     if errors.is_empty() { Ok(tree) } else { Err(errors) }
@@ -527,7 +528,7 @@ fn validate_action_list(
 /// `depth` is the conditional nesting level of the enclosing slice — passed unchanged to
 /// [`validate_conditional`], which bumps it by `1` before descending into `then` / `else`.
 fn validate_one_action(
-    watch_idx: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
+    watch_index: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
     let is_exec = raw.exec.is_some();
     let is_pipe = raw.pipe.is_some();
@@ -535,7 +536,7 @@ fn validate_one_action(
     let variants_set = usize::from(is_exec) + usize::from(is_pipe) + usize::from(is_conditional);
     if variants_set == 0 {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::ActionMissingVariant,
             format!("{path}: must specify a variant (`exec`, `pipe`, or `when`/`then`)"),
@@ -543,7 +544,7 @@ fn validate_one_action(
     }
     if variants_set > 1 {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::ActionAmbiguousVariant,
             format!(
@@ -557,7 +558,7 @@ fn validate_one_action(
     // nested `RawExec` of each stage.
     if raw.timeout.is_some() && !is_exec {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::TimeoutNotApplicable,
             format!(
@@ -567,14 +568,14 @@ fn validate_one_action(
         )]);
     }
     if let Some(argv) = raw.exec.as_deref() {
-        return validate_exec_argv(watch_idx, path, "exec", argv, raw.timeout, default_timeout)
+        return validate_exec_argv(watch_index, path, "exec", argv, raw.timeout, default_timeout)
             .map(Action::Exec);
     }
     if let Some(stages) = raw.pipe.as_deref() {
-        return validate_pipe(watch_idx, path, stages, default_timeout);
+        return validate_pipe(watch_index, path, stages, default_timeout);
     }
     if is_conditional {
-        return validate_conditional(watch_idx, path, raw, depth, default_timeout);
+        return validate_conditional(watch_index, path, raw, depth, default_timeout);
     }
     unreachable!("variants_set ∈ {{1}} and exec/pipe/conditional are exhaustive")
 }
@@ -593,11 +594,11 @@ fn validate_one_action(
 /// [`specter_core::program::SpawnBody::Pipe`] without re-allocating (the newtype is zero-cost over
 /// the shared `Arc`).
 fn validate_pipe(
-    watch_idx: usize, path: &str, stages: &[RawExec], default_timeout: Duration,
+    watch_index: usize, path: &str, stages: &[RawExec], default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
     if stages.is_empty() {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::EmptyPipe,
             format!("{path}.pipe must have at least two stages (got 0)"),
@@ -605,7 +606,7 @@ fn validate_pipe(
     }
     if stages.len() < 2 {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::SingleStagePipe,
             format!(
@@ -616,11 +617,11 @@ fn validate_pipe(
     }
     let mut validated: Vec<ExecAction> = Vec::with_capacity(stages.len());
     let mut errors: Vec<ValidationIssue> = Vec::new();
-    for (idx, stage) in stages.iter().enumerate() {
-        let stage_path = format!("{path}.pipe[{idx}]");
-        match validate_raw_exec(watch_idx, &stage_path, stage, default_timeout) {
+    for (index, stage) in stages.iter().enumerate() {
+        let stage_path = format!("{path}.pipe[{index}]");
+        match validate_raw_exec(watch_index, &stage_path, stage, default_timeout) {
             Ok(exec) => validated.push(exec),
-            Err(mut es) => errors.append(&mut es),
+            Err(mut issues) => errors.append(&mut issues),
         }
     }
     if errors.is_empty() { Ok(Action::Pipe { stages: Arc::from(validated) }) } else { Err(errors) }
@@ -641,7 +642,7 @@ fn validate_pipe(
 /// the slice this conditional lives in; recursion into `then` / `else` advances it by `1` so
 /// [`validate_action_list`]'s [`MAX_CONDITIONAL_DEPTH`] gate sees the descending count.
 fn validate_conditional(
-    watch_idx: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
+    watch_index: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
     let when_raw = raw.when.as_ref();
     let then_raw = raw.then.as_deref();
@@ -649,7 +650,7 @@ fn validate_conditional(
 
     if when_raw.is_none() || then_raw.is_none() {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::ConditionalIncomplete,
             format!(
@@ -669,7 +670,7 @@ fn validate_conditional(
     let else_empty = otherwise_raw.is_none_or(<[RawAction]>::is_empty);
     if then_raw.is_empty() && else_empty {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::EmptyConditional,
             format!(
@@ -680,33 +681,35 @@ fn validate_conditional(
     }
 
     let when_path = format!("{path}.when");
-    let when_r = validate_raw_exec(watch_idx, &when_path, when_raw, default_timeout);
+    let when_result = validate_raw_exec(watch_index, &when_path, when_raw, default_timeout);
 
     let then_path = format!("{path}.then");
-    let then_r = validate_action_list(watch_idx, &then_path, then_raw, depth + 1, default_timeout);
+    let then_result =
+        validate_action_list(watch_index, &then_path, then_raw, depth + 1, default_timeout);
 
     // `Some(empty)` normalises to `None` so the AST shape matches the lowering precondition
     // (`Some(_)` ⇒ non-empty body). Lowering also handles empty defensively, but normalising here
     // keeps the AST the canonical form.
-    let otherwise_r: Result<Option<Vec<Action>>, Vec<ValidationIssue>> = match otherwise_raw {
+    let otherwise_result: Result<Option<Vec<Action>>, Vec<ValidationIssue>> = match otherwise_raw {
         Some(body) if !body.is_empty() => {
-            let p = format!("{path}.else");
-            validate_action_list(watch_idx, &p, body, depth + 1, default_timeout).map(Some)
+            let else_path = format!("{path}.else");
+            validate_action_list(watch_index, &else_path, body, depth + 1, default_timeout)
+                .map(Some)
         }
         Some(_) | None => Ok(None),
     };
 
-    match (when_r, then_r, otherwise_r) {
+    match (when_result, then_result, otherwise_result) {
         (Ok(when), Ok(then), Ok(otherwise)) => Ok(Action::Conditional {
             when,
             then: then.into_boxed_slice(),
             otherwise: otherwise.map(Vec::into_boxed_slice),
         }),
-        (when_r, then_r, otherwise_r) => {
+        (when_result, then_result, otherwise_result) => {
             let mut errors: Vec<ValidationIssue> = Vec::new();
-            errors.extend(when_r.err().unwrap_or_default());
-            errors.extend(then_r.err().unwrap_or_default());
-            errors.extend(otherwise_r.err().unwrap_or_default());
+            errors.extend(when_result.err().unwrap_or_default());
+            errors.extend(then_result.err().unwrap_or_default());
+            errors.extend(otherwise_result.err().unwrap_or_default());
             Err(errors)
         }
     }
@@ -716,9 +719,9 @@ fn validate_conditional(
 /// timeout = "..." }`) and pipe stages. Delegates to [`validate_exec_argv`] under the path label
 /// `"<path>.exec"` so argv-slot errors quote the surrounding action's location.
 fn validate_raw_exec(
-    watch_idx: usize, path: &str, raw: &RawExec, default_timeout: Duration,
+    watch_index: usize, path: &str, raw: &RawExec, default_timeout: Duration,
 ) -> Result<ExecAction, Vec<ValidationIssue>> {
-    validate_exec_argv(watch_idx, path, "exec", &raw.exec, raw.timeout, default_timeout)
+    validate_exec_argv(watch_index, path, "exec", &raw.exec, raw.timeout, default_timeout)
 }
 
 /// Validate one `exec = [...]` argv plus its optional `timeout`. Each empty slot or parse failure
@@ -735,12 +738,12 @@ fn validate_raw_exec(
 /// exec and predicate-exec, `"pipe[i].exec"` for pipe stages. The error detail joins them with `.`
 /// so the path is unambiguous.
 fn validate_exec_argv(
-    watch_idx: usize, path: &str, argv_field: &str, raw_argv: &[String], timeout: Option<Duration>,
-    default_timeout: Duration,
+    watch_index: usize, path: &str, argv_field: &str, raw_argv: &[String],
+    timeout: Option<Duration>, default_timeout: Duration,
 ) -> Result<ExecAction, Vec<ValidationIssue>> {
     if raw_argv.is_empty() {
         return Err(vec![ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::EmptyArgv,
             format!("{path}.{argv_field} must have at least one slot"),
@@ -748,33 +751,33 @@ fn validate_exec_argv(
     }
     let mut argv: Vec<ArgTemplate> = Vec::with_capacity(raw_argv.len());
     let mut errors: Vec<ValidationIssue> = Vec::new();
-    for (k, slot) in raw_argv.iter().enumerate() {
+    for (index, slot) in raw_argv.iter().enumerate() {
         if slot.is_empty() {
             errors.push(ValidationIssue::new(
-                Some(watch_idx),
+                Some(watch_index),
                 "actions",
                 IssueKind::EmptyArgv,
-                format!("{path}.{argv_field}[{k}] is empty"),
+                format!("{path}.{argv_field}[{index}] is empty"),
             ));
             continue;
         }
         match template::parse_arg(slot) {
             Ok(arg) => argv.push(arg),
-            Err(e) => {
+            Err(error) => {
                 errors.push(ValidationIssue::new(
-                    Some(watch_idx),
+                    Some(watch_index),
                     "actions",
                     IssueKind::UnknownPlaceholder,
-                    format!("{path}.{argv_field}[{k}]: {e}"),
+                    format!("{path}.{argv_field}[{index}]: {error}"),
                 ));
             }
         }
     }
-    if let Some(d) = timeout
-        && d.is_zero()
+    if let Some(duration) = timeout
+        && duration.is_zero()
     {
         errors.push(ValidationIssue::new(
-            Some(watch_idx),
+            Some(watch_index),
             "actions",
             IssueKind::TimeoutZero,
             format!(
@@ -800,13 +803,13 @@ fn validate_exec_argv(
 ///   values up to many years; the unit-suffixed duration grammar makes magnitude typos obvious at
 ///   the source.
 fn validate_settle(
-    idx: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
+    watch_index: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
 ) -> Result<(Duration, Duration), Vec<ValidationIssue>> {
     let mut errors: Vec<ValidationIssue> = Vec::new();
     let settle = raw_settle.unwrap_or(DEFAULT_SETTLE);
     if settle.is_zero() {
         errors.push(ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "settle",
             IssueKind::SettleTooSmall,
             "settle must be > 0".to_owned(),
@@ -814,20 +817,20 @@ fn validate_settle(
     }
     let floor = settle.saturating_mul(MAX_SETTLE_FLOOR_FACTOR);
     let max_settle = match raw_max_settle {
-        Some(v) => {
-            if v < floor {
+        Some(configured) => {
+            if configured < floor {
                 errors.push(ValidationIssue::new(
-                    Some(idx),
+                    Some(watch_index),
                     "max_settle",
                     IssueKind::MaxSettleTooSmall,
                     format!(
                         "max_settle ({}) must be ≥ 4 × settle ({})",
-                        DisplayDuration(v),
+                        DisplayDuration(configured),
                         DisplayDuration(settle),
                     ),
                 ));
             }
-            v
+            configured
         }
         None => DEFAULT_MAX_SETTLE.max(floor),
     };
@@ -841,12 +844,14 @@ fn validate_settle(
 /// The caller forwards a copied [`EffectScope`] to the events parser even when validation fails —
 /// the default ([`EffectScope::default`]) is used solely to keep `parse_events_field` from cascading
 /// a phantom error against an unresolved scope.
-fn validate_scope(idx: usize, raw_scope: Option<&str>) -> Result<EffectScope, ValidationIssue> {
+fn validate_scope(
+    watch_index: usize, raw_scope: Option<&str>,
+) -> Result<EffectScope, ValidationIssue> {
     match raw_scope.unwrap_or("subtree-root") {
         "subtree-root" => Ok(EffectScope::SubtreeRoot),
         "per-stable-file" => Ok(EffectScope::PerStableFile),
         other => Err(ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "scope",
             IssueKind::InvalidEnum,
             format!("unknown scope `{other}` (expected `subtree-root` or `per-stable-file`)"),
@@ -864,9 +869,9 @@ fn validate_scope(idx: usize, raw_scope: Option<&str>) -> Result<EffectScope, Va
 /// inspecting the error detail string. No `is_absolute()` prefilter is needed —
 /// `canonicalize_lenient` enforces the rule itself and routes the failure through
 /// [`PathError::NonAbsolute`] here.
-fn validate_static_path(idx: usize, raw_path: &str) -> Result<PathBuf, ValidationIssue> {
-    canonicalize_lenient(Path::new(raw_path)).map_err(|e| {
-        let (kind, detail) = match &e {
+fn validate_static_path(watch_index: usize, raw_path: &str) -> Result<PathBuf, ValidationIssue> {
+    canonicalize_lenient(Path::new(raw_path)).map_err(|error| {
+        let (kind, detail) = match &error {
             PathError::NonAbsolute => {
                 (IssueKind::NonAbsolute, format!("path `{raw_path}` must be absolute"))
             }
@@ -896,7 +901,7 @@ fn validate_static_path(idx: usize, raw_path: &str) -> Result<PathBuf, Validatio
                 ),
             ),
         };
-        ValidationIssue::new(Some(idx), "path", kind, detail)
+        ValidationIssue::new(Some(watch_index), "path", kind, detail)
     })
 }
 
@@ -915,18 +920,20 @@ fn validate_static_path(idx: usize, raw_path: &str) -> Result<PathBuf, Validatio
 /// watch over one tree anchor the same Tree branch and the kernel's unconditional `O_NOFOLLOW` watch
 /// opens (anchor / watch-root parent / descent prefixes) land on real directories rather than
 /// ELOOP-ing on a symlinked prefix component.
-fn validate_dynamic_pattern(idx: usize, raw_path: &str) -> Result<PatternSpec, ValidationIssue> {
-    let pattern = PatternSpec::parse(raw_path).map_err(|e| {
+fn validate_dynamic_pattern(
+    watch_index: usize, raw_path: &str,
+) -> Result<PatternSpec, ValidationIssue> {
+    let pattern = PatternSpec::parse(raw_path).map_err(|error| {
         ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "path",
             IssueKind::InvalidPattern,
-            format!("`{raw_path}`: {e}"),
+            format!("`{raw_path}`: {error}"),
         )
     })?;
     let prefix = pattern.literal_prefix_path();
     let canonical = canonicalize_lenient(&prefix)
-        .map_err(|e| dynamic_prefix_issue(idx, raw_path, &prefix, &e))?;
+        .map_err(|e| dynamic_prefix_issue(watch_index, raw_path, &prefix, &e))?;
     Ok(pattern.reanchor(&canonical))
 }
 
@@ -940,10 +947,10 @@ fn validate_dynamic_pattern(idx: usize, raw_path: &str) -> Result<PatternSpec, V
 /// and collapses to `PathInaccessible` carrying the rendered fault, rather than inventing a kind
 /// for a state the parser already excluded.
 fn dynamic_prefix_issue(
-    idx: usize, raw_path: &str, prefix: &Path, err: &PathError,
+    watch_index: usize, raw_path: &str, prefix: &Path, error: &PathError,
 ) -> ValidationIssue {
     let shown = prefix.display();
-    let (kind, detail) = match err {
+    let (kind, detail) = match error {
         PathError::Inaccessible { at, source } => {
             let detail = if at.as_path() == prefix {
                 format!(
@@ -970,90 +977,91 @@ fn dynamic_prefix_issue(
         // Unreachable after `PatternSpec::parse` (which rejected non-absolute / empty / `..`
         // prefixes); surface the real fault rather than fabricate a kind, loud in debug.
         PathError::NonAbsolute | PathError::Empty | PathError::ContainsParentDir => {
-            debug_assert!(false, "canonicalize fault unreachable after parse: {err:?}");
+            debug_assert!(false, "canonicalize fault unreachable after parse: {error:?}");
             (
                 IssueKind::PathInaccessible,
                 format!(
-                    "pattern `{raw_path}` cannot anchor: literal prefix `{shown}` is invalid: {err}"
+                    "pattern `{raw_path}` cannot anchor: literal prefix `{shown}` is invalid: \
+                     {error}"
                 ),
             )
         }
     };
-    ValidationIssue::new(Some(idx), "path", kind, detail)
+    ValidationIssue::new(Some(watch_index), "path", kind, detail)
 }
 
 /// Validate the `[[watch]]` block's scan-config knobs (`recursive`, `hidden`, `max_depth`, `pattern`,
 /// `exclude`) — orthogonal to the path-vs-pattern dispatch. Returns `Ok(SubtreeScan)` when every
 /// field validates; `Err(Vec<ValidationIssue>)` accumulates per-field failures (`max_depth`, pattern,
 /// and each exclude glob can fire independently).
-fn validate_scan(idx: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<ValidationIssue>> {
+fn validate_scan(watch_index: usize, raw: &RawWatch) -> Result<SubtreeScan, Vec<ValidationIssue>> {
     let mut errors: Vec<ValidationIssue> = Vec::new();
-    let mut sb = SubtreeScan::builder().hidden(raw.hidden);
-    match validate_depth(idx, raw.recursive, raw.max_depth) {
-        Ok(bound) => sb = sb.max_depth(bound),
+    let mut builder = SubtreeScan::builder().hidden(raw.hidden);
+    match validate_depth(watch_index, raw.recursive, raw.max_depth) {
+        Ok(bound) => builder = builder.max_depth(bound),
         Err(issue) => errors.push(issue),
     }
 
-    if let Some(p) = raw.pattern.as_deref() {
-        match GlobPattern::compile(p) {
-            Ok(g) => sb = sb.pattern(g),
+    if let Some(pattern) = raw.pattern.as_deref() {
+        match GlobPattern::compile(pattern) {
+            Ok(g) => builder = builder.pattern(g),
             Err(core::GlobError::Invalid { message, .. }) => {
                 errors.push(ValidationIssue::new(
-                    Some(idx),
+                    Some(watch_index),
                     "pattern",
                     IssueKind::InvalidGlob,
-                    format!("`{p}`: {message}"),
+                    format!("`{pattern}`: {message}"),
                 ));
             }
             Err(core::GlobError::Unreachable { reason, .. }) => {
                 errors.push(ValidationIssue::new(
-                    Some(idx),
+                    Some(watch_index),
                     "pattern",
                     IssueKind::UnreachableGlob,
-                    format!("`{p}`: {reason}"),
+                    format!("`{pattern}`: {reason}"),
                 ));
             }
         }
     }
-    if let Some(excs) = raw.exclude.as_deref() {
-        let mut compiled = Vec::with_capacity(excs.len());
-        for ex in excs {
-            match GlobPattern::compile(ex) {
+    if let Some(excludes) = raw.exclude.as_deref() {
+        let mut compiled = Vec::with_capacity(excludes.len());
+        for exclude in excludes {
+            match GlobPattern::compile(exclude) {
                 Ok(g) => compiled.push(g),
                 Err(core::GlobError::Invalid { message, .. }) => {
                     errors.push(ValidationIssue::new(
-                        Some(idx),
+                        Some(watch_index),
                         "exclude",
                         IssueKind::InvalidGlob,
-                        format!("`{ex}`: {message}"),
+                        format!("`{exclude}`: {message}"),
                     ));
                 }
                 Err(core::GlobError::Unreachable { reason, .. }) => {
                     errors.push(ValidationIssue::new(
-                        Some(idx),
+                        Some(watch_index),
                         "exclude",
                         IssueKind::UnreachableGlob,
-                        format!("`{ex}`: {reason}"),
+                        format!("`{exclude}`: {reason}"),
                     ));
                 }
             }
         }
-        sb = sb.excludes(compiled);
+        builder = builder.excludes(compiled);
     }
 
-    if errors.is_empty() { Ok(sb.build()) } else { Err(errors) }
+    if errors.is_empty() { Ok(builder.build()) } else { Err(errors) }
 }
 
 /// The bound a `[[watch]]` lists to. `recursive = false` is the TOML's other spelling of one level,
 /// so a deeper `max_depth` beside it would say two bounds for one walk. A zero is refused before
 /// the key is read: it parses into no bound the key could contradict.
 fn validate_depth(
-    idx: usize, recursive: bool, max_depth: Option<u32>,
+    watch_index: usize, recursive: bool, max_depth: Option<u32>,
 ) -> Result<Option<NonZeroU32>, ValidationIssue> {
     const ONE_LEVEL: NonZeroU32 = NonZeroU32::MIN;
     match (recursive, max_depth.map(NonZeroU32::new)) {
         (_, Some(None)) => Err(ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "max_depth",
             IssueKind::MaxDepthZero,
             "max_depth must be ≥ 1, or left out for no bound".to_owned(),
@@ -1061,7 +1069,7 @@ fn validate_depth(
         (true, bound) => Ok(bound.flatten()),
         (false, None | Some(Some(ONE_LEVEL))) => Ok(Some(ONE_LEVEL)),
         (false, Some(Some(deeper))) => Err(ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "max_depth",
             IssueKind::MaxDepthNotRecursive,
             format!(
@@ -1074,12 +1082,12 @@ fn validate_depth(
 
 /// Validate a `[[watch]]`'s `path` into its target: a glob discriminator (`*?[{`) makes it a pattern,
 /// and then only the pattern's validator reads it.
-fn validate_target(idx: usize, raw_path: &str) -> Result<WatchTarget, ValidationIssue> {
+fn validate_target(watch_index: usize, raw_path: &str) -> Result<WatchTarget, ValidationIssue> {
     if PatternSpec::is_dynamic(raw_path) {
-        validate_dynamic_pattern(idx, raw_path)
+        validate_dynamic_pattern(watch_index, raw_path)
             .map(|pattern| WatchTarget::Dynamic(Arc::new(pattern)))
     } else {
-        validate_static_path(idx, raw_path).map(WatchTarget::Static)
+        validate_static_path(watch_index, raw_path).map(WatchTarget::Static)
     }
 }
 
@@ -1089,28 +1097,36 @@ fn validate_target(idx: usize, raw_path: &str) -> Result<WatchTarget, Validation
 /// **Scope → events ordering** is load-bearing: [`parse_events_field`] reads scope to pick the
 /// scope-conditional default ([`ClassSet`]), so `validate_scope` must run first. On a scope failure
 /// the events parser falls back to the default scope ([`EffectScope::default`]) to keep a phantom
-/// events error from cascading — the scope error already surfaces from `scope_r`.
-fn validate_watch(idx: usize, raw: &RawWatch) -> Result<SubSpec, Vec<ValidationIssue>> {
-    let settle_r = validate_settle(idx, raw.settle, raw.max_settle);
+/// events error from cascading — the scope error already surfaces from `scope_result`.
+fn validate_watch(watch_index: usize, raw: &RawWatch) -> Result<SubSpec, Vec<ValidationIssue>> {
+    let settle_result = validate_settle(watch_index, raw.settle, raw.max_settle);
     // Four of the `max_settle` the watch resolves to, an omitted one's floor with it. A watch whose
     // settle check fails is refused whole, so its program, lowered over the default for its own
     // refusals, never leaves.
-    let default_timeout = settle_r
+    let default_timeout = settle_result
         .as_ref()
         .map_or(DEFAULT_MAX_SETTLE, |&(_, max_settle)| max_settle)
         .saturating_mul(DEFAULT_TIMEOUT_FACTOR);
-    let target_r = validate_target(idx, &raw.path);
-    let name_r = validate_name(idx, &raw.name);
-    let program_r = validate_actions(idx, &raw.actions, default_timeout);
-    let scope_r = validate_scope(idx, raw.scope.as_deref());
-    let scan_r = validate_scan(idx, raw);
-    let events_r = parse_events_field(
+    let target_result = validate_target(watch_index, &raw.path);
+    let name_result = validate_name(watch_index, &raw.name);
+    let program_result = validate_actions(watch_index, &raw.actions, default_timeout);
+    let scope_result = validate_scope(watch_index, raw.scope.as_deref());
+    let scan_result = validate_scan(watch_index, raw);
+    let events_result = parse_events_field(
         raw.events.as_deref(),
-        scope_r.as_ref().copied().unwrap_or_default(),
-        idx,
+        scope_result.as_ref().copied().unwrap_or_default(),
+        watch_index,
     );
 
-    match (target_r, name_r, program_r, scope_r, settle_r, scan_r, events_r) {
+    match (
+        target_result,
+        name_result,
+        program_result,
+        scope_result,
+        settle_result,
+        scan_result,
+        events_result,
+    ) {
         (
             Ok(target),
             Ok(()),
@@ -1130,15 +1146,23 @@ fn validate_watch(idx: usize, raw: &RawWatch) -> Result<SubSpec, Vec<ValidationI
             max_settle,
             enabled: raw.enabled,
         }),
-        (target_r, name_r, program_r, scope_r, settle_r, scan_r, events_r) => {
+        (
+            target_result,
+            name_result,
+            program_result,
+            scope_result,
+            settle_result,
+            scan_result,
+            events_result,
+        ) => {
             let mut errors: Vec<ValidationIssue> = Vec::new();
-            errors.extend(target_r.err());
-            errors.extend(name_r.err());
-            errors.extend(program_r.err().unwrap_or_default());
-            errors.extend(scope_r.err());
-            errors.extend(settle_r.err().unwrap_or_default());
-            errors.extend(scan_r.err().unwrap_or_default());
-            errors.extend(events_r.err().unwrap_or_default());
+            errors.extend(target_result.err());
+            errors.extend(name_result.err());
+            errors.extend(program_result.err().unwrap_or_default());
+            errors.extend(scope_result.err());
+            errors.extend(settle_result.err().unwrap_or_default());
+            errors.extend(scan_result.err().unwrap_or_default());
+            errors.extend(events_result.err().unwrap_or_default());
             Err(errors)
         }
     }
@@ -1155,7 +1179,7 @@ fn validate_watch(idx: usize, raw: &RawWatch) -> Result<SubSpec, Vec<ValidationI
 ///
 /// Per-value errors accumulate so a single load surfaces every issue.
 fn parse_events_field(
-    raw: Option<&[String]>, scope: EffectScope, idx: usize,
+    raw: Option<&[String]>, scope: EffectScope, watch_index: usize,
 ) -> Result<ClassSet, Vec<ValidationIssue>> {
     let Some(values) = raw else {
         return Ok(match scope {
@@ -1166,7 +1190,7 @@ fn parse_events_field(
 
     if values.is_empty() {
         return Err(vec![ValidationIssue::new(
-            Some(idx),
+            Some(watch_index),
             "events",
             IssueKind::EventsEmpty,
             "events array must not be empty (omit the field to take the \
@@ -1177,8 +1201,8 @@ fn parse_events_field(
 
     let mut errors: Vec<ValidationIssue> = Vec::new();
     let mut out = ClassSet::EMPTY;
-    for v in values {
-        let bit = match v.as_str() {
+    for value in values {
+        let bit = match value.as_str() {
             "structure" => ClassSet::STRUCTURE,
             "content" => ClassSet::CONTENT,
             "metadata" => ClassSet::METADATA,
@@ -1197,7 +1221,7 @@ fn parse_events_field(
                     "expected `structure`, `content`, or `metadata`".to_owned()
                 };
                 errors.push(ValidationIssue::new(
-                    Some(idx),
+                    Some(watch_index),
                     "events",
                     IssueKind::InvalidEnum,
                     format!("unknown event class `{other}` ({hint})"),
@@ -1207,10 +1231,10 @@ fn parse_events_field(
         };
         if out.intersects(bit) {
             errors.push(ValidationIssue::new(
-                Some(idx),
+                Some(watch_index),
                 "events",
                 IssueKind::DuplicateEventClass,
-                format!("event class `{v}` appears more than once"),
+                format!("event class `{value}` appears more than once"),
             ));
             continue;
         }
@@ -2196,8 +2220,8 @@ mod tests {
         };
         assert!(Arc::ptr_eq(pattern, spec), "one parsed pattern, shared");
         assert_eq!((&req.scan, req.max_settle, req.events), (&w.scan, w.max_settle, w.events));
-        assert_eq!(req.params.settle, w.settle);
-        assert_eq!(req.params.spawn.scope(), w.scope);
+        assert_eq!(req.parameters.settle, w.settle);
+        assert_eq!(req.parameters.spawn.scope(), w.scope);
     }
 
     /// Dynamic watches accept `pattern` (per-Sub include filter) and `exclude` (per-Sub exclude list)
@@ -2248,7 +2272,7 @@ mod tests {
 
     mod from_path_with_meta {
         use super::super::Config;
-        use crate::FileMeta;
+        use crate::FileMetadata;
         use std::path::Path;
         use tempfile::TempDir;
 
@@ -2265,7 +2289,7 @@ mod tests {
             let p = dir.path().join("specter.toml");
             write(&p, MINIMAL.as_bytes());
 
-            let (cfg, meta) = Config::from_path_with_meta(&p).unwrap();
+            let (cfg, meta) = Config::from_path_with_metadata(&p).unwrap();
 
             assert_eq!(cfg.watches.len(), 1);
             assert_eq!(cfg.watches[0].name, "x");
@@ -2273,7 +2297,7 @@ mod tests {
             // Without intervening mutation, the lstat-equivalent re-capture compares bit-equal to
             // the atomically-captured meta — this is the steady-state invariant the driver's
             // settle-expiry filter relies on for "no change ⇒ no reload".
-            let lstat_meta = FileMeta::from_path(&p).unwrap();
+            let lstat_meta = FileMetadata::from_path(&p).unwrap();
             assert_eq!(meta, lstat_meta);
 
             assert_eq!(meta.size, MINIMAL.len() as u64);
@@ -2284,7 +2308,7 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let missing = dir.path().join("never-existed.toml");
 
-            let err = Config::from_path_with_meta(&missing).unwrap_err();
+            let err = Config::from_path_with_metadata(&missing).unwrap_err();
             assert!(matches!(err, super::super::ConfigError::Io { .. }));
         }
 
@@ -2294,22 +2318,23 @@ mod tests {
             let p = dir.path().join("broken.toml");
             write(&p, b"this-is-not = = valid toml\n");
 
-            let err = Config::from_path_with_meta(&p).unwrap_err();
+            let err = Config::from_path_with_metadata(&p).unwrap_err();
             assert!(matches!(err, super::super::ConfigError::Parse { .. }));
         }
 
         #[test]
         fn captured_meta_inode_pinned_against_atomic_save_during_read() {
-            // The full atomic-capture invariant: `from_path_with_meta`'s returned meta belongs to
-            // the inode opened, even when the path is renamed out from under us between `File::open`
-            // and any subsequent path-level stat. Simulates the atomic-save race by performing the
-            // rename after the call returns and confirming `meta` still reflects the original (now
-            // orphan) inode while a fresh path-level `from_path` reflects the replacement.
+            // The full atomic-capture invariant: `from_path_with_metadata`'s returned meta belongs
+            // to the inode opened, even when the path is renamed out from under us between
+            // `File::open` and any subsequent path-level stat. Simulates the atomic-save race by
+            // performing the rename after the call returns and confirming `meta` still reflects the
+            // original (now orphan) inode while a fresh path-level `from_path` reflects the
+            // replacement.
             let dir = TempDir::new().unwrap();
             let p = dir.path().join("specter.toml");
             write(&p, MINIMAL.as_bytes());
 
-            let (cfg, meta) = Config::from_path_with_meta(&p).unwrap();
+            let (cfg, meta) = Config::from_path_with_metadata(&p).unwrap();
             assert_eq!(cfg.watches.len(), 1);
 
             // Atomic-save shape: replace path with a new inode.
@@ -2317,7 +2342,7 @@ mod tests {
             write(&staging, MINIMAL.as_bytes());
             std::fs::rename(&staging, &p).unwrap();
 
-            let lstat_after_save = FileMeta::from_path(&p).unwrap();
+            let lstat_after_save = FileMetadata::from_path(&p).unwrap();
             assert_ne!(
                 meta.inode, lstat_after_save.inode,
                 "rename must produce a fresh inode at the path",

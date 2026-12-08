@@ -70,14 +70,14 @@ fn run_timer(deadline: Duration, grace: Duration, step: &Step, index: usize) {
         ?deadline,
         "timeout elapsed; SIGTERM"
     );
-    if let Err(e) = stage.stop() {
+    if let Err(error) = stage.stop() {
         tracing::warn!(
             %watch,
             file,
             step = step.index,
             stage = index,
             pid,
-            ?e,
+            ?error,
             "timeout's SIGTERM failed"
         );
     }
@@ -93,14 +93,14 @@ fn run_timer(deadline: Duration, grace: Duration, step: &Step, index: usize) {
         ?grace,
         "grace elapsed; SIGKILL"
     );
-    if let Err(e) = stage.kill() {
+    if let Err(error) = stage.kill() {
         tracing::warn!(
             %watch,
             file,
             step = step.index,
             stage = index,
             pid,
-            ?e,
+            ?error,
             "timeout's SIGKILL failed"
         );
     }

@@ -33,8 +33,8 @@ pub(crate) fn wait(step: &Step) -> EffectOutcome {
                     let _ = report.send((index, stage.wait()));
                 },
             );
-            if let Err(e) = started {
-                return fail_unstarted(step, index, &e);
+            if let Err(error) = started {
+                return fail_unstarted(step, index, &error);
             }
         }
         // The stage threads hold the only senders left, so the loop ends with the last report.
@@ -42,13 +42,13 @@ pub(crate) fn wait(step: &Step) -> EffectOutcome {
         let mut pipefail = Pipefail::default();
         for (index, outcome) in &reported {
             for upstream in pipefail.record(index, outcome) {
-                if let Err(e) = step.stages[upstream].stop() {
+                if let Err(error) = step.stages[upstream].stop() {
                     tracing::debug!(
                         watch = %step.watch,
                         file,
                         step = step.index,
                         stage = upstream,
-                        ?e,
+                        ?error,
                         "upstream SIGTERM failed"
                     );
                 }
@@ -97,24 +97,24 @@ impl Pipefail {
 /// Every stage is killed, so each stage thread already started returns, and the stages no thread
 /// waits on are waited on here. The pipe ends `Internal`, as a step does whose own wait thread failed
 /// to start.
-fn fail_unstarted(step: &Step, unstarted: usize, err: &io::Error) -> EffectOutcome {
+fn fail_unstarted(step: &Step, unstarted: usize, error: &io::Error) -> EffectOutcome {
     let file = step.file.as_ref().map(display);
     tracing::error!(
         watch = %step.watch,
         file,
         step = step.index,
         stage = unstarted,
-        ?err,
+        ?error,
         "pipe stage thread spawn failed; killing the pipe"
     );
     for (index, stage) in step.stages.iter().enumerate() {
-        if let Err(e) = stage.kill() {
+        if let Err(kill_error) = stage.kill() {
             tracing::debug!(
                 watch = %step.watch,
                 file,
                 step = step.index,
                 stage = index,
-                ?e,
+                error = ?kill_error,
                 "SIGKILL of an unwaited pipe failed"
             );
         }

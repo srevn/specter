@@ -14,9 +14,9 @@
 //! - **Most-recent reload attribution** (`last_reload`) — wall-clock and trigger lifted into a single
 //!   [`LastReload`] observable; `None` before the first reload fires, `Some` after.
 //! - **Socket path** (`socket_path`) — the UNIX-socket path the IPC server bound to. Set once in
-//!   [`DriverState::new`] from the path `App::run` passed to `sockpath::bind_socket_atomic`;
-//!   invariant for the daemon's lifetime (no setter). Read by the IPC `status` projection so
-//!   operators see the exact path the listener is serving.
+//!   [`DriverState::new`] from the path `App::run` passed to `socket::bind_socket_atomic`; invariant
+//!   for the daemon's lifetime (no setter). Read by the IPC `status` projection so operators see
+//!   the exact path the listener is serving.
 //!
 //! **Sole writer:** [`DriverState::record_reload`]. The counter and the [`LastReload`] pair move
 //! together as one observable transition; the edge method captures the wall-clock internally rather
@@ -55,7 +55,7 @@ pub(crate) struct DriverState {
     /// / `(None, Some)` unconstructable at the type level — see [`LastReload`].
     pub(crate) last_reload: Option<LastReload>,
     /// UNIX-socket path the IPC server bound to. Set once in [`Self::new`] from `App::run`'s resolved
-    /// path (which it also hands to `sockpath::bind_socket_atomic`); the projection's `socket_path`
+    /// path (which it also hands to `socket::bind_socket_atomic`); the projection's `socket_path`
     /// therefore exactly matches the bound listener. Invariant for the daemon's lifetime — no setter.
     pub(crate) socket_path: PathBuf,
 }
@@ -104,8 +104,8 @@ pub(crate) struct LastReload {
 /// [`crate::ipc::protocol`]) and a new field on [`LastReload`] fails compilation here, at the
 /// struct's declaration site.
 impl From<LastReload> for WireLastReload {
-    fn from(lr: LastReload) -> Self {
-        Self { at: WireTime::from(lr.at), via: WireReloadTrigger::from(lr.via) }
+    fn from(last_reload: LastReload) -> Self {
+        Self { at: WireTime::from(last_reload.at), via: WireReloadTrigger::from(last_reload.via) }
     }
 }
 
@@ -121,7 +121,7 @@ impl From<LastReload> for WireLastReload {
 pub(crate) enum ReloadTrigger {
     /// SIGHUP from the signal thread reached the reload-pulse drain in `EngineDriver::tick`.
     Sighup,
-    /// Auto-reload settle expiry observed `FileMeta` drift against `loader.config_meta`
+    /// Auto-reload settle expiry observed `FileMetadata` drift against `loader.config_metadata`
     /// (config-watcher pulse → settle window → lstat diff → `reload`).
     AutoReload,
     /// IPC `Reload` request arrived through the driver's IPC drain (per-conn `WireRequest::Reload`
@@ -129,7 +129,7 @@ pub(crate) enum ReloadTrigger {
     /// inferred from a peer pulse — operators reading `status.last_reload_via` after a `specter
     /// reload` round-trip see the exact trigger that drove the reload they observed.
     Ipc,
-    /// Startup-TOCTOU drift detected by `App::run`: the on-disk `FileMeta` changed between the
+    /// Startup-TOCTOU drift detected by `App::run`: the on-disk `FileMetadata` changed between the
     /// initial config read and the config-watcher's registration window. The driver runs the same
     /// reload pipeline as SIGHUP, with `Startup` attribution so operators can distinguish "boot-time
     /// drift caught and applied" from a subsequent operator-driven reload.
@@ -140,8 +140,8 @@ pub(crate) enum ReloadTrigger {
 /// [`crate::ipc::wire`]) and a new [`ReloadTrigger`] variant fails compilation here, at the variant's
 /// declaration site.
 impl From<ReloadTrigger> for WireReloadTrigger {
-    fn from(t: ReloadTrigger) -> Self {
-        match t {
+    fn from(trigger: ReloadTrigger) -> Self {
+        match trigger {
             ReloadTrigger::Sighup => Self::Sighup,
             ReloadTrigger::AutoReload => Self::Auto,
             ReloadTrigger::Ipc => Self::Ipc,

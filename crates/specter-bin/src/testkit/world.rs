@@ -58,7 +58,7 @@ use specter_core::{
     EffectOutcome, EffectScope, EffectTarget, Input, OverflowScope, PatternSpec, Placeholder,
     ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile,
     ProfileId, ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
-    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParams, SubRegistryDiff,
+    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRegistryDiff,
     Termination, TreeSnapshot, WatchFailure,
 };
 use specter_engine::Engine;
@@ -115,12 +115,12 @@ struct Clock {
 }
 
 impl Clock {
-    fn at(&self, ms: u64) -> Instant {
-        self.start + Duration::from_millis(ms)
+    fn at(&self, millis: u64) -> Instant {
+        self.start + Duration::from_millis(millis)
     }
 
     /// The millisecond holding `deadline`, rounded up.
-    fn ms(&self, deadline: Instant) -> u64 {
+    fn millis(&self, deadline: Instant) -> u64 {
         let since = deadline.saturating_duration_since(self.start);
         let whole = u64::try_from(since.as_millis()).expect("a world lasts fewer than 2^64 ms");
         whole + u64::from(!since.subsec_nanos().is_multiple_of(1_000_000))
@@ -128,8 +128,8 @@ impl Clock {
 
     /// Now, counted from the origin once there is one.
     fn since_origin(&self) -> Option<i64> {
-        let ms = |t: u64| i64::try_from(t).expect("an instant fits an i64");
-        self.origin.map(|origin| ms(self.now) - ms(origin))
+        let signed = |t: u64| i64::try_from(t).expect("an instant fits an i64");
+        self.origin.map(|origin| signed(self.now) - signed(origin))
     }
 }
 
@@ -161,7 +161,7 @@ impl Walker {
 
 /// A walk the engine emitted, before the walker reads it.
 struct Walk {
-    n: usize,
+    number: usize,
     owner: ProfileId,
     emitted: u64,
     request: ProbeRequest,
@@ -169,7 +169,7 @@ struct Walk {
 
 /// A walk the walker read, before its answer is stepped.
 struct Read {
-    n: usize,
+    number: usize,
     emitted: u64,
     response: ProbeResponse,
 }
@@ -179,7 +179,7 @@ struct Read {
 struct Completion {
     at: u64,
     sub: CompactString,
-    k: u32,
+    nth: u32,
     effect: Effect,
     outcome: EffectOutcome,
 }
@@ -233,8 +233,8 @@ impl World {
             world.attach(watch);
         }
         let mut ahead = Schedule { changes, attaches, detaches, overflows };
-        while let Some(t) = world.next(&ahead, until) {
-            world.instant(t, &mut ahead);
+        while let Some(due) = world.next(&ahead, until) {
+            world.instant(due, &mut ahead);
         }
         for change in &ahead.changes {
             world.trace.push(format!("never made: {:?} at {:?}", change.op, change.at));
@@ -284,18 +284,18 @@ impl World {
             .chain(&ahead.overflows)
             .filter_map(|at| self.resolve(at))
             .inspect(|&t| assert!(t >= after, "something came due at {t}, an instant stepped"));
-        let t = (!self.queued.is_empty())
+        let due = (!self.queued.is_empty())
             .then_some(after)
             .into_iter()
             .chain(self.unread.iter().map(|walk| walk.emitted + 1))
             .chain(self.unanswered.iter().map(|read| read.emitted + 2))
-            .chain(deadline.map(|deadline| self.clock.ms(deadline).max(after)))
+            .chain(deadline.map(|deadline| self.clock.millis(deadline).max(after)))
             .chain(self.completions.iter().map(|completion| completion.at))
             .chain(placed)
             .min()?;
         match self.clock.origin {
-            Some(origin) if t > origin + until => None,
-            _ => Some(t),
+            Some(origin) if due > origin + until => None,
+            _ => Some(due),
         }
     }
 
@@ -303,25 +303,25 @@ impl World {
     /// its inputs: the watcher's notes; the walks' answers; the timers; a reload's detach and attach;
     /// the completions. A change is made before the drain or after it, and the walker reads between
     /// the drain and the answers.
-    fn instant(&mut self, t: u64, ahead: &mut Schedule) {
-        self.clock.now = t;
+    fn instant(&mut self, now: u64, ahead: &mut Schedule) {
+        self.clock.now = now;
         self.make_due(ahead, Placed::BeforeDrain);
         self.drain(ahead);
         self.make_due(ahead, Placed::AfterDrain);
         self.read_walks(ahead);
         let answers: Vec<Read> =
-            self.unanswered.extract_if(.., |read| read.emitted + 2 == t).collect();
+            self.unanswered.extract_if(.., |read| read.emitted + 2 == now).collect();
         for read in answers {
             self.step_answer(read);
         }
-        while let Some(timer) = self.engine.pop_expired(self.clock.at(t)) {
+        while let Some(timer) = self.engine.pop_expired(self.clock.at(now)) {
             let input =
                 Input::TimerExpired { profile: timer.profile, kind: timer.kind, id: timer.id };
             self.step(&format!("timer {:?}", timer.kind), input);
         }
         let detaches: Vec<CompactString> = ahead
             .detaches
-            .extract_if(.., |(_, at)| self.resolve(at) == Some(t))
+            .extract_if(.., |(_, at)| self.resolve(at) == Some(now))
             .map(|(name, _)| name)
             .collect();
         for name in detaches {
@@ -330,14 +330,14 @@ impl World {
         let attaches: Vec<Watch> = ahead
             .attaches
             .extract_if(.., |watch| {
-                watch.attached.as_ref().and_then(|at| self.resolve(at)) == Some(t)
+                watch.attached.as_ref().and_then(|at| self.resolve(at)) == Some(now)
             })
             .collect();
         for watch in &attaches {
             self.attach(watch);
         }
         let completions: Vec<Completion> =
-            self.completions.extract_if(.., |completion| completion.at == t).collect();
+            self.completions.extract_if(.., |completion| completion.at == now).collect();
         for completion in completions {
             self.complete(completion);
         }
@@ -346,10 +346,12 @@ impl World {
     }
 
     fn make_due(&mut self, ahead: &mut Schedule, placed: Placed) {
-        let t = self.clock.now;
+        let now = self.clock.now;
         let due: Vec<Change> = ahead
             .changes
-            .extract_if(.., |change| change.placed == placed && self.resolve(&change.at) == Some(t))
+            .extract_if(.., |change| {
+                change.placed == placed && self.resolve(&change.at) == Some(now)
+            })
             .collect();
         for change in due {
             self.make(&change.op);
@@ -365,9 +367,9 @@ impl World {
     /// (`EngineDriver::drain_sensor_inputs`): the events as they came, then the overflows. At an
     /// overflow the scenario places, every event is lost and the overflow stands for them.
     fn drain(&mut self, ahead: &mut Schedule) {
-        let t = self.clock.now;
+        let now = self.clock.now;
         let overflowed =
-            ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(t)).count() > 0;
+            ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0;
         let mut notes = std::mem::take(&mut self.queued);
         self.watcher.drain_ready(&mut notes).expect("the watcher drains");
         let mut overflows = Vec::new();
@@ -396,15 +398,15 @@ impl World {
     }
 
     fn read_walks(&mut self, ahead: &Schedule) {
-        let t = self.clock.now;
-        let due: Vec<Walk> = self.unread.extract_if(.., |walk| walk.emitted + 1 == t).collect();
-        for Walk { n, owner, emitted, request } in due {
+        let now = self.clock.now;
+        let due: Vec<Walk> = self.unread.extract_if(.., |walk| walk.emitted + 1 == now).collect();
+        for Walk { number, owner, emitted, request } in due {
             let target = target_path(&request).to_path_buf();
             let response = self.walker.walk(request);
             if let ProbeOutcome::SubtreeProven { snapshot, .. } = &response.outcome {
                 self.mark_reads(ahead, owner, &target, snapshot);
             }
-            self.unanswered.push(Read { n, emitted, response });
+            self.unanswered.push(Read { number, emitted, response });
         }
     }
 
@@ -417,40 +419,41 @@ impl World {
             let key = (sub.clone(), path.clone());
             let by = sub.as_deref().is_none_or(|sub| self.profile_of(sub) == Some(owner));
             let path = self.root.0.join(path.as_str());
-            let listed = path.strip_prefix(target).is_ok_and(|rel| lists(read, rel));
+            let listed = path.strip_prefix(target).is_ok_and(|relative| lists(read, relative));
             if by && listed && !self.marks.reads.contains_key(&key) {
                 self.marks.reads.insert(key, self.clock.now);
             }
         }
     }
 
-    fn step_answer(&mut self, Read { n, response, .. }: Read) {
+    fn step_answer(&mut self, Read { number, response, .. }: Read) {
         let what = match &response.outcome {
             ProbeOutcome::SubtreeProven { snapshot, authority } => {
                 let read = answer::tree(&TreeSnapshot::Dir(Arc::clone(snapshot)));
                 match authority {
-                    ProofAuthority::Authoritative => format!("walk#{n} answers {read}"),
+                    ProofAuthority::Authoritative => format!("walk#{number} answers {read}"),
                     ProofAuthority::Undischarged { .. } => {
-                        format!("walk#{n} answers {read}, undischarged")
+                        format!("walk#{number} answers {read}, undischarged")
                     }
                 }
             }
-            outcome => format!("walk#{n} answers {}", variant(outcome)),
+            outcome => format!("walk#{number} answers {}", variant(outcome)),
         };
         self.step(&what, Input::ProbeResponse(response));
     }
 
-    fn complete(&mut self, Completion { sub, k, effect, outcome, .. }: Completion) {
+    fn complete(&mut self, Completion { sub, nth, effect, outcome, .. }: Completion) {
         // A run exits with its last command.
-        if !self.completions.iter().any(|completion| completion.sub == sub && completion.k == k) {
-            self.marks.exits.insert((sub.clone(), k), self.clock.now);
+        if !self.completions.iter().any(|completion| completion.sub == sub && completion.nth == nth)
+        {
+            self.marks.exits.insert((sub.clone(), nth), self.clock.now);
         }
         let file = effect.file().map_or_else(String::new, |file| format!(" for {file}"));
         let stopped = match &outcome {
             EffectOutcome::Failed(Termination::Stopped) => ", stopped",
             EffectOutcome::Ok | EffectOutcome::Failed(_) => "",
         };
-        let what = format!("{sub} #{k} exits {}{file}{stopped}", variant(&outcome));
+        let what = format!("{sub} #{nth} exits {}{file}{stopped}", variant(&outcome));
         self.step(&what, Input::EffectComplete(EffectCompletion::new(&effect, outcome)));
     }
 
@@ -486,7 +489,7 @@ impl World {
             scan: watch.scan.clone(),
             max_settle,
             events,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: Duration::from_millis(watch.settle),
                 spawn: SpawnSpec::new(program, watch.scope),
             },
@@ -546,20 +549,20 @@ impl World {
         // An unread walk is the prober's to skip: a cancel clears its owner's expectation, and a
         // newer walk for the owner displaces it.
         for walk in self.unread.extract_if(.., |walk| walk.owner == owner) {
-            notes.push(format!("walk#{} dropped", walk.n));
+            notes.push(format!("walk#{} dropped", walk.number));
         }
         let ProbeOp::Probe { request } = op else { return };
         if self.clock.origin.is_none() && descends_from(&request, &self.root.0) {
             self.clock.origin = Some(self.clock.now);
         }
-        let n = if self.clock.origin.is_some() {
+        let number = if self.clock.origin.is_some() {
             self.numbered += 1;
             self.numbered
         } else {
             0
         };
-        notes.push(format!("walk#{n} {}", self.shape(&request)));
-        self.unread.push(Walk { n, owner, emitted: self.clock.now, request });
+        notes.push(format!("walk#{number} {}", self.shape(&request)));
+        self.unread.push(Walk { number, owner, emitted: self.clock.now, request });
     }
 
     /// Fire `run`, one Sub's Effects in one step: each Effect's command starts as the one before it
@@ -567,8 +570,9 @@ impl World {
     fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
         let lead = &run[0];
         let sub = self.root.shorten(&lead.sub_name);
-        let k = 1 + self.marks.fires.keys().filter(|(fired, _)| *fired == sub).count();
-        let k = u32::try_from(k).expect("a world fires fewer than 2^32 times");
+        let nth =
+            u32::try_from(1 + self.marks.fires.keys().filter(|(fired, _)| *fired == sub).count())
+                .expect("a world fires fewer than 2^32 times");
         let held = answer::disk(&lead.anchor_path);
         let view = self
             .engine
@@ -584,11 +588,12 @@ impl World {
                 RunTarget::PerFile(run.iter().filter_map(|effect| effect.file().cloned()).collect())
             }
         };
-        let command = self.commands.get(&(sub.clone(), k)).copied().unwrap_or_default();
-        notes.push(format!("{sub} #{k} fires, {command}"));
-        self.marks.fires.insert((sub.clone(), k), self.clock.now);
-        let t = self.clock.since_origin().expect("a run comes after the origin");
-        self.events.push((t, Event::Run { sub: sub.clone(), k, forced, held, view, target }));
+        let command = self.commands.get(&(sub.clone(), nth)).copied().unwrap_or_default();
+        notes.push(format!("{sub} #{nth} fires, {command}"));
+        self.marks.fires.insert((sub.clone(), nth), self.clock.now);
+        let elapsed = self.clock.since_origin().expect("a run comes after the origin");
+        self.events
+            .push((elapsed, Event::Run { sub: sub.clone(), nth, forced, held, view, target }));
         assert!(
             !self.completions.iter().any(|completion| completion.effect.sub == lead.sub),
             "{sub} fires while its last command runs, as only a park mid-run lets it",
@@ -601,7 +606,7 @@ impl World {
         for effect in run {
             let Exit { after, outcome } = command.exit(&effect, deadline);
             at += after;
-            self.completions.push(Completion { at, sub: sub.clone(), k, effect, outcome });
+            self.completions.push(Completion { at, sub: sub.clone(), nth, effect, outcome });
         }
     }
 
@@ -634,20 +639,20 @@ impl World {
 
     /// Each tracked Profile's move since `before`, and each arrival at rest once the origin is known.
     fn observe(&mut self, before: &[Option<StateLabel>]) -> Vec<String> {
-        let t = self.clock.since_origin();
+        let since_origin = self.clock.since_origin();
         let mut moves = Vec::new();
-        for (i, tracked) in self.tracked.iter_mut().enumerate() {
+        for (index, tracked) in self.tracked.iter_mut().enumerate() {
             if tracked.gone {
                 continue;
             }
-            let was = before.get(i).copied().flatten();
+            let was = before.get(index).copied().flatten();
             let Some(label) =
                 self.engine.profiles().get(tracked.profile).map(|p| p.state().label())
             else {
                 tracked.gone = true;
                 moves.push(format!("{} gone", tracked.name));
-                if let Some(t) = t {
-                    self.events.push((t, Event::Gone { who: tracked.name.clone() }));
+                if let Some(elapsed) = since_origin {
+                    self.events.push((elapsed, Event::Gone { who: tracked.name.clone() }));
                 }
                 continue;
             };
@@ -656,10 +661,10 @@ impl World {
             }
             let from = was.map_or_else(|| "-".to_owned(), answer::state);
             moves.push(format!("{} {from}->{}", tracked.name, answer::state(label)));
-            if let Some(t) = t
+            if let Some(elapsed) = since_origin
                 && matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked)
             {
-                self.events.push((t, Event::Rest { who: tracked.name.clone(), label }));
+                self.events.push((elapsed, Event::Rest { who: tracked.name.clone(), label }));
             }
         }
         moves
@@ -734,8 +739,8 @@ impl World {
     /// Make `op` on the tree, twice the granule after the last change where that was made at another
     /// instant.
     fn make(&mut self, op: &Op) {
-        if let Some((t, made)) = self.changed
-            && t < self.clock.now
+        if let Some((at, made)) = self.changed
+            && at < self.clock.now
         {
             let apart = made + 2 * self.granule;
             std::thread::sleep(apart.saturating_duration_since(Instant::now()));
@@ -748,12 +753,12 @@ impl World {
         let key =
             |sub: Option<&CompactString>, k: u32| (sub.unwrap_or(&self.marks.first).clone(), k);
         match at {
-            At::Origin(ms) => self.clock.origin.map(|origin| origin + ms),
-            At::Fire { sub, k, after } => {
-                self.marks.fires.get(&key(sub.as_ref(), *k)).map(|t| t + after)
+            At::Origin(millis) => self.clock.origin.map(|origin| origin + millis),
+            At::Fire { sub, nth, after } => {
+                self.marks.fires.get(&key(sub.as_ref(), *nth)).map(|t| t + after)
             }
-            At::Exit { sub, k, after } => {
-                self.marks.exits.get(&key(sub.as_ref(), *k)).map(|t| t + after)
+            At::Exit { sub, nth, after } => {
+                self.marks.exits.get(&key(sub.as_ref(), *nth)).map(|t| t + after)
             }
             At::Read { sub, path, after } => {
                 self.marks.reads.get(&(sub.clone(), path.clone())).map(|t| t + after)
@@ -794,8 +799,8 @@ impl World {
 
     /// Trace `line` at this instant, once the origin is known.
     fn note(&mut self, line: &str) {
-        if let Some(t) = self.clock.since_origin() {
-            self.trace.push(format!("{t} {line}"));
+        if let Some(elapsed) = self.clock.since_origin() {
+            self.trace.push(format!("{elapsed} {line}"));
         }
     }
 }
@@ -805,10 +810,10 @@ fn descends_from(request: &ProbeRequest, dir: &Path) -> bool {
     matches!(request, ProbeRequest::Descent { target_path, .. } if **target_path == *dir)
 }
 
-/// Whether `dir` lists `rel`, a path below it.
-fn lists(dir: &DirSnapshot, rel: &Path) -> bool {
+/// Whether `dir` lists `relative`, a path below it.
+fn lists(dir: &DirSnapshot, relative: &Path) -> bool {
     let mut at = dir;
-    let mut segments = rel.iter().peekable();
+    let mut segments = relative.iter().peekable();
     while let Some(segment) = segments.next() {
         let Some(child) = segment.to_str().and_then(|name| at.entries().get(name)) else {
             return false;
@@ -837,8 +842,8 @@ impl Root {
     fn new(under: Option<&Path>) -> Self {
         static WORLDS: AtomicUsize = AtomicUsize::new(0);
         let under = under.map_or_else(std::env::temp_dir, Path::to_path_buf);
-        let n = WORLDS.fetch_add(1, Ordering::Relaxed);
-        let dir = under.join(format!("specter-world-{}-{n}", std::process::id()));
+        let number = WORLDS.fetch_add(1, Ordering::Relaxed);
+        let dir = under.join(format!("specter-world-{}-{number}", std::process::id()));
         fs::create_dir(&dir).expect("the world's root is made fresh");
         Self(fs::canonicalize(&dir).expect("the world's root resolves"))
     }
@@ -850,7 +855,9 @@ impl Root {
         let mut file = File::create(&path).expect("the granule's file is made");
         let mut stamp = || {
             file.write_all(b"g").expect("the granule's file is written");
-            file.metadata().and_then(|meta| meta.modified()).expect("the granule's file stats")
+            file.metadata()
+                .and_then(|metadata| metadata.modified())
+                .expect("the granule's file stats")
         };
         let patience = Instant::now() + Duration::from_secs(1);
         let mut last = stamp();
@@ -873,8 +880,8 @@ impl Root {
     /// `path` as the trace names it: from the root, which is `.`.
     fn show(&self, path: &Path) -> String {
         match path.strip_prefix(&self.0) {
-            Ok(rel) if rel.as_os_str().is_empty() => ".".to_owned(),
-            Ok(rel) => rel.display().to_string(),
+            Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
+            Ok(relative) => relative.display().to_string(),
             Err(_) => path.display().to_string(),
         }
     }

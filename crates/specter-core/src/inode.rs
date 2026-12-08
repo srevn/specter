@@ -71,8 +71,8 @@ impl FsIdentity {
     /// `MetadataExt::ino`/`dev` read fields already populated by the `stat` the sensor performed;
     /// they are *not* syscalls, so this is consistent with `core`'s no-I/O discipline.
     #[must_use]
-    pub fn from_metadata(meta: &impl std::os::unix::fs::MetadataExt) -> Self {
-        Self { inode: meta.ino(), device: meta.dev() }
+    pub fn from_metadata(metadata: &impl std::os::unix::fs::MetadataExt) -> Self {
+        Self { inode: metadata.ino(), device: metadata.dev() }
     }
 
     /// The kernel inode number observed at `stat` time.
@@ -106,9 +106,9 @@ impl FsIdentity {
 /// type (the kernel identity is the domain knowledge the primitive-only [`StableHasher`] deliberately
 /// does not carry). Byte-identical to the historical `inode` then `device` `u64` fold on every
 /// target.
-pub fn encode_into<H: Hasher>(id: FsIdentity, h: &mut StableHasher<H>) {
-    h.put_u64(id.inode);
-    h.put_u64(id.device);
+pub fn encode_into<H: Hasher>(id: FsIdentity, hasher: &mut StableHasher<H>) {
+    hasher.put_u64(id.inode);
+    hasher.put_u64(id.device);
 }
 
 #[cfg(test)]

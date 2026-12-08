@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl Engine {
-    /// Dispatch an [`FsEvent`] for `resource`.
+    /// Dispatch an [`FsEvent`] for `id`.
     ///
     /// Routing:
     /// 1. Idempotence guard — `watch_demand == 0` ⇒ `EventOnUnwatchedResource` + drop (race between
@@ -47,7 +47,7 @@ impl Engine {
     ///      `EventOutsideProofObject`; a departure there does not (the proof-relevance guard below).
     ///    - What passes drives the burst (`drive_burst`).
     pub(crate) fn on_fs_event(
-        &mut self, resource: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
+        &mut self, id: ResourceId, event: FsEvent, now: Instant, out: &mut StepOutput,
     ) {
         // Idempotence + the single pre-dispatch resource resolution. One `tree.get`: a stale id or
         // `watch_demand == 0` is a race between Unwatch and the Sensor's drain (drop with
@@ -56,29 +56,29 @@ impl Engine {
         // historical fact the burst accumulators need: a later covering dispatch can reap the slot,
         // so a post-dispatch `path_of` would be fallible exactly where the obligation must not lose
         // an entry.
-        let Some(r) = self.tree.get(resource) else {
-            out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource });
+        let Some(resource) = self.tree.get(id) else {
+            out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
         };
-        if r.watch_demand() == 0 {
-            out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource });
+        if resource.watch_demand() == 0 {
+            out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
         }
         // Noted once, the same to every Profile the event reaches, off an `Arc::clone` of the slot's
         // materialised path — an O(1) refcount bump, total by construction (the slot is live). The
         // kind, which gives a departure its class, is read off the live slot too: the departure's
         // own dispatch below can reap it. An unprobed slot reads as File-shape (`kind_or_file`).
-        let note = EntryNote::new(Arc::clone(r.path()), event);
-        let resource_kind = r.kind_or_file();
+        let note = EntryNote::new(Arc::clone(resource.path()), event);
+        let resource_kind = resource.kind_or_file();
 
-        let carriers = self.classify_event_carriers(resource);
+        let carriers = self.classify_event_carriers(id);
         let classes = match event {
             FsEvent::Changed(classes) => {
                 self.reobserve(&carriers, out);
                 classes
             }
             FsEvent::Gone(_) => {
-                self.depart(resource, &carriers, now, out);
+                self.depart(id, &carriers, now, out);
                 departure_class(resource_kind)
             }
         };
@@ -88,7 +88,7 @@ impl Engine {
         let covering = crate::coverage::covering_profiles(
             &self.tree,
             &self.profiles,
-            resource,
+            id,
             &mut self.coverage_scratch,
         );
         if covering.is_empty() && carriers.is_empty() {
@@ -97,7 +97,7 @@ impl Engine {
             // `WatchRootParent` event for an entry we don't track) and drop. Distinct from
             // `EventOnUnwatchedResource` (the `watch_demand == 0` race earlier) so log levels can
             // diverge.
-            out.diagnostics.push(Diagnostic::EventNoConsumer { resource });
+            out.diagnostics.push(Diagnostic::EventNoConsumer { resource: id });
             return;
         }
 
@@ -105,7 +105,7 @@ impl Engine {
         // (every Sub on a Profile shares the same mask, so the union is each Sub's mask).
         for (profile, class) in covering {
             let Some((is_anchor, profile_events)) =
-                self.profiles.get(profile).map(|p| (p.resource() == resource, p.events()))
+                self.profiles.get(profile).map(|p| (p.resource() == id, p.events()))
             else {
                 continue;
             };
@@ -117,7 +117,11 @@ impl Engine {
                 // An event whose classes the Profile's `events` hold none of drops here, before
                 // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
                 // a slot two claims share reports the classes either registered.
-                out.diagnostics.push(Diagnostic::EventClassDropped { resource, event, profile });
+                out.diagnostics.push(Diagnostic::EventClassDropped {
+                    resource: id,
+                    event,
+                    profile,
+                });
                 continue;
             } else if matches!(event, FsEvent::Changed(_))
                 && matches!(class, CoverageClass::Boundary)
@@ -130,7 +134,7 @@ impl Engine {
                 // drives: a discovery terminus's deletion drives the discovery burst beside its
                 // parent chain directory's own STRUCTURE event.
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
-                    resource,
+                    resource: id,
                     event,
                     profile,
                 });
@@ -142,7 +146,11 @@ impl Engine {
                 self.drive_burst(profile, &note, NoteOrigin::Event, now, out)
             };
             if outcome == DriveOutcome::Absorbed {
-                out.diagnostics.push(Diagnostic::EventAbsorbedByRun { profile, resource, event });
+                out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
+                    profile,
+                    resource: id,
+                    event,
+                });
             }
         }
     }
@@ -184,14 +192,16 @@ impl Engine {
     /// anchor loss). The helper bumps another `+1` for the descent contribution; the refcount sums
     /// to `+2`. The descent contribution drops at re-materialization while the `watch_root_parent`
     /// contribution persists — see the rustdoc on `enter_descent` for the full lifecycle.
-    pub(crate) fn retry_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get(profile) else {
+    pub(crate) fn retry_anchor(&mut self, id: ProfileId, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get(id) else {
             return;
         };
-        let Some(parent) = p.watch_root_parent().or_else(|| self.tree.parent(p.resource())) else {
+        let Some(parent) =
+            profile.watch_root_parent().or_else(|| self.tree.parent(profile.resource()))
+        else {
             return;
         };
-        self.enter_recovery_descent(profile, parent, DescentEntry::Park, out);
+        self.enter_recovery_descent(id, parent, DescentEntry::Park, out);
     }
 
     /// Shared single-segment descent entry for anchor recovery: the anchor's segment becomes the
@@ -349,7 +359,7 @@ impl Engine {
         &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
         now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
-        let (snap, authority) = match proof {
+        let (snapshot, authority) = match proof {
             ProofOutcome::AnchorOk(leaf) => {
                 (TreeSnapshot::File(leaf), ProofAuthority::Authoritative)
             }
@@ -374,7 +384,7 @@ impl Engine {
         // A kind swap is itself evidence the anchor was replaced, so the burst re-enters descent. A
         // first classification (`prior_kind == None`) passes: the snapshot's variant is the kind
         // its commit installs.
-        let response_kind = match &snap {
+        let response_kind = match &snapshot {
             TreeSnapshot::Dir(_) => ResourceKind::Dir,
             TreeSnapshot::File(_) => ResourceKind::File,
         };
@@ -411,7 +421,7 @@ impl Engine {
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
-        match self.commit(profile, target, snap, out) {
+        match self.commit(profile, target, snapshot, out) {
             Some(commit) => {
                 CertifiedResponse::Read(self.window_reopening(profile, target, &commit))
             }
@@ -427,15 +437,15 @@ impl Engine {
         }
     }
 
-    /// What `commit`, the answer of `profile`'s walk rooted at `target`, reopens the burst's window
-    /// for ([`reopens`]), against what the walk covered, what was noted while it ran and what the
-    /// burst owes. Nothing where the commit was the Profile's first read, which is its baseline,
-    /// and nothing past its fire: a rebase's cut proves nothing.
+    /// What `commit`, the answer of `id`'s walk rooted at `target`, reopens the burst's window for
+    /// ([`reopens`]), against what the walk covered, what was noted while it ran and what the burst
+    /// owes. Nothing where the commit was the Profile's first read, which is its baseline, and
+    /// nothing past its fire: a rebase's cut proves nothing.
     fn window_reopening(
-        &self, profile: ProfileId, target: ResourceId, commit: &Commit,
+        &self, id: ProfileId, target: ResourceId, commit: &Commit,
     ) -> Option<WindowReopening> {
-        let p = self.profiles.get(profile)?;
-        let pre = p.pre_fire_burst()?;
+        let profile = self.profiles.get(id)?;
+        let pre = profile.pre_fire_burst()?;
         let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
             return None;
         };
@@ -461,7 +471,7 @@ impl Engine {
             &commit.answer,
             [covers, &pre.named],
             &pre.owed,
-            p.config().proof_classes(),
+            profile.config().proof_classes(),
         )
     }
 
@@ -524,33 +534,32 @@ impl Engine {
         }
     }
 
-    /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `profile`'s
-    /// view: a directory's through [`graft`], which brings the claims under `target` to it; a file
-    /// anchor's leaf in place ([`specter_core::Profile::install_view_file`]), its diff of the two
-    /// leaves, or of the leaf alone where the view held none, and its watch asked for again where
-    /// it departed ([`claim_departed`]). Returns what it committed; `None` where the splice could
-    /// not reach `target`, which changes nothing.
+    /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `id`'s view:
+    /// a directory's through [`graft`], which brings the claims under `target` to it; a file anchor's
+    /// leaf in place ([`specter_core::Profile::install_view_file`]), its diff of the two leaves, or
+    /// of the leaf alone where the view held none, and its watch asked for again where it departed
+    /// ([`claim_departed`]). Returns what it committed; `None` where the splice could not reach
+    /// `target`, which changes nothing.
     ///
     /// The answer's kind is the Profile's: [`Engine::certify_probe_response`] checked it.
     #[must_use]
     pub(crate) fn commit(
-        &mut self, profile: ProfileId, target: ResourceId, answer: TreeSnapshot,
-        out: &mut StepOutput,
+        &mut self, id: ProfileId, target: ResourceId, answer: TreeSnapshot, out: &mut StepOutput,
     ) -> Option<Commit> {
         match answer {
             TreeSnapshot::Dir(listing) => {
-                graft(profile, target, &listing, &mut self.tree, &mut self.profiles, out)
+                graft(id, target, &listing, &mut self.tree, &mut self.profiles, out)
             }
             TreeSnapshot::File(leaf) => {
-                let p = self.profiles.get_mut(profile)?;
-                let prior = p.view_file().cloned();
+                let profile = self.profiles.get_mut(id)?;
+                let prior = profile.view_file().cloned();
                 let commit = Commit {
                     diff: diff_leaf(prior.as_ref(), &leaf),
-                    prior: PriorView::new(prior.map(TreeSnapshot::File), p.baseline()),
+                    prior: PriorView::new(prior.map(TreeSnapshot::File), profile.baseline()),
                     answer: TreeSnapshot::File(leaf.clone()),
                 };
-                p.install_view_file(leaf);
-                claim_departed(profile, target, &mut self.tree, out);
+                profile.install_view_file(leaf);
+                claim_departed(id, target, &mut self.tree, out);
                 Some(commit)
             }
         }
@@ -636,7 +645,7 @@ impl Engine {
         // reap-pending case) is gone from the registry by the time its Effects' completions arrive,
         // but the Profile is still alive and waiting for its run to drain — the run would never end
         // were the completion dropped here.
-        let profile = key.profile();
+        let id = key.profile();
         let failure = match (outcome, key) {
             (EffectOutcome::Ok, _) => None,
             (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => {
@@ -651,34 +660,34 @@ impl Engine {
                 }),
             )),
         };
-        let Some(p) = self.profiles.get_mut(profile) else {
+        let Some(profile) = self.profiles.get_mut(id) else {
             self.narrate_unawaited(completion, out);
             return;
         };
-        match p.note_effect_completion(correlation, failure) {
+        match profile.note_effect_completion(correlation, failure) {
             AwaitVerdict::Decremented => {}
             AwaitVerdict::SubRunEnded(sub, end) => {
-                self.end_sub_run(profile, sub, end, now, out);
+                self.end_sub_run(id, sub, end, now, out);
             }
             // No Subs left to rebase for; finish_burst_to_idle runs the burst-end Draining-sweep
             // reconfirm then the deferred reap (a direct reap_profile would skip the sweep).
             AwaitVerdict::LastReached(sub, end)
-                if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
+                if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
             {
-                self.end_sub_run(profile, sub, end, now, out);
-                self.finish_burst_to_idle(profile, out);
+                self.end_sub_run(id, sub, end, now, out);
+                self.finish_burst_to_idle(id, out);
             }
             // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
             // and the baseline moves to it here, once: a run that left nothing to read ends on this
             // move, the residual's paths holding their fire-time state there.
             AwaitVerdict::LastReached(sub, end) => {
-                self.end_sub_run(profile, sub, end, now, out);
-                self.rebase_baseline(profile);
-                match self.rebase_walk(profile) {
+                self.end_sub_run(id, sub, end, now, out);
+                self.rebase_baseline(id);
+                match self.rebase_walk(id) {
                     Some((target, obligation)) => {
-                        self.transition_to_rebasing(profile, target, obligation, now, out);
+                        self.transition_to_rebasing(id, target, obligation, now, out);
                     }
-                    None => self.restart_or_finish(profile, now, out),
+                    None => self.restart_or_finish(id, now, out),
                 }
             }
             // An Effect no run awaits: an earlier run's, its burst parked mid-run, the Profile
@@ -720,8 +729,8 @@ impl Engine {
     /// 1. **Sub `removed`** — resolve the name. `Some` ⇒ `detach_sub` (reap the Profile if its last
     ///    Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`] (a name whose
     ///    prior attach failed and never entered the registry — nothing to detach).
-    /// 2. **Sub `modified_params`** — target + identity unchanged; only the params differ. Resolve
-    ///    the name; on `Some`, [`Self::rebind_sub`] rebinds the Sub in place via the
+    /// 2. **Sub `modified_parameters`** — target + identity unchanged; only the parameters differ.
+    ///    Resolve the name; on `Some`, [`Self::rebind_sub`] rebinds the Sub in place via the
     ///    [`specter_core::SubRegistry::rebind`] edge, a template with the set it minted — no Profile
     ///    churn, no kernel-watch flap, no baseline loss. On `None`, the prior attach failed and the
     ///    Sub never entered the registry; the engine degrades the entry to a fresh attach
@@ -734,51 +743,51 @@ impl Engine {
     ///    re-derives, so the state-mid-operation problem doesn't arise.
     /// 4. **Sub `added`** — `attach_sub` materialises the anchor and registers the Sub.
     ///
-    /// **Ordering: removed → params → identity → added.** `removed` first frees name slots a
+    /// **Ordering: removed → parameters → identity → added.** `removed` first frees name slots a
     /// downstream identity-arm might want (defense in depth — the four buckets are name-disjoint by
-    /// diff construction). `modified_params` next is the cheapest path (in-place rebind, no Profile
-    /// churn) and locks in the new params before any reap could drop the Sub. `modified_identity`
-    /// next, and `added` last, after every detach has freed its name slot. The buckets are
-    /// name-disjoint by diff construction, and each `find_by_name` reads the live registry *after*
-    /// prior mutations in the same step, resolving the current id.
+    /// diff construction). `modified_parameters` next is the cheapest path (in-place rebind, no
+    /// Profile churn) and locks in the new parameters before any reap could drop the Sub.
+    /// `modified_identity` next, and `added` last, after every detach has freed its name slot. The
+    /// buckets are name-disjoint by diff construction, and each `find_by_name` reads the live
+    /// registry *after* prior mutations in the same step, resolving the current id.
     ///
     /// All resulting ops (across every attach / detach / rebind in the diff) merge into a single
     /// sorted `StepOutput`.
     pub(crate) fn on_config_diff(
-        &mut self, subs: SubRegistryDiff, now: Instant, out: &mut StepOutput,
+        &mut self, diff: SubRegistryDiff, now: Instant, out: &mut StepOutput,
     ) {
         // removed → modified_params → modified_identity → added
-        for name in subs.removed {
+        for name in diff.removed {
             match self.subs.find_by_name(&name) {
                 Some(sub) => self.detach_sub(sub, DetachReason::ConfigDiffRemoved, out),
                 None => out.diagnostics.push(Diagnostic::ConfigDiffUnknownSub { name }),
             }
         }
-        for req in subs.modified_params {
-            match self.subs.find_by_name(&req.name) {
-                Some(sub) => self.rebind_sub(sub, req.params, out),
+        for request in diff.modified_parameters {
+            match self.subs.find_by_name(&request.name) {
+                Some(sub) => self.rebind_sub(sub, request.parameters, out),
                 None => {
                     // Prior attach failed; the Sub never entered the registry. Params alone cannot
                     // apply to a non-existent Sub — degrade to a fresh attach, narrating the *reason*
                     // (the fallback attach emits its own lifecycle diagnostics).
                     out.diagnostics.push(Diagnostic::ConfigDiffRebindFallbackAttach {
-                        name: req.name.clone(),
+                        name: request.name.clone(),
                     });
-                    self.attach_sub(req, now, out);
+                    self.attach_sub(request, now, out);
                 }
             }
         }
-        for req in subs.modified_identity {
-            if self.admit_attach_target(&req.target, out).is_none() {
+        for request in diff.modified_identity {
+            if self.admit_attach_target(&request.target, out).is_none() {
                 continue;
             }
-            if let Some(old) = self.subs.find_by_name(&req.name) {
+            if let Some(old) = self.subs.find_by_name(&request.name) {
                 self.detach_sub(old, DetachReason::ConfigDiffIdentityChanged, out);
             }
-            self.attach_sub(req, now, out);
+            self.attach_sub(request, now, out);
         }
-        for req in subs.added {
-            self.attach_sub(req, now, out);
+        for request in diff.added {
+            self.attach_sub(request, now, out);
         }
         // The single-StepOutput sort happens at `step`'s caller.
     }
@@ -844,22 +853,22 @@ impl Engine {
             .profiles
             .iter()
             .filter(|(_, p)| in_scope(p.resource()))
-            .map(|(profile, _)| profile)
+            .map(|(id, _)| id)
             .collect();
 
         for resource in bound {
             reask_watch(&mut self.tree, resource, out);
         }
-        for profile in profiles {
-            let Some(p) = self.profiles.get(profile) else {
+        for id in profiles {
+            let Some(profile) = self.profiles.get(id) else {
                 continue;
             };
-            match p.state() {
-                ProfileState::Active(..) if p.state().has_concluded() => {
-                    self.owe_whole_subtree(profile);
+            match profile.state() {
+                ProfileState::Active(..) if profile.state().has_concluded() => {
+                    self.owe_whole_subtree(id);
                 }
-                ProfileState::Active(..) => self.reseed_burst(profile, now, out),
-                ProfileState::Idle => self.start_seed_burst(profile, None, now, out),
+                ProfileState::Active(..) => self.reseed_burst(id, now, out),
+                ProfileState::Idle => self.start_seed_burst(id, None, now, out),
                 ProfileState::Pending(_) => {
                     // No baseline to drift-test — re-probe the descent prefix instead, so an
                     // IN_CREATE lost to the unreliable window can't wedge the descent (a disarmed
@@ -869,7 +878,7 @@ impl Engine {
                     // predate the overflow window, so the response dispatch repays it with a probe
                     // that reads the post-overflow tree. No per-Profile diagnostic — consistent with
                     // the Idle/Active arms; the step's SensorOverflow diagnostic covers it.
-                    self.on_descent_event(profile, out);
+                    self.on_descent_event(id, out);
                 }
                 ProfileState::Parked => {
                     // One recovery-descent attempt per overflow — including channel-less parks: the
@@ -879,7 +888,7 @@ impl Engine {
                     // The entry derives the prefix from `watch_root_parent` or the Tree; a
                     // re-rejected watch re-purges to Parked — converges. A root anchor with no parent
                     // stays parked (degenerate).
-                    self.retry_anchor(profile, out);
+                    self.retry_anchor(id, out);
                 }
             }
         }
@@ -887,28 +896,28 @@ impl Engine {
         out.diagnostics.push(Diagnostic::SensorOverflow { scope });
     }
 
-    /// Note what `note` says, from `origin`, for `profile`'s next read, as what the Profile is doing
-    /// takes it: at rest a burst opens on it — over a view, a Standard burst resting for its first
-    /// read; with none (a first read that could not read), a Seed reading whole at its birth; in a
-    /// burst, it is told it ([`Self::note`]), before its fire however it was said, past it by who
-    /// said it and when. Each caller narrates its own cause, by where the entry went.
+    /// Note what `note` says, from `origin`, for `id`'s next read, as what the Profile is doing takes
+    /// it: at rest a burst opens on it — over a view, a Standard burst resting for its first read;
+    /// with none (a first read that could not read), a Seed reading whole at its birth; in a burst,
+    /// it is told it ([`Self::note`]), before its fire however it was said, past it by who said it
+    /// and when. Each caller narrates its own cause, by where the entry went.
     pub(crate) fn drive_burst(
-        &mut self, profile: ProfileId, note: &EntryNote, origin: NoteOrigin, now: Instant,
+        &mut self, id: ProfileId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
     ) -> DriveOutcome {
-        let Some(p) = self.profiles.get(profile) else {
+        let Some(profile) = self.profiles.get(id) else {
             return DriveOutcome::Dropped;
         };
-        match p.state() {
+        match profile.state() {
             ProfileState::Idle => {
-                if p.has_view() {
-                    self.start_standard_burst(profile, note.clone(), now, out);
+                if profile.has_view() {
+                    self.start_standard_burst(id, note.clone(), now, out);
                 } else {
-                    self.start_seed_burst(profile, Some(note.clone()), now, out);
+                    self.start_seed_burst(id, Some(note.clone()), now, out);
                 }
                 DriveOutcome::Opened
             }
-            ProfileState::Active(_, _) => self.note(profile, note, origin, now, out),
+            ProfileState::Active(_, _) => self.note(id, note, origin, now, out),
             // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
             // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
             // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
@@ -935,19 +944,19 @@ impl Engine {
     pub(crate) fn on_arm_absorb(
         &mut self, sub: SubId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
-        for profile in self.subs.firing_profiles(sub) {
-            let Some(settle) = self.settle_floor(profile) else {
+        for id in self.subs.firing_profiles(sub) {
+            let Some(settle) = self.settle_floor(id) else {
                 continue;
             };
             let (expiry, mode) = match duration {
                 Some(d) => (now + d, AbsorbMode::PersistUntil),
                 None => (now + settle, AbsorbMode::ConsumeOnFirst),
             };
-            let Some(p) = self.profiles.get_mut(profile) else {
+            let Some(profile) = self.profiles.get_mut(id) else {
                 continue;
             };
-            p.arm_absorb(expiry, mode);
-            out.diagnostics.push(Diagnostic::AbsorbArmed { profile, mode });
+            profile.arm_absorb(expiry, mode);
+            out.diagnostics.push(Diagnostic::AbsorbArmed { profile: id, mode });
         }
     }
 
@@ -992,23 +1001,23 @@ impl Engine {
     /// loss signal against an already-parked Profile (e.g. a watch rejection racing a probe failure)
     /// must not re-discard or double-narrate.
     #[must_use]
-    fn lose_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) -> bool {
-        let Some(p) = self.profiles.get(profile) else {
+    fn lose_anchor(&mut self, id: ProfileId, out: &mut StepOutput) -> bool {
+        let Some(profile) = self.profiles.get(id) else {
             return false;
         };
-        if matches!(p.state(), ProfileState::Pending(_) | ProfileState::Parked) {
+        if matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Parked) {
             return false;
         }
         // Capture `was_active` BEFORE discard_anchor_state. The helper does not mutate Profile.state
         // (only `finish_burst_to_idle` does), so the read is order-insensitive; pinning it before
         // the helper guards against any future helper change that touches state.
-        let was_active = matches!(p.state(), ProfileState::Active(_, _));
+        let was_active = matches!(profile.state(), ProfileState::Active(_, _));
 
         // Idempotent: emits Cancel iff a probe is in flight (Active+Verifying ⇒ slot armed). For
         // Active+Batching / Draining no probe is in flight and the helper is a no-op — structural
         // equivalent of the prior `was_verifying` snapshot. Required by discard_anchor_state's
         // cancel-first contract.
-        self.cancel_owner_probe(profile, out);
+        self.cancel_owner_probe(id, out);
 
         // Discard runs BEFORE finish_burst_to_idle. The release-helpers inside emit
         // `AnchorClaim::None` and clear `Profile.kind` before any deferred `reap_profile`
@@ -1016,13 +1025,13 @@ impl Engine {
         // `!(Pending && Held)` across the eventual `retry_anchor` transition, and lets the next Seed
         // burst route through the kind-agnostic Subtree probe rather than misroute against a
         // recreated anchor of a different shape.
-        self.discard_anchor_state(profile, out);
+        self.discard_anchor_state(id, out);
 
         if was_active {
-            self.finish_burst_to_idle(profile, out);
+            self.finish_burst_to_idle(id, out);
         }
         self.profiles
-            .get(profile)
+            .get(id)
             .is_some_and(|p| matches!(p.state(), ProfileState::Idle) && !p.has_view())
     }
 
@@ -1114,18 +1123,20 @@ impl Engine {
     /// own teardown in the same step ([`Engine::reap_profile`]'s descent release) is silent — a
     /// Profile detached in the same step must not log as parked.
     pub(crate) fn park_profile(
-        &mut self, profile: ProfileId, narration: ParkNarration, out: &mut StepOutput,
+        &mut self, id: ProfileId, narration: ParkNarration, out: &mut StepOutput,
     ) {
-        if self.profiles.transition_state(profile, ProfileState::Parked).is_none() {
+        if self.profiles.transition_state(id, ProfileState::Parked).is_none() {
             return;
         }
-        let Some(p) = self.profiles.get(profile) else {
+        let Some(profile) = self.profiles.get(id) else {
             return;
         };
-        p.debug_assert_anchor_coherent();
+        profile.debug_assert_anchor_coherent();
         if matches!(narration, ParkNarration::Operational) {
-            out.diagnostics
-                .push(Diagnostic::ProfileParked { profile, recovery: p.watch_root_parent() });
+            out.diagnostics.push(Diagnostic::ProfileParked {
+                profile: id,
+                recovery: profile.watch_root_parent(),
+            });
         }
     }
 
@@ -1324,9 +1335,11 @@ impl Engine {
         &mut self, profile: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
     ) {
-        out.diagnostics.extend(unread.into_iter().map(|directory| {
-            Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(directory) }
-        }));
+        out.diagnostics.extend(
+            unread
+                .into_iter()
+                .map(|dir| Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(dir) }),
+        );
         self.abandon_burst(profile, now, out);
     }
 
@@ -1520,26 +1533,26 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe, attach,
         attach_request, attach_returning, first_probe_correlation, pre_place_dir, probe_requests,
         probes,
     };
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        PRESSURE, anchor_ok, covered_at, dir_snap, dir_snap_nested, empty_program, proven, refused,
-        single_exec_program, watch_response,
+        PRESSURE, anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, proven,
+        refused, single_exec_program, watch_response,
     };
     use specter_core::{
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
         ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
-        DirMeta, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
+        DirMetadata, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
         EntryKind, EntryNotes, ForcedWindow, FsEvent, FsIdentity, Input, LeafEntry,
         NonEmptyPathSet, OverflowScope, PathScope, PathSet, Placeholder, PostFirePhase,
         PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
         ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest,
-        SubParams, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp,
+        SubParameters, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp,
         WindowOpening, WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
@@ -1610,7 +1623,7 @@ mod tests {
     /// [`complete_seed_burst_with`] against an empty baseline — the common case for attach→Idle
     /// setups that don't pin specific children.
     fn complete_seed_burst(e: &mut Engine, profile: specter_core::ProfileId) -> StepOutput {
-        complete_seed_burst_with(e, profile, dir_snap(&[]))
+        complete_seed_burst_with(e, profile, dir_snapshot(&[]))
     }
 
     /// Assert every Seed — a pre-fire burst owing the whole subtree — is in
@@ -1697,7 +1710,7 @@ mod tests {
         // Drive the first Seed verify with a Dir-shaped response. The kind-classification fallback
         // in `dispatch_pre_fire` caches the anchor kind from the response shape on the *first*
         // response, before the first-sample `Retry` verdict re-batches.
-        let snap = dir_snap(&[]);
+        let snap = dir_snapshot(&[]);
         let _ = answer_probe(&mut e, profile, proven(snap), now);
         assert_eq!(
             e.profiles.get(profile).and_then(specter_core::Profile::kind),
@@ -1734,7 +1747,7 @@ mod tests {
         );
 
         assert_seed_verifying(&e);
-        let snap = dir_snap(&[]);
+        let snap = dir_snapshot(&[]);
         let _ = answer_probe(&mut e, profile, proven(snap), now);
         assert_eq!(
             e.profiles.get(profile).and_then(specter_core::Profile::kind),
@@ -1910,7 +1923,7 @@ mod tests {
 
         // Inject the kind-mismatched response: a SubtreeProven (Dir) for a File-kinded Profile. The
         // boundary check fires the debug_assert.
-        let dir = dir_snap(&[]);
+        let dir = dir_snapshot(&[]);
         let _ = answer_probe(&mut e, profile, proven(dir), settle_at);
     }
 
@@ -2011,7 +2024,7 @@ mod tests {
         let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
         // Inject a response with the wrong correlation.
         let bogus = specter_core::ProbeCorrelation::from(99_999);
-        let snap = dir_snap(&[]);
+        let snap = dir_snapshot(&[]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
@@ -2036,7 +2049,7 @@ mod tests {
         let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
         complete_seed_burst(&mut e, profile);
         // Profile is Idle; injecting a ProbeResponse drops with diagnostic.
-        let snap = dir_snap(&[]);
+        let snap = dir_snapshot(&[]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
@@ -2081,7 +2094,7 @@ mod tests {
         // on finds nothing new and folds through `quiescence_verdict` to
         // `Stable(StableReason::Natural)`, whose view differs from the baseline the Seed pinned: it
         // fires the Effect.
-        let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
             &mut e,
             profile,
@@ -2277,8 +2290,8 @@ mod tests {
         match p.view() {
             Some(TreeSnapshot::File(_)) => {} // navigation invariant preserved
             Some(TreeSnapshot::Dir(arc)) => panic!(
-                "Profile::view corrupted to Dir(root_meta={:?}); expected File(leaf)",
-                arc.root_meta(),
+                "Profile::view corrupted to Dir(root_metadata={:?}); expected File(leaf)",
+                arc.root_metadata(),
             ),
             None => panic!("Profile::view must be Some(File(leaf)) post-Standard"),
         }
@@ -2310,7 +2323,7 @@ mod tests {
         let deadline = held + Duration::from_millis(1);
         crate::testkit::drain_due(&mut e, deadline);
 
-        let snap = dir_snap(&[("new.rs", EntryKind::File, 99)]);
+        let snap = dir_snapshot(&[("new.rs", EntryKind::File, 99)]);
         let out = answer_probe(&mut e, profile, proven(snap), deadline);
         // Forced fire transitions to Awaiting (Effect in flight). The post-fire rebase happens when
         // the eventual EffectComplete drives the Awaiting → Rebasing transition.
@@ -2375,7 +2388,7 @@ mod tests {
             answer_probe(e, profile, outcome, at)
         };
 
-        let read = dir_snap_nested(&[("d", covered_at(2, &[]))]);
+        let read = dir_snapshot_nested(&[("d", covered_at(2, &[]))]);
         let t1 = t0 + SETTLE * 2;
         let out = respond(&mut e, t1, Arc::clone(&read), ProofAuthority::Authoritative);
         assert!(out.effects().is_empty(), "a first sample concludes nothing");
@@ -2389,7 +2402,8 @@ mod tests {
             out.watch_ops,
         );
 
-        let unread = dir_snap_nested(&[("d", covered_at(2, &[])), ("late", covered_at(3, &[]))]);
+        let unread =
+            dir_snapshot_nested(&[("d", covered_at(2, &[])), ("late", covered_at(3, &[]))]);
         let denied = Arc::from(std::path::Path::new("anchor/d"));
         let out = respond(
             &mut e,
@@ -2435,7 +2449,7 @@ mod tests {
         let answer = |e: &mut Engine, at: Instant, denied: &[&str]| {
             let authority =
                 ProofAuthority::certify(denied.iter().map(|d| Arc::from(Path::new(d))).collect());
-            let outcome = ProbeOutcome::SubtreeProven { snapshot: dir_snap(&[]), authority };
+            let outcome = ProbeOutcome::SubtreeProven { snapshot: dir_snapshot(&[]), authority };
             answer_probe(e, profile, outcome, at)
         };
 
@@ -2486,7 +2500,7 @@ mod tests {
         let _ = e.step(structure(), sent + Duration::from_millis(1));
 
         let outcome = ProbeOutcome::SubtreeProven {
-            snapshot: dir_snap(&[]),
+            snapshot: dir_snapshot(&[]),
             authority: ProofAuthority::Authoritative,
         };
         let out = e.step(
@@ -2540,7 +2554,7 @@ mod tests {
         // lands.
         assert_seed_verifying(&e);
         let bogus = specter_core::ProbeCorrelation::from(99_999);
-        let snap = dir_snap(&[]);
+        let snap = dir_snapshot(&[]);
 
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
@@ -2773,7 +2787,7 @@ mod tests {
         assert!(matches!(p.state(), ProfileState::Parked));
         assert_eq!(
             p.baseline(),
-            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
+            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
             "baseline kept across the loss",
         );
         assert!(p.view().is_none());
@@ -2811,7 +2825,7 @@ mod tests {
         assert_eq!(p.anchor_claim(), AnchorClaim::None);
         assert_eq!(
             p.baseline(),
-            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
+            &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
             "baseline kept across the loss",
         );
         assert!(p.view().is_none());
@@ -2995,7 +3009,7 @@ mod tests {
         // The verify shows `a.rs` for the first time, which reopens the window; the read a `settle`
         // on finds nothing new and folds to `Stable(StableReason::Natural)`, whose view differs from
         // the baseline the Seed pinned: it fires the Effect.
-        let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let crate::testkit::Verify { out: out_e, .. } = crate::testkit::conclude_with(
             &mut e,
             profile,
@@ -3122,12 +3136,12 @@ mod tests {
         let now = Instant::now();
         let req = SubAttachRequest {
             events: DEFAULT_EVENTS,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: SETTLE,
                 // The program references ${specter.created}.
                 spawn: SpawnSpec::new(diff_program(), EffectScope::SubtreeRoot),
             },
-            ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+            ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
         let (sub, profile, _) = attach_request(&mut e, req, now);
         assert!(e.subs.get(sub).unwrap().spawn_spec().unwrap().needs_diff());
@@ -3139,7 +3153,7 @@ mod tests {
         // first response is *not stable* (the view was empty), so the Engine reschedules another
         // settle cycle.
         e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-        let snap_with_entry = dir_snap(&[("new.rs", EntryKind::File, 5)]);
+        let snap_with_entry = dir_snapshot(&[("new.rs", EntryKind::File, 5)]);
 
         // Iteratively drain settle timers and inject probe responses until the burst stabilizes (one
         // Effect emitted).
@@ -3165,7 +3179,7 @@ mod tests {
         assert!(effect.diff().is_some(), "needs_diff Effect carries the Diff");
         let diff = effect.diff().unwrap();
         assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.created[0].segment.as_str(), "new.rs");
+        assert_eq!(diff.created[0].relative.as_str(), "new.rs");
     }
 
     // ---- Descent integration ----
@@ -3185,7 +3199,7 @@ mod tests {
         // First-probe response with one File and one Dir descendant. Only the Dir gets a Watch op;
         // the File materializes without an FD contribution. The graft (and thus the descendant Watch
         // ops) runs on the first response even though its verdict is Retry.
-        let snap = specter_core::testkit::dir_snap_nested(&[
+        let snap = specter_core::testkit::dir_snapshot_nested(&[
             ("a.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
             ("subdir", specter_core::testkit::covered_at(2, &[])),
         ]);
@@ -3204,7 +3218,7 @@ mod tests {
         e.tree.set_kind(resource, ResourceKind::File);
         let req = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("file-sub", SubAttachAnchor::Resource(resource))
+            ..anchor_request("file-sub", SubAttachAnchor::Resource(resource))
         };
         let now = Instant::now();
         let attach_out = e.step(Input::AttachSub(req), now);
@@ -3397,7 +3411,7 @@ mod tests {
         // Its closing read shows an entry no event announced: a surprise reopens the window.
         let at = now + SETTLE;
         crate::testkit::drain_due(&mut e, at);
-        answer_probe(&mut e, profile, proven(dir_snap(&[("x", EntryKind::File, 7)])), at);
+        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::File, 7)])), at);
         let before = e
             .profiles
             .get(profile)
@@ -3767,7 +3781,7 @@ mod tests {
     fn an_overflow_asks_again_for_each_bound_watch_in_its_scope() {
         let mut e = Engine::new();
         let w = crate::testkit::pre_place_dir(&mut e, &["w"]);
-        let listing = specter_core::testkit::dir_snap_nested(&[
+        let listing = specter_core::testkit::dir_snapshot_nested(&[
             ("viewed", specter_core::testkit::covered_at(2, &[])),
             ("departed", specter_core::testkit::covered_at(3, &[])),
             ("refused", specter_core::testkit::covered_at(4, &[])),
@@ -3829,13 +3843,13 @@ mod tests {
             SubtreeScan::builder().build(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &specter_core::testkit::dir_snap_nested(&[]),
+            &specter_core::testkit::dir_snapshot_nested(&[]),
             Instant::now(),
         );
         let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
         let reseed = e.pending_probe_for(profile).expect("the reseed walks");
         let dir = |inode| {
-            specter_core::EntryStat::Dir(DirMeta::synthetic(
+            specter_core::EntryStat::Dir(DirMetadata::synthetic(
                 UNIX_EPOCH,
                 FsIdentity::synthetic(inode, 0),
             ))
@@ -3869,7 +3883,7 @@ mod tests {
         let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
         let fired = drive_to_first_effect(&mut e, profile, root, now);
         assert_eq!(fired.effects().len(), 1, "fixture: the run is out");
-        let other = specter_core::EntryStat::Dir(DirMeta::synthetic(
+        let other = specter_core::EntryStat::Dir(DirMetadata::synthetic(
             UNIX_EPOCH,
             FsIdentity::synthetic(9, 0),
         ));
@@ -3985,7 +3999,7 @@ mod tests {
         // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
         // dispatch. A reap-pending burst suppresses the Effect and finishes by reaping. No Effect
         // is emitted.
-        let out = answer_probe(&mut e, profile, proven(dir_snap(&[])), t2);
+        let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t2);
         assert!(out.effects().is_empty(), "reap_pending suppresses Effect");
         assert!(e.profiles.get(profile).is_none(), "Profile reaped at burst end");
     }
@@ -3999,11 +4013,11 @@ mod tests {
         let now = Instant::now();
         let request = |name: &str, settle: Duration| SubAttachRequest {
             events: DEFAULT_EVENTS,
-            params: SubParams {
+            parameters: SubParameters {
                 settle,
                 spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
             },
-            ..anchor_req(name, SubAttachAnchor::Resource(resource))
+            ..anchor_request(name, SubAttachAnchor::Resource(resource))
         };
         let (fast, profile, _) =
             attach_request(&mut e, request("fast", Duration::from_millis(50)), now);
@@ -4022,9 +4036,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
         let _ = e.cancel_all_probes();
     }
@@ -4044,9 +4058,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
         assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
         let _ = e.cancel_all_probes();
     }
@@ -4061,7 +4075,7 @@ mod tests {
 
         let req = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("added", SubAttachAnchor::Resource(resource))
+            ..anchor_request("added", SubAttachAnchor::Resource(resource))
         };
         let mut diff = specter_core::SubRegistryDiff::default();
         diff.added.push(req);
@@ -4098,7 +4112,7 @@ mod tests {
         let req_b = SubAttachRequest {
             // different config_hash (non-recursive)
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("B", SubAttachAnchor::Path(std::path::PathBuf::from("/anchor")))
+            ..anchor_request("B", SubAttachAnchor::Path(std::path::PathBuf::from("/anchor")))
         };
         let mut diff = specter_core::SubRegistryDiff::default();
         diff.removed.push(CompactString::from("test-sub"));
@@ -4117,7 +4131,7 @@ mod tests {
     ///
     /// - a `removed` name the engine never attached emits `Diagnostic::ConfigDiffUnknownSub` — not
     ///   a silent skip, and not a stale-id `DetachUnknownSub`;
-    /// - a `modified_params` name the engine never attached degrades to an attach-only retry,
+    /// - a `modified_parameters` name the engine never attached degrades to an attach-only retry,
     ///   narrated by `ConfigDiffRebindFallbackAttach`. A watch whose earlier attach failed
     ///   (`AttachPathInvalid`) can recover on a later reload through this path rather than being
     ///   skipped forever.
@@ -4128,14 +4142,14 @@ mod tests {
 
         let revenant = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req(
+            ..anchor_request(
                 "revenant",
                 SubAttachAnchor::Path(std::path::PathBuf::from("/revenant-anchor")),
             )
         };
         let mut subs = specter_core::SubRegistryDiff::default();
         subs.removed.push(CompactString::from("ghost")); // never attached
-        subs.modified_params.push(revenant); // never attached ⇒ attach-only fallback
+        subs.modified_parameters.push(revenant); // never attached ⇒ attach-only fallback
 
         let out = e.step(Input::ConfigDiff(subs), Instant::now());
 
@@ -4152,7 +4166,7 @@ mod tests {
                 d,
                 Diagnostic::ConfigDiffRebindFallbackAttach { name } if name == "revenant"
             )),
-            "modified_params name with no live Sub must narrate \
+            "modified_parameters name with no live Sub must narrate \
              ConfigDiffRebindFallbackAttach; got {:?}",
             out.diagnostics,
         );
@@ -4163,7 +4177,7 @@ mod tests {
         );
         assert!(
             e.subs().find_by_name("revenant").is_some(),
-            "a `modified_params` name the engine never attached retries as \
+            "a `modified_parameters` name the engine never attached retries as \
              a fresh attach (registered, not skipped forever)",
         );
         assert!(
@@ -4184,11 +4198,11 @@ mod tests {
         let now = Instant::now();
         let req = SubAttachRequest {
             events: ClassSet::DEFAULT_PER_FILE,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: SETTLE,
                 spawn: SpawnSpec::new(diff_program(), EffectScope::PerStableFile),
             },
-            ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+            ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
         let (sub, profile, _) = attach_request(&mut e, req, now);
 
@@ -4211,7 +4225,7 @@ mod tests {
 
         // Answer with 2 file entries: seen for the first time, they reopen the window, and the read
         // a `settle` on folds to `Stable(Natural)` and fires.
-        let snap = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let crate::testkit::Verify { out, .. } =
             crate::testkit::conclude_with(&mut e, profile, || proven(Arc::clone(&snap)), t2);
         // Stable; baseline is empty, the view has 2 files → diff.created has 2.
@@ -4261,20 +4275,24 @@ mod tests {
         let now = Instant::now();
         let req = SubAttachRequest {
             events: ClassSet::DEFAULT_PER_FILE,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: SETTLE,
                 spawn: SpawnSpec::new(diff_program(), EffectScope::PerStableFile),
             },
-            ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+            ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
         let (sub, profile, _) = attach_request(&mut e, req, now);
-        complete_seed_burst_with(&mut e, profile, dir_snap(&[("a.rs.tmp", EntryKind::File, 7)]));
+        complete_seed_burst_with(
+            &mut e,
+            profile,
+            dir_snapshot(&[("a.rs.tmp", EntryKind::File, 7)]),
+        );
 
         let out = drive_standard_verdict(
             &mut e,
             profile,
             resource,
-            &dir_snap(&[("a.rs", EntryKind::File, 7)]),
+            &dir_snapshot(&[("a.rs", EntryKind::File, 7)]),
             now + Duration::from_millis(10),
         );
         let fired: Vec<&str> = out
@@ -4296,11 +4314,11 @@ mod tests {
         let now = Instant::now();
         let req = SubAttachRequest {
             events: ClassSet::DEFAULT_PER_FILE,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: SETTLE,
                 spawn: SpawnSpec::new(diff_program(), EffectScope::PerStableFile),
             },
-            ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+            ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
         let (sub, profile, _) = attach_request(&mut e, req, now);
 
@@ -4310,7 +4328,7 @@ mod tests {
         complete_seed_burst_with(
             &mut e,
             profile,
-            specter_core::testkit::dir_snap_nested(&[subdir()]),
+            specter_core::testkit::dir_snapshot_nested(&[subdir()]),
         );
 
         // FsEvent → Standard burst.
@@ -4327,7 +4345,7 @@ mod tests {
 
         // Mixed snapshot: subdir (in the baseline), newdir (new Dir), main.rs (new File). Diff =
         // created=[main.rs, newdir]; a Dir never diffs as modified. Only main.rs should fire.
-        let mixed_snap = specter_core::testkit::dir_snap_nested(&[
+        let mixed_snap = specter_core::testkit::dir_snapshot_nested(&[
             ("main.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
             ("newdir", specter_core::testkit::covered_at(11, &[])),
             subdir(),
@@ -4371,7 +4389,7 @@ mod tests {
         );
         // The window's close reads `a.rs` for the first time, which reopens the window; the read a
         // `settle` on finds nothing new and fires.
-        let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let read = |e: &mut Engine, at: Instant| {
             crate::testkit::drain_due(e, at);
             answer_probe(e, profile, proven(Arc::clone(&snap)), at)
@@ -4431,7 +4449,7 @@ mod tests {
                 owner: profile,
                 correlation: specter_core::ProbeCorrelation::from(99_999),
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_snap(&[("b.rs", EntryKind::File, 2)]),
+                    snapshot: dir_snapshot(&[("b.rs", EntryKind::File, 2)]),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -4476,11 +4494,11 @@ mod tests {
         e.tree.set_kind(resource, ResourceKind::Dir);
         let req = SubAttachRequest {
             events: ClassSet::CONTENT,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: SETTLE,
                 spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
             },
-            ..anchor_req("formatter", SubAttachAnchor::Resource(resource))
+            ..anchor_request("formatter", SubAttachAnchor::Resource(resource))
         };
         let (sub, profile, _) = attach_request(&mut e, req, Instant::now());
         assert!(
@@ -4492,11 +4510,11 @@ mod tests {
         // the flag stays true.
         let req2 = SubAttachRequest {
             events: ClassSet::CONTENT,
-            params: SubParams {
+            parameters: SubParameters {
                 settle: SETTLE,
                 spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
             },
-            ..anchor_req("formatter-2", SubAttachAnchor::Resource(resource))
+            ..anchor_request("formatter-2", SubAttachAnchor::Resource(resource))
         };
         let _ = e.step(Input::AttachSub(req2), Instant::now());
         assert!(e.profiles.get(profile).unwrap().has_per_file_fds());
@@ -4534,11 +4552,11 @@ mod tests {
     /// its verify roots at `f`'s listing, `w/d/e`: the watch's Profile, and the instant the walk is
     /// in flight.
     fn walking_below_the_anchor(e: &mut Engine) -> (specter_core::ProfileId, Instant) {
-        use specter_core::testkit::{covered_at, dir_snap_nested, file_leaf};
+        use specter_core::testkit::{covered_at, dir_snapshot_nested, file_leaf};
         let w = crate::testkit::pre_place_dir(e, &["w"]);
         let f = ChildEntry::Leaf(file_leaf(EntryKind::File, 4));
         let listing =
-            dir_snap_nested(&[("d", covered_at(2, &[("e", covered_at(3, &[("f", f)]))]))]);
+            dir_snapshot_nested(&[("d", covered_at(2, &[("e", covered_at(3, &[("f", f)]))]))]);
         let (_, profile, at) = crate::testkit::attach_seeded(
             e,
             "w",
@@ -5197,7 +5215,7 @@ mod tests {
             answer_probe(e, profile, proven(listing), at)
         };
         crate::testkit::drain_due(&mut e, start);
-        let _ = answer(&mut e, dir_snap(&[("draft", EntryKind::File, 1)]), start);
+        let _ = answer(&mut e, dir_snapshot(&[("draft", EntryKind::File, 1)]), start);
         let reached = start + MAX_SETTLE;
         let _ = e.step(
             Input::TimerExpired {
@@ -5207,7 +5225,8 @@ mod tests {
             },
             reached,
         );
-        let surprised = dir_snap(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
+        let surprised =
+            dir_snapshot(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
         let fired = answer(&mut e, surprised, reached);
         assert_eq!(fired.effects().len(), 1, "fixture: the forced fire runs");
         let post =
@@ -5324,7 +5343,7 @@ mod tests {
     /// An answer the rebase's walk could not read: `anchor/opaque` denied it.
     fn unread_rebase_answer() -> ProbeOutcome {
         ProbeOutcome::SubtreeProven {
-            snapshot: dir_snap(&[("ghost", EntryKind::File, 9)]),
+            snapshot: dir_snapshot(&[("ghost", EntryKind::File, 9)]),
             authority: ProofAuthority::certify(BTreeSet::from([Arc::from(std::path::Path::new(
                 "anchor/opaque",
             ))])),
@@ -5338,7 +5357,7 @@ mod tests {
         let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
         let rebase_corr = drive_to_rebasing(&mut e, profile, root, now);
 
-        let observed = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let observed = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
@@ -5546,7 +5565,7 @@ mod tests {
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
-        let view = dir_snap_nested(&[(
+        let view = dir_snapshot_nested(&[(
             "d",
             covered_at(2, &[("f", specter_core::testkit::leaf(EntryKind::File, 3))]),
         )]);
@@ -5692,9 +5711,9 @@ mod tests {
         e.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
         let (_sub, profile) = crate::testkit::attach_structure_only(&mut e, resource, now);
-        let seed_done = crate::testkit::seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+        let seed_done = crate::testkit::seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
-        let fire_snap = dir_snap(&[("draft", EntryKind::File, 1)]);
+        let fire_snap = dir_snapshot(&[("draft", EntryKind::File, 1)]);
         let fire_start = seed_done + Duration::from_millis(1);
         e.step(
             Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -5711,7 +5730,7 @@ mod tests {
         e.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), after_fire);
 
         // The command left the tree other than the fire read it.
-        let written = dir_snap(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
+        let written = dir_snapshot(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
         let out = answer_probe(&mut e, profile, proven(Arc::clone(&written)), after_fire + SETTLE);
 
         assert!(
@@ -5740,7 +5759,7 @@ mod tests {
         e.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
         let (_sub, profile) = crate::testkit::attach_structure_only(&mut e, resource, now);
-        let baseline = dir_snap(&[]);
+        let baseline = dir_snapshot(&[]);
         let seed_done = crate::testkit::seed_to_idle(&mut e, profile, &baseline, now);
 
         // Open Standard burst; `start_standard_burst` schedules the `BurstDeadline` at `burst_start +
@@ -5754,7 +5773,7 @@ mod tests {
         // Read 1: Settle expires → Verifying probe → response (snap A), committed: `draft`, first
         // seen and announced by the anchor's event, reopens the window as an event does ⇒ Retry ⇒
         // Batching.
-        let a = dir_snap(&[("draft", EntryKind::File, 1)]);
+        let a = dir_snapshot(&[("draft", EntryKind::File, 1)]);
         let s1_at = burst_start + SETTLE * 2;
         crate::testkit::drain_due(&mut e, s1_at);
         let s1_out = answer_probe(&mut e, profile, proven(Arc::clone(&a)), s1_at);
@@ -5780,7 +5799,7 @@ mod tests {
 
         // Read 2, at the reached deadline: `late`, first seen and announced by nothing — a surprise
         // holds the window open ⇒ Stable(Forced(Surprise)) + fire.
-        let b = dir_snap(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
+        let b = dir_snapshot(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
         let s2_out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
@@ -5857,7 +5876,7 @@ mod tests {
             }
             e.reach_deadline(profile);
 
-            let snap = dir_snap(&[("a", EntryKind::File, 1)]);
+            let snap = dir_snapshot(&[("a", EntryKind::File, 1)]);
             let mut out = StepOutput::default();
             e.commit(profile, anchor, TreeSnapshot::Dir(snap), &mut out)
                 .expect("the view takes the answer");
@@ -5998,7 +6017,7 @@ mod tests {
 
         // A drifted snapshot — a new child the baseline lacks. Unlatched, this burst would run; the
         // fold advances the baseline onto the drift without emitting.
-        let drift = dir_snap(&[("echo.rs", EntryKind::File, 7)]);
+        let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 7)]);
         let out = drive_standard_verdict(&mut e, profile, root, &drift, now);
 
         assert!(
@@ -6069,7 +6088,7 @@ mod tests {
             Input::TimerExpired { profile, kind: TimerKind::Settle, id: settle_timer },
             now + SETTLE,
         );
-        let drift = dir_snap(&[("echo.rs", EntryKind::File, 7)]);
+        let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 7)]);
         let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
             &mut e,
             profile,
@@ -6098,7 +6117,7 @@ mod tests {
         let t0 = Instant::now();
 
         e.step(Input::ArmAbsorb { sub, duration: None }, t0);
-        let drift1 = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+        let drift1 = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let fold_out = drive_standard_verdict(&mut e, profile, root, &drift1, t0);
         assert!(fold_out.effects().is_empty(), "first episode folds");
         assert!(
@@ -6114,7 +6133,7 @@ mod tests {
 
         // Second, separate episode — no live window ⇒ fires normally.
         let t1 = t0 + SETTLE * 10;
-        let drift2 = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let drift2 = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let fire_out = drive_standard_verdict(&mut e, profile, root, &drift2, t1);
         assert_eq!(
             fire_out.effects().len(),
@@ -6148,7 +6167,7 @@ mod tests {
 
         e.step(Input::ArmAbsorb { sub, duration: Some(window) }, t0);
 
-        let drift1 = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+        let drift1 = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let fold1 = drive_standard_verdict(&mut e, profile, root, &drift1, t0);
         assert!(fold1.effects().is_empty(), "first episode folds under PersistUntil");
         assert!(
@@ -6158,7 +6177,7 @@ mod tests {
 
         // Second episode, still inside the window (t0 + SETTLE < expiry).
         let t1 = t0 + SETTLE + Duration::from_millis(1);
-        let drift2 = dir_snap(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let drift2 = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
         let fold2 = drive_standard_verdict(&mut e, profile, root, &drift2, t1);
         assert!(fold2.effects().is_empty(), "second episode folds under PersistUntil");
         assert_eq!(
@@ -6174,7 +6193,7 @@ mod tests {
 
         // Third episode, born after expiry ⇒ window inert ⇒ fires.
         let t2 = t0 + window + Duration::from_millis(1);
-        let drift3 = dir_snap(&[("a.rs", EntryKind::File, 1), ("c.rs", EntryKind::File, 3)]);
+        let drift3 = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("c.rs", EntryKind::File, 3)]);
         let fire_out = drive_standard_verdict(&mut e, profile, root, &drift3, t2);
         assert_eq!(fire_out.effects().len(), 1, "a burst born past the PersistUntil expiry fires");
         assert!(
@@ -6209,7 +6228,7 @@ mod tests {
 
         // Answer the cold Seed's probe Authoritative with the baseline's tree: the view equals its
         // baseline, so it pins and the fold is inert.
-        let seed_out = answer_probe(&mut e, profile, proven(dir_snap(&[])), now);
+        let seed_out = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
         assert!(seed_out.effects().is_empty(), "a reseed over an unchanged tree runs nothing");
         assert!(
             !seed_out
@@ -6230,7 +6249,7 @@ mod tests {
 
         // The surviving window now covers the first genuinely-fireable burst: a Standard drift burst
         // folds and consumes it.
-        let drift = dir_snap(&[("echo.rs", EntryKind::File, 9)]);
+        let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 9)]);
         let fold_out = drive_standard_verdict(&mut e, profile, root, &drift, now);
         assert!(
             fold_out.effects().is_empty(),
@@ -6288,7 +6307,7 @@ mod tests {
                 owner: profile,
                 correlation: rebase_corr,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: dir_snap(&[("a.rs", EntryKind::File, 1)]),
+                    snapshot: dir_snapshot(&[("a.rs", EntryKind::File, 1)]),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -6321,7 +6340,7 @@ mod tests {
         let fold_out = answer_probe(
             &mut e,
             profile,
-            proven(dir_snap_nested(&[(
+            proven(dir_snapshot_nested(&[(
                 "a.rs",
                 ChildEntry::Leaf(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
             )])),
@@ -6410,7 +6429,7 @@ mod tests {
         let t1 = crate::testkit::seed_to_idle(
             &mut e,
             profile,
-            &specter_core::testkit::dir_snap(&[]),
+            &specter_core::testkit::dir_snapshot(&[]),
             now,
         );
         e.profiles
@@ -6430,7 +6449,7 @@ mod tests {
         let verified = crate::testkit::conclude_with(
             &mut e,
             profile,
-            || proven(specter_core::testkit::dir_snap(&[("x", EntryKind::Dir, 1)])),
+            || proven(specter_core::testkit::dir_snapshot(&[("x", EntryKind::Dir, 1)])),
             t1,
         );
         assert_eq!(e.subs.minted(sub).len(), 1, "the pass mints under the window");
@@ -6519,7 +6538,7 @@ mod tests {
                     combined
                 }
                 Action::Probe => {
-                    let snap = dir_snap(&[]);
+                    let snap = dir_snapshot(&[]);
                     let corr = last.probe.unwrap_or_default();
                     e.step(
                         Input::ProbeResponse(ProbeResponse {
@@ -6721,7 +6740,7 @@ mod tests {
                 assert_seed_verifying(&e);
                 let outcome = match seed_outcome {
                     0 => ProbeOutcome::SubtreeProven {
-                        snapshot: dir_snap(&[]),
+                        snapshot: dir_snapshot(&[]),
                         authority: ProofAuthority::Authoritative,
                     },
                     1 => ProbeOutcome::Vanished,

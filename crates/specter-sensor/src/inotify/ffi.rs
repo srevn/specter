@@ -130,8 +130,8 @@ fn format_proc_fd_path(buf: &mut [u8; PROC_FD_PATH_BUF], fd: RawFd) -> &CStr {
 pub(super) fn inotify_rm_watch(fd: &OwnedFd, wd: c_int) -> io::Result<()> {
     // SAFETY: `fd` is a valid open inotify_fd; `wd` is a `c_int` payload the kernel either accepts
     // (returns 0) or rejects with `EINVAL`.
-    let n = unsafe { libc::inotify_rm_watch(fd.as_raw_fd(), wd) };
-    if n < 0 {
+    let answered = unsafe { libc::inotify_rm_watch(fd.as_raw_fd(), wd) };
+    if answered < 0 {
         return Err(Error::last_os_error());
     }
     Ok(())
@@ -149,10 +149,11 @@ pub(super) fn read_inotify(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
     match uninterrupted(|| {
         // SAFETY: `buf` is a `&mut [u8]` with valid length; `fd` is a valid open inotify_fd. The
         // kernel writes whole records into the prefix; the trailing tail is undefined but the caller
-        // consumes only the returned `n` bytes.
-        let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
+        // consumes only the returned `count` bytes.
+        let count =
+            unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
         // A negative count is the call failing, as `errno` says.
-        usize::try_from(n).map_err(|_| Error::last_os_error())
+        usize::try_from(count).map_err(|_| Error::last_os_error())
     }) {
         Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(0),
         answer => answer,

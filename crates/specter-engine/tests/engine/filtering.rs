@@ -10,10 +10,10 @@
 
 use super::assert_seed_verifying;
 use specter_core::testkit::{
-    anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, leaf, proven,
+    anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, file_leaf, leaf, proven,
 };
 use specter_core::{
-    AnchorClaim, Baseline, BurstFinish, ClassSet, Departure, Diagnostic, DirMeta, DirSnapshot,
+    AnchorClaim, Baseline, BurstFinish, ClassSet, Departure, Diagnostic, DirMetadata, DirSnapshot,
     EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProfileId, ProfileState,
     ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, TreeSnapshot, WatchOp,
 };
@@ -69,7 +69,7 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
     // `Diff::all_created` pure-create path: with has_per_file_fds=true the File child gets a Watch
     // op on this very (first) response.
     assert_seed_verifying(&e, profile);
-    let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
+    let snap = dir_snapshot(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
 
     // Resource was materialized.
@@ -114,7 +114,7 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
 
     // The first Seed probe fires one settle window after attach.
     assert_seed_verifying(&e, profile);
-    let snap = dir_snap(&[("file.txt", EntryKind::File, 1)]);
+    let snap = dir_snapshot(&[("file.txt", EntryKind::File, 1)]);
     let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
 
     let file = e.tree().find(Some(root), "file.txt").expect("file slot");
@@ -352,7 +352,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
 
     assert_eq!(
         e.profiles().get(profile).unwrap().anchor_claim(),
@@ -377,7 +377,7 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
     assert_eq!(p.anchor_claim(), AnchorClaim::None, "anchor_claim cleared by the loss");
     assert_eq!(
         p.baseline(),
-        &Baseline::Snapshot(TreeSnapshot::Dir(dir_snap(&[]))),
+        &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
         "baseline kept across the loss",
     );
     assert!(p.view().is_none());
@@ -418,7 +418,7 @@ fn descendant_metadata_drops_on_content_only_sub() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
 
     // Materialize a covered descendant File. Claim its watch so the event passes the
     // EventOnUnwatchedResource head guard.
@@ -473,7 +473,7 @@ fn descendant_content_changed_drives_burst_on_content_sub() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
 
     let child =
         e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
@@ -501,7 +501,7 @@ fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
         let root = anchor_dir(&mut e, "src");
         let t0 = Instant::now();
         let scan = SubtreeScan::builder().build();
-        let snap = dir_snap(&[("f", EntryKind::File, 1)]);
+        let snap = dir_snapshot(&[("f", EntryKind::File, 1)]);
         let profiles = [("content", ClassSet::CONTENT), ("metadata", ClassSet::METADATA)].map(
             |(name, mask)| {
                 let at = SubAttachAnchor::Resource(root);
@@ -554,7 +554,7 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
         MAX_SETTLE,
         now,
     );
-    let seed = dir_snap(&[("sub", EntryKind::Dir, 10)]);
+    let seed = dir_snapshot(&[("sub", EntryKind::Dir, 10)]);
     let outer_seeded = seed_to_idle(&mut e, outer, &seed, now);
     let sub = e.tree().find(Some(x), "sub").expect("boundary slot staged by the seed graft");
 
@@ -567,7 +567,7 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
         MAX_SETTLE,
         outer_seeded,
     );
-    let inner_seeded = seed_to_idle(&mut e, inner, &dir_snap(&[]), outer_seeded);
+    let inner_seeded = seed_to_idle(&mut e, inner, &dir_snapshot(&[]), outer_seeded);
 
     let out = e.step(
         Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::STRUCTURE) },
@@ -609,7 +609,7 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
         MAX_SETTLE,
         now,
     );
-    let seed = dir_snap(&[("sub", EntryKind::Dir, 10)]);
+    let seed = dir_snapshot(&[("sub", EntryKind::Dir, 10)]);
     let seeded_at = seed_to_idle(&mut e, profile, &seed, now);
     let sub = e.tree().find(Some(x), "sub").expect("slot materialized by the seed graft");
     assert_eq!(
@@ -891,7 +891,7 @@ fn setup_with_surviving_child(
     // Seed with a Dir child — its slot will outlive the Profile reap (the dir's `watch_demand`
     // survives until the Profile's release walks `release_deleted`, which graft does not reach on
     // Vanished — the failure helper releases via `release_descendant_claim` instead).
-    let snap = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(e, profile, &snap, t0);
 
     let child = e.tree().find(Some(root), "subdir").expect("Dir child materialized by Seed graft");
@@ -1064,9 +1064,9 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
 
     // Drive both to Idle via a Seed burst so the surviving-child invariant holds.
-    let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
-    let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
 
     // Kick off a Standard burst on P.
@@ -1183,7 +1183,7 @@ fn release_descendant_claim_idle_detach_reaps_covered_leaf() {
     assert!(e.profiles().get(profile).unwrap().has_per_file_fds());
 
     // Seed with one File leaf — has_per_file_fds=true ⇒ leaf gets FD.
-    let snap = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let _ = seed_to_idle(&mut e, profile, &snap, t0);
     let leaf = e.tree().find(Some(root), "a.rs").expect("leaf seeded");
     assert!(e.tree().get(leaf).unwrap().watch_demand() >= 1);
@@ -1293,7 +1293,7 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // on folds to `Stable`. No covered descendant holds it, so the burst fires one Effect for the
     // SubtreeRoot Sub → transition_to_awaiting.
     let changed =
-        dir_snap_nested(&[("subdir", covered_at(99, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+        dir_snapshot_nested(&[("subdir", covered_at(99, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
     let v = conclude_with(&mut e, profile, || proven(Arc::clone(&changed)), t2);
     let effect =
         v.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
@@ -1374,9 +1374,9 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 
     // Drive both to Idle with a shared seeded Dir descendant. Each Profile's create_child contributed
     // +1 to subdir.watch_demand().
-    let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
-    let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
 
     let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
@@ -1458,9 +1458,9 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         .map(|(profile, _)| profile)
         .expect("Q profile minted");
 
-    let snap_p = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
-    let snap_q = dir_snap_nested(&[("subdir", covered_at(99, &[]))]);
+    let snap_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
     let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
 
     let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
@@ -1481,7 +1481,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     // graft → `release_deleted` fires `release_watch` for subdir keyed by
     // `ContribKey::Descendant(profile_p)`.
     let response = Arc::new(DirSnapshot::new(
-        DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
+        DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
         0,
         BTreeMap::new(),
     ));

@@ -15,7 +15,7 @@
 //! Default field-order drop:
 //! - `by_resource` drops every [`KqueueEntry`] — the contained [`File`] closes and the kernel removes
 //!   its vnode registration on close.
-//! - `kq` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
+//! - `kqueue` ([`OwnedFd`]) closes, kernel-reaping any remaining queued events.
 
 use crate::bind::{self, PressureWarning, WatchKind};
 use crate::held::{NoteSet, Notes, WatchedObject};
@@ -52,7 +52,7 @@ pub struct KqueueWatcher {
     notes: Notes,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
-    kq: OwnedFd,
+    kqueue: OwnedFd,
 }
 
 /// A slot's watch: the descriptor the kernel's vnode registration hangs off (closing it removes the
@@ -70,13 +70,13 @@ impl KqueueWatcher {
     /// the syscall error on `kqueue()` failure (`EMFILE`, `ENOMEM` are the only cases — the bin
     /// should treat startup failures as fatal).
     pub fn new(share: usize) -> io::Result<Self> {
-        let kq = ffi::kqueue_new()?;
+        let kqueue = ffi::kqueue_new()?;
         Ok(Self {
             by_resource: SecondaryMap::new(),
             share,
             pressure_warning: PressureWarning::new(),
             notes: Notes::default(),
-            kq,
+            kqueue,
         })
     }
 
@@ -97,7 +97,7 @@ impl KqueueWatcher {
             && held.id() == found.fs_id()
         {
             if fflags != translate::class_set_to_fflags(held.events(), held.watch_kind()) {
-                register(&self.kq, file.as_fd(), resource, fflags)?;
+                register(&self.kqueue, file.as_fd(), resource, fflags)?;
             }
             held.set_events(events);
             return bind::stat(file).map(|(stat, _)| WatchOutcome::Kept(stat));
@@ -106,8 +106,8 @@ impl KqueueWatcher {
             return Err(PAST_ITS_SHARE);
         }
         let file = File::from(ffi::open_for_watch(path).map_err(|e| bind::unbound(&e))?);
-        register(&self.kq, file.as_fd(), resource, fflags)?;
-        let (stat, meta) = bind::placed(&file, path, kind)?;
+        register(&self.kqueue, file.as_fd(), resource, fflags)?;
+        let (stat, metadata) = bind::placed(&file, path, kind)?;
         tracing::debug!(
             r = %resource,
             ?path,
@@ -116,7 +116,7 @@ impl KqueueWatcher {
             fflags = format_args!("{fflags:#x}"),
             "kqueue watch"
         );
-        let held = WatchedObject::new(Arc::clone(path), stat, &meta, events);
+        let held = WatchedObject::new(Arc::clone(path), stat, &metadata, events);
         self.by_resource.insert(resource, KqueueEntry { file, held });
         Ok(WatchOutcome::Placed(stat))
     }
@@ -136,7 +136,7 @@ impl KqueueEntry {
             None => (notes, None),
             Some(Departure::Revoked) => return Some(FsEvent::Gone(Departure::Revoked)),
             Some(departure) => match self.held.named() {
-                Ok(Some(meta)) => (notes | NoteSet::LINK, Some(meta)),
+                Ok(Some(metadata)) => (notes | NoteSet::LINK, Some(metadata)),
                 Ok(None) | Err(_) => return Some(FsEvent::Gone(departure)),
             },
         };
@@ -152,11 +152,11 @@ fn look(path: &Path) -> Result<EntryStat, WatchOutcome> {
     bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path))).map(|(stat, _)| stat)
 }
 
-/// Register `fd` on `kq` for `fflags`, its notes carrying `resource`.
+/// Register `fd` on `kqueue` for `fflags`, its notes carrying `resource`.
 fn register(
-    kq: &OwnedFd, fd: BorrowedFd<'_>, resource: ResourceId, fflags: u32,
+    kqueue: &OwnedFd, fd: BorrowedFd<'_>, resource: ResourceId, fflags: u32,
 ) -> Result<(), WatchOutcome> {
-    ffi::register_vnode(kq, fd, resource.data().as_ffi(), fflags).map_err(|e| bind::failed(&e))
+    ffi::register_vnode(kqueue, fd, resource.data().as_ffi(), fflags).map_err(|e| bind::failed(&e))
 }
 
 impl FsWatcher for KqueueWatcher {
@@ -205,15 +205,18 @@ impl FsWatcher for KqueueWatcher {
         let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
         let mut read = 0;
         loop {
-            let n = ffi::kevent_drain(&self.kq, &mut events)?;
-            read += n;
-            for ev in &events[..n] {
-                match ev.udata() {
-                    0 => tracing::trace!(?ev, "kevent with zero udata; dropped"),
-                    raw => self.notes.gather(ResourceId::from(KeyData::from_ffi(raw)), ev.fflags()),
+            let filled = ffi::kevent_drain(&self.kqueue, &mut events)?;
+            read += filled;
+            for kevent in &events[..filled] {
+                match kevent.udata() {
+                    0 => tracing::trace!(?kevent, "kevent with zero udata; dropped"),
+                    raw => {
+                        self.notes
+                            .gather(ResourceId::from(KeyData::from_ffi(raw)), kevent.fflags());
+                    }
                 }
             }
-            if n < events.len() {
+            if filled < events.len() {
                 break;
             }
         }
@@ -240,6 +243,6 @@ impl FsWatcher for KqueueWatcher {
 
 impl AsFd for KqueueWatcher {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.kq.as_fd()
+        self.kqueue.as_fd()
     }
 }

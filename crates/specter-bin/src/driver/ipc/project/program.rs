@@ -41,8 +41,8 @@ fn write_body(out: &mut String, body: &SpawnBody) {
             out.push_str("exec ");
             write_exec(out, exec);
         }
-        SpawnBody::Pipe(ms) => {
-            let stages = ms.stages();
+        SpawnBody::Pipe(pipe) => {
+            let stages = pipe.stages();
             let _ = write!(out, "pipe({}) ", stages.len());
             let mut joiner = "";
             for stage in stages {
@@ -69,33 +69,33 @@ fn write_exec(out: &mut String, exec: &ExecAction) {
 
 /// One argv slot's parts written back-to-back. Two adjacent parts (a literal `--flag=` followed by
 /// `${specter.path}`) collapse into a single argv slot — the writer does not insert separators.
-fn write_template(out: &mut String, t: &ArgTemplate) {
-    for part in t.parts() {
+fn write_template(out: &mut String, template: &ArgTemplate) {
+    for part in template.parts() {
         write_part(out, part);
     }
 }
 
-fn write_part(out: &mut String, p: &ArgPart) {
-    match p {
+fn write_part(out: &mut String, part: &ArgPart) {
+    match part {
         ArgPart::Literal(s) => out.push_str(s),
-        ArgPart::Placeholder(ph) => {
-            let _ = write!(out, "${{specter.{}}}", placeholder_token(*ph));
+        ArgPart::Placeholder(placeholder) => {
+            let _ = write!(out, "${{specter.{}}}", placeholder_token(*placeholder));
         }
         ArgPart::EnvVar { name, default: None } => {
             let _ = write!(out, "${{env.{name}}}");
         }
-        ArgPart::EnvVar { name, default: Some(d) } => {
-            let _ = write!(out, "${{env.{name}:-{d}}}");
+        ArgPart::EnvVar { name, default: Some(default) } => {
+            let _ = write!(out, "${{env.{name}:-{default}}}");
         }
     }
 }
 
 /// In-program target prints as `#<index>`; the two no-op terminals print their operator-facing
 /// keyword.
-fn write_target(out: &mut String, t: BranchTarget) {
-    match t {
-        BranchTarget::Continue(idx) => {
-            let _ = write!(out, "#{}", idx.get());
+fn write_target(out: &mut String, target: BranchTarget) {
+    match target {
+        BranchTarget::Continue(index) => {
+            let _ = write!(out, "#{}", index.get());
         }
         BranchTarget::Terminate => out.push_str("terminate"),
         BranchTarget::Escape => out.push_str("escape"),
@@ -105,8 +105,8 @@ fn write_target(out: &mut String, t: BranchTarget) {
 /// Reverse direction of the TOML template lexer's placeholder catalog. A new [`Placeholder`] variant
 /// added to `specter-core` without a matching arm here is a compile error — the exhaustive match is
 /// the structural seam that keeps the round-trip vocabulary in sync.
-const fn placeholder_token(p: Placeholder) -> &'static str {
-    match p {
+const fn placeholder_token(placeholder: Placeholder) -> &'static str {
+    match placeholder {
         Placeholder::Path => "path",
         Placeholder::Relative => "relative",
         Placeholder::Anchor => "anchor",

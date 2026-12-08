@@ -163,7 +163,7 @@ fn status_round_trip() {
 // ---------- stale socket recovery ------------------------------------
 
 /// A pre-existing socket file at the bound path is recovered: the daemon connects-then-unlinks (no
-/// live peer holds it) and binds fresh. Tests the `sockpath::remove_stale_socket` arm of the startup
+/// live peer holds it) and binds fresh. Tests the `socket::remove_stale_socket` arm of the startup
 /// path.
 #[test]
 fn stale_socket_recovery() {
@@ -751,13 +751,14 @@ fn tail_json_output_round_trips_via_serde() {
 /// `subscribe_ack` MUST be the first JSON line on the wire after a Subscribe verb, even when a
 /// fire-triggering touch races concurrently with the subscribe write. Pins the ack-before-fanout
 /// ordering in the driver's Subscribe arm: the ack bytes are pushed into the conn's `write_queue`
-/// while the conn is still in [`ConnRole::Reqs`], and only then does [`ConnState::transition_to_sub`]
-/// flip the role to `Sub`. The diagnostic fan-out (`DriverHub::dispatch_to_subscribers`) skips `Reqs`
-/// conns, so no diag can interleave between the ack enqueue and the role flip.
+/// while the conn is still in [`ConnRole::Requests`], and only then does
+/// [`ConnState::transition_to_sub`] flip the role to `Sub`. The diagnostic fan-out
+/// (`DriverHub::dispatch_to_subscribers`) skips `Requests` conns, so no diag can interleave between
+/// the ack enqueue and the role flip.
 ///
-/// **Fence, not fuzzer.** The invariant holds structurally — the fan-out's `Reqs`-skip gate is the
-/// proof — but this test bounds it against any future refactor that reorders the ack push and the
-/// role flip, or that lets the fan-out path observe a partially-transitioned conn.
+/// **Fence, not fuzzer.** The invariant holds structurally — the fan-out's `Requests`-skip gate is
+/// the proof — but this test bounds it against any future refactor that reorders the ack push and
+/// the role flip, or that lets the fan-out path observe a partially-transitioned conn.
 ///
 /// Per-Sub Subscribe (`name = "orderwatch"`) so the post-ack wire carries only events naming that
 /// Sub: ambient Profile-keyed diagnostics (e.g. teardown `ProfileReaped`) cannot pollute the
@@ -1454,9 +1455,9 @@ enabled   = false
 
 // ---------- reload filter blocks re-attach of disabled sub ----------
 
-/// A TOML edit that produces a `modified_params` diff entry for a runtime-disabled Sub gets filtered
-/// out by `watch_diff`: the engine never sees the rebind, so the Sub stays detached. Pins the
-/// `watch_diff` filter at the integration level.
+/// A TOML edit that produces a `modified_parameters` diff entry for a runtime-disabled Sub gets
+/// filtered out by `watch_diff`: the engine never sees the rebind, so the Sub stays detached. Pins
+/// the `watch_diff` filter at the integration level.
 #[test]
 fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     let sb = Sandbox::new();
@@ -1473,7 +1474,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     ));
 
     // Edit the settle window. `settle` is a per-Sub param, so the unfiltered diff would surface
-    // `modified_params` for foo. The filter must strip it so the engine never re-attaches.
+    // `modified_parameters` for foo. The filter must strip it so the engine never re-attaches.
     fs::write(&sb.cfg, one_watch_config("foo", &anchor, 200)).expect("write config v2");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
     assert!(matches!(

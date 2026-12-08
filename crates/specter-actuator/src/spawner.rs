@@ -17,7 +17,7 @@ use std::path::Path;
 /// a flatten-to-owned hop.
 ///
 /// The lifetime `'a` ties the borrow to the source data — the [`specter_core::Effect`] and the
-/// optional diff-tmp path, both of which outlive the synchronous [`Spawner`] call.
+/// optional diff-temp path, both of which outlive the synchronous [`Spawner`] call.
 #[derive(Clone, Debug)]
 pub(crate) struct EnvVar<'a> {
     pub key: &'static str,

@@ -323,13 +323,13 @@ impl<W: FsWatcher> Reactor<W> {
         let mut out = DrainedTick::default();
         match self.poll.poll(&mut self.events, timeout) {
             Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 // EINTR — a signal arrived mid-poll. The signal is queued on the signal-hook pipe
                 // and will surface on the next iteration's TOKEN_SIGNAL event. Return an empty
                 // DrainedTick; the caller's loop re-blocks.
                 return Ok(out);
             }
-            Err(e) => return Err(e),
+            Err(error) => return Err(error),
         }
         // Snapshot every ready event's `(token, readable, writable)` tuple into a local vector BEFORE
         // invoking any `&mut self` drain helper. Each per-Source drain (`drain_watcher` etc.) needs
@@ -339,8 +339,11 @@ impl<W: FsWatcher> Reactor<W> {
         // is `Copy` and the readiness flags are bools, so this is bytewise cheap — the events buffer
         // holds ≤64 entries (`Events::with_capacity(64)` at construction), so the allocation is
         // bounded and small.
-        let ready: Vec<(Token, bool, bool)> =
-            self.events.iter().map(|ev| (ev.token(), ev.is_readable(), ev.is_writable())).collect();
+        let ready: Vec<(Token, bool, bool)> = self
+            .events
+            .iter()
+            .map(|event| (event.token(), event.is_readable(), event.is_writable()))
+            .collect();
         for (token, readable, writable) in ready {
             match token {
                 // Drained after the loop, ready or not.
@@ -352,14 +355,14 @@ impl<W: FsWatcher> Reactor<W> {
                     self.drain_effect_completions(&mut out);
                 }
                 TOKEN_LISTENER => out.listener_ready = true,
-                t if t.0 >= super::ipc::hub::TOKEN_CONN_BASE => {
+                _ if token.0 >= super::ipc::hub::TOKEN_CONN_BASE => {
                     // Per-conn readiness — collect tokens here, defer the actual byte shoveling to
                     // the Hub's post-drain pass (read_conn_into_lines / drain_writable).
                     if readable {
-                        out.ready_reads.push(t);
+                        out.ready_reads.push(token);
                     }
                     if writable {
-                        out.ready_writes.push(t);
+                        out.ready_writes.push(token);
                     }
                 }
                 _ => {
@@ -390,8 +393,8 @@ impl<W: FsWatcher> Reactor<W> {
     fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<usize> {
         let read = self.watcher.drain_ready(&mut self.watcher_events);
         // Partitioned before the result is read, so the buffer is empty again even after a failure.
-        for ev in self.watcher_events.drain(..) {
-            match ev {
+        for watcher_event in self.watcher_events.drain(..) {
+            match watcher_event {
                 WatcherEvent::Fs { resource, event } => {
                     out.fs_events.push((resource, event));
                 }
@@ -445,8 +448,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// true` if any substantive event was observed; a `false` from `drain_ready` is a spurious wake
     /// or a non-basename-matched parent event the watcher already filtered out.
     fn drain_config_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
-        if let Some(cw) = self.config_watcher.as_mut()
-            && cw.drain_ready()?
+        if let Some(config_watcher) = self.config_watcher.as_mut()
+            && config_watcher.drain_ready()?
         {
             out.config_event_pulse = true;
         }
@@ -456,8 +459,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// Drain queued signals from the signal-hook pipe. Each signal is pushed into `out.signals` in
     /// arrival order; the tick walks them and dispatches via `EngineDriver::dispatch_signal`.
     fn drain_signals(&mut self, out: &mut DrainedTick) {
-        for sig in self.signals.pending() {
-            out.signals.push(sig);
+        for signal in self.signals.pending() {
+            out.signals.push(signal);
         }
     }
 

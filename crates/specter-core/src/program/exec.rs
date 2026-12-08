@@ -105,8 +105,8 @@ pub enum ArgPart {
 
 impl ArgPart {
     #[must_use]
-    pub fn literal(s: impl Into<CompactString>) -> Self {
-        Self::Literal(s.into())
+    pub fn literal(text: impl Into<CompactString>) -> Self {
+        Self::Literal(text.into())
     }
 
     /// True iff this part is a multi-value [`Placeholder`]. Thin delegator over

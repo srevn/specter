@@ -39,7 +39,7 @@ pub struct Effect {
     pub anchor: ResourceId,
     /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the
     /// [`crate::Run`] that emitted it to count. The actuator reads it only for the
-    /// `SPECTER_CORRELATION` env, the diff tmp file's name and its tracing keys.
+    /// `SPECTER_CORRELATION` env, the diff temp file's name and its tracing keys.
     pub correlation: CorrelationId,
     pub forced: bool,
     pub sub_name: CompactString,
@@ -62,7 +62,7 @@ pub enum EffectTarget {
     Subtree { diff: Option<Arc<Diff>> },
     /// Per-stable-file fire. `target_path == anchor_path.join(segment)`. `diff` is mandatory: the
     /// type guarantees the `PerStableFile ⇒ needs_diff` invariant.
-    PerFile { resource: ResourceId, segment: CompactString, diff: Arc<Diff> },
+    PerFile { resource: ResourceId, relative: CompactString, diff: Arc<Diff> },
 }
 
 impl Effect {
@@ -100,8 +100,8 @@ impl Effect {
     pub fn target_path(&self) -> Cow<'_, Path> {
         match &self.target {
             EffectTarget::Subtree { .. } => Cow::Borrowed(&*self.anchor_path),
-            EffectTarget::PerFile { segment, .. } => {
-                Cow::Owned(self.anchor_path.join(segment.as_str()))
+            EffectTarget::PerFile { relative, .. } => {
+                Cow::Owned(self.anchor_path.join(relative.as_str()))
             }
         }
     }
@@ -111,7 +111,7 @@ impl Effect {
     pub const fn file(&self) -> Option<&CompactString> {
         match &self.target {
             EffectTarget::Subtree { .. } => None,
-            EffectTarget::PerFile { segment, .. } => Some(segment),
+            EffectTarget::PerFile { relative, .. } => Some(relative),
         }
     }
 

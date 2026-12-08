@@ -5,12 +5,12 @@
 //!
 //! One JSON object per line, terminated by `\n`. Per-line length cap is [`MAX_LINE_BYTES`] — a line
 //! past that is structurally hostile and the reader path terminates the conn. Every send path on
-//! both client and server converges on this shape: the daemon's response writer, the diag fan-out,
-//! the back-pressure marker flush, the structured-busy reply on the accept cap, the client's request
-//! shipping, and the operator-side `tail -o json` echo. This module owns the envelope contract —
-//! the cap, the "build the wire-ready bytes" step, and the strict-parse gate on incoming object lines
-//! — so a future change to the framing discipline (length-prefix, batching, larger cap, etc.) lands
-//! here once.
+//! both client and server converges on this shape: the daemon's response writer, the diagnostic
+//! fan-out, the back-pressure marker flush, the structured-busy reply on the accept cap, the client's
+//! request shipping, and the operator-side `tail -o json` echo. This module owns the envelope
+//! contract — the cap, the "build the wire-ready bytes" step, and the strict-parse gate on incoming
+//! object lines — so a future change to the framing discipline (length-prefix, batching, larger cap,
+//! etc.) lands here once.
 //!
 //! # Boundary strictness
 //!
@@ -88,7 +88,7 @@ fn serialize_line<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
 /// than `unsafe`.
 ///
 /// Implemented for the three wire surfaces that production code sends through the boundary:
-/// [`super::wire::WireLine`] (diag fan-out + client `tail -o json` re-emit),
+/// [`super::wire::WireLine`] (diagnostic fan-out + client `tail -o json` re-emit),
 /// [`super::protocol::ResponsePayload`] (daemon response enqueue + over-cap busy reply), and
 /// [`super::protocol::WireRequest`] (client request shipping). Each impl is co-located with its type
 /// so the audit lives next to the structural floor it certifies; adding a new wire type that needs
@@ -104,8 +104,8 @@ pub(crate) trait InfallibleSerialize: serde::Serialize {}
 /// adapter that *can* fail — surfaces as a load-bearing panic pointing at the broken promise rather
 /// than a silent miss scattered across four call sites.
 ///
-/// Production wire path: diag fan-out ([`crate::driver::Hub::dispatch_to_subscribers`]),
-/// back-pressure `_missed` marker (`crate::driver::ipc::conns::ConnState::try_dispatch_diag`),
+/// Production wire path: diagnostic fan-out ([`crate::driver::Hub::dispatch_to_subscribers`]),
+/// back-pressure `_missed` marker (`crate::driver::ipc::conns::ConnState::try_dispatch_diagnostic`),
 /// response enqueue ([`crate::driver::Hub::enqueue_response`] and
 /// [`crate::driver::Hub::drain_accept`]'s best-effort Busy write to a refused client), client request
 /// shipping ([`super::client::connect::write_request`]), and client `tail -o json` re-emit
@@ -170,37 +170,39 @@ where
     Ok(parsed)
 }
 
-/// Recursive walk for [`parse_strict`]: every object key in `orig` must exist in `rt`. Returns the
-/// first violation; the error message includes the path within the value (`""` at the root,
-/// `.rows[0].name` at a nested array element).
+/// Recursive walk for [`parse_strict`]: every object key in `original` must exist in `round_trip`.
+/// Returns the first violation; the error message includes the path within the value (`""` at the
+/// root, `.rows[0].name` at a nested array element).
 ///
 /// The walk descends into matched object keys and matched array element pairs. Mismatched shapes
 /// (`Object` vs `Array`, or scalar vs collection) are not reachable in production — `parsed`'s
 /// re-serialized form mirrors the original's shape modulo `Option::None` differences — but the no-op
 /// fallback arm keeps the helper total.
 fn reject_unknown_keys(
-    orig: &serde_json::Value, rt: &serde_json::Value, path: &mut String,
+    original: &serde_json::Value, round_trip: &serde_json::Value, path: &mut String,
 ) -> Result<(), String> {
     use serde_json::Value;
     use std::fmt::Write as _;
 
-    match (orig, rt) {
-        (Value::Object(o), Value::Object(r)) => {
-            for (key, orig_v) in o {
-                let Some(rt_v) = r.get(key) else {
+    match (original, round_trip) {
+        (Value::Object(original_object), Value::Object(round_trip_object)) => {
+            for (key, original_value) in original_object {
+                let Some(round_trip_value) = round_trip_object.get(key) else {
                     return Err(format!("unknown field `{key}` at `{path}`"));
                 };
                 let saved = path.len();
                 let _ = write!(path, ".{key}");
-                reject_unknown_keys(orig_v, rt_v, path)?;
+                reject_unknown_keys(original_value, round_trip_value, path)?;
                 path.truncate(saved);
             }
         }
-        (Value::Array(o), Value::Array(r)) => {
-            for (i, (orig_v, rt_v)) in o.iter().zip(r.iter()).enumerate() {
+        (Value::Array(original_array), Value::Array(round_trip_array)) => {
+            for (index, (original_value, round_trip_value)) in
+                original_array.iter().zip(round_trip_array.iter()).enumerate()
+            {
                 let saved = path.len();
-                let _ = write!(path, "[{i}]");
-                reject_unknown_keys(orig_v, rt_v, path)?;
+                let _ = write!(path, "[{index}]");
+                reject_unknown_keys(original_value, round_trip_value, path)?;
                 path.truncate(saved);
             }
         }

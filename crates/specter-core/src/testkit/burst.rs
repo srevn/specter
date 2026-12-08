@@ -11,23 +11,23 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// The timer `n`.
+/// The timer `number`.
 #[must_use]
-pub fn tid(n: u64) -> TimerId {
-    TimerId::from(n)
+pub fn timer(number: u64) -> TimerId {
+    TimerId::from(number)
 }
 
-/// The watch `w<n>`, declared.
+/// The watch `w<number>`, declared.
 #[must_use]
-pub fn sub_ref(n: u64) -> SubRef {
-    SubRef { id: key(n), name: format!("w{n}").into(), minted_by: None }
+pub fn sub_ref(number: u64) -> SubRef {
+    SubRef { id: key(number), name: format!("w{number}").into(), minted_by: None }
 }
 
-/// Sub `n`'s share of the `len` Effects whose correlations follow on from `first`.
+/// Sub `number`'s share of the `len` Effects whose correlations follow on from `first`.
 #[must_use]
-pub fn share(n: u64, first: u64, len: u32) -> SubRun {
+pub fn share(number: u64, first: u64, len: u32) -> SubRun {
     let len = NonZeroU32::new(len).expect("a share holds an Effect");
-    SubRun::new(sub_ref(n), CorrelationId::from(first), len)
+    SubRun::new(sub_ref(number), CorrelationId::from(first), len)
 }
 
 /// The run of `len` Effects whose correlations follow on from `first`, all one Sub's.

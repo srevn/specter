@@ -2,10 +2,10 @@
 //!
 //! Three concerns live here, each a separate layer:
 //!
-//! - **Palette** — the [`Style`] each semantic role carries. Roles (`LABEL` / `DELIM` / …) are named
-//!   consts; phase and level hues are computed by [`state`] and [`level`]. Several roles fold onto
-//!   one weight/hue tier today (e.g. `DELIM` / `MISSING` / `SECONDARY` are all `dimmed`); naming
-//!   them by role lets one be retuned without disturbing the siblings.
+//! - **Palette** — the [`Style`] each semantic role carries. Roles (`LABEL` / `DELIMITER` / …) are
+//!   named consts; phase and level hues are computed by [`state`] and [`level`]. Several roles fold
+//!   onto one weight/hue tier today (e.g. `DELIMITER` / `MISSING` / `SECONDARY` are all `dimmed`);
+//!   naming them by role lets one be retuned without disturbing the siblings.
 //! - **Mechanism** — [`Styler`] (`Active` / `Plain`, resolved once per stream) and the [`Painted`]
 //!   lazy [`Display`] adapter [`Styler::paint`] returns. Plain output is byte-identical to an
 //!   unstyled render and carries no added allocation, so `specter tail` keeps its amortized buffer.
@@ -36,7 +36,7 @@ pub(crate) const LABEL: Style = Style::new().bold();
 
 /// Structural punctuation — the `=` between a key and its value, the `·` separators on the status
 /// `subs` line, the `─` rule rows.
-pub(crate) const DELIM: Style = Style::new().dimmed();
+pub(crate) const DELIMITER: Style = Style::new().dimmed();
 
 /// The `-` placeholder for an absent value (`list` cells, `show` lines). De-emphasised so populated
 /// cells read first.
@@ -50,11 +50,11 @@ pub(crate) const SECONDARY: Style = Style::new().dimmed();
 pub(crate) const OFF: Style = AnsiColor::Red.on_default();
 
 /// Operator-error text on stderr (the `specter <verb>: …` line, an unknown-name report).
-pub(crate) const ERR: Style = AnsiColor::Red.on_default();
+pub(crate) const ERROR: Style = AnsiColor::Red.on_default();
 
 /// The closed-set error *code* inside a structured failure line — bold so it stands out from the
-/// surrounding [`ERR`] amplification for the operator scripting against it.
-pub(crate) const ERR_CODE: Style = AnsiColor::Red.on_default().bold();
+/// surrounding [`ERROR`] amplification for the operator scripting against it.
+pub(crate) const ERROR_CODE: Style = AnsiColor::Red.on_default().bold();
 
 /// Hue for an operator-display phase. `Idle` rests at the default (unstyled, so painting it is a
 /// no-op); `Parked` is red — anchorless, awaiting recovery or operator action, the one phase that
@@ -304,15 +304,15 @@ mod tests {
     #[test]
     fn plain_paint_is_passthrough() {
         assert_eq!(Styler::Plain.paint(super::LABEL, "label").to_string(), "label");
-        assert_eq!(Styler::Plain.paint(super::ERR, "boom").to_string(), "boom");
-        assert_eq!(Styler::Plain.paint(super::DELIM, Rule(3)).to_string(), "───");
+        assert_eq!(Styler::Plain.paint(super::ERROR, "boom").to_string(), "boom");
+        assert_eq!(Styler::Plain.paint(super::DELIMITER, Rule(3)).to_string(), "───");
     }
 
     /// `Styler::Active` brackets a non-empty style with SGR codes; stripping them recovers the body
     /// exactly.
     #[test]
     fn active_paint_brackets_and_strips_back() {
-        let painted = Styler::Active.paint(super::ERR, "boom").to_string();
+        let painted = Styler::Active.paint(super::ERROR, "boom").to_string();
         assert!(painted.contains('\x1b'), "active paint emits SGR: {painted:?}");
         assert!(painted.starts_with('\x1b'), "intro leads: {painted:?}");
         assert!(painted.ends_with('m'), "reset trails: {painted:?}");

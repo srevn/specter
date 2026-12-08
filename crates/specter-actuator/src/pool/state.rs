@@ -34,8 +34,8 @@ use crate::permits::{Permit, Permits};
 use crate::pipe;
 use crate::resolve;
 use crate::spawner::Spawner;
+use crate::temp::DiffTempFile;
 use crate::timer;
-use crate::tmp::DiffTmpFile;
 use crossbeam::channel::Sender;
 use specter_core::program::{BranchTarget, ProgramOp};
 use specter_core::{CorrelationId, Effect, EffectCompletion, EffectOutcome, SubId, Termination};
@@ -80,7 +80,7 @@ pub(super) struct ReapedStep {
 struct Plan {
     effect: Effect,
     cursor: u32,
-    diff: Option<DiffTmpFile>,
+    diff: Option<DiffTempFile>,
     permit: Permit,
     unanswered: UnansweredEffect,
 }
@@ -322,18 +322,18 @@ impl<'a> ActuatorState<'a> {
     fn start_plan(&mut self, effect: Effect, permit: Permit) {
         // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
         let diff = effect.diff().and_then(|diff| {
-            DiffTmpFile::create(
+            DiffTempFile::create(
                 &self.actuator.temp_dir,
                 self.actuator.pid,
                 effect.correlation,
                 diff,
             )
-            .inspect_err(|e| {
+            .inspect_err(|error| {
                 tracing::warn!(
                     watch = %effect.sub_name,
                     file = effect.file().map(display),
                     correlation = %effect.correlation,
-                    ?e,
+                    ?error,
                     "tmp diff write failed; proceeding without SPECTER_DIFF_PATH",
                 );
             })
@@ -363,7 +363,7 @@ impl<'a> ActuatorState<'a> {
             (&plan.effect.sub_name, plan.effect.file().map(display), plan.cursor);
         let now = SystemTime::now();
         let cwd = resolve::resolve_cwd(&plan.effect);
-        let diff_path = plan.diff.as_ref().map(DiffTmpFile::path);
+        let diff_path = plan.diff.as_ref().map(DiffTempFile::path);
         let execs = plan.op().body().stages();
 
         let specs = execs
@@ -378,18 +378,18 @@ impl<'a> ActuatorState<'a> {
                 )
             })
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| {
+            .map_err(|error| {
                 tracing::error!(
                     %watch,
                     file,
                     step = index,
-                    %e,
+                    %error,
                     "resolver error; aborting step"
                 );
                 SpawnFailureCause::Resolver
             })?;
-        let children = self.spawner.spawn(&specs, cwd).map_err(|e| {
-            tracing::error!(%watch, file, step = index, ?cwd, ?e, "spawn failed");
+        let children = self.spawner.spawn(&specs, cwd).map_err(|error| {
+            tracing::error!(%watch, file, step = index, ?cwd, ?error, "spawn failed");
             SpawnFailureCause::OsSpawn
         })?;
         let step = Arc::new(Step {
@@ -409,18 +409,22 @@ impl<'a> ActuatorState<'a> {
                     (Arc::clone(&step), plan.effect.sub, self.reap_tx.clone());
                 move || wait_step(&step, sub, &reap_tx)
             });
-        if let Err(e) = wait_thread {
+        if let Err(error) = wait_thread {
             tracing::error!(
                 %watch,
                 file,
                 step = index,
                 pid,
-                ?e,
+                ?error,
                 "wait thread spawn failed; killing the step"
             );
             for stage in &step.stages {
-                if let Err(e) = stage.kill() {
-                    tracing::warn!(pid = stage.pid(), ?e, "SIGKILL of an unwaited step failed");
+                if let Err(kill_error) = stage.kill() {
+                    tracing::warn!(
+                        pid = stage.pid(),
+                        error = ?kill_error,
+                        "SIGKILL of an unwaited step failed"
+                    );
                 }
             }
             for stage in &step.stages {
@@ -434,18 +438,22 @@ impl<'a> ActuatorState<'a> {
         let armed = execs.iter().enumerate().try_for_each(|(stage, exec)| {
             timer::arm_timer(exec.timeout(), self.actuator.stop_grace, Arc::clone(&step), stage)
         });
-        if let Err(e) = armed {
+        if let Err(error) = armed {
             tracing::error!(
                 %watch,
                 file,
                 step = index,
                 pid,
-                ?e,
+                ?error,
                 "timer thread spawn failed; killing the step"
             );
             for stage in &step.stages {
-                if let Err(e) = stage.kill() {
-                    tracing::warn!(pid = stage.pid(), ?e, "SIGKILL of an untimed step failed");
+                if let Err(kill_error) = stage.kill() {
+                    tracing::warn!(
+                        pid = stage.pid(),
+                        error = ?kill_error,
+                        "SIGKILL of an untimed step failed"
+                    );
                 }
             }
         }
@@ -473,11 +481,11 @@ impl Drop for ActuatorState<'_> {
                 continue;
             };
             for stage in &step.stages {
-                if let Err(e) = stage.stop() {
-                    tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGTERM failed");
+                if let Err(error) = stage.stop() {
+                    tracing::debug!(pid = stage.pid(), ?error, "drop-fallback SIGTERM failed");
                 }
-                if let Err(e) = stage.kill() {
-                    tracing::debug!(pid = stage.pid(), ?e, "drop-fallback SIGKILL failed");
+                if let Err(error) = stage.kill() {
+                    tracing::debug!(pid = stage.pid(), ?error, "drop-fallback SIGKILL failed");
                 }
             }
             plan.abandon();
@@ -498,7 +506,7 @@ fn wait_step(step: &Step, sub: SubId, reap_tx: &Sender<ReapedStep>) {
             tracing::error!(watch = %step.watch, file, step = step.index, "wait panicked");
             EffectOutcome::Failed(Termination::Internal)
         });
-    if let Err(e) = reap_tx.send(ReapedStep { sub, outcome }) {
+    if let Err(error) = reap_tx.send(ReapedStep { sub, outcome }) {
         // The controller has shut down ahead of us (post-shutdown orphan: the run's reap receiver
         // dropped with it; the wait thread is the only `ReapedStep` writer). The reap is no longer
         // interesting — emit at `debug!` so a future refactor that splits the controller /
@@ -507,7 +515,7 @@ fn wait_step(step: &Step, sub: SubId, reap_tx: &Sender<ReapedStep>) {
             watch = %step.watch,
             file,
             step = step.index,
-            ?e,
+            ?error,
             "reap_tx send after controller exit"
         );
     }
@@ -524,7 +532,7 @@ mod tests {
     };
     use crate::{EffectCompleteSender, SendError};
     use crossbeam::channel::{Receiver, bounded, unbounded};
-    use specter_core::testkit::{empty_program, key, nz};
+    use specter_core::testkit::{empty_program, key, non_zero};
     use specter_core::{EffectCompletion, EffectOutcome, Input, SubId, Termination};
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -543,7 +551,7 @@ mod tests {
         fn new(concurrency: usize) -> Self {
             let (tx, completions) = unbounded();
             Self {
-                actuator: actuator(nz(concurrency)),
+                actuator: actuator(non_zero(concurrency)),
                 spawner: MockSpawner::new(),
                 engine: EngineIn(tx),
                 completions,
@@ -715,7 +723,8 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let actuator = SubprocessActuator { temp_dir: dir.path().to_path_buf(), ..actuator(nz(1)) };
+        let actuator =
+            SubprocessActuator { temp_dir: dir.path().to_path_buf(), ..actuator(non_zero(1)) };
         let spawner = MockSpawner::new();
         let probe = TempDirProbe { dir: dir.path().to_path_buf(), held_a_file: Mutex::default() };
         let (reap_tx, reaped) = bounded(1);

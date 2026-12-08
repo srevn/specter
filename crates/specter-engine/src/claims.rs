@@ -45,29 +45,29 @@ impl Engine {
     /// contribution at `Profile.resource`, at the Profile's `events` mask — one edge, the mirror of
     /// [`Self::release_anchor_claim`]. Idempotent (flag already `Held` ⇒ no-op): this edge is the
     /// only writer of `Held`, so a held flag means its contribution stands.
-    pub(crate) fn install_anchor_claim(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get_mut(profile) else {
+    pub(crate) fn install_anchor_claim(&mut self, id: ProfileId, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let AnchorClaim::None = p.anchor_claim() else {
+        let AnchorClaim::None = profile.anchor_claim() else {
             return;
         };
-        p.install_anchor_claim_held();
-        let (resource, events) = (p.resource(), p.events());
-        claim_watch(&mut self.tree, resource, ContribKey::Anchor(profile), events, out);
+        profile.install_anchor_claim_held();
+        let (resource, events) = (profile.resource(), profile.events());
+        claim_watch(&mut self.tree, resource, ContribKey::Anchor(id), events, out);
     }
 
     /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op).
-    pub(crate) fn release_anchor_claim(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        let Some(p) = self.profiles.get_mut(profile) else {
+    pub(crate) fn release_anchor_claim(&mut self, id: ProfileId, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let AnchorClaim::Held = p.anchor_claim() else {
+        let AnchorClaim::Held = profile.anchor_claim() else {
             return;
         };
-        p.release_anchor_claim_now();
-        let resource = p.resource();
-        release_watch(&mut self.tree, resource, ContribKey::Anchor(profile), out);
+        profile.release_anchor_claim_now();
+        let resource = profile.resource();
+        release_watch(&mut self.tree, resource, ContribKey::Anchor(id), out);
     }
 
     /// Install the Profile's watch-root parent claim: a [`ContribKey::WatchRootParent`] contribution
@@ -93,24 +93,22 @@ impl Engine {
     ///
     /// This parent-edge channel is what makes `rm -rf anchor` survivable: the anchor re-materialises
     /// via descent, and its return is measured against the baseline the loss left.
-    pub(crate) fn install_watch_root_parent_claim(
-        &mut self, profile: ProfileId, out: &mut StepOutput,
-    ) {
-        let Some(p) = self.profiles.get_mut(profile) else {
+    pub(crate) fn install_watch_root_parent_claim(&mut self, id: ProfileId, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let Some(parent) = self.tree.parent(p.resource()) else {
+        let Some(parent) = self.tree.parent(profile.resource()) else {
             return;
         };
-        if p.watch_root_parent() == Some(parent) {
+        if profile.watch_root_parent() == Some(parent) {
             return;
         }
-        p.set_watch_root_parent(parent);
+        profile.set_watch_root_parent(parent);
         self.tree.promote_scaffold(parent, ResourceRole::WatchRootParent);
         claim_watch(
             &mut self.tree,
             parent,
-            ContribKey::WatchRootParent(profile),
+            ContribKey::WatchRootParent(id),
             ClassSet::STRUCTURE,
             out,
         );
@@ -248,7 +246,7 @@ impl Engine {
     /// ∨ Parked`); this coordinator writes no `state`, so the anchor clears below cannot move the
     /// count — the caller's eventual park / descent entry records its own edge through the
     /// `ProfileMap` chokepoints.
-    pub(crate) fn discard_anchor_state(&mut self, profile: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn discard_anchor_state(&mut self, id: ProfileId, out: &mut StepOutput) {
         // Order:
         //   1. release_descendant_claim runs first: it `take()`s the view, whose snapshot names every
         //      descendant contribution to release — step 2's collapse drops the view, so the reverse
@@ -256,20 +254,20 @@ impl Engine {
         //   2. clear_anchor_classification collapses File/Dir → Unclassified; the baseline stands.
         //   3. release_anchor_claim's place is free — its contribution is released by key — and it
         //      runs last.
-        self.release_descendant_claim(profile, out);
+        self.release_descendant_claim(id, out);
 
-        if let Some(p) = self.profiles.get_mut(profile) {
-            p.clear_anchor_classification();
+        if let Some(profile) = self.profiles.get_mut(id) {
+            profile.clear_anchor_classification();
         }
 
-        self.release_anchor_claim(profile, out);
+        self.release_anchor_claim(id, out);
 
         // Coordinator-exit coherence tripwire, symmetric with `Profile::materialize_anchor`'s. The
         // classification collapse above is structural, but a future regression that reordered these
         // steps or left the Profile classified / still holding the anchor claim while `Pending` would
         // trip here at the write site rather than latently at the next dispatch or reap.
-        if let Some(p) = self.profiles.get(profile) {
-            p.debug_assert_anchor_coherent();
+        if let Some(profile) = self.profiles.get(id) {
+            profile.debug_assert_anchor_coherent();
         }
     }
 }
@@ -282,7 +280,7 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{MAX_SETTLE, attach, seed_to_idle};
-    use specter_core::testkit::{PRESSURE, covered_at, dir_snap_nested, refused};
+    use specter_core::testkit::{PRESSURE, covered_at, dir_snapshot_nested, refused};
     use specter_core::{
         AnchorClaim, Baseline, ClassSet, FsEvent, Input, ProfileId, ResourceId, ResourceKind,
         ResourceRole, StepOutput, SubAttachAnchor, SubId, SubtreeScan, TreeSnapshot, WatchOp,
@@ -315,7 +313,7 @@ mod tests {
 
         // Drive the cold Seed through its quiescence proof so the view and the baseline pin to the
         // empty-dir observation.
-        let _ = seed_to_idle(&mut e, profile, &dir_snap_nested(&[]), t0);
+        let _ = seed_to_idle(&mut e, profile, &dir_snapshot_nested(&[]), t0);
 
         (e, sub, profile, anchor, parent)
     }
@@ -465,8 +463,12 @@ mod tests {
             MAX_SETTLE,
             t0,
         );
-        let _ =
-            seed_to_idle(&mut e, profile, &dir_snap_nested(&[("nested", covered_at(1, &[]))]), t0);
+        let _ = seed_to_idle(
+            &mut e,
+            profile,
+            &dir_snapshot_nested(&[("nested", covered_at(1, &[]))]),
+            t0,
+        );
 
         // Confirm the child slot is materialised + watched.
         let nested = e.tree().find(Some(anchor), "nested").expect("child slot");
@@ -518,7 +520,7 @@ mod tests {
         );
 
         // Seed-Ok response materialises descendant /a/b as a Dir.
-        let seeded = dir_snap_nested(&[("b", covered_at(7, &[]))]);
+        let seeded = dir_snapshot_nested(&[("b", covered_at(7, &[]))]);
         let _ = seed_to_idle(&mut e, profile, &seeded, t0);
         let b = e.tree().find(Some(anchor), "b").expect("b materialised");
         assert_eq!(

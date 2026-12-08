@@ -55,7 +55,8 @@ use std::num::NonZeroU32;
 /// JSON (`{"op":"subscribe","names":"build"}`) reaches the handler as [`WireErrorCode::Malformed`]
 /// rather than silently dropping the typo'd field. The boundary discipline applies uniformly to
 /// `WireRequest` (daemon read) and [`ResponsePayload`] (client read); `WireDiagnostic` is
-/// deliberately exempt — streamed diags stay forward-compatible with older `tail`/`wait` clients.
+/// deliberately exempt — streamed diagnostics stay forward-compatible with older `tail`/`wait`
+/// clients.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(crate) enum WireRequest {
@@ -145,7 +146,7 @@ pub(crate) enum ResponsePayload {
 /// The vocabulary is intentionally closed (no `#[serde(other)]` fallback): a client that hits a
 /// daemon emitting a code it doesn't understand surfaces the failure loudly through the verb's
 /// catch-all arm (`unexpected response: ...`), rather than silently parsing a future code into an
-/// opaque sink. Request/response carriers favor strictness; diag fan-out favors forgiveness.
+/// opaque sink. Request/response carriers favor strictness; diagnostic fan-out favors forgiveness.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WireErrorCode {
@@ -193,11 +194,11 @@ pub(crate) enum WireErrorCode {
     /// Subscribe arm.
     AlreadySubscribed,
     /// Daemon is winding down — mutating verbs (`Reload`, `Disable`, `Enable`, `Absorb`) refused.
-    /// The gate fires iff `EngineDriver::first_term.is_some()` — the operator pulsed SIGINT / SIGTERM
-    /// and the actuator is in the middle of its SIGTERM → grace → SIGKILL → reap-drain pipeline.
-    /// Read-only verbs (`Status`, `List`, `Show`, `Subscribe`) continue working so operators can
-    /// observe in-flight shutdown via `specter tail`; the engine still emits diagnostics during
-    /// shutdown (late effect completions, a rebase that could not read, etc.).
+    /// The gate fires iff `EngineDriver::first_termination.is_some()` — the operator pulsed SIGINT
+    /// / SIGTERM and the actuator is in the middle of its SIGTERM → grace → SIGKILL → reap-drain
+    /// pipeline. Read-only verbs (`Status`, `List`, `Show`, `Subscribe`) continue working so
+    /// operators can observe in-flight shutdown via `specter tail`; the engine still emits
+    /// diagnostics during shutdown (late effect completions, a rebase that could not read, etc.).
     ///
     /// Operator-script branch: a `code == "shutting_down"` Err surfaces "daemon is going away; don't
     /// retry against this PID"; the operator can re-issue the verb against the next boot. Subscribe
@@ -250,8 +251,8 @@ impl WireErrorCode {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireErrorCode) -> WireErrorCode {
-        match v {
+    const fn all_complete(variant: WireErrorCode) -> WireErrorCode {
+        match variant {
             WireErrorCode::UnknownSub => WireErrorCode::ALL[0],
             WireErrorCode::MintedSubNoOp => WireErrorCode::ALL[1],
             WireErrorCode::NotDisabled => WireErrorCode::ALL[2],
@@ -347,8 +348,8 @@ impl DisabledSource {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: DisabledSource) -> DisabledSource {
-        match v {
+    const fn all_complete(variant: DisabledSource) -> DisabledSource {
+        match variant {
             DisabledSource::Runtime => DisabledSource::ALL[0],
             DisabledSource::Toml => DisabledSource::ALL[1],
         }
@@ -603,8 +604,8 @@ pub(crate) enum WireState {
 /// Discriminant projection — the `show -o human` renderer paints the state through it, and the tag
 /// tokens are [`WireStateLabel`]'s.
 impl From<&WireState> for WireStateLabel {
-    fn from(s: &WireState) -> Self {
-        match s {
+    fn from(state: &WireState) -> Self {
+        match state {
             WireState::Idle { .. } => Self::Idle,
             WireState::Parked { .. } => Self::Parked,
             WireState::Pending { .. } => Self::Pending,
@@ -683,8 +684,8 @@ pub(crate) enum WireReaction {
 /// Discriminant projection — the `show -o human` renderer's `reaction` line reads its token through
 /// this, so the human vocabulary and the wire tag stay on [`WireReactionKind`]'s single source.
 impl From<&WireReaction> for WireReactionKind {
-    fn from(r: &WireReaction) -> Self {
-        match r {
+    fn from(reaction: &WireReaction) -> Self {
+        match reaction {
             WireReaction::Spawn { .. } => Self::Spawn,
             WireReaction::Mint { .. } => Self::Mint,
         }

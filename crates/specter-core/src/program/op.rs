@@ -211,8 +211,8 @@ pub struct BranchIndex(u32);
 impl BranchIndex {
     /// Mint a fresh index. Builder-only — see [`Self`] for the encapsulation rationale.
     #[must_use]
-    pub(super) const fn new(i: u32) -> Self {
-        Self(i)
+    pub(super) const fn new(index: u32) -> Self {
+        Self(index)
     }
 
     /// Read the underlying op index as `u32`. Used by the dispatcher to advance the cursor.

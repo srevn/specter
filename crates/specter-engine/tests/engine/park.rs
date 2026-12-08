@@ -5,7 +5,7 @@
 //! descent, a re-attach re-arms recovery, and a detach reaps. A signal-bearing descent probe that
 //! fails for want of a resource re-latches a bounded retry rather than dropping the consumed signal.
 
-use specter_core::testkit::{PRESSURE, dir_snap, refused, segment_observed};
+use specter_core::testkit::{PRESSURE, dir_snapshot, refused, segment_observed};
 use specter_core::{
     AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent, Input,
     OverflowScope, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel,
@@ -44,7 +44,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         cfg(),
         ClassSet::CONTENT,
         MAX_SETTLE,
-        &dir_snap(&[]),
+        &dir_snapshot(&[]),
         t0,
     );
     // P anchored at /var/log.
@@ -55,7 +55,7 @@ fn third_door_event_at_co_watched_parked_anchor_must_not_fire_unanchored() {
         cfg(),
         ClassSet::CONTENT,
         MAX_SETTLE,
-        &dir_snap(&[]),
+        &dir_snapshot(&[]),
         t_r + SETTLE * 4,
     );
 
@@ -133,7 +133,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
         cfg(),
         ClassSet::CONTENT,
         MAX_SETTLE,
-        &dir_snap(&[]),
+        &dir_snapshot(&[]),
         t0,
     );
 
@@ -188,7 +188,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
         cfg(),
         ClassSet::CONTENT,
         MAX_SETTLE,
-        &dir_snap(&[]),
+        &dir_snapshot(&[]),
         t0,
     );
     let t1 = t_seeded + SETTLE;
@@ -514,7 +514,7 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
         cfg(),
         ClassSet::CONTENT,
         MAX_SETTLE,
-        &dir_snap(&[]),
+        &dir_snapshot(&[]),
         t0,
     );
 

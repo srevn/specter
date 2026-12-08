@@ -2,7 +2,7 @@
 //!
 //! Subscribes unfiltered, optionally restricts the stream to a set of `--filter <variant>` tags
 //! (validated against [`KNOWN_WIRE_VARIANTS`] at handler entry), and emits each surviving event
-//! through [`diag`] (default `-o human`) or the wire's own JSON line (`-o json`).
+//! through [`diagnostic`] (default `-o human`) or the wire's own JSON line (`-o json`).
 //!
 //! # Exit codes
 //!
@@ -36,7 +36,7 @@ use std::process::ExitCode;
 use crate::ipc::client::connect::Verb;
 use crate::ipc::client::subscribe;
 use crate::ipc::framing::encode_line;
-use crate::ipc::render::diag;
+use crate::ipc::render::diagnostic;
 use crate::ipc::render::style::Styler;
 use crate::ipc::wire::{KNOWN_WIRE_VARIANTS, WireDiagnostic, WireLine};
 
@@ -49,31 +49,33 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let mut sub = match subscribe::open(verb) {
+    let mut subscription = match subscribe::open(verb) {
         Ok(s) => s,
         Err(code) => return code,
     };
 
     // Indefinite tail: clear the connect-time 5s deadline so the read blocks until the next event
     // arrives (or EOF when the daemon closes the conn on shutdown).
-    if let Err(error) = sub.set_read_timeout(None) {
+    if let Err(error) = subscription.set_read_timeout(None) {
         return verb.fail(format_args!("clear read deadline failed: {error}"));
     }
 
     // Resolve the stdout Styler once for the loop's lifetime. The `-o json` path ignores it (it
-    // re-emits the wire bytes verbatim); the `-o human` path threads it into every `diag::render`.
+    // re-emits the wire bytes verbatim); the `-o human` path threads it into every
+    // `diagnostic::render`.
     let styler = verb.stdout_styler();
 
     let mut stdout = io::stdout().lock();
     // One render buffer reused for the lifetime of the stream loop — amortizes the per-event
     // allocation the previous owned-String `render` shape paid. Symmetric with
     // [`crate::ipc::client::subscribe::Subscription`]'s reused inbound `line_buf`. The 256-byte
-    // initial capacity covers the common diag line (~120 bytes) without growing on the first hit.
+    // initial capacity covers the common diagnostic line (~120 bytes) without growing on the first
+    // hit.
     let mut buf = String::with_capacity(256);
     loop {
-        match sub.read_next() {
+        match subscription.read_next() {
             Ok(Some(line)) => {
-                if !should_emit(line.diag(), &args.filter) {
+                if !should_emit(line.diagnostic(), &args.filter) {
                     continue;
                 }
                 if let Err(error) = emit(&mut stdout, &line, args.output, &mut buf, styler) {
@@ -119,10 +121,10 @@ fn should_emit(wire: &WireDiagnostic, filter: &[String]) -> bool {
 /// caller can distinguish `BrokenPipe` (graceful exit) from genuine write failures.
 ///
 /// `buf` is the caller's reused render buffer — the Human branch clears and refills it through
-/// [`diag::render`]'s writer-shape surface (painting via `sty`); the Json branch is untouched and
-/// goes through [`encode_line`]'s owned [`Vec<u8>`] path, ignoring `sty`. Threading the buffer keeps
-/// the per-event amortization legible at the call site without inlining the I/O error matching into
-/// the stream loop.
+/// [`diagnostic::render`]'s writer-shape surface (painting via `styler`); the Json branch is
+/// untouched and goes through [`encode_line`]'s owned [`Vec<u8>`] path, ignoring `styler`. Threading
+/// the buffer keeps the per-event amortization legible at the call site without inlining the I/O
+/// error matching into the stream loop.
 ///
 /// JSON output re-serializes the parsed [`WireLine`] rather than passing through the daemon's
 /// original bytes. Serde derive is symmetric over the wire's `#[serde]` tags, so the re-serialized
@@ -131,12 +133,12 @@ fn should_emit(wire: &WireDiagnostic, filter: &[String]) -> bool {
 /// [`crate::ipc::framing::InfallibleSerialize`] bound asserts the re-emit's `Vec<u8>`-build cannot
 /// fail (audited at the marker impl in [`crate::ipc::wire`]).
 fn emit<W: Write>(
-    out: &mut W, line: &WireLine, output: OutputFormat, buf: &mut String, sty: Styler,
+    out: &mut W, line: &WireLine, output: OutputFormat, buf: &mut String, styler: Styler,
 ) -> io::Result<()> {
     match output {
         OutputFormat::Human => {
             buf.clear();
-            diag::render(buf, line, sty);
+            diagnostic::render(buf, line, styler);
             out.write_all(buf.as_bytes())?;
         }
         OutputFormat::Json => {

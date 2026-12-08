@@ -55,10 +55,10 @@ impl EnvSnapshot {
         I: IntoIterator<Item = (OsString, OsString)>,
     {
         let mut map = BTreeMap::new();
-        for (k, v) in vars {
+        for (os_key, os_value) in vars {
             // Consume the key first; on success keep the owned `String` alive across the value check
             // so a value-side drop still names the key.
-            let k_str = match k.into_string() {
+            let key = match os_key.into_string() {
                 Ok(s) => s,
                 Err(bad_key) => {
                     tracing::warn!(
@@ -68,13 +68,13 @@ impl EnvSnapshot {
                     continue;
                 }
             };
-            match v.into_string() {
-                Ok(v_str) => {
-                    map.insert(CompactString::from(k_str), CompactString::from(v_str));
+            match os_value.into_string() {
+                Ok(value) => {
+                    map.insert(CompactString::from(key), CompactString::from(value));
                 }
                 Err(_) => {
                     tracing::warn!(
-                        key = %k_str,
+                        %key,
                         "env entry dropped: value is not valid UTF-8",
                     );
                 }

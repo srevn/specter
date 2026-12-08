@@ -16,21 +16,21 @@
 
 use compact_str::CompactString;
 use specter_core::testkit::{
-    PRESSURE, covered_at, dir_snap, dir_snap_nested, empty_program, leaf, proven, refused,
+    PRESSURE, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, leaf, proven, refused,
     segment_observed,
 };
 use specter_core::{
     ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
-    DirMeta, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
+    DirMetadata, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
     Failures, FsEvent, FsIdentity, Input, LeafEntry, PathScope, PostFirePhase, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeResponse, ProfileId, ProfileState,
     ProofAuthority, ResourceId, ResourceKind, ResourceRole, RunEnd, SpawnSpec, StepOutput, Sub,
-    SubAttachAnchor, SubAttachRequest, SubId, SubParams, SubRef, SubtreeScan, Termination,
+    SubAttachAnchor, SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, Termination,
     TreeSnapshot, WindowOpening, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, anchor_req, answer_probe, attach,
+    DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_dir, anchor_request, answer_probe, attach,
     attach_request, attach_returning, attach_structure_only, complete_effect_to_rebasing,
     conclude_with, drain_due, first_probe_correlation, probe_requests, seed_to_idle,
 };
@@ -40,9 +40,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Single-file directory snapshot with an explicit `size`, so a post-rebase read can carry a
-/// different leaf hash for the same `inode` (an in-place formatter rewrite). The canonical `dir_snap`
-/// bakes `size = 0` and offers no override, so this distinct sized fixture stays file-local — two
-/// consumers is not a shared pattern.
+/// different leaf hash for the same `inode` (an in-place formatter rewrite). The canonical
+/// `dir_snapshot` bakes `size = 0` and offers no override, so this distinct sized fixture stays
+/// file-local — two consumers is not a shared pattern.
 fn sized_file_snap(
     name: &str, kind: EntryKind, inode: u64, size: u64,
 ) -> std::sync::Arc<DirSnapshot> {
@@ -56,7 +56,11 @@ fn sized_file_snap(
             FsIdentity::synthetic(inode, 0),
         )),
     );
-    Arc::new(DirSnapshot::new(DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)), 0, map))
+    Arc::new(DirSnapshot::new(
+        DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
+        0,
+        map,
+    ))
 }
 
 /// Drive a fresh attach (with the supplied request) through the cold Seed proof → Idle. Asserts the
@@ -81,7 +85,7 @@ fn attach_and_complete_seed(
 ) -> (SubId, ProfileId, Instant) {
     let req = SubAttachRequest {
         events: DEFAULT_EVENTS,
-        ..anchor_req("test", SubAttachAnchor::Resource(resource))
+        ..anchor_request("test", SubAttachAnchor::Resource(resource))
     };
     attach_and_complete_seed_with(e, req, snap, now)
 }
@@ -145,9 +149,9 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let (_sub, profile, seed_done) = attach_and_complete_seed(&mut e, resource, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
 
     // Standard burst → Awaiting.
     let stable_out = drive_to_awaiting(
@@ -208,12 +212,12 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
         e.tree_mut().ensure_child(resource, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap_with_child = dir_snap_nested(&[("child", covered_at(7, &[]))]);
+    let snap_with_child = dir_snapshot_nested(&[("child", covered_at(7, &[]))]);
     let (_sub, profile, seed_done) = attach_and_complete_seed_with(
         &mut e,
         SubAttachRequest {
             events: ClassSet::CONTENT,
-            ..anchor_req("test", SubAttachAnchor::Resource(resource))
+            ..anchor_request("test", SubAttachAnchor::Resource(resource))
         },
         &snap_with_child,
         now,
@@ -227,7 +231,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
 
     // Drive to Awaiting over `a.rs`, which the baseline lacks → stable.
     let changed =
-        dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+        dir_snapshot_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
     let _ = drive_to_awaiting(
         &mut e,
         profile,
@@ -283,18 +287,18 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
         e.tree_mut().ensure_child(resource, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap = dir_snap_nested(&[("child", covered_at(7, &[]))]);
+    let snap = dir_snapshot_nested(&[("child", covered_at(7, &[]))]);
     let (_sub, profile, seed_done) = attach_and_complete_seed_with(
         &mut e,
         SubAttachRequest {
             events: ClassSet::CONTENT,
-            ..anchor_req("test", SubAttachAnchor::Resource(resource))
+            ..anchor_request("test", SubAttachAnchor::Resource(resource))
         },
         &snap,
         now,
     );
     let changed =
-        dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+        dir_snapshot_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
 
     // Drive to Awaiting (a Standard burst — the FsEvent path) over `a.rs`, which the baseline lacks.
     let stable_out = drive_to_awaiting(
@@ -399,9 +403,9 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let (_sub, profile, seed_done) = attach_and_complete_seed(&mut e, resource, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let stable_out = drive_to_awaiting(
         &mut e,
         profile,
@@ -454,9 +458,9 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let (_sub, profile, seed_done) = attach_and_complete_seed(&mut e, resource, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let stable_out = drive_to_awaiting(
         &mut e,
         profile,
@@ -590,7 +594,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
         "a Seed reads at its birth: the attach emits its probe",
     );
 
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     // The cold Seed burst pins on the first Authoritative read, which is its baseline, and finishes
     // to Idle without a post-fire Awaiting tail.
     let resp_out = answer_probe(&mut e, profile, proven(Arc::clone(&snap)), now);
@@ -618,17 +622,19 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     // Per-stable-file requires CONTENT in the events mask.
     let req = SubAttachRequest {
         events: ClassSet::CONTENT,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
         },
-        ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
     };
-    let (sub, profile, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+    let (sub, profile, seed_done) =
+        attach_and_complete_seed_with(&mut e, req, &dir_snapshot(&[]), now);
     let last_run = |e: &Engine| e.subs().get(sub).and_then(Sub::fire_history)?.last_run;
 
     // Standard burst with two files in the response.
-    let snap_with_files = dir_snap(&[("a.txt", EntryKind::File, 1), ("b.txt", EntryKind::File, 2)]);
+    let snap_with_files =
+        dir_snapshot(&[("a.txt", EntryKind::File, 1), ("b.txt", EntryKind::File, 2)]);
     let stable_out = drive_to_awaiting(
         &mut e,
         profile,
@@ -725,8 +731,8 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
         now,
     );
     assert_eq!(profile_b, profile, "both watches share one Profile");
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let fired = drive_to_awaiting(
         &mut e,
         profile,
@@ -777,9 +783,9 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let (sub, profile, seed_done) = attach_and_complete_seed(&mut e, resource, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let stable_out = drive_to_awaiting(
         &mut e,
         profile,
@@ -846,9 +852,9 @@ fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let (sub, profile, seed_done) = attach_and_complete_seed(&mut e, resource, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
 
     // Standard fire → Awaiting → EffectComplete::Ok → Rebasing (probe in flight).
     let t_fire = seed_done + Duration::from_millis(10);
@@ -903,9 +909,9 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let (_sub, profile, seed_done) = attach_and_complete_seed(&mut e, resource, &snap, now);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let _ = drive_to_awaiting(
         &mut e,
         profile,
@@ -955,19 +961,19 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
         e.tree_mut().ensure_child(resource, "child", ResourceRole::User).expect("test live parent");
     e.tree_mut().set_kind(child, ResourceKind::Dir);
     let now = Instant::now();
-    let snap_initial = dir_snap_nested(&[("child", covered_at(7, &[]))]);
+    let snap_initial = dir_snapshot_nested(&[("child", covered_at(7, &[]))]);
     let (_sub, profile, seed_done) = attach_and_complete_seed_with(
         &mut e,
         SubAttachRequest {
             events: ClassSet::CONTENT,
-            ..anchor_req("test", SubAttachAnchor::Resource(resource))
+            ..anchor_request("test", SubAttachAnchor::Resource(resource))
         },
         &snap_initial,
         now,
     );
 
     let changed =
-        dir_snap_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+        dir_snapshot_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
     let stable_out = drive_to_awaiting(
         &mut e,
         profile,
@@ -990,7 +996,7 @@ fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
     // The rebase read carries the post-edit snapshot (the user's edit changed the directory; the
     // post-command tree is now quiescent at that state). The rebase settles on it and the post-rebase
     // baseline reflects the new state.
-    let snap_after_edit = dir_snap_nested(&[
+    let snap_after_edit = dir_snapshot_nested(&[
         ("child", covered_at(7, &[])),
         ("a.rs", leaf(EntryKind::File, 1)),
         ("user_edit.txt", leaf(EntryKind::File, 99)),
@@ -1035,9 +1041,10 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
 
-    let seeded = dir_snap(&[]);
-    let pre_emit = dir_snap(&[("a.rs", EntryKind::File, 1)]);
-    let post_effect = dir_snap(&[("a.rs", EntryKind::File, 1), ("post.rs", EntryKind::File, 42)]);
+    let seeded = dir_snapshot(&[]);
+    let pre_emit = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+    let post_effect =
+        dir_snapshot(&[("a.rs", EntryKind::File, 1), ("post.rs", EntryKind::File, 42)]);
     assert_ne!(
         pre_emit.dir_hash(),
         post_effect.dir_hash(),
@@ -1117,16 +1124,16 @@ fn fire_cycle_perfile_change_holding_no_file_pins_its_view() {
     let now = Instant::now();
     let req = SubAttachRequest {
         events: ClassSet::CONTENT,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
         },
-        ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
     };
-    let seeded = dir_snap(&[("x", EntryKind::File, 1)]);
+    let seeded = dir_snapshot(&[("x", EntryKind::File, 1)]);
     let (_sub, profile, seed_done) = attach_and_complete_seed_with(&mut e, req, &seeded, now);
 
-    let gone = dir_snap(&[]);
+    let gone = dir_snapshot(&[]);
     let out =
         drive_to_awaiting(&mut e, profile, resource, &gone, seed_done + Duration::from_millis(10));
     assert!(out.effects().is_empty(), "a deletion hands a per-file Sub no file");
@@ -1146,7 +1153,7 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
     // at the same file diffs empty against the rebased baseline — no re-fire.
     //
     // `sized_file_snap` builds a `foo.rs` LeafEntry with an explicit `size` so post-rebase carries
-    // a different leaf hash for the same `inode` (the canonical `dir_snap` bakes `size = 0`).
+    // a different leaf hash for the same `inode` (the canonical `dir_snapshot` bakes `size = 0`).
     let mut e = Engine::new();
     let resource = anchor_dir(&mut e, "src");
     let now = Instant::now();
@@ -1155,14 +1162,14 @@ fn fire_cycle_perfile_suppresses_post_rebase_phantom_for_non_idempotent_format()
     // empty.
     let req = SubAttachRequest {
         events: ClassSet::CONTENT,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
         },
-        ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
     };
     let (_sub, profile, seed_done) =
-        attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+        attach_and_complete_seed_with(&mut e, req, &dir_snapshot(&[]), now);
 
     // Burst 1 — verify response = pre_emit (foo.rs at inode 42, size 0). The Seed → Standard diff
     // (created foo.rs) drives one PerFile Effect.
@@ -1231,13 +1238,14 @@ fn fire_cycle_perfile_refires_on_real_change() {
     // empty.
     let req = SubAttachRequest {
         events: ClassSet::CONTENT,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
         },
-        ..anchor_req("fmt", SubAttachAnchor::Resource(resource))
+        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
     };
-    let (sub, profile, seed_done) = attach_and_complete_seed_with(&mut e, req, &dir_snap(&[]), now);
+    let (sub, profile, seed_done) =
+        attach_and_complete_seed_with(&mut e, req, &dir_snapshot(&[]), now);
 
     // Burst 1 — foo.rs created (inode 42, size 0). Seed → Standard diff (created foo.rs) drives
     // exactly one PerFile Effect.
@@ -1298,7 +1306,7 @@ fn scp_into_structure_only_does_not_fire_during_growing_file() {
 
     // Cold-Seed bypass: an empty-dir baseline pins on one Authoritative read (a first read is the
     // baseline ⇒ its answer is not sorted, even on a structure-only mask).
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Open the Standard burst — the `scp` create at the anchor.
     let burst_start = seed_done + Duration::from_millis(1);

@@ -116,8 +116,8 @@ impl std::error::Error for PatternError {}
 /// conversion site — but the exhaustive match keeps the coupling from drifting if a future
 /// `GlobError` variant lands.
 impl From<GlobError> for PatternError {
-    fn from(e: GlobError) -> Self {
-        match e {
+    fn from(error: GlobError) -> Self {
+        match error {
             GlobError::Invalid { source, message } => Self::InvalidGlob { source, message },
             GlobError::Unreachable { source, reason } => {
                 Self::InvalidGlob { source, message: reason }
@@ -169,8 +169,8 @@ impl PatternSpec {
         let mut components = Vec::with_capacity(canonical_prefix.components().count() + tail_len);
         let mut source = String::new();
 
-        for comp in canonical_prefix.components() {
-            match comp {
+        for component in canonical_prefix.components() {
+            match component {
                 Component::RootDir => {
                     components.push(PatternComponent::Literal(CompactString::from("/")));
                     source.push('/');
@@ -198,8 +198,8 @@ impl PatternSpec {
 
         let literal_prefix_len = components.len();
 
-        for comp in &self.components[old_prefix_len..] {
-            let segment = match comp {
+        for tail_component in &self.components[old_prefix_len..] {
+            let segment = match tail_component {
                 PatternComponent::Literal(s) => s.as_str(),
                 PatternComponent::Glob(g) => g.source(),
             };
@@ -207,7 +207,7 @@ impl PatternSpec {
                 source.push('/');
             }
             source.push_str(segment);
-            components.push(comp.clone());
+            components.push(tail_component.clone());
         }
 
         Self { source: CompactString::from(source), components, literal_prefix_len }
@@ -220,16 +220,16 @@ impl PatternSpec {
     /// than rendered in release.
     #[must_use]
     pub fn literal_prefix_path(&self) -> PathBuf {
-        let mut p = PathBuf::new();
-        for comp in &self.components[..self.literal_prefix_len] {
-            match comp {
-                PatternComponent::Literal(s) => p.push(s.as_str()),
+        let mut path = PathBuf::new();
+        for component in &self.components[..self.literal_prefix_len] {
+            match component {
+                PatternComponent::Literal(s) => path.push(s.as_str()),
                 PatternComponent::Glob(_) => {
                     debug_assert!(false, "glob in literal prefix violates parse invariant");
                 }
             }
         }
-        p
+        path
     }
 
     /// Chain levels below the literal-prefix anchor — the anchor-relative depth at which a match
@@ -257,7 +257,7 @@ impl PatternSpec {
         // In range ⇒ the index lands in `literal_prefix_len ..= components.len() − 1` (`depth <=
         // terminus_depth = len − lpl`), so the direct index cannot panic.
         match &self.components[self.literal_prefix_len + depth as usize - 1] {
-            PatternComponent::Literal(lit) => lit.as_str() == segment,
+            PatternComponent::Literal(literal) => literal.as_str() == segment,
             PatternComponent::Glob(g) => g.matches_path(Path::new(segment)),
         }
     }
@@ -271,12 +271,12 @@ impl PatternSpec {
     #[must_use]
     pub const fn is_dynamic(source: &str) -> bool {
         let bytes = source.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if matches!(bytes[i], b'*' | b'?' | b'[' | b'{') {
+        let mut index = 0;
+        while index < bytes.len() {
+            if matches!(bytes[index], b'*' | b'?' | b'[' | b'{') {
                 return true;
             }
-            i += 1;
+            index += 1;
         }
         false
     }
@@ -299,26 +299,26 @@ impl PatternSpec {
             return Err(PatternError::GlobstarUnsupported);
         }
 
-        let parts: Vec<&str> = source[1..].split('/').collect();
-        let mut components: Vec<PatternComponent> = Vec::with_capacity(parts.len() + 1);
+        let segments: Vec<&str> = source[1..].split('/').collect();
+        let mut components: Vec<PatternComponent> = Vec::with_capacity(segments.len() + 1);
         components.push(PatternComponent::Literal(CompactString::from("/")));
 
-        for part in parts {
-            if part.is_empty() {
+        for segment in segments {
+            if segment.is_empty() {
                 return Err(PatternError::EmptySegment);
             }
-            if part == "." || part == ".." {
+            if segment == "." || segment == ".." {
                 return Err(PatternError::NonCanonical);
             }
-            if part.contains(':') {
+            if segment.contains(':') {
                 return Err(PatternError::WindowsPrefix);
             }
             // `is_dynamic` is the canonical predicate for the same byte set; reusing it here keeps
             // the discriminator definition single-source.
-            if Self::is_dynamic(part) {
-                components.push(PatternComponent::Glob(GlobPattern::compile(part)?));
+            if Self::is_dynamic(segment) {
+                components.push(PatternComponent::Glob(GlobPattern::compile(segment)?));
             } else {
-                components.push(PatternComponent::Literal(CompactString::from(part)));
+                components.push(PatternComponent::Literal(CompactString::from(segment)));
             }
         }
 

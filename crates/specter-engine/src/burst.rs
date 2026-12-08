@@ -45,7 +45,7 @@ impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
 const LOOK_REST: u32 = 20;
 
 impl Engine {
-    /// Precondition gate for the phase writers. Returns `true` iff `profile` is live and in a state
+    /// Precondition gate for the phase writers. Returns `true` iff `id` is live and in a state
     /// `helper` may be called in ([`admits`]); on a state mismatch emits
     /// [`Diagnostic::InvalidBurstTransition`] and returns `false`. A stale `ProfileId` (no live slot)
     /// is a benign post-detach race and returns `false` silently — the diagnostic is reserved for
@@ -67,15 +67,15 @@ impl Engine {
     /// — a referenced timer's expiry, an overflow's snapshot, a probe response the gate routed, a
     /// conclusion — already proved the state, so a routing diagnostic there would be spurious; they
     /// silently no-op instead.
-    fn require(&self, profile: ProfileId, helper: BurstHelper, out: &mut StepOutput) -> bool {
-        let Some(p) = self.profiles.get(profile) else {
+    fn require(&self, id: ProfileId, helper: BurstHelper, out: &mut StepOutput) -> bool {
+        let Some(profile) = self.profiles.get(id) else {
             return false;
         };
-        let observed = p.state().discriminant();
+        let observed = profile.state().discriminant();
         if admits(helper, observed) {
             return true;
         }
-        out.diagnostics.push(Diagnostic::InvalidBurstTransition { profile, helper, observed });
+        out.diagnostics.push(Diagnostic::InvalidBurstTransition { profile: id, helper, observed });
         false
     }
 
@@ -365,12 +365,10 @@ impl Engine {
         if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
             pre.named.union(std::mem::take(covers));
         }
-        for directory in unread {
-            if pre.unread.insert(Arc::clone(directory)) {
-                out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
-                    profile,
-                    unread: Arc::clone(directory),
-                });
+        for dir in unread {
+            if pre.unread.insert(Arc::clone(dir)) {
+                out.diagnostics
+                    .push(Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(dir) });
             }
         }
         pre.next_read = now + settle;
@@ -389,13 +387,13 @@ impl Engine {
     /// whole subtree, which its rebase reads, and where the rebase is in flight, a walk that may
     /// have read before the loss, the burst it restarts owes it. Field write only — the caller
     /// decides when that read is taken.
-    pub(crate) fn owe_whole_subtree(&mut self, profile: ProfileId) {
-        let Some(p) = self.profiles.get_mut(profile) else {
+    pub(crate) fn owe_whole_subtree(&mut self, id: ProfileId) {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        if let Some(pre) = p.pre_fire_burst_mut() {
+        if let Some(pre) = profile.pre_fire_burst_mut() {
             pre.owed = PathScope::Whole;
-        } else if let Some(post) = p.post_fire_burst_mut() {
+        } else if let Some(post) = profile.post_fire_burst_mut() {
             match post.phase {
                 PostFirePhase::Awaiting(_) => post.absorbed = PathScope::Whole,
                 PostFirePhase::Rebasing { .. } => post.residual.owed = PathScope::Whole,
@@ -448,44 +446,44 @@ impl Engine {
     /// ([`specter_core::EntryNotes::take`]), and what is noted while it runs is named again
     /// ([`Self::note`]).
     pub(crate) fn transition_to_verifying(
-        &mut self, profile: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
+        &mut self, id: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
     ) {
-        if !self.require(profile, BurstHelper::TransitionToVerifying, out) {
+        if !self.require(id, BurstHelper::TransitionToVerifying, out) {
             return;
         }
         // No probe may already be in flight — the construct-armed slot below would orphan its
         // correlation. Holds by representability (the gated prior phase, `Batching` / `Draining`,
         // carries no slot); the assert is the loud dev/CI backstop.
         debug_assert!(
-            self.pending_probe_for(profile).is_none(),
+            self.pending_probe_for(id).is_none(),
             "transition_to_verifying with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
-             profile = {profile:?})",
+             profile = {id:?})",
         );
 
         // The read is *loud*: `require` proved `Active(PreFire)` and nothing mutates profile state
         // between the gate and here, so a `None` is a broken state machine, not a silent no-probe
         // wedge.
         let tree = &self.tree;
-        let Some((target, obligation)) = self.profiles.get(profile).and_then(|p| {
-            let pre = p.pre_fire_burst()?;
+        let Some((target, obligation)) = self.profiles.get(id).and_then(|profile| {
+            let pre = profile.pre_fire_burst()?;
             let read = match reach {
                 Reach::Look => pre.look(),
-                Reach::Close => pre.closing_read(|| self.unwatched_entries(profile).into_scope()),
+                Reach::Close => pre.closing_read(|| self.unwatched_entries(id).into_scope()),
             };
             // A burst names something at its birth or owes the whole subtree, and what it owes only
             // grows: a read of nothing is a should-never, which degrades to the whole subtree.
-            Some(walk(p, read, tree).unwrap_or_else(|| {
+            Some(walk(profile, read, tree).unwrap_or_else(|| {
                 debug_assert!(
                     false,
-                    "transition_to_verifying: nothing to read for Profile {profile:?}; \
+                    "transition_to_verifying: nothing to read for Profile {id:?}; \
                      degrading to the whole subtree",
                 );
-                (p.resource(), ProofObligation::WholeSubtree)
+                (profile.resource(), ProofObligation::WholeSubtree)
             }))
         }) else {
             unreachable!(
-                "transition_to_verifying: Profile {profile:?} not \
+                "transition_to_verifying: Profile {id:?} not \
                  Active(PreFire) after require proved it"
             );
         };
@@ -494,9 +492,9 @@ impl Engine {
         // `transition_to_rebasing`'s single arm. Both loud resolutions and the choke's correlation
         // read-back are co-required: read-back stops an orphaned wire, the loud resolutions stop a
         // silent no-probe wedge — neither subsumes the others.
-        let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(pre) = self.profiles.get_mut(id).and_then(Profile::pre_fire_burst_mut) else {
             unreachable!(
-                "transition_to_verifying: Profile {profile:?} not \
+                "transition_to_verifying: Profile {id:?} not \
                  Active(PreFire) after require proved it"
             );
         };
@@ -511,7 +509,7 @@ impl Engine {
             sent: now,
         };
 
-        self.emit_owner_probe(profile, out);
+        self.emit_owner_probe(id, out);
     }
 
     /// What `profile`'s view holds that no kernel watch speaks for. Every closing read reads it, so
@@ -525,9 +523,9 @@ impl Engine {
         let key = ContribKey::Descendant(profile);
         UnwatchedEntries {
             unannounced: self.profiles.get(profile).map_or(ClassSet::EMPTY, Profile::unannounced),
-            entries: self.tree.unbound().filter_map(move |resource| {
-                let slot = self.tree.get(resource)?;
-                slot.contributions().contains_key(&key).then_some(slot.path())
+            entries: self.tree.unbound().filter_map(move |id| {
+                let resource = self.tree.get(id)?;
+                resource.contributions().contains_key(&key).then_some(resource.path())
             }),
         }
     }
@@ -755,8 +753,8 @@ impl Engine {
         let reconfirm: SmallVec<[ProfileId; 4]> = self
             .profiles
             .iter()
-            .filter_map(|(id, a)| {
-                (a.state().is_draining()
+            .filter_map(|(id, candidate)| {
+                (candidate.state().is_draining()
                     && !crate::coverage::has_holding_descendant(
                         &self.tree,
                         &self.profiles,
@@ -796,40 +794,38 @@ impl Engine {
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
-    pub(crate) fn restart_or_finish(
-        &mut self, profile: ProfileId, now: Instant, out: &mut StepOutput,
-    ) {
+    pub(crate) fn restart_or_finish(&mut self, id: ProfileId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
-            self.pending_probe_for(profile).is_none(),
+            self.pending_probe_for(id).is_none(),
             "restart_or_finish: probe slot still armed — the caller must consume it first \
-             (take_owner_probe on a response path); profile = {profile:?}",
+             (take_owner_probe on a response path); profile = {id:?}",
         );
-        let Some(p) = self.profiles.get_mut(profile) else {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let residual = p.take_burst_residual();
+        let residual = profile.take_burst_residual();
         if residual.is_empty()
-            || !matches!(p.state().burst_finish(), Some(BurstFinish::ReturnToIdle))
+            || !matches!(profile.state().burst_finish(), Some(BurstFinish::ReturnToIdle))
         {
-            self.finish_burst_to_idle(profile, out);
+            self.finish_burst_to_idle(id, out);
             return;
         }
         // A Profile with no Sub has no floor to rest a restart on, which `settle_floor` asserts
         // unreachable: the burst finishes.
-        let (Some(settle), Some(p)) = (self.settle_floor(profile), self.profiles.get_mut(profile))
+        let (Some(settle), Some(profile)) = (self.settle_floor(id), self.profiles.get_mut(id))
         else {
-            self.finish_burst_to_idle(profile, out);
+            self.finish_burst_to_idle(id, out);
             return;
         };
         // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
         // folds the burst it restarts.
-        let (max_settle, fold_latched) = (p.max_settle(), p.is_absorb_window_live(now));
-        let parked = p.take_standing_obligation();
-        let deadline = self.timers.schedule(now + max_settle, profile, TimerKind::BurstDeadline);
+        let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
+        let parked = profile.take_standing_obligation();
+        let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         // `map_state` extracts the prior and installs the restart in one reconcile. The non-Active
         // arm is impossible past the test above: it `debug_assert`s and reinstalls the prior, never
         // panicking a release daemon.
-        self.profiles.map_state(profile, |prior| match prior {
+        self.profiles.map_state(id, |prior| match prior {
             ProfileState::Active(_, finish) => (
                 ProfileState::Active(
                     ActiveBurst::PreFire(Box::new(residual.into_pre_fire(
@@ -838,7 +834,7 @@ impl Engine {
                         now,
                         fold_latched,
                         settle,
-                        |at| self.timers.schedule(at, profile, TimerKind::Settle),
+                        |at| self.timers.schedule(at, id, TimerKind::Settle),
                     ))),
                     finish,
                 ),
@@ -858,11 +854,11 @@ impl Engine {
     /// The burst ends over a walk that read nothing into the view: what it owes a read is parked,
     /// for the next burst to re-prove ([`Profile::park_burst_evidence`]), and it restarts or finishes
     /// ([`Self::restart_or_finish`]), whose contract on the walk's slot is this one's.
-    pub(crate) fn abandon_burst(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
-        if let Some(p) = self.profiles.get_mut(profile) {
-            p.park_burst_evidence();
+    pub(crate) fn abandon_burst(&mut self, id: ProfileId, now: Instant, out: &mut StepOutput) {
+        if let Some(profile) = self.profiles.get_mut(id) {
+            profile.park_burst_evidence();
         }
-        self.restart_or_finish(profile, now, out);
+        self.restart_or_finish(id, now, out);
     }
 }
 
@@ -903,11 +899,11 @@ const fn admits(helper: BurstHelper, observed: ProfileStateDiscriminant) -> bool
 fn listed_ancestor(
     anchor: ResourceId, listing: &Arc<DirSnapshot>, path: &Path, tree: &Tree,
 ) -> ResourceId {
-    let Some(rel) = tree.get(anchor).and_then(|a| path.strip_prefix(a.path()).ok()) else {
+    let Some(relative) = tree.get(anchor).and_then(|a| path.strip_prefix(a.path()).ok()) else {
         return anchor;
     };
     let (mut resource, mut frame) = (anchor, listing);
-    for component in rel.components() {
+    for component in relative.components() {
         // A non-UTF-8 component names nothing a listing can hold.
         let Some(segment) = component.as_os_str().to_str() else {
             break;
@@ -941,17 +937,18 @@ fn listed_ancestor(
 ///   so a slot reaped mid-burst cannot collapse the scope below where something was named; the
 ///   descent moves the root only up from it, so no chain is clipped.
 pub(crate) fn walk(
-    p: &Profile, read: PathScope, tree: &Tree,
+    profile: &Profile, read: PathScope, tree: &Tree,
 ) -> Option<(ResourceId, ProofObligation)> {
-    let anchor = p.resource();
+    let anchor = profile.resource();
     let PathScope::Paths(paths) = read else {
         return Some((anchor, ProofObligation::WholeSubtree));
     };
     let chains = NonEmptyPathSet::new(paths.into())?;
-    Some(match p.view_dir() {
-        Some(listing) => {
-            (listed_ancestor(anchor, listing, chains.lca(), tree), ProofObligation::Chains(chains))
-        }
+    Some(match profile.view_dir() {
+        Some(listing) => (
+            listed_ancestor(anchor, listing, chains.lowest_common_ancestor(), tree),
+            ProofObligation::Chains(chains),
+        ),
         None => (anchor, ProofObligation::WholeSubtree),
     })
 }
@@ -963,14 +960,14 @@ mod tests {
     use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests};
     use crate::transitions::NoteOrigin;
     use specter_core::testkit::{
-        covered, denied, dir_snap, dir_snap_nested, empty_program, proven,
+        covered, denied, dir_snapshot, dir_snapshot_nested, empty_program, proven,
     };
     use specter_core::{
         ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind, EntryNote, FsIdentity,
         Input, LeafEntry, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, Profile,
         ProfileIdentity, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceKind,
-        ResourceRole, SpawnSpec, StepOutput, Sub, SubParams, SubtreeScan, TimerKind, WindowOpening,
-        WindowReopening, WindowTrigger,
+        ResourceRole, SpawnSpec, StepOutput, Sub, SubParameters, SubtreeScan, TimerKind,
+        WindowOpening, WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -985,7 +982,7 @@ mod tests {
     fn attach_with_sub(e: &mut Engine, profile: Profile) -> specter_core::ProfileId {
         let id = e.profiles.attach(&mut e.tree, profile);
         let spawn = SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot);
-        e.subs.insert(Sub::declared(id, "w".into(), SubParams { settle: SETTLE, spawn }));
+        e.subs.insert(Sub::declared(id, "w".into(), SubParameters { settle: SETTLE, spawn }));
         id
     }
 
@@ -1005,7 +1002,7 @@ mod tests {
                 None,
             ),
         );
-        list(&mut e, profile, dir_snap(&[]));
+        list(&mut e, profile, dir_snapshot(&[]));
         e.profiles.get_mut(profile).expect("freshly attached").install_anchor_claim_held();
         (e, profile)
     }
@@ -1185,7 +1182,10 @@ mod tests {
         }
 
         let cost = Duration::from_millis(2);
-        let view = dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]);
+        let view = dir_snapshot_nested(&[
+            ("a", covered(dir_snapshot(&[]))),
+            ("b", covered(dir_snapshot(&[]))),
+        ]);
         let _ = crate::testkit::answer_probe(&mut e, profile, proven(view), t0 + cost);
         let mut out = StepOutput::default();
         e.note(
@@ -1211,10 +1211,11 @@ mod tests {
                 UNIX_EPOCH,
                 FsIdentity::synthetic(1, 0),
             );
-            dir_snap_nested(&[("f", ChildEntry::Leaf(leaf))])
+            dir_snapshot_nested(&[("f", ChildEntry::Leaf(leaf))])
         };
-        let view =
-            |size| dir_snap_nested(&[("a", covered(file(size))), ("b", covered(dir_snap(&[])))]);
+        let view = |size| {
+            dir_snapshot_nested(&[("a", covered(file(size))), ("b", covered(dir_snapshot(&[])))])
+        };
         let (mut e, profile, root, _) =
             engine_listing(SubtreeScan::builder().build(), view(0), &["a", "b"]);
         let rp = rpath(&e, root);
@@ -1229,7 +1230,7 @@ mod tests {
         );
         let look = crate::testkit::settle_timer(&e, profile);
         let _ = e.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t0);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t0);
 
         crate::testkit::drain_due(&mut e, t0 + SETTLE);
         let out = crate::testkit::answer_probe(&mut e, profile, proven(view(5)), t0 + SETTLE);
@@ -1254,7 +1255,7 @@ mod tests {
             reached,
         );
 
-        let shown = dir_snap(&[("new", EntryKind::File, 1)]);
+        let shown = dir_snapshot(&[("new", EntryKind::File, 1)]);
         let out = crate::testkit::answer_probe(&mut e, profile, proven(shown), reached);
 
         assert!(out.effects().is_empty(), "a look's answer concludes nothing");
@@ -1274,7 +1275,7 @@ mod tests {
     fn a_look_that_could_not_read_at_a_reached_deadline_is_followed_by_the_closing_read() {
         let denied = BTreeSet::from([Arc::from(Path::new("/root/a/x"))]);
         let unread = ProbeOutcome::SubtreeProven {
-            snapshot: dir_snap(&[]),
+            snapshot: dir_snapshot(&[]),
             authority: ProofAuthority::certify(denied),
         };
         let wanting = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
@@ -1684,7 +1685,10 @@ mod tests {
         list(
             &mut e,
             profile,
-            dir_snap_nested(&[("a", covered(dir_snap(&[]))), ("b", covered(dir_snap(&[])))]),
+            dir_snapshot_nested(&[
+                ("a", covered(dir_snapshot(&[]))),
+                ("b", covered(dir_snapshot(&[]))),
+            ]),
         );
         (e, profile, root, a, b)
     }
@@ -1775,7 +1779,7 @@ mod tests {
         // misread downstream as the anchor's removal.
         let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
-            dir_snap(&[("f", EntryKind::File, 1)]),
+            dir_snapshot(&[("f", EntryKind::File, 1)]),
             &["f"],
         );
         assert_eq!(
@@ -1799,13 +1803,13 @@ mod tests {
         // descent reaches it — not collapsing to the anchor and not returning either leaf.
         let (e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().build(),
-            dir_snap_nested(&[(
+            dir_snapshot_nested(&[(
                 "l1",
-                covered(dir_snap_nested(&[(
+                covered(dir_snapshot_nested(&[(
                     "l2",
-                    covered(dir_snap_nested(&[
-                        ("a", covered(dir_snap(&[("x", EntryKind::File, 1)]))),
-                        ("b", covered(dir_snap(&[("y", EntryKind::File, 2)]))),
+                    covered(dir_snapshot_nested(&[
+                        ("a", covered(dir_snapshot(&[("x", EntryKind::File, 1)]))),
+                        ("b", covered(dir_snapshot(&[("y", EntryKind::File, 2)]))),
                     ])),
                 )])),
             )]),
@@ -1827,7 +1831,7 @@ mod tests {
         // — unable to look `l2` up as a read directory — would refuse.
         let (e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build(),
-            dir_snap_nested(&[("l1", covered(dir_snap(&[("l2", EntryKind::Dir, 2)])))]),
+            dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]),
             &["l1", "l1/l2"],
         );
         assert_eq!(
@@ -1843,7 +1847,7 @@ mod tests {
         // the descent never leaves the anchor — the wholesale-replace arm that always grafts.
         let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            dir_snap(&[("a", EntryKind::Dir, 1)]),
+            dir_snapshot(&[("a", EntryKind::Dir, 1)]),
             &["a"],
         );
         assert_eq!(root_of(&e, profile, path_set(&["/root/a"])), root);
@@ -1858,7 +1862,7 @@ mod tests {
         // walk rooted at `mnt` would carry no prior and could not graft.
         let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
-            dir_snap(&[("mnt", EntryKind::Dir, 1)]),
+            dir_snapshot(&[("mnt", EntryKind::Dir, 1)]),
             &["mnt"],
         );
         assert_eq!(
@@ -1877,7 +1881,7 @@ mod tests {
         // splices into.
         let (e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().build(),
-            dir_snap_nested(&[("a", covered(dir_snap(&[])))]),
+            dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]),
             &["a", "a/c"],
         );
         assert_eq!(
@@ -1895,7 +1899,7 @@ mod tests {
         // stand on.
         let (e, profile, root, _slots) = engine_listing(
             SubtreeScan::builder().build(),
-            dir_snap_nested(&[("a", denied(1))]),
+            dir_snapshot_nested(&[("a", denied(1))]),
             &["a", "a/x"],
         );
         assert_eq!(
@@ -1913,11 +1917,11 @@ mod tests {
         // flood logs).
         let (mut e, profile, _root, slots) = engine_listing(
             SubtreeScan::builder().build(),
-            dir_snap_nested(&[(
+            dir_snapshot_nested(&[(
                 "a",
-                covered(dir_snap_nested(&[
-                    ("gone", covered(dir_snap(&[]))),
-                    ("kept", covered(dir_snap(&[]))),
+                covered(dir_snapshot_nested(&[
+                    ("gone", covered(dir_snapshot(&[]))),
+                    ("kept", covered(dir_snapshot(&[]))),
                 ])),
             )]),
             &["a", "a/gone", "a/kept"],
@@ -2236,11 +2240,11 @@ mod tests {
         list(
             &mut e,
             profile,
-            dir_snap_nested(&[(
+            dir_snapshot_nested(&[(
                 "sub",
-                covered(dir_snap_nested(&[
-                    ("a", covered(dir_snap(&[]))),
-                    ("b", covered(dir_snap(&[]))),
+                covered(dir_snapshot_nested(&[
+                    ("a", covered(dir_snapshot(&[]))),
+                    ("b", covered(dir_snapshot(&[]))),
                 ])),
             )]),
         );

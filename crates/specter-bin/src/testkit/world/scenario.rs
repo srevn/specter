@@ -100,25 +100,25 @@ impl Scenario {
         self
     }
 
-    /// How the commands of the first watch's `k`-th run (1-based) run: as [`Command::default`] where
+    /// How the commands of the first watch's `nth` run (1-based) run: as [`Command::default`] where
     /// none is given.
     #[must_use]
-    pub fn command(mut self, k: u32, command: Command) -> Self {
-        self.commands.push((None, k, command));
+    pub fn command(mut self, nth: u32, command: Command) -> Self {
+        self.commands.push((None, nth, command));
         self
     }
 
-    /// How the commands of the `k`-th run of the Sub shown as `sub` run.
+    /// How the commands of the `nth` run of the Sub shown as `sub` run.
     #[must_use]
-    pub fn command_of(mut self, sub: &str, k: u32, command: Command) -> Self {
-        self.commands.push((Some(sub.into()), k, command));
+    pub fn command_of(mut self, sub: &str, nth: u32, command: Command) -> Self {
+        self.commands.push((Some(sub.into()), nth, command));
         self
     }
 
     /// The last instant stepped; the answer's end states are read after it.
     #[must_use]
-    pub const fn until(mut self, ms: u64) -> Self {
-        self.until = ms;
+    pub const fn until(mut self, until: u64) -> Self {
+        self.until = until;
         self
     }
 
@@ -197,14 +197,14 @@ impl Watch {
     }
 
     #[must_use]
-    pub const fn settle(mut self, ms: u64) -> Self {
-        self.settle = ms;
+    pub const fn settle(mut self, settle: u64) -> Self {
+        self.settle = settle;
         self
     }
 
     #[must_use]
-    pub const fn max_settle(mut self, ms: u64) -> Self {
-        self.max_settle = ms;
+    pub const fn max_settle(mut self, max_settle: u64) -> Self {
+        self.max_settle = max_settle;
         self
     }
 
@@ -240,38 +240,38 @@ impl Watch {
 /// When a change or an input is due.
 #[derive(Debug, Clone)]
 pub enum At {
-    /// `ms` after the origin.
+    /// Milliseconds after the origin.
     Origin(u64),
-    /// `after` ms past the instant the `k`-th run (1-based) of `sub` was fired; the first watch's
+    /// `after` ms past the instant the `nth` run (1-based) of `sub` was fired; the first watch's
     /// where `sub` is `None`.
-    Fire { sub: Option<CompactString>, k: u32, after: u64 },
+    Fire { sub: Option<CompactString>, nth: u32, after: u64 },
     /// `after` ms past the instant that run's last completion was stepped.
-    Exit { sub: Option<CompactString>, k: u32, after: u64 },
+    Exit { sub: Option<CompactString>, nth: u32, after: u64 },
     /// `after` ms past the instant the first walk to list `path` read it: of any watch where `sub`
     /// is `None`, else of the Profile the Sub named `sub` stands on.
     Read { sub: Option<CompactString>, path: CompactString, after: u64 },
 }
 
 impl From<u64> for At {
-    fn from(ms: u64) -> Self {
-        Self::Origin(ms)
+    fn from(millis: u64) -> Self {
+        Self::Origin(millis)
     }
 }
 
 impl At {
     #[must_use]
-    pub const fn fire(k: u32, after: u64) -> Self {
-        Self::Fire { sub: None, k, after }
+    pub const fn fire(nth: u32, after: u64) -> Self {
+        Self::Fire { sub: None, nth, after }
     }
 
     #[must_use]
-    pub fn fire_of(sub: &str, k: u32, after: u64) -> Self {
-        Self::Fire { sub: Some(sub.into()), k, after }
+    pub fn fire_of(sub: &str, nth: u32, after: u64) -> Self {
+        Self::Fire { sub: Some(sub.into()), nth, after }
     }
 
     #[must_use]
-    pub const fn exit(k: u32, after: u64) -> Self {
-        Self::Exit { sub: None, k, after }
+    pub const fn exit(nth: u32, after: u64) -> Self {
+        Self::Exit { sub: None, nth, after }
     }
 
     #[must_use]
@@ -496,7 +496,7 @@ impl Which {
         match self {
             Self::All => true,
             Self::For(file) => {
-                matches!(&effect.target, EffectTarget::PerFile { segment, .. } if segment == file)
+                matches!(&effect.target, EffectTarget::PerFile { relative, .. } if relative == file)
             }
         }
     }
@@ -517,8 +517,8 @@ impl Default for Command {
 
 impl Command {
     #[must_use]
-    pub fn lasting(ms: u64) -> Self {
-        Self { lasts: ms, ..Self::default() }
+    pub fn lasting(lasts: u64) -> Self {
+        Self { lasts, ..Self::default() }
     }
 
     #[must_use]
@@ -548,11 +548,11 @@ impl Command {
         self
     }
 
-    /// Stopped, dies `ms` later, as a command that cleans up on its SIGTERM: under the grace the
-    /// daemon gives it before its SIGKILL.
+    /// Stopped, dies after `dies` ms, as a command that cleans up on its SIGTERM: under the grace
+    /// the daemon gives it before its SIGKILL.
     #[must_use]
-    pub const fn dying(mut self, ms: u64) -> Self {
-        self.dies = ms;
+    pub const fn dying(mut self, dies: u64) -> Self {
+        self.dies = dies;
         self
     }
 

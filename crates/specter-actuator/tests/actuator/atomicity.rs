@@ -12,7 +12,7 @@
 
 use super::{Harness, next_corr};
 use specter_actuator::testkit::{per_file_effect, steps_program};
-use specter_core::testkit::nz;
+use specter_core::testkit::non_zero;
 use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ use std::time::Duration;
 ///    outstanding accounting.
 #[test]
 fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
-    let mut h = Harness::new(nz(4));
+    let mut h = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
     // `/bin/sleep` accepts decimal-seconds on BSD, GNU coreutils, and macOS — we hand it the literal
     // seconds string so we don't need a `u64 → f64` cast.

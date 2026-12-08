@@ -1,7 +1,7 @@
 //! One fire cycle of a Profile: its two sides across the fire, their phases and timers, and the
 //! verdict a walk's answer folds to.
 
-use crate::diag::SubRef;
+use crate::diagnostic::SubRef;
 use crate::diff::{Diff, EntryRef};
 use crate::effect::Termination;
 use crate::ids::{CorrelationId, ResourceId, TimerId};
@@ -753,8 +753,8 @@ pub fn reopens(
     let mut sort = Sort::new(diff, base, heard, owed);
     // A break only ends the sort early: what it tallied is the answer either way.
     let _ = sort.check(diff, prior, answer, proof);
-    let (by, rel) = sort.reopening?;
-    let path = sort.at(rel);
+    let (by, relative) = sort.reopening?;
+    let path = sort.at(relative);
     Some(WindowReopening { by, owed: sort.owed.into_iter().collect(), path: Some(path) })
 }
 
@@ -788,13 +788,13 @@ impl<'a> Sort<'a> {
             listings: keyed(heard, |named| &named.listings, base),
             files: keyed(heard, |named| &named.files, base),
             gone: keyed(heard, |named| &named.gone, base),
-            deleted: directories(&diff.deleted),
-            created: directories(&diff.created),
+            deleted: dirs(&diff.deleted),
+            created: dirs(&diff.created),
             moved: diff
                 .renamed
                 .iter()
                 .filter(|rename| rename.to.kind == EntryKind::Dir)
-                .map(|rename| (rename.to.segment.as_str(), rename.from.segment.as_str()))
+                .map(|rename| (rename.to.relative.as_str(), rename.from.relative.as_str()))
                 .collect(),
             owes,
             reopening: None,
@@ -808,49 +808,49 @@ impl<'a> Sort<'a> {
         &mut self, diff: &'a Diff, prior: &TreeSnapshot, answer: &TreeSnapshot, proof: ClassSet,
     ) -> ControlFlow<()> {
         if proof.contains(ClassSet::STRUCTURE) {
-            diff.deleted.iter().try_for_each(|entry| self.check_gone(&entry.segment))?;
-            diff.created.iter().try_for_each(|entry| self.check_first_seen(&entry.segment))?;
+            diff.deleted.iter().try_for_each(|entry| self.check_gone(&entry.relative))?;
+            diff.created.iter().try_for_each(|entry| self.check_first_seen(&entry.relative))?;
             diff.renamed.iter().try_for_each(|rename| {
-                self.check_renamed(&rename.from.segment, &rename.to.segment)
+                self.check_renamed(&rename.from.relative, &rename.to.relative)
             })?;
         }
         if proof.contains(ClassSet::CONTENT) {
             diff.renamed
                 .iter()
                 .filter(|rename| {
-                    leaf_differs(prior, answer, &rename.from.segment, &rename.to.segment)
+                    leaf_differs(prior, answer, &rename.from.relative, &rename.to.relative)
                 })
                 .try_for_each(|rename| {
-                    self.check_rewritten(&rename.from.segment, &rename.to.segment)
+                    self.check_rewritten(&rename.from.relative, &rename.to.relative)
                 })?;
-            diff.modified.iter().try_for_each(|entry| self.check_modified(&entry.segment))?;
+            diff.modified.iter().try_for_each(|entry| self.check_modified(&entry.relative))?;
         }
         ControlFlow::Continue(())
     }
 
     /// A known entry gone, unless it went with its directory: its own departure, or an event at its
     /// directory, announces it.
-    fn check_gone(&mut self, rel: &'a str) -> ControlFlow<()> {
-        if !is_under(rel, &self.deleted)
-            && !self.heard_gone(rel)
-            && !self.heard_listing(parent(rel))
+    fn check_gone(&mut self, relative: &'a str) -> ControlFlow<()> {
+        if !is_under(relative, &self.deleted)
+            && !self.heard_gone(relative)
+            && !self.heard_listing(parent(relative))
         {
-            return self.reopen_by_surprise(rel, parent(rel));
+            return self.reopen_by_surprise(relative, parent(relative));
         }
         ControlFlow::Continue(())
     }
 
     /// An entry for the first time, unless it came with its directory: an event at its directory,
     /// or a departure at its own name whose object another replaced, announces it.
-    fn check_first_seen(&mut self, rel: &'a str) -> ControlFlow<()> {
-        if is_under(rel, &self.created) {
+    fn check_first_seen(&mut self, relative: &'a str) -> ControlFlow<()> {
+        if is_under(relative, &self.created) {
             return ControlFlow::Continue(());
         }
-        if self.heard_listing(parent(rel)) || self.heard_gone(rel) {
-            self.reopen_by_event(rel);
+        if self.heard_listing(parent(relative)) || self.heard_gone(relative) {
+            self.reopen_by_event(relative);
             ControlFlow::Continue(())
         } else {
-            self.reopen_by_surprise(rel, parent(rel))
+            self.reopen_by_surprise(relative, parent(relative))
         }
     }
 
@@ -880,11 +880,11 @@ impl<'a> Sort<'a> {
 
     /// A known file whose bytes moved: an event at it announces it; a departure at its name says
     /// another object took the number, seen for the first time.
-    fn check_modified(&mut self, rel: &'a str) -> ControlFlow<()> {
-        if self.heard_gone(rel) {
-            self.reopen_by_event(rel);
-        } else if !self.files.contains(rel) {
-            return self.reopen_by_surprise(rel, rel);
+    fn check_modified(&mut self, relative: &'a str) -> ControlFlow<()> {
+        if self.heard_gone(relative) {
+            self.reopen_by_event(relative);
+        } else if !self.files.contains(relative) {
+            return self.reopen_by_surprise(relative, relative);
         }
         ControlFlow::Continue(())
     }
@@ -902,34 +902,35 @@ impl<'a> Sort<'a> {
             || self.moved.get(dir).is_some_and(|old| self.listings.contains(old))
     }
 
-    /// Whether the entry at `rel` was heard to leave its name, under its path or under the old path
-    /// of its directory.
-    fn heard_gone(&self, rel: &str) -> bool {
-        self.gone.contains(rel)
+    /// Whether the entry at `relative` was heard to leave its name, under its path or under the old
+    /// path of its directory.
+    fn heard_gone(&self, relative: &str) -> bool {
+        self.gone.contains(relative)
             || self
                 .moved
-                .get(parent(rel))
-                .is_some_and(|old| self.gone.contains(format!("{old}/{}", name(rel)).as_str()))
+                .get(parent(relative))
+                .is_some_and(|old| self.gone.contains(format!("{old}/{}", name(relative)).as_str()))
     }
 
-    /// The path of `rel` under `base`; the empty `rel` is `base` itself (a file anchor's own leaf).
-    fn at(&self, rel: &str) -> Arc<Path> {
-        if rel.is_empty() { Arc::from(self.base) } else { Arc::from(self.base.join(rel)) }
+    /// The path of `relative` under `base`; the empty `relative` is `base` itself (a file anchor's
+    /// own leaf).
+    fn at(&self, relative: &str) -> Arc<Path> {
+        if relative.is_empty() { Arc::from(self.base) } else { Arc::from(self.base.join(relative)) }
     }
 
-    /// A difference at `rel` something announced, an entry seen for the first time: the window
+    /// A difference at `relative` something announced, an entry seen for the first time: the window
     /// reopens by an event, there where nothing reopened it before.
-    fn reopen_by_event(&mut self, rel: &'a str) {
-        self.reopening.get_or_insert((WindowTrigger::Event, rel));
+    fn reopen_by_event(&mut self, relative: &'a str) {
+        self.reopening.get_or_insert((WindowTrigger::Event, relative));
     }
 
-    /// A difference at `rel` nothing announced: the window reopens by a surprise, there where no
-    /// surprise reopened it before, and `owed` — `rel`, or the directory that held it — is owed a
-    /// read. A burst that owes the whole subtree reads it anyway, so nothing is owed, and the sort
-    /// is settled: no difference after a surprise can move it.
-    fn reopen_by_surprise(&mut self, rel: &'a str, owed: &str) -> ControlFlow<()> {
+    /// A difference at `relative` nothing announced: the window reopens by a surprise, there where
+    /// no surprise reopened it before, and `owed` — `relative`, or the directory that held it — is
+    /// owed a read. A burst that owes the whole subtree reads it anyway, so nothing is owed, and
+    /// the sort is settled: no difference after a surprise can move it.
+    fn reopen_by_surprise(&mut self, relative: &'a str, owed: &str) -> ControlFlow<()> {
         if !matches!(self.reopening, Some((WindowTrigger::Surprise, _))) {
-            self.reopening = Some((WindowTrigger::Surprise, rel));
+            self.reopening = Some((WindowTrigger::Surprise, relative));
         }
         match self.owes {
             PathScope::Paths(_) => {
@@ -956,29 +957,29 @@ fn keyed<'a>(
 }
 
 /// The directories among `entries`, by relative path.
-fn directories(entries: &[EntryRef]) -> BTreeSet<&str> {
+fn dirs(entries: &[EntryRef]) -> BTreeSet<&str> {
     entries
         .iter()
         .filter(|entry| entry.kind == EntryKind::Dir)
-        .map(|entry| entry.segment.as_str())
+        .map(|entry| entry.relative.as_str())
         .collect()
 }
 
-/// Whether `rel` lies directly in one of `directories`.
-fn is_under(rel: &str, directories: &BTreeSet<&str>) -> bool {
-    directories.contains(parent(rel))
+/// Whether `relative` lies directly in one of `dirs`.
+fn is_under(relative: &str, dirs: &BTreeSet<&str>) -> bool {
+    dirs.contains(parent(relative))
 }
 
-/// The directory `rel` lies in: the empty path for an entry directly under `base`, the key [`keyed`]
-/// gives `base`. No directory a diff lists has that key: the one entry at the empty path is a file
-/// anchor's own leaf.
-fn parent(rel: &str) -> &str {
-    rel.rsplit_once('/').map_or("", |(dir, _)| dir)
+/// The directory `relative` lies in: the empty path for an entry directly under `base`, the key
+/// [`keyed`] gives `base`. No directory a diff lists has that key: the one entry at the empty path
+/// is a file anchor's own leaf.
+fn parent(relative: &str) -> &str {
+    relative.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// The last component of `rel`.
-fn name(rel: &str) -> &str {
-    rel.rsplit_once('/').map_or(rel, |(_, name)| name)
+/// The last component of `relative`.
+fn name(relative: &str) -> &str {
+    relative.rsplit_once('/').map_or(relative, |(_, name)| name)
 }
 
 /// Whether the leaf renamed `from` → `to` moved its size or mtime too, read in the two views.
@@ -989,10 +990,10 @@ fn leaf_differs(prior: &TreeSnapshot, answer: &TreeSnapshot, from: &str, to: &st
     }
 }
 
-/// The leaf at `rel` in `view`; a file anchor's view holds no entry beneath it.
-fn leaf_at<'v>(view: &'v TreeSnapshot, rel: &str) -> Option<&'v LeafEntry> {
+/// The leaf at `relative` in `view`; a file anchor's view holds no entry beneath it.
+fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &str) -> Option<&'v LeafEntry> {
     match view {
-        TreeSnapshot::Dir(listing) => match listing.entry_at(rel)?.1 {
+        TreeSnapshot::Dir(listing) => match listing.entry_at(relative)?.1 {
             ChildEntry::Leaf(leaf) => Some(leaf),
             ChildEntry::Dir(_) => None,
         },
@@ -1471,7 +1472,8 @@ mod tests {
     use crate::probe::ProbeSlot;
     use crate::resource::ResourceRole;
     use crate::testkit::{
-        awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, tid, unit_pre,
+        awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, timer,
+        unit_pre,
     };
     use crate::tree::Tree;
     use smallvec::smallvec;
@@ -1489,8 +1491,8 @@ mod tests {
     /// Settle on Batching returns the carried token.
     #[test]
     fn timer_token_settle_on_batching_returns_its_timer() {
-        let pre = batching_burst(tid(7), tid(99));
-        assert_eq!(pre.timer_token(TimerKind::Settle), Some(tid(7)));
+        let pre = batching_burst(timer(7), timer(99));
+        assert_eq!(pre.timer_token(TimerKind::Settle), Some(timer(7)));
     }
 
     /// `BurstDeadline` on any pre-fire phase returns the burst's deadline while it is armed, and
@@ -1501,7 +1503,7 @@ mod tests {
         let resource = tree.ensure_root("anchor", ResourceRole::User);
         let sent = Instant::now();
         for phase in [
-            PreFirePhase::Batching { reach: Reach::Close, timer: tid(1) },
+            PreFirePhase::Batching { reach: Reach::Close, timer: timer(1) },
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::empty(),
@@ -1512,8 +1514,8 @@ mod tests {
             },
             PreFirePhase::Draining,
         ] {
-            let mut pre = unit_pre(phase, tid(42));
-            assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(tid(42)));
+            let mut pre = unit_pre(phase, timer(42));
+            assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(timer(42)));
             pre.deadline = Deadline::Reached;
             assert_eq!(pre.timer_token(TimerKind::BurstDeadline), None);
         }
@@ -1535,7 +1537,7 @@ mod tests {
             },
             PreFirePhase::Draining,
         ] {
-            let pre = unit_pre(phase, tid(42));
+            let pre = unit_pre(phase, timer(42));
             assert!(pre.timer_token(TimerKind::Settle).is_none());
         }
     }
@@ -1549,7 +1551,7 @@ mod tests {
         let undischarged = ProofAuthority::certify(
             ["b/denied", "a/denied"].into_iter().map(|p| Arc::from(Path::new(p))).collect(),
         );
-        let (armed, reached) = (Deadline::Armed(tid(1)), Deadline::Reached);
+        let (armed, reached) = (Deadline::Armed(timer(1)), Deadline::Reached);
         let open = Window::Open(WindowTrigger::Surprise);
         for window in [Window::Closed, open] {
             assert_eq!(quiescence_verdict(&undischarged, &armed, window), QuiescenceVerdict::Retry);
@@ -1575,9 +1577,9 @@ mod tests {
     /// A pre-fire burst answers for the timers it holds, and a post-fire one holds none.
     #[test]
     fn active_burst_timer_token_dispatches_by_lifecycle() {
-        let pre = ActiveBurst::PreFire(Box::new(batching_burst(tid(3), tid(4))));
-        assert_eq!(pre.timer_token(TimerKind::Settle), Some(tid(3)));
-        assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(tid(4)));
+        let pre = ActiveBurst::PreFire(Box::new(batching_burst(timer(3), timer(4))));
+        assert_eq!(pre.timer_token(TimerKind::Settle), Some(timer(3)));
+        assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(timer(4)));
 
         let post = ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 1))));
         assert!(post.timer_token(TimerKind::Settle).is_none());
@@ -1727,7 +1729,7 @@ mod tests {
     #[test]
     fn rest_takes_a_look_where_one_is_owed_before_the_close() {
         let born = Instant::now();
-        let mut pre = batching_burst(tid(1), tid(2));
+        let mut pre = batching_burst(timer(1), timer(2));
         pre.next_read = born;
         pre.opened = Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None });
         assert_eq!(pre.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
@@ -1752,7 +1754,7 @@ mod tests {
         let mut armed = None;
 
         let pre = PreFireBurst::new(
-            tid(1),
+            timer(1),
             named,
             PathScope::default(),
             Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None }),
@@ -1761,13 +1763,14 @@ mod tests {
             SETTLE,
             |at| {
                 armed = Some(at);
-                tid(2)
+                timer(2)
             },
         );
 
-        assert!(
-            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Look, timer } if timer == tid(2))
-        );
+        assert!(matches!(
+            pre.phase,
+            PreFirePhase::Batching { reach: Reach::Look, timer: t } if t == timer(2)
+        ));
         assert_eq!(armed, Some(born));
     }
 
@@ -1779,14 +1782,15 @@ mod tests {
         let now = Instant::now();
         let mut armed = None;
         let pre = Residual { named: files_said(&["c1", "c2"]), ..Residual::default() }
-            .into_pre_fire(PathScope::default(), tid(7), now, false, SETTLE, |at| {
+            .into_pre_fire(PathScope::default(), timer(7), now, false, SETTLE, |at| {
                 armed = Some(at);
-                tid(8)
+                timer(8)
             });
-        assert_eq!(pre.deadline, Deadline::Armed(tid(7)));
-        assert!(
-            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Close, timer } if timer == tid(8))
-        );
+        assert_eq!(pre.deadline, Deadline::Armed(timer(7)));
+        assert!(matches!(
+            pre.phase,
+            PreFirePhase::Batching { reach: Reach::Close, timer: t } if t == timer(8)
+        ));
         assert_eq!(armed, Some(now + SETTLE), "the close, a settle after its birth");
         assert_eq!(held(&pre.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
         assert!(pre.owed.is_empty());
@@ -1813,9 +1817,9 @@ mod tests {
             opened: Some(said.clone()),
             ..Residual::default()
         }
-        .into_pre_fire(PathScope::default(), tid(1), now, false, SETTLE, |at| {
+        .into_pre_fire(PathScope::default(), timer(1), now, false, SETTLE, |at| {
             armed = Some(at);
-            tid(2)
+            timer(2)
         });
         assert_eq!(pre.opened, Some(said));
         assert_eq!(armed, Some(born + SETTLE));
@@ -1838,7 +1842,7 @@ mod tests {
             opened: Some(said.clone()),
             ..Residual::default()
         }
-        .into_pre_fire(PathScope::default(), tid(1), now, false, SETTLE, |_| tid(2));
+        .into_pre_fire(PathScope::default(), timer(1), now, false, SETTLE, |_| timer(2));
         assert!(
             matches!(&owing.owed, PathScope::Paths(owed) if held(owed) == [Path::new("/w/c1")])
         );
@@ -1849,7 +1853,7 @@ mod tests {
 
         let parked =
             Residual { named: files_said(&["c2"]), opened: Some(said), ..Residual::default() }
-                .into_pre_fire(PathScope::Whole, tid(1), now, false, SETTLE, |_| tid(2));
+                .into_pre_fire(PathScope::Whole, timer(1), now, false, SETTLE, |_| timer(2));
         assert!(matches!(parked.owed, PathScope::Whole), "it owes what was parked");
         assert_eq!(
             parked.opened,
@@ -1867,7 +1871,7 @@ mod tests {
             (StableReason::Forced(WindowTrigger::Event), false),
             (StableReason::Forced(WindowTrigger::Surprise), true),
         ] {
-            let mut pre = batching_burst(tid(1), tid(2));
+            let mut pre = batching_burst(timer(1), timer(2));
             pre.named = files_said(&["c1"]);
             pre.owed = PathScope::Paths(path_set(&["/w/c0"]));
             pre.discharge(reason);
@@ -1879,7 +1883,7 @@ mod tests {
     /// The fire carries what the burst holds as the residual, and no window.
     #[test]
     fn the_fire_carries_what_the_burst_holds_and_no_window() {
-        let mut pre = batching_burst(tid(1), tid(2));
+        let mut pre = batching_burst(timer(1), timer(2));
         pre.named = files_said(&["c1"]);
         pre.owed = PathScope::Paths(path_set(&["/w/c0"]));
         pre.opened =
@@ -1929,7 +1933,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "fold-latched burst must not fire")]
     fn into_post_fire_panics_on_latched_burst_in_debug() {
-        let mut pre = batching_burst(tid(7), tid(99));
+        let mut pre = batching_burst(timer(7), timer(99));
         pre.latch_fold();
         let _ = pre.into_post_fire(run(1, 1));
     }
@@ -1940,11 +1944,11 @@ mod tests {
     fn a_restart_threads_the_fold_latch() {
         let pre = Residual { named: files_said(&["c1"]), ..Residual::default() }.into_pre_fire(
             PathScope::default(),
-            tid(1),
+            timer(1),
             Instant::now(),
             true,
             SETTLE,
-            |_| tid(2),
+            |_| timer(2),
         );
         assert!(pre.fold_latched.is_latched());
     }
@@ -1958,7 +1962,7 @@ mod tests {
         use crate::diff::Diff;
         use crate::inode::FsIdentity;
         use crate::snapshot::{
-            ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, LeafEntry, TreeSnapshot,
+            ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, TreeSnapshot,
             diff_dir_pair,
         };
         use crate::sub::ClassSet;
@@ -1984,7 +1988,7 @@ mod tests {
 
         fn listing(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
             Arc::new(DirSnapshot::new(
-                DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
+                DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
                 0,
                 children
                     .iter()

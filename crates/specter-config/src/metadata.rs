@@ -3,18 +3,18 @@
 //!
 //! Two production callsites:
 //!
-//! - [`Config::from_path_with_meta`](crate::Config::from_path_with_meta) captures meta atomically
-//!   with the content read, via `f.metadata()` on the same `File` handle that produced the bytes.
-//!   The handle pins the inode, so subsequent path-level renames (atomic-save) cannot mutate the
-//!   captured value.
-//! - [`FileMeta::from_path`] re-reads meta path-resolved, used by the driver's settle-expiry filter
-//!   to ask "did anything substantive change?" without a full TOML parse.
+//! - [`Config::from_path_with_metadata`](crate::Config::from_path_with_metadata) captures metadata
+//!   atomically with the content read, via `f.metadata()` on the same `File` handle that produced
+//!   the bytes. The handle pins the inode, so subsequent path-level renames (atomic-save) cannot
+//!   mutate the captured value.
+//! - [`FileMetadata::from_path`] re-reads metadata path-resolved, used by the driver's settle-expiry
+//!   filter to ask "did anything substantive change?" without a full TOML parse.
 //!
 //! `from_path` follows symlinks (`std::fs::metadata`, not `symlink_metadata`) so its inode space is
-//! the same as `File::open + f.metadata()`. Lstat-only would compare the symlink's own meta against
-//! the loader's stored target-inode meta — the two occupy disjoint inode spaces and never agree,
-//! reload-storming the driver. `metadata` also surfaces target-content edits through a symlink (the
-//! lstat'd symlink's own mtime is unchanged when the target is edited).
+//! the same as `File::open + f.metadata()`. Lstat-only would compare the symlink's own metadata
+//! against the loader's stored target-inode metadata — the two occupy disjoint inode spaces and never
+//! agree, reload-storming the driver. `metadata` also surfaces target-content edits through a symlink
+//! (the lstat'd symlink's own mtime is unchanged when the target is edited).
 
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
@@ -26,19 +26,19 @@ use std::path::Path;
 /// `mode` / `uid` / `gid` are load-bearing alongside `mtime_*`: `chmod` and `chown` move them but
 /// not `mtime`, so without them a config that returns to readable after a temporary `EACCES`
 /// (operator `chmod 600` → daemon lacks read → operator `chmod 644`) would never recover via
-/// auto-reload — the post-recovery lstat would compare equal to the pre-EACCES stored meta.
+/// auto-reload — the post-recovery lstat would compare equal to the pre-EACCES stored metadata.
 ///
 /// Why not `ctime`? `ctime` catches the same recovery case but also moves on `setxattr` / `chflags`
 /// / `utimes` — including macOS `LaunchServices`' `com.apple.lastuseddate#PS` xattr write on every
 /// Finder open / Quick Look — which would reload-storm the driver on a quiet config file. Mode +
 /// ownership is the precise filter for "could this affect bytes or readability"; ctime is too coarse.
 ///
-/// The cycle recovery further requires `loader.config_meta` to rotate on **every** read attempt
+/// The cycle recovery further requires `loader.config_metadata` to rotate on **every** read attempt
 /// (success or failure), not just on success — see `EngineDriver::on_reload`'s parse-fail branch.
-/// Without that, the chmod-EACCES recovery cycle is silently broken: the stored meta freezes at the
-/// pre-tighten state, and the post-loosen lstat compares equal to it because mode is bistable.
+/// Without that, the chmod-EACCES recovery cycle is silently broken: the stored metadata freezes at
+/// the pre-tighten state, and the post-loosen lstat compares equal to it because mode is bistable.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct FileMeta {
+pub struct FileMetadata {
     pub inode: u64,
     pub device: u64,
     pub mtime_sec: i64,
@@ -49,20 +49,20 @@ pub struct FileMeta {
     pub gid: u32,
 }
 
-impl FileMeta {
-    /// Project a `std::fs::Metadata` into a `FileMeta`. The single canonical projection — used both
-    /// by the atomic open+stat+read path and by [`Self::from_path`].
+impl FileMetadata {
+    /// Project a `std::fs::Metadata` into a `FileMetadata`. The single canonical projection — used
+    /// both by the atomic open+stat+read path and by [`Self::from_path`].
     #[must_use]
-    pub fn from_metadata(m: &Metadata) -> Self {
+    pub fn from_metadata(metadata: &Metadata) -> Self {
         Self {
-            inode: m.ino(),
-            device: m.dev(),
-            mtime_sec: m.mtime(),
-            mtime_nsec: m.mtime_nsec(),
-            size: m.len(),
-            mode: m.mode(),
-            uid: m.uid(),
-            gid: m.gid(),
+            inode: metadata.ino(),
+            device: metadata.dev(),
+            mtime_sec: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+            size: metadata.len(),
+            mode: metadata.mode(),
+            uid: metadata.uid(),
+            gid: metadata.gid(),
         }
     }
 
@@ -77,7 +77,7 @@ impl FileMeta {
 
 #[cfg(test)]
 mod tests {
-    use super::FileMeta;
+    use super::FileMetadata;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use tempfile::TempDir;
@@ -92,7 +92,7 @@ mod tests {
         let p = dir.path().join("a.toml");
         write(&p, b"hello");
 
-        let meta = FileMeta::from_path(&p).unwrap();
+        let meta = FileMetadata::from_path(&p).unwrap();
 
         assert_ne!(meta.inode, 0, "inode should be non-zero on any real FS");
         assert_eq!(meta.size, 5);
@@ -112,8 +112,8 @@ mod tests {
         write(&target, b"hello");
         std::os::unix::fs::symlink(&target, &link).expect("symlink");
 
-        let meta_target = FileMeta::from_path(&target).unwrap();
-        let meta_link = FileMeta::from_path(&link).unwrap();
+        let meta_target = FileMetadata::from_path(&target).unwrap();
+        let meta_link = FileMetadata::from_path(&link).unwrap();
 
         // Symlink-follow: both paths resolve to the same inode, so the captured metas are bit-equal.
         // Lstat-only would diverge here.
@@ -128,7 +128,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("never-existed.toml");
 
-        let err = FileMeta::from_path(&missing).unwrap_err();
+        let err = FileMetadata::from_path(&missing).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 
@@ -144,13 +144,13 @@ mod tests {
         perms.set_mode(0o644);
         std::fs::set_permissions(&p, perms).unwrap();
 
-        let before = FileMeta::from_path(&p).unwrap();
+        let before = FileMetadata::from_path(&p).unwrap();
 
         let mut perms = std::fs::metadata(&p).unwrap().permissions();
         perms.set_mode(0o600);
         std::fs::set_permissions(&p, perms).unwrap();
 
-        let after = FileMeta::from_path(&p).unwrap();
+        let after = FileMetadata::from_path(&p).unwrap();
 
         assert_ne!(
             before.mode, after.mode,
@@ -166,9 +166,9 @@ mod tests {
 
     #[test]
     fn fstat_on_open_handle_is_inode_pinned_across_rename() {
-        // The atomicity claim of `Config::from_path_with_meta`: once `File::open` binds f to inode-X,
-        // `f.metadata()` keeps returning inode-X's meta regardless of subsequent path-level renames.
-        // Verifies the building block independently of the Config wrapper.
+        // The atomicity claim of `Config::from_path_with_metadata`: once `File::open` binds f to
+        // inode-X, `f.metadata()` keeps returning inode-X's meta regardless of subsequent path-level
+        // renames. Verifies the building block independently of the Config wrapper.
         //
         // Every fingerprinted field is rename-stable: rename moves the path, not the inode's bytes
         // / mtime / mode / ownership. The full struct equality below pins the property end-to-end.
@@ -177,14 +177,14 @@ mod tests {
         write(&p, b"original");
 
         let f = std::fs::File::open(&p).unwrap();
-        let m_open = FileMeta::from_metadata(&f.metadata().unwrap());
+        let m_open = FileMetadata::from_metadata(&f.metadata().unwrap());
 
         let backup = dir.path().join("a.toml.bak");
         std::fs::rename(&p, &backup).unwrap();
         write(&p, b"replacement-with-different-length-bytes");
 
-        let m_after_rename = FileMeta::from_metadata(&f.metadata().unwrap());
-        let m_path = FileMeta::from_path(&p).unwrap();
+        let m_after_rename = FileMetadata::from_metadata(&f.metadata().unwrap());
+        let m_path = FileMetadata::from_path(&p).unwrap();
 
         assert_eq!(
             m_open, m_after_rename,

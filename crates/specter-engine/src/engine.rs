@@ -25,7 +25,7 @@ use specter_core::{
 // Registries.
 use specter_core::{
     ClassSet, MintEntry, MintSpec, ProfileIdentity, ScanPath, Sub, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubParams, SubRegistry,
+    SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry,
 };
 // Per-Resource bookkeeping.
 use specter_core::ResourceKind;
@@ -118,8 +118,8 @@ impl Engine {
             Input::FsEvent { resource, event } => {
                 self.on_fs_event(resource, event, now, &mut out);
             }
-            Input::ProbeResponse(resp) => {
-                self.on_probe_response(resp, now, &mut out);
+            Input::ProbeResponse(probe_response) => {
+                self.on_probe_response(probe_response, now, &mut out);
             }
             Input::TimerExpired { profile, kind, id } => {
                 self.on_timer_expired(profile, kind, id, now, &mut out);
@@ -136,7 +136,7 @@ impl Engine {
             Input::SensorOverflow { scope } => {
                 self.on_sensor_overflow(scope, now, &mut out);
             }
-            Input::AttachSub(req) => self.attach_sub(req, now, &mut out),
+            Input::AttachSub(request) => self.attach_sub(request, now, &mut out),
             Input::DetachSub(sub) => {
                 // [`Input::DetachSub`] is the engine's public detach surface. Its sole external
                 // producer is the bin's IPC `disable` handler. Hardcode the canonical reason here
@@ -164,7 +164,7 @@ impl Engine {
     /// so its fresh anchor seeds cold and its descent enters unwitnessed.
     ///
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
-    /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the params it runs. For a pattern
+    /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
     /// they are sealed into the template's [`MintSpec`], what it stamps onto each Sub it mints, while
     /// its own Profile takes the pattern's identity ([`ProfileIdentity::discovery`]) and is founded
     /// at the discovery debounce.
@@ -202,8 +202,10 @@ impl Engine {
     /// 3. **Per-origin bookkeeping.** A Profile that already stood takes the join; a fresh one seeds
     ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
     ///    ([`Self::enter_descent`]), whose terminus runs the same tail when the anchor appears.
-    pub(crate) fn attach_sub(&mut self, req: SubAttachRequest, now: Instant, out: &mut StepOutput) {
-        let SubAttachRequest { name, target, scan, max_settle, events, params } = req;
+    pub(crate) fn attach_sub(
+        &mut self, request: SubAttachRequest, now: Instant, out: &mut StepOutput,
+    ) {
+        let SubAttachRequest { name, target, scan, max_settle, events, parameters } = request;
         let Some(resolved) = self.resolve_attach_target(&target, out) else {
             return;
         };
@@ -216,7 +218,7 @@ impl Engine {
                     anchor,
                     &ProfileIdentity::new(scan, max_settle, events),
                 );
-                self.register_sub(Sub::declared(profile, name, params), out);
+                self.register_sub(Sub::declared(profile, name, parameters), out);
                 (profile, origin)
             }
             SubAttachTarget::Pattern(pattern) => {
@@ -226,7 +228,7 @@ impl Engine {
                     anchor,
                     &ProfileIdentity::discovery(pattern),
                 );
-                let spec = MintSpec::new(scan, max_settle, events, params);
+                let spec = MintSpec::new(scan, max_settle, events, parameters);
                 self.register_sub(Sub::template(profile, name, spec), out);
                 (profile, origin)
             }
@@ -270,9 +272,9 @@ impl Engine {
         // `<template>@<path>`: config validation reserves `@`, so no operator name collides with a
         // minted one in `by_name`, and the first `@` splits prefix from path — no two mints
         // synthesise one name.
-        let Some((name, spec)) = self.subs.get(template).and_then(|t| {
-            let spec = t.mint_spec()?;
-            Some((format_compact!("{}@{}", t.name, path.display()), spec))
+        let Some((name, spec)) = self.subs.get(template).and_then(|template_sub| {
+            let spec = template_sub.mint_spec()?;
+            Some((format_compact!("{}@{}", template_sub.name, path.display()), spec))
         }) else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
             debug_assert!(
@@ -367,15 +369,16 @@ impl Engine {
     /// terminus seeds, an Active pass reads its templates off the live registry, and a zombie's
     /// revived burst runs its pass. The Idle test is this arm's own: `start_seed_burst`'s guard
     /// narrates a contract violation.
-    fn join_profile(&mut self, profile: ProfileId, join: Join, now: Instant, out: &mut StepOutput) {
+    fn join_profile(&mut self, id: ProfileId, join: Join, now: Instant, out: &mut StepOutput) {
         match join {
-            Join::Zombie => self.revive_zombie(profile, out),
-            Join::Parked => self.retry_anchor(profile, out),
+            Join::Zombie => self.revive_zombie(id, out),
+            Join::Parked => self.retry_anchor(id, out),
             Join::Live => {
-                if self.profiles.get(profile).is_some_and(|p| {
-                    p.config().match_chain().is_some() && matches!(p.state(), ProfileState::Idle)
+                if self.profiles.get(id).is_some_and(|profile| {
+                    profile.config().match_chain().is_some()
+                        && matches!(profile.state(), ProfileState::Idle)
                 }) {
-                    self.start_seed_burst(profile, None, now, out);
+                    self.start_seed_burst(id, None, now, out);
                 }
             }
         }
@@ -418,26 +421,25 @@ impl Engine {
     /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
     /// — around this call.
     pub(crate) fn seed_at_anchor(
-        &mut self, profile: ProfileId, witness: SeedWitness, now: Instant, out: &mut StepOutput,
+        &mut self, id: ProfileId, witness: SeedWitness, now: Instant, out: &mut StepOutput,
     ) {
-        let Some((anchor, kind)) = self.profiles.get(profile).map(|p| (p.resource(), p.kind()))
-        else {
+        let Some((anchor, kind)) = self.profiles.get(id).map(|p| (p.resource(), p.kind())) else {
             return;
         };
         self.tree.promote_scaffold(anchor, specter_core::ResourceRole::User);
-        self.install_anchor_claim(profile, out);
-        self.install_watch_root_parent_claim(profile, out);
+        self.install_anchor_claim(id, out);
+        self.install_watch_root_parent_claim(id, out);
         let trigger = match witness {
             SeedWitness::Cold => None,
             SeedWitness::Appeared => {
-                self.close_enumerations(profile);
-                if let Some(p) = self.profiles.get_mut(profile) {
-                    p.note_appeared();
+                self.close_enumerations(id);
+                if let Some(profile) = self.profiles.get_mut(id) {
+                    profile.note_appeared();
                 }
                 Some(EntryNote::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
             }
         };
-        self.start_seed_burst(profile, trigger, now, out);
+        self.start_seed_burst(id, trigger, now, out);
     }
 
     /// The path of an anchor slot — a live Profile's, or the terminus a mint is about to anchor:
@@ -454,21 +456,21 @@ impl Engine {
         })
     }
 
-    /// The settle `profile`'s windows open for: the least of its Subs'
-    /// ([`SubRegistry::settle_floor`]), or, its last Sub gone mid-burst, that Sub's
-    /// ([`BurstFinish::Reap`]). Read where a timer or a window is armed, so a Sub that joins, leaves
-    /// or is rebound moves the next one and leaves an armed one as it is. `None` for a stale id; a
-    /// live Profile with neither is a breach of the attach and detach edges, loud in debug.
+    /// The settle `id`'s windows open for: the least of its Subs' ([`SubRegistry::settle_floor`]),
+    /// or, its last Sub gone mid-burst, that Sub's ([`BurstFinish::Reap`]). Read where a timer or a
+    /// window is armed, so a Sub that joins, leaves or is rebound moves the next one and leaves an
+    /// armed one as it is. `None` for a stale id; a live Profile with neither is a breach of the
+    /// attach and detach edges, loud in debug.
     #[must_use]
-    pub fn settle_floor(&self, profile: ProfileId) -> Option<Duration> {
-        let p = self.profiles.get(profile)?;
-        if let Some(BurstFinish::Reap { settle }) = p.state().burst_finish() {
+    pub fn settle_floor(&self, id: ProfileId) -> Option<Duration> {
+        let profile = self.profiles.get(id)?;
+        if let Some(BurstFinish::Reap { settle }) = profile.state().burst_finish() {
             return Some(settle);
         }
-        let floor = self.subs.settle_floor(profile);
+        let floor = self.subs.settle_floor(id);
         debug_assert!(
             floor.is_some(),
-            "a live Profile holds a Sub, or its burst outlives the last (profile = {profile:?})",
+            "a live Profile holds a Sub, or its burst outlives the last (profile = {id:?})",
         );
         floor
     }
@@ -536,9 +538,9 @@ impl Engine {
         }
     }
 
-    /// In-place rebind — the `modified_params` arm of [`Self::on_config_diff`]: `sub` runs `params`,
-    /// and so, for a template, does every Sub it minted ([`SubRegistry::rebind`]); ids, Profiles,
-    /// names and fire histories stand.
+    /// In-place rebind — the `modified_parameters` arm of [`Self::on_config_diff`]: `sub` runs
+    /// `parameters`, and so, for a template, does every Sub it minted ([`SubRegistry::rebind`]);
+    /// ids, Profiles, names and fire histories stand.
     ///
     /// Touches no Tree slot and no kernel watch: the silent biggest win over the `modified_identity`
     /// detach+attach path is that every anchor's `watch_demand` stays installed throughout the rebind
@@ -549,8 +551,10 @@ impl Engine {
     ///
     /// On a stale [`SubId`] (the dispatcher just resolved it through `find_by_name`, so this is
     /// structurally unexpected), emits [`Diagnostic::RebindUnknownSub`] and changes nothing.
-    pub(crate) fn rebind_sub(&mut self, sub: SubId, params: SubParams, out: &mut StepOutput) {
-        let Some(rebound) = self.subs.rebind(sub, params) else {
+    pub(crate) fn rebind_sub(
+        &mut self, sub: SubId, parameters: SubParameters, out: &mut StepOutput,
+    ) {
+        let Some(rebound) = self.subs.rebind(sub, parameters) else {
             out.diagnostics.push(Diagnostic::RebindUnknownSub { sub });
             return;
         };
@@ -606,8 +610,8 @@ impl Engine {
     ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
     ///    counter-aware. None reads or mutates state another might also touch:
     ///    - `release_descendant_claim` `take()`s `Profile::view`; the other three never read it.
-    ///    - `release_anchor_claim` removes `ContribKey::Anchor(profile)` from the anchor's
-    ///      contributions; the other three never read the anchor's contribution map.
+    ///    - `release_anchor_claim` removes `ContribKey::Anchor(id)` from the anchor's contributions;
+    ///      the other three never read the anchor's contribution map.
     ///    - `release_watch_root_parent_claim` gives the parent's claim back and reaps nothing; the
     ///      anchor's `try_reap` in (4) cascades upward and reaps the parent then.
     ///    - `release_descent_prefix_claim` releases the descent-prefix contribution and parks the
@@ -652,18 +656,19 @@ impl Engine {
     /// Sole call sites: `detach_sub` (Idle / Pending Profile, immediate reap; `via = Immediate`)
     /// and `finish_burst_to_idle` (deferred reap when [`BurstFinish::Reap`] was set mid-burst; `via =
     /// DeferredFromBurst`).
-    pub(crate) fn reap_profile(
-        &mut self, profile: ProfileId, via: ReapTrigger, out: &mut StepOutput,
-    ) {
-        let Some(p) = self.profiles.get(profile) else {
+    pub(crate) fn reap_profile(&mut self, id: ProfileId, via: ReapTrigger, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get(id) else {
             return;
         };
-        let anchor = p.resource();
+        let anchor = profile.resource();
 
         // Trichotomy invariant: Pending and AnchorClaim::Held are mutually exclusive. The descent's
         // terminus flips Pending → Idle before the tail installs the claim, in the same step.
         debug_assert!(
-            !matches!((p.state(), p.anchor_claim()), (ProfileState::Pending(_), AnchorClaim::Held)),
+            !matches!(
+                (profile.state(), profile.anchor_claim()),
+                (ProfileState::Pending(_), AnchorClaim::Held)
+            ),
             "reap_profile: Pending + AnchorClaim::Held must be mutually exclusive",
         );
 
@@ -675,23 +680,23 @@ impl Engine {
         // is not silently tolerated: the armed slot would reach `release_descent_prefix_claim`'s
         // state discard (or `profiles.detach`) and trip `ProbeSlot`'s Drop tripwire in every build
         // — the discard *is* the enforcement.
-        self.cancel_owner_probe(profile, out);
+        self.cancel_owner_probe(id, out);
 
         // Reap is the only "done with this owner forever" edge; drop its `DispatchLedger` high-water
         // so the debug-only `BTreeMap` doesn't grow with the cumulative count of ever-attached
         // Profiles. Correctness-preserving (the next attach at the same SlotMap slot bumps the
         // generation, producing a distinct `ProfileId`); release-only the call compiles out.
         #[cfg(debug_assertions)]
-        self.dispatch_ledger.forget(profile);
+        self.dispatch_ledger.forget(id);
 
         // Release quartet — group (2) of the partial order (see rustdoc). Members are mutually
         // independent; the four helpers touch disjoint state. Code order chosen for readability
         // (1-to-1 prefixed claims first, then the 1-to-N descendant walk, then the remaining 1-to-1
         // claims); any permutation is equally correct.
-        self.release_descent_prefix_claim(profile, ParkNarration::Teardown, out);
-        self.release_descendant_claim(profile, out);
-        self.release_anchor_claim(profile, out);
-        self.release_watch_root_parent_claim(profile, out);
+        self.release_descent_prefix_claim(id, ParkNarration::Teardown, out);
+        self.release_descendant_claim(id, out);
+        self.release_anchor_claim(id, out);
+        self.release_watch_root_parent_claim(id, out);
 
         // Detach the Profile from the registry. No parent-edge cache to clean: the `Draining →
         // Verifying` reconfirm is a fresh query (`coverage::nearest_covering_ancestor`), so a
@@ -700,7 +705,7 @@ impl Engine {
         // returned `Option<Profile>` carries the detached payload for diagnostic use only at the
         // inline site; `_detached` names the discard so a reader doesn't have to chase whether a
         // field was needed.
-        let _detached = self.profiles.detach(&mut self.tree, profile);
+        let _detached = self.profiles.detach(&mut self.tree, id);
 
         // Try to reap the anchor's slot. No-op if it still has children (a descendant Profile /
         // scaffold survives here), other Profiles attached at the same slot, or any co-resident
@@ -709,7 +714,7 @@ impl Engine {
         // anchor as its sole child is freed in the same step.
         self.tree.try_reap(anchor);
 
-        out.diagnostics.push(Diagnostic::ProfileReaped { profile, via });
+        out.diagnostics.push(Diagnostic::ProfileReaped { profile: id, via });
     }
 
     /// Read-only view of the Engine's `Tree`.
@@ -930,7 +935,7 @@ pub(crate) enum AttachSite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specter_core::testkit::{PRESSURE, dir_snap, proven, refused, single_exec_program};
+    use specter_core::testkit::{PRESSURE, dir_snapshot, proven, refused, single_exec_program};
     use specter_core::{
         ClassSet, EffectCompletion, EffectKey, EffectOutcome, EffectScope, FsEvent, Input,
         ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec,
@@ -1115,7 +1120,7 @@ mod tests {
     fn attach_path_invalid_carries_offending_path() {
         let mut e = Engine::new();
         let bad = std::path::PathBuf::from("./relative/with/dot");
-        let req = crate::testkit::anchor_req("bad", SubAttachAnchor::Path(bad.clone()));
+        let req = crate::testkit::anchor_request("bad", SubAttachAnchor::Path(bad.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
 
         let saw = out.diagnostics.iter().any(|d| {
@@ -1138,7 +1143,7 @@ mod tests {
         let pre_profile_count = e.profiles.len();
 
         let bad = std::path::PathBuf::from("relative/path");
-        let req = crate::testkit::anchor_req("rel", SubAttachAnchor::Path(bad.clone()));
+        let req = crate::testkit::anchor_request("rel", SubAttachAnchor::Path(bad.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
         let sub = specter_core::testkit::first_attached_sub(&out);
 
@@ -1173,7 +1178,7 @@ mod tests {
         let pre_tree_len = e.tree.len();
         let pre_profile_count = e.profiles.len();
 
-        let req = crate::testkit::anchor_req("bad", SubAttachAnchor::Path(path.clone()));
+        let req = crate::testkit::anchor_request("bad", SubAttachAnchor::Path(path.clone()));
         let out = e.step(Input::AttachSub(req), Instant::now());
         let sub = specter_core::testkit::first_attached_sub(&out);
 
@@ -1203,7 +1208,7 @@ mod tests {
         // `slotmap::new_key_type!` never mints the default key, so `ResourceId::default()` is
         // permanently stale.
         let stale = ResourceId::default();
-        let req = crate::testkit::anchor_req("stale", SubAttachAnchor::Resource(stale));
+        let req = crate::testkit::anchor_request("stale", SubAttachAnchor::Resource(stale));
         let out = e.step(Input::AttachSub(req), Instant::now());
         let sub = specter_core::testkit::first_attached_sub(&out);
 
@@ -1259,14 +1264,14 @@ mod tests {
         SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            params: SubParams {
+            parameters: SubParameters {
                 settle,
                 spawn: SpawnSpec::new(
                     single_exec_program(std::iter::empty(), Duration::MAX),
                     EffectScope::SubtreeRoot,
                 ),
             },
-            ..crate::testkit::anchor_req(name, SubAttachAnchor::Resource(anchor))
+            ..crate::testkit::anchor_request(name, SubAttachAnchor::Resource(anchor))
         }
     }
 
@@ -1341,9 +1346,9 @@ mod tests {
         let t = Instant::now();
         let _ =
             e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
         crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snap(&[])), t);
+        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
         assert_eq!(
             e.next_deadline(),
             Some(t + Duration::from_millis(200)),
@@ -1431,7 +1436,7 @@ mod tests {
     fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {
         use compact_str::CompactString;
         use specter_core::{
-            ChildEntry, DirMeta, DirSnapshot, FsIdentity, LeafEntry, ResourceKind, ResourceRole,
+            ChildEntry, DirMetadata, DirSnapshot, FsIdentity, LeafEntry, ResourceKind, ResourceRole,
         };
         use std::collections::BTreeMap;
         use std::sync::Arc;
@@ -1446,14 +1451,14 @@ mod tests {
 
         let req = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            params: SubParams {
+            parameters: SubParameters {
                 settle: Duration::from_millis(50),
                 spawn: SpawnSpec::new(
                     single_exec_program(std::iter::empty(), Duration::MAX),
                     EffectScope::SubtreeRoot,
                 ),
             },
-            ..crate::testkit::anchor_req("permtest", SubAttachAnchor::Resource(anchor))
+            ..crate::testkit::anchor_request("permtest", SubAttachAnchor::Resource(anchor))
         };
         let now = Instant::now();
         let (_, profile, out) = crate::testkit::attach_request(&mut e, req, now);
@@ -1475,7 +1480,7 @@ mod tests {
             )),
         );
         let dir = DirSnapshot::new(
-            DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
+            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
             0,
             entries,
         );

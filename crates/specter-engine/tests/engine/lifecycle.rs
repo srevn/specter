@@ -9,7 +9,7 @@
 //!   off the `StepOutput` it returns.
 
 use super::assert_seed_verifying;
-use specter_core::testkit::{covered_at, dir_snap, dir_snap_nested, leaf, proven};
+use specter_core::testkit::{covered_at, dir_snapshot, dir_snapshot_nested, leaf, proven};
 use specter_core::{
     ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input, ProbeCorrelation,
     ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity, ProfileMap,
@@ -146,7 +146,7 @@ fn golden_path_full_lifecycle() {
 
     // Seed quiescence proof → baseline = view = empty snapshot; → Idle. Never emits Effects (a first
     // read is the baseline).
-    let snap_seed = dir_snap(&[]);
+    let snap_seed = dir_snapshot(&[]);
     let _ = seed_to_idle(&mut e, profile, &snap_seed, t0);
 
     // FsEvent on anchor → Standard Batching. The Seed consumed its settle window; keep instants
@@ -159,7 +159,7 @@ fn golden_path_full_lifecycle() {
     // Drive the Standard burst to a stable verdict (its reads show `a.rs`, which the empty baseline
     // lacks; the burst stabilizes when the view matches the response). The walker advances time and
     // injects probe responses.
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let stable_out = drive_standard_burst_to_stable(&mut e, profile, &changed, t1);
     assert_eq!(stable_out.effects().len(), 1);
     assert!(!stable_out.effects()[0].forced);
@@ -200,7 +200,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     // Seed → Idle with an empty baseline. The cold Seed's read at its birth answers and pins the
     // empty baseline directly.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let _ = seed_to_idle(&mut e, profile, &snap, t0);
 
     // First fire cycle over `a.rs`, which the empty baseline lacks: FsEvent → Standard → Effect →
@@ -208,7 +208,7 @@ fn trailing_latched_anchor_event_does_not_double_fire() {
     // instants stay monotonic.
     let t1 = t0 + SETTLE * 2 + Duration::from_millis(10);
     e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let stable_out = drive_standard_burst_to_stable(&mut e, profile, &changed, t1);
     assert_eq!(stable_out.effects().len(), 1, "first fire emits one Effect");
     let _ = complete_effect_to_rebasing(&mut e, &stable_out.effects()[0], t1 + SETTLE * 16);
@@ -311,7 +311,7 @@ fn seed_burst_descendants_watched_via_first_probe() {
     assert_seed_verifying(&e, profile);
 
     let snap =
-        dir_snap_nested(&[("foo.rs", leaf(EntryKind::File, 1)), ("bar", covered_at(2, &[]))]);
+        dir_snapshot_nested(&[("foo.rs", leaf(EntryKind::File, 1)), ("bar", covered_at(2, &[]))]);
     let resp_out =
         answer_probe(&mut e, profile, proven(snap), t0 + SETTLE + Duration::from_millis(1));
     let watches =
@@ -340,7 +340,7 @@ fn force_fire_emits_effect_with_forced_true() {
     // Complete the Seed burst with an empty baseline. The cold Seed's read at its birth answers and
     // pins directly.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let _ = seed_to_idle(&mut e, profile, &snap, t0);
 
     // FsEvent → Standard Batching. Open it after the Seed's settle window so instants stay monotonic.
@@ -353,7 +353,7 @@ fn force_fire_emits_effect_with_forced_true() {
 
     if let Some(corr) = probe_corr {
         // Inject a not-stable response — different snapshot.
-        let snap = dir_snap(&[("x", EntryKind::File, 99)]);
+        let snap = dir_snapshot(&[("x", EntryKind::File, 99)]);
         let out = e.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
@@ -394,7 +394,7 @@ fn step_output_is_sorted() {
     let dirs: Vec<(String, ChildEntry)> =
         (0..5).map(|i| (format!("dir-{i}"), covered_at(100 + i, &[]))).collect();
     let snap =
-        dir_snap_nested(&dirs.iter().map(|(s, d)| (s.as_str(), d.clone())).collect::<Vec<_>>());
+        dir_snapshot_nested(&dirs.iter().map(|(s, d)| (s.as_str(), d.clone())).collect::<Vec<_>>());
     let out = answer_probe(&mut e, profile, proven(snap), t0 + SETTLE + Duration::from_millis(1));
     let resources: Vec<ResourceId> = out
         .watch_ops

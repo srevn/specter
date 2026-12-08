@@ -33,7 +33,7 @@
 //!   SIGHUP behind them costs at most "next tick" in operator-visible latency.
 //! - **Config-event pulse AFTER signals.** A SIGHUP that pre-empts the auto-reload settle wakes the
 //!   reload pipeline first; the subsequent settle-expiry filter then compares against the
-//!   freshly-rotated `loader.config_meta` and silently no-ops.
+//!   freshly-rotated `loader.config_metadata` and silently no-ops.
 //! - **WRITABLE drain LAST.** Every engine-input drain above can push bytes into per-conn write
 //!   queues (via `forward()`'s diagnostic fan-out or the IPC handler's response enqueue). The
 //!   per-tick WRITABLE pass then flushes both pre-existing residue (conns whose WRITABLE fired this
@@ -44,9 +44,9 @@
 //! The config-event drain arms `config_settle_until` to `now + CONFIG_SETTLE` per pulse — sustained
 //! editor bursts (atomic-save sequences, in-place writes) defer the reload until quiet. Apply-side:
 //! on settle expiry, a single `lstat` of `config_path` filters phantom pulses (kqueue parent-dir
-//! spillover from sibling writes); on confirmed [`FileMeta`](specter_config::FileMeta) drift the
-//! driver runs the same [`super::EngineDriver::reload`] SIGHUP uses, so meta-rotation discipline
-//! converges across the two pulse sources.
+//! spillover from sibling writes); on confirmed [`FileMetadata`](specter_config::FileMetadata) drift
+//! the driver runs the same [`super::EngineDriver::reload`] SIGHUP uses, so metadata-rotation
+//! discipline converges across the two pulse sources.
 //!
 //! # Disconnect policy
 //!
@@ -81,8 +81,8 @@ use std::time::{Duration, Instant};
 
 /// Auto-reload settle window. Each config-event pulse arms
 /// [`super::EngineDriver::config_settle_until`] to `now + CONFIG_SETTLE`; quiet for a full window
-/// expires the deadline and the driver runs the lstat-vs-`loader.config_meta` filter (and on drift,
-/// `reload`).
+/// expires the deadline and the driver runs the lstat-vs-`loader.config_metadata` filter (and on
+/// drift, `reload`).
 ///
 /// `100ms` covers common editor patterns — atomic save (vim, Helix: write-tmp → rename → fsync;
 /// ~10–30ms wall) and in-place modify (`echo > file`; ~1–5ms per syscall, sustained bursts well under
@@ -116,8 +116,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         // [`super::Hub::drain_accept`] below).
         let mut drained = match self.reactor.poll_and_drain(timeout) {
             Ok(d) => d,
-            Err(e) => {
-                tracing::error!(?e, "mio poll failed; shutting down");
+            Err(error) => {
+                tracing::error!(?error, "mio poll failed; shutting down");
                 return self.begin_shutdown();
             }
         };
@@ -129,8 +129,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         //    observes the same engine state this tick's projections will return. The dispatch loop
         //    in `poll_and_drain` only sets `drained.listener_ready`; the actual `accept(2)` loop
         //    lives on [`super::Hub`], and is read again once a pause it took has passed.
-        //    Operator-perception of "ack happens before any sub diag" is preserved by the per-conn
-        //    role-gate, independent of accept ordering.
+        //    Operator-perception of "ack happens before any sub diagnostic" is preserved by the
+        //    per-conn role-gate, independent of accept ordering.
         if drained.listener_ready || self.ipc.paused_until().is_some_and(|until| until <= now) {
             self.ipc.drain_accept(now);
         }
@@ -152,8 +152,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         // 3. Signals — iterate the batch; short-circuit on first Break (SIGINT/SIGTERM observed).
         //    SIGHUP routes through `reload` and continues; the second SIGINT/SIGTERM within
         //    `HARD_EXIT_WINDOW` escalates inside `dispatch_signal_with`.
-        for sig in drained.signals.iter().copied() {
-            if self.dispatch_signal(sig, now).is_break() {
+        for signal in drained.signals.iter().copied() {
+            if self.dispatch_signal(signal, now).is_break() {
                 return self.begin_shutdown();
             }
         }

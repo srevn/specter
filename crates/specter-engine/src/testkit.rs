@@ -16,7 +16,7 @@ use specter_core::{
     EffectOutcome, EffectScope, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec, PreFirePhase,
     ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
     ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubId, SubParams, SubtreeScan, TimerId, Tree,
+    SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubtreeScan, TimerId, Tree,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -48,10 +48,11 @@ pub const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 /// timer expirable at `at` (a Verifying Profile has no settle timer; a Draining one holds only its
 /// `MAX_SETTLE` deadline, far past a `start + SETTLE*2` confirm window). A Seed is driven by its
 /// own id ([`seed_to_idle`]) instead, precisely so a blanket drain here cannot disturb it.
-pub fn drain_due(e: &mut Engine, at: Instant) -> Vec<Diagnostic> {
+pub fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    while let Some(en) = e.pop_expired(at) {
-        let out = e.step(Input::TimerExpired { profile: en.profile, kind: en.kind, id: en.id }, at);
+    while let Some(due) = engine.pop_expired(at) {
+        let out = engine
+            .step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
         diagnostics.extend(out.diagnostics);
     }
     diagnostics
@@ -60,16 +61,16 @@ pub fn drain_due(e: &mut Engine, at: Instant) -> Vec<Diagnostic> {
 /// Answer the probe `profile` has in flight with `outcome`, at `at`: a walk's, a descent's or a file
 /// anchor's, whatever the outcome says it read.
 pub fn answer_probe(
-    e: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
+    engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
-    let correlation = e.pending_probe_for(profile).expect("a probe in flight");
-    e.step(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
+    let correlation = engine.pending_probe_for(profile).expect("a probe in flight");
+    engine.step(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
 }
 
 /// `SubId` → its `ProfileId` via the public registry.
 #[must_use]
-pub fn profile_of(e: &Engine, sub: SubId) -> ProfileId {
-    e.subs().get(sub).expect("sub present").profile()
+pub fn profile_of(engine: &Engine, sub: SubId) -> ProfileId {
+    engine.subs().get(sub).expect("sub present").profile()
 }
 
 /// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.
@@ -98,41 +99,41 @@ pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
     probe_requests(out).next_back().map(|request| target_path(request).to_path_buf())
 }
 
-/// Read `profile`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
+/// Read `id`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
 ///
 /// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-Profile
 /// setup's sibling Profiles untouched.
 #[must_use]
-pub fn settle_timer(e: &Engine, profile: ProfileId) -> TimerId {
-    let p = e.profiles().get(profile).unwrap();
-    match p.pre_fire_burst().map(|pre| &pre.phase) {
+pub fn settle_timer(engine: &Engine, id: ProfileId) -> TimerId {
+    let profile = engine.profiles().get(id).unwrap();
+    match profile.pre_fire_burst().map(|pre| &pre.phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
-        _ => panic!("expected {profile:?} in Active(PreFire(Batching)), got {:?}", p.state()),
+        _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", profile.state()),
     }
 }
 
-/// Read `profile`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it
-/// fires the burst's bound deterministically.
+/// Read `id`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it fires
+/// the burst's bound deterministically.
 #[must_use]
-pub fn deadline_timer(e: &Engine, profile: ProfileId) -> TimerId {
-    let p = e.profiles().get(profile).unwrap();
-    match p.pre_fire_burst().map(|pre| pre.deadline) {
+pub fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
+    let profile = engine.profiles().get(id).unwrap();
+    match profile.pre_fire_burst().map(|pre| pre.deadline) {
         Some(Deadline::Armed(timer)) => timer,
         _ => panic!(
-            "expected {profile:?} in Active(PreFire) with its deadline armed, got {:?}",
-            p.state()
+            "expected {id:?} in Active(PreFire) with its deadline armed, got {:?}",
+            profile.state()
         ),
     }
 }
 
-/// Step `req` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
+/// Step `request` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
 #[must_use]
 pub fn attach_request(
-    e: &mut Engine, req: SubAttachRequest, now: Instant,
+    engine: &mut Engine, request: SubAttachRequest, now: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
-    let out = e.step(Input::AttachSub(req), now);
+    let out = engine.step(Input::AttachSub(request), now);
     let sub = specter_core::testkit::first_attached_sub(&out).expect("the request attached");
-    let profile = profile_of(e, sub);
+    let profile = profile_of(engine, sub);
     (sub, profile, out)
 }
 
@@ -142,14 +143,14 @@ pub fn attach_request(
 /// debounced at [`SETTLE`], and launches `/bin/true` (`empty_program`) for the subtree. A request
 /// is plain fields: a pin that needs another value writes it over this one.
 #[must_use]
-pub fn anchor_req(name: &str, anchor: SubAttachAnchor) -> SubAttachRequest {
+pub fn anchor_request(name: &str, anchor: SubAttachAnchor) -> SubAttachRequest {
     SubAttachRequest {
         name: name.into(),
         target: SubAttachTarget::At(anchor),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(specter_core::testkit::empty_program(), EffectScope::SubtreeRoot),
         },
@@ -159,26 +160,26 @@ pub fn anchor_req(name: &str, anchor: SubAttachAnchor) -> SubAttachRequest {
 /// Attach a subtree-root Sub at `anchor`, returning the attach `StepOutput` too — for tests asserting
 /// on the attach step (probe present/absent, diagnostics).
 ///
-/// The request is [`anchor_req`]'s, scanning `scan` under `events` and `max_settle`. `max_settle`
+/// The request is [`anchor_request`]'s, scanning `scan` under `events` and `max_settle`. `max_settle`
 /// is explicit, not defaulted: it folds into `config_hash`, so a distinct `max_settle` forks a
 /// distinct Profile — the multi-Profile fork tests rely on that.
 #[must_use]
 pub fn attach_returning(
-    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
+    engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, now: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
-    let req = SubAttachRequest { scan, max_settle, events, ..anchor_req(name, anchor) };
-    attach_request(e, req, now)
+    let request = SubAttachRequest { scan, max_settle, events, ..anchor_request(name, anchor) };
+    attach_request(engine, request, now)
 }
 
 /// [`attach_returning`] discarding the attach `StepOutput` — the common case. Returns `(SubId,
 /// ProfileId)`.
 #[must_use]
 pub fn attach(
-    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
+    engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
     max_settle: Duration, now: Instant,
 ) -> (SubId, ProfileId) {
-    let (sub, profile, _) = attach_returning(e, name, anchor, scan, events, max_settle, now);
+    let (sub, profile, _) = attach_returning(engine, name, anchor, scan, events, max_settle, now);
     (sub, profile)
 }
 
@@ -186,11 +187,11 @@ pub fn attach(
 /// seed_done_instant)` — rebase later timelines strictly past `seed_done`.
 #[must_use]
 pub fn attach_seeded(
-    e: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
-    max_settle: Duration, snap: &Arc<DirSnapshot>, start: Instant,
+    engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
+    max_settle: Duration, snapshot: &Arc<DirSnapshot>, start: Instant,
 ) -> (SubId, ProfileId, Instant) {
-    let (sub, profile, _) = attach_returning(e, name, anchor, scan, events, max_settle, start);
-    let done = seed_to_idle(e, profile, snap, start);
+    let (sub, profile, _) = attach_returning(engine, name, anchor, scan, events, max_settle, start);
+    let done = seed_to_idle(engine, profile, snapshot, start);
     (sub, profile, done)
 }
 
@@ -205,10 +206,10 @@ pub fn attach_seeded(
 /// user-reported bug): a file written in place is announced by nothing, and found by a read.
 #[must_use]
 pub fn attach_structure_only(
-    e: &mut Engine, anchor: ResourceId, now: Instant,
+    engine: &mut Engine, anchor: ResourceId, now: Instant,
 ) -> (SubId, ProfileId) {
     let (sub, profile) = attach(
-        e,
+        engine,
         "build",
         SubAttachAnchor::Resource(anchor),
         SubtreeScan::builder().build(),
@@ -217,7 +218,7 @@ pub fn attach_structure_only(
         now,
     );
     debug_assert_eq!(
-        e.profiles().get(profile).expect("attach_structure_only just attached").unannounced(),
+        engine.profiles().get(profile).expect("attach_structure_only just attached").unannounced(),
         ClassSet::CONTENT,
         "attach_structure_only must produce a Profile that leaves content unannounced",
     );
@@ -237,27 +238,27 @@ pub fn attach_structure_only(
 /// the step instant so the caller rebases later bursts past it. A fresh Seed emits no Effects.
 #[must_use]
 pub fn seed_to_idle_with(
-    e: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, start: Instant,
+    engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, start: Instant,
 ) -> Instant {
     let at = start + SETTLE;
-    let out = answer_probe(e, profile, outcome, at);
+    let out = answer_probe(engine, profile, outcome, at);
     assert!(
         out.effects().is_empty(),
         "a fresh Seed never fires an Effect (single Authoritative pin)",
     );
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "one Authoritative Seed sample pins the baseline → Idle for {profile:?}",
     );
     at
 }
 
-/// [`seed_to_idle_with`] answering with `proven(snap)` — the Dir-anchor common case.
+/// [`seed_to_idle_with`] answering with `proven(snapshot)` — the Dir-anchor common case.
 #[must_use]
 pub fn seed_to_idle(
-    e: &mut Engine, profile: ProfileId, snap: &Arc<DirSnapshot>, start: Instant,
+    engine: &mut Engine, profile: ProfileId, snapshot: &Arc<DirSnapshot>, start: Instant,
 ) -> Instant {
-    seed_to_idle_with(e, profile, proven(Arc::clone(snap)), start)
+    seed_to_idle_with(engine, profile, proven(Arc::clone(snapshot)), start)
 }
 
 /// The pre-fire verify dispatch outcome for `profile`: the response [`StepOutput`] and the
@@ -273,7 +274,7 @@ pub struct Verify {
 }
 
 /// The pre-fire verify dispatch for `profile`, answering the single in-flight probe with
-/// `proven(snap)`.
+/// `proven(snapshot)`.
 ///
 /// `profile` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer
 /// driving `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window
@@ -288,10 +289,10 @@ pub struct Verify {
 /// helper returns that step; the caller drains the window's close and calls [`verify`] again.
 #[must_use]
 pub fn verify(
-    e: &mut Engine, profile: ProfileId, snap: &Arc<DirSnapshot>, start: Instant,
+    engine: &mut Engine, profile: ProfileId, snapshot: &Arc<DirSnapshot>, start: Instant,
 ) -> Verify {
     let at = start + SETTLE;
-    Verify { out: answer_probe(e, profile, proven(Arc::clone(snap)), at), at }
+    Verify { out: answer_probe(engine, profile, proven(Arc::clone(snapshot)), at), at }
 }
 
 /// Answer `profile`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers
@@ -306,17 +307,18 @@ pub fn verify(
 /// reopening is a setup bug.
 #[must_use]
 pub fn conclude_with(
-    e: &mut Engine, profile: ProfileId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
+    engine: &mut Engine, profile: ProfileId, make_outcome: impl Fn() -> ProbeOutcome,
+    start: Instant,
 ) -> Verify {
     let mut at = start;
     for _ in 0..4 {
-        if e.pending_probe_for(profile).is_none() {
+        if engine.pending_probe_for(profile).is_none() {
             at += SETTLE * 2;
-            drain_due(e, at);
+            drain_due(engine, at);
         }
-        let out = answer_probe(e, profile, make_outcome(), at);
+        let out = answer_probe(engine, profile, make_outcome(), at);
         let rested = matches!(
-            e.profiles().get(profile).map(specter_core::Profile::state),
+            engine.profiles().get(profile).map(specter_core::Profile::state),
             Some(ProfileState::Active(ActiveBurst::PreFire(pre), _))
                 if matches!(pre.phase, PreFirePhase::Batching { .. })
         );
@@ -338,23 +340,25 @@ pub fn conclude_with(
 /// ([`answer_probe`]). Multi-effect / `Failed`-mix awaiting tests keep their explicit loop inline
 /// (they assert the outstanding-count decrement).
 #[must_use]
-pub fn complete_effect_to_rebasing(e: &mut Engine, effect: &Effect, at: Instant) -> StepOutput {
+pub fn complete_effect_to_rebasing(
+    engine: &mut Engine, effect: &Effect, at: Instant,
+) -> StepOutput {
     let written = match effect.anchor_kind {
         ResourceKind::File => ClassSet::CONTENT,
         ResourceKind::Dir | ResourceKind::Unknown => ClassSet::STRUCTURE,
     };
-    let _ =
-        e.step(Input::FsEvent { resource: effect.anchor, event: FsEvent::Changed(written) }, at);
-    e.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), at)
+    let _ = engine
+        .step(Input::FsEvent { resource: effect.anchor, event: FsEvent::Changed(written) }, at);
+    engine.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), at)
 }
 
 /// Ensure a `User`-roled `Dir` root named `name`, returning its id.
 ///
 /// The single-root sibling of [`pre_place_dir`] (an FS-root chain): the anchor a subtree-root Sub
 /// attaches at. A File-anchor test overrides the kind at the call site (`set_kind(.., File)`).
-pub fn anchor_dir(e: &mut Engine, name: &str) -> ResourceId {
-    let resource = e.tree_mut().ensure_root(name, ResourceRole::User);
-    e.tree_mut().set_kind(resource, ResourceKind::Dir);
+pub fn anchor_dir(engine: &mut Engine, name: &str) -> ResourceId {
+    let resource = engine.tree_mut().ensure_root(name, ResourceRole::User);
+    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
     resource
 }
 
@@ -366,13 +370,13 @@ pub fn anchor_dir(e: &mut Engine, name: &str) -> ResourceId {
 /// not as a never-observed scaffold. The FS-root stays the `Unknown` wildcard the bootstrap intends.
 /// Kinding only the leaf would leave intermediates looking unobserved, so a `Path` attach over them
 /// would descend from `/` rather than the pre-placed prefix.
-pub fn pre_place_dir(e: &mut Engine, segments: &[&str]) -> ResourceId {
+pub fn pre_place_dir(engine: &mut Engine, segments: &[&str]) -> ResourceId {
     let path = Tree::parse_attach_path(&Path::new(FS_ROOT_SEGMENT).join(segments.join("/")))
         .expect("an absolute fixture");
-    let leaf = e.tree_mut().ensure_path(&path, ResourceRole::User);
+    let leaf = engine.tree_mut().ensure_path(&path, ResourceRole::User);
     let mut resource = leaf;
-    while let Some(parent) = e.tree().parent(resource) {
-        e.tree_mut().set_kind(resource, ResourceKind::Dir);
+    while let Some(parent) = engine.tree().parent(resource) {
+        engine.tree_mut().set_kind(resource, ResourceKind::Dir);
         resource = parent;
     }
     leaf
@@ -385,7 +389,7 @@ pub fn pre_place_dir(e: &mut Engine, segments: &[&str]) -> ResourceId {
 /// own Profile takes the pattern's identity. A request is plain fields: a pin that needs another
 /// scope, mask, scan or program writes it over this one.
 #[must_use]
-pub fn discovery_req(name: &str, pattern: &str) -> SubAttachRequest {
+pub fn discovery_request(name: &str, pattern: &str) -> SubAttachRequest {
     SubAttachRequest {
         name: name.into(),
         target: SubAttachTarget::Pattern(Arc::new(
@@ -394,46 +398,47 @@ pub fn discovery_req(name: &str, pattern: &str) -> SubAttachRequest {
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(specter_core::testkit::empty_program(), EffectScope::SubtreeRoot),
         },
     }
 }
 
-/// Attach the fixture template ([`discovery_req`]) for `pattern`, returning the attach `StepOutput`
-/// too.
+/// Attach the fixture template ([`discovery_request`]) for `pattern`, returning the attach
+/// `StepOutput` too.
 ///
 /// It anchors at the pattern's literal prefix: one the fixture pre-placed ([`pre_place_dir`])
 /// resolves at once, any other descends.
 #[must_use]
 pub fn attach_discovery_returning(
-    e: &mut Engine, name: &str, pattern: &str, now: Instant,
+    engine: &mut Engine, name: &str, pattern: &str, now: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
-    attach_request(e, discovery_req(name, pattern), now)
+    attach_request(engine, discovery_request(name, pattern), now)
 }
 
 /// [`attach_discovery_returning`] discarding the attach `StepOutput` — the common case.
 #[must_use]
 pub fn attach_discovery(
-    e: &mut Engine, name: &str, pattern: &str, now: Instant,
+    engine: &mut Engine, name: &str, pattern: &str, now: Instant,
 ) -> (SubId, ProfileId) {
-    let (sub, profile, _) = attach_discovery_returning(e, name, pattern, now);
+    let (sub, profile, _) = attach_discovery_returning(engine, name, pattern, now);
     (sub, profile)
 }
 
 /// The Subs `template` minted, keyed by each one's anchor slot.
 #[must_use]
-pub fn minted_subs_of(e: &Engine, template: SubId) -> BTreeMap<ResourceId, SubId> {
-    e.subs()
+pub fn minted_subs_of(engine: &Engine, template: SubId) -> BTreeMap<ResourceId, SubId> {
+    engine
+        .subs()
         .minted(template)
-        .map(|mid| {
-            let anchor = e
+        .map(|minted| {
+            let anchor = engine
                 .profiles()
-                .get(profile_of(e, mid))
+                .get(profile_of(engine, minted))
                 .expect("a live minted Sub's Profile is live")
                 .resource();
-            (anchor, mid)
+            (anchor, minted)
         })
         .collect()
 }
@@ -441,11 +446,11 @@ pub fn minted_subs_of(e: &Engine, template: SubId) -> BTreeMap<ResourceId, SubId
 /// Step every timer due at `at`: where the last walk the steps emit is rooted, where one does — a
 /// burst's verify, its settle timer expired.
 #[must_use]
-pub fn verify_walk(e: &mut Engine, at: Instant) -> Option<PathBuf> {
+pub fn verify_walk(engine: &mut Engine, at: Instant) -> Option<PathBuf> {
     let mut walked = None;
-    while let Some(due) = e.pop_expired(at) {
-        let out =
-            e.step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
+    while let Some(due) = engine.pop_expired(at) {
+        let out = engine
+            .step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
         walked = last_probe_path(&out).or(walked);
     }
     walked

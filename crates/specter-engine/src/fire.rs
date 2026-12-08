@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
-    /// `profile`'s burst concluded `Stable(reason)` over the view its closing read was committed
-    /// to, and its baseline decides what it does:
+    /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to, and
+    /// its baseline decides what it does:
     ///
     /// - a chain Profile reconciles its match set ([`Self::reconcile_matches`]), and pins;
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
@@ -38,46 +38,46 @@ impl Engine {
     /// or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and the burst ends
     /// ([`Self::restart_or_finish`]), restarting on it.
     pub(crate) fn conclude(
-        &mut self, profile: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(p) = self.profiles.get_mut(profile) else {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let run = if p.config().match_chain().is_some() {
+        let run = if profile.config().match_chain().is_some() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
-            self.reconcile_matches(profile, now, out);
+            self.reconcile_matches(id, now, out);
             None
-        } else if !p.differs() {
-            p.note_suppressed();
+        } else if !profile.differs() {
+            profile.note_suppressed();
             None
-        } else if p.state().is_fold_latched() {
-            out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile });
-            p.note_absorb_fold();
+        } else if profile.state().is_fold_latched() {
+            out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: id });
+            profile.note_absorb_fold();
             None
-        } else if !self.is_deadline_reached(profile)
+        } else if !self.is_deadline_reached(id)
             && crate::coverage::has_holding_descendant(
                 &self.tree,
                 &self.profiles,
-                profile,
+                id,
                 &mut self.coverage_scratch,
             )
         {
-            self.transition_to_draining(profile, out);
+            self.transition_to_draining(id, out);
             return;
         } else {
-            self.emit(profile, reason, now, out)
+            self.emit(id, reason, now, out)
         };
-        self.discharge(profile, reason);
+        self.discharge(id, reason);
         match run {
-            Some(run) => self.transition_to_awaiting(profile, run, out),
+            Some(run) => self.transition_to_awaiting(id, run, out),
             None => {
-                self.rebase_baseline(profile);
-                self.restart_or_finish(profile, now, out);
+                self.rebase_baseline(id);
+                self.restart_or_finish(id, now, out);
             }
         }
     }
 
-    /// Hand each Sub of `profile` the view's difference from its baseline
+    /// Hand each Sub of `id` the view's difference from its baseline
     /// ([`specter_core::Profile::net_diff`]), by its scope: a subtree Sub one Effect at the anchor,
     /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
     /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
@@ -92,10 +92,10 @@ impl Engine {
     /// [`Self::end_sub_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
-        &mut self, profile: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
-        let p = self.profiles.get(profile)?;
-        if matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
+        let profile = self.profiles.get(id)?;
+        if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
             return None;
         }
         // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
@@ -103,35 +103,34 @@ impl Engine {
         let forced = match reason {
             StableReason::Natural => None,
             StableReason::Forced(by) => {
-                let path = p.pre_fire_burst().and_then(|pre| pre.opened.as_ref()?.path.clone());
+                let path =
+                    profile.pre_fire_burst().and_then(|pre| pre.opened.as_ref()?.path.clone());
                 Some(ForcedWindow { by, path })
             }
         };
-        let anchor = p.resource();
+        let anchor = profile.resource();
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
-        let anchor_kind = p.kind().unwrap_or(ResourceKind::Dir);
+        let anchor_kind = profile.kind().unwrap_or(ResourceKind::Dir);
         // The exclude list's build-time canonical form, which `Profile::new` copies out verbatim.
-        let exclude_strings = Arc::clone(p.exclude_strings());
+        let exclude_strings = Arc::clone(profile.exclude_strings());
         let anchor_path: Arc<Path> = self.tree.path_of(anchor).unwrap_or_else(empty_path);
-        let diff = LazyCell::new(|| Arc::new(p.net_diff()));
+        let diff = LazyCell::new(|| Arc::new(profile.net_diff()));
         // A copy of the registry's own list, inline-2 as its storage: the loop borrows `self.subs`
         // again, `&mut` to count each run.
-        let ids: SmallVec<[SubId; 2]> = self.subs.at(profile).into();
+        let firing: SmallVec<[SubId; 2]> = self.subs.at(id).into();
         let mut sub_runs: SmallVec<[SubRun; 2]> = SmallVec::new();
-        for id in ids {
-            let Some((name, spec, minted_by)) = self
-                .subs
-                .get(id)
-                .and_then(|sub| Some((&sub.name, sub.spawn_spec()?, sub.minted_by())))
+        for sub in firing {
+            let Some((name, spec, minted_by)) =
+                self.subs.get(sub).and_then(|s| Some((&s.name, s.spawn_spec()?, s.minted_by())))
             else {
-                // Neither a stale id nor a template reaches here: `ids` is the registry's own list,
-                // which nothing in this loop shrinks, and a template's Profile reconciles before
-                // any emit. A breach degrades to a skip — a template must never fire — loud in dev,
-                // never daemon-fatal in release.
+                // Neither a stale id nor a template reaches here: `firing` is the registry's own
+                // list, which nothing in this loop shrinks, and a template's Profile reconciles
+                // before any emit. A breach degrades to a skip — a template must never fire — loud
+                // in dev, never daemon-fatal in release.
                 debug_assert!(
                     false,
-                    "emit reached no firing Sub (sub = {id:?}, profile = {profile:?})",
+                    "emit reached no firing Sub (sub = {sub:?}, profile = {id:?})",
                 );
                 continue;
             };
@@ -139,8 +138,8 @@ impl Engine {
             // follow from here.
             let first = self.effect_correlations.upcoming();
             let effect = |correlation, target| Effect {
-                sub: id,
-                profile,
+                sub,
+                profile: id,
                 anchor,
                 correlation,
                 forced: forced.is_some(),
@@ -163,12 +162,12 @@ impl Engine {
                 }
                 EffectScope::PerStableFile => {
                     let mut files: u32 = 0;
-                    for (resource, segment) in stable_file_targets(&mut self.tree, anchor, &diff) {
+                    for (resource, relative) in stable_file_targets(&mut self.tree, anchor, &diff) {
                         out.push_effect(effect(
                             self.effect_correlations.next(),
                             EffectTarget::PerFile {
                                 resource,
-                                segment: segment.clone(),
+                                relative: relative.clone(),
                                 diff: Arc::clone(&*diff),
                             },
                         ));
@@ -185,15 +184,15 @@ impl Engine {
             let Some(len) = NonZeroU32::new(pushed) else {
                 continue;
             };
-            let sub = SubRef { id, name: name.clone(), minted_by };
+            let fired = SubRef { id: sub, name: name.clone(), minted_by };
             out.diagnostics.push(Diagnostic::SubFired {
-                sub: sub.clone(),
-                profile,
+                sub: fired.clone(),
+                profile: id,
                 count: len,
                 forced: forced.clone(),
             });
-            self.subs.record_fired(id, len, now);
-            sub_runs.push(SubRun::new(sub, first, len));
+            self.subs.record_fired(sub, len, now);
+            sub_runs.push(SubRun::new(fired, first, len));
         }
         Run::new(sub_runs)
     }
@@ -216,19 +215,19 @@ impl Engine {
         }
     }
 
-    /// Move `profile`'s baseline to its view, but for what its live burst keeps
+    /// Move `id`'s baseline to its view, but for what its live burst keeps
     /// ([`specter_core::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
     /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
     /// left as it is rather than moved over it.
-    pub(crate) fn rebase_baseline(&mut self, profile: ProfileId) {
-        let Some(p) = self.profiles.get_mut(profile) else {
+    pub(crate) fn rebase_baseline(&mut self, id: ProfileId) {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let Some(base) = self.tree.path_of(p.resource()) else {
-            debug_assert!(false, "a live Profile's anchor resolves a path (profile = {profile:?})");
+        let Some(base) = self.tree.path_of(profile.resource()) else {
+            debug_assert!(false, "a live Profile's anchor resolves a path (profile = {id:?})");
             return;
         };
-        p.rebase_baseline(&base);
+        profile.rebase_baseline(&base);
     }
 }
 
@@ -250,9 +249,9 @@ fn stable_file_targets<'a>(
         .chain(diff.renamed.iter().map(|r| &r.to))
         .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Symlink))
         .filter_map(move |entry| {
-            let segment = entry.segment.as_str();
-            find_descendant(tree, anchor, segment)
-                .or_else(|| ensure_descendant(tree, anchor, segment, entry.kind))
-                .map(|resource| (resource, &entry.segment))
+            let relative = entry.relative.as_str();
+            find_descendant(tree, anchor, relative)
+                .or_else(|| ensure_descendant(tree, anchor, relative, entry.kind))
+                .map(|resource| (resource, &entry.relative))
         })
 }

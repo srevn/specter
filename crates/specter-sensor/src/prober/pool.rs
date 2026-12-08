@@ -42,8 +42,8 @@
 //! The `expected: Arc<Mutex<BTreeMap<ProfileId, ProbeCorrelation>>>` map records the *latest*
 //! expected correlation per probe-owning Profile.
 //!
-//! - `submit(req)`: insert `(req.owner(), req.correlation())`, then channel-send. The lock-then-send
-//!   order guarantees the worker that races to `recv()` already sees the expectation.
+//! - `submit(request)`: insert `(request.owner(), request.correlation())`, then channel-send. The
+//!   lock-then-send order guarantees the worker that races to `recv()` already sees the expectation.
 //! - `cancel(owner)`: remove the entry. Queued requests with the stale correlation get skipped at
 //!   worker-side check time.
 //! - `submit` again with a fresh correlation: overwrites the entry. The prior request's worker-side
@@ -180,15 +180,15 @@ impl WorkerProber {
                 });
             match spawned {
                 Ok(h) => workers.push(h),
-                Err(e) => {
+                Err(error) => {
                     // Partial-spawn cleanup: drop the queue Sender so any worker already in `recv`
                     // exits on `Disconnected`, then join each spawned handle. A panic here means a
                     // worker died before it ever entered its loop body — log it so the operator sees
                     // the real failure alongside the spawn error we're about to return. The sink's
                     // handles not yet handed out drop with the loop's iterator.
                     drop(queue_tx);
-                    for (worker, h) in workers.into_iter().enumerate() {
-                        if let Err(panic) = h.join() {
+                    for (worker, handle) in workers.into_iter().enumerate() {
+                        if let Err(panic) = handle.join() {
                             tracing::error!(
                                 worker,
                                 ?panic,
@@ -197,7 +197,7 @@ impl WorkerProber {
                             );
                         }
                     }
-                    return Err(e);
+                    return Err(error);
                 }
             }
         }
@@ -229,12 +229,12 @@ impl WorkerProber {
 }
 
 impl Prober for WorkerProber {
-    fn submit(&self, req: ProbeRequest) {
+    fn submit(&self, request: ProbeRequest) {
         // Lock-then-send: the map insert commits before the channel send, so the worker that races
         // to `recv` cannot observe the request without also observing the expectation. The lock is
         // released at the statement's end, before the send; the BTreeMap insert is durable across
         // the lock release.
-        lock_expected(&self.expected).insert(req.owner(), req.correlation());
+        lock_expected(&self.expected).insert(request.owner(), request.correlation());
         // `queue_tx` is `None` post-shutdown (explicit or Drop). A submit landing here means the
         // bin ordered Sub teardown after the prober teardown — a controller bug worth a `debug!`
         // rather than a panic. Routes to the same log statement as the `Err(SendError)` arm so an
@@ -242,13 +242,13 @@ impl Prober for WorkerProber {
         // pre-disconnect and post-disconnect calls.
         let Some(tx) = self.queue_tx.as_ref() else {
             tracing::debug!(
-                owner = %req.owner(),
-                correlation = %req.correlation(),
+                owner = %request.owner(),
+                correlation = %request.correlation(),
                 "prober queue closed; submit dropped",
             );
             return;
         };
-        if let Err(crossbeam::channel::SendError(dropped)) = tx.send(req) {
+        if let Err(crossbeam::channel::SendError(dropped)) = tx.send(request) {
             // Symmetric with the response-side `debug!` at the bottom of `run_worker`: the queue
             // closes only when every worker has exited (the receivers are dropped), which under
             // current ownership only happens via `WorkerProber::shutdown` — i.e. clean teardown.
@@ -277,8 +277,8 @@ impl Drop for WorkerProber {
     /// joined workers — this Drop's `shutdown()` call finds an empty `Option<Sender>` and empty
     /// workers `Vec`, the for-loop runs zero iterations, and Drop returns silently.
     fn drop(&mut self) {
-        for (worker, r) in self.shutdown() {
-            if let Err(panic) = r {
+        for (worker, result) in self.shutdown() {
+            if let Err(panic) = result {
                 tracing::warn!(
                     worker,
                     ?panic,
@@ -291,8 +291,8 @@ impl Drop for WorkerProber {
 
 /// Production probe-runner: dispatch on the `ProbeRequest` variant. Pure-IO; no awareness of the
 /// worker loop or the expectation map.
-fn run_probe(req: &ProbeRequest) -> ProbeOutcome {
-    match req {
+fn run_probe(request: &ProbeRequest) -> ProbeOutcome {
+    match request {
         ProbeRequest::AnchorFile { target_path, .. } => probe_anchor_file(target_path),
         ProbeRequest::Subtree {
             target_path,
@@ -326,9 +326,9 @@ fn run_worker<F>(
 ) where
     F: Fn(&ProbeRequest) -> ProbeOutcome,
 {
-    while let Ok(req) = rx.recv() {
-        let owner = req.owner();
-        let correlation = req.correlation();
+    while let Ok(request) = rx.recv() {
+        let owner = request.owner();
+        let correlation = request.correlation();
         // Pre-run cancel check: the request was queued at submit time; a `cancel` since then (or a
         // fresh `submit` with a new correlation) means our `(owner, correlation)` no longer matches
         // the latest expectation. Skip the syscall *and* the response — the engine has structurally
@@ -339,8 +339,8 @@ fn run_worker<F>(
             continue;
         }
 
-        let outcome =
-            std::panic::catch_unwind(AssertUnwindSafe(|| probe(&req))).unwrap_or_else(|_| {
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| probe(&request)))
+            .unwrap_or_else(|_| {
                 tracing::error!(
                     %owner,
                     %correlation,
@@ -352,9 +352,9 @@ fn run_worker<F>(
         // Post-run cleanup: remove iff still ours. A racing fresh `submit` may have written a new
         // correlation between our recv and now; clobbering would spuriously skip the new request.
         {
-            let mut e = lock_expected(expected);
-            if e.get(&owner).copied() == Some(correlation) {
-                e.remove(&owner);
+            let mut expectations = lock_expected(expected);
+            if expectations.get(&owner).copied() == Some(correlation) {
+                expectations.remove(&owner);
             }
         }
 
@@ -377,7 +377,7 @@ mod tests {
     use crate::{Prober, ProberResponseSender, SendError};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, unbounded};
-    use specter_core::testkit::{key, nz};
+    use specter_core::testkit::{key, non_zero};
     use specter_core::{
         EntryKind, Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProfileId, ProofObligation, ScanConfig, SubtreeScan,
@@ -712,7 +712,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
 
         let request = ProbeRequest::AnchorFile {
             owner: profile,
@@ -740,7 +740,7 @@ mod tests {
     fn worker_prober_cancel_removes_expectation() {
         let profile = key(1);
         let (out_tx, _out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
 
         // Cancel without submit is a no-op — verify no panic.
         prober.cancel(profile);
@@ -752,7 +752,7 @@ mod tests {
     #[test]
     fn worker_prober_shutdown_returns_indexed_join_results() {
         let (out_tx, _out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), nz(4)).expect("spawn 4 workers");
+        let mut prober = WorkerProber::new(sink(out_tx), non_zero(4)).expect("spawn 4 workers");
         let results = prober.shutdown();
         assert_eq!(results.len(), 4);
         let indices: Vec<usize> = results.iter().map(|(i, _)| *i).collect();
@@ -775,7 +775,7 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
 
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
@@ -808,7 +808,7 @@ mod tests {
     #[test]
     fn worker_prober_concurrent_submit_is_safe() {
         let (out_tx, out_rx) = unbounded::<Input>();
-        let prober = Arc::new(WorkerProber::new(sink(out_tx), nz(2)).unwrap());
+        let prober = Arc::new(WorkerProber::new(sink(out_tx), non_zero(2)).unwrap());
         let tmp = Arc::new(TempDir::new().unwrap());
         let path = tmp.path().join("f.c");
         std::fs::write(&path, b"x").unwrap();
@@ -893,7 +893,7 @@ mod tests {
         );
 
         let (out_tx, out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), nz(1)).unwrap();
+        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
         let profile = key(1);
         let root: Arc<Path> = Arc::from(tmp.path());
         prober.submit(ProbeRequest::Subtree {

@@ -20,8 +20,8 @@
 //! keeps the flag in its signature so the client need not branch on per-verb argument shapes.
 //!
 //! Pure writer: `(&mut String, &StatusResponse, bool, Styler)`. No I/O. The title and labels paint
-//! [`style::LABEL`], the rule and the `·` separators [`style::DELIM`]; values stay unstyled. Under
-//! `Styler::Plain` the output is byte-identical to the pre-color view.
+//! [`style::LABEL`], the rule and the `·` separators [`style::DELIMITER`]; values stay unstyled.
+//! Under `Styler::Plain` the output is byte-identical to the pre-color view.
 
 use crate::ipc::protocol::{StatusResponse, WireLastReload};
 use crate::ipc::render::style::{self, Rule, Styler};
@@ -31,55 +31,56 @@ use std::fmt::Write as _;
 /// Render the status response as one operator-readable block.
 ///
 /// `_wide` is reserved for future extensions (currently unused; the `status` view fits on one screen
-/// of the default columns) — keeps the signature aligned with the other renderers. `sty` gates ANSI
-/// styling on the resolved stdout stream.
-pub(crate) fn render(out: &mut String, resp: &StatusResponse, _wide: bool, sty: Styler) {
+/// of the default columns) — keeps the signature aligned with the other renderers. `styler` gates
+/// ANSI styling on the resolved stdout stream.
+pub(crate) fn render(out: &mut String, response: &StatusResponse, _wide: bool, styler: Styler) {
     out.reserve(512);
-    let _ = writeln!(out, "{}", sty.paint(style::LABEL, "specter status"));
-    let _ = writeln!(out, "{}", sty.paint(style::DELIM, Rule(61)));
-    let _ = writeln!(out, "{}{}", label_cell(sty, "uptime"), format_uptime(resp.uptime_secs));
-    let _ = writeln!(out, "{}{}", label_cell(sty, "started"), resp.start_wall);
+    let _ = writeln!(out, "{}", styler.paint(style::LABEL, "specter status"));
+    let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(61)));
+    let _ =
+        writeln!(out, "{}{}", label_cell(styler, "uptime"), format_uptime(response.uptime_secs));
+    let _ = writeln!(out, "{}{}", label_cell(styler, "started"), response.start_wall);
     let _ = writeln!(
         out,
         "{}{}",
-        label_cell(sty, "reloads"),
-        format_reloads(resp.reload_count, resp.last_reload.as_ref()),
+        label_cell(styler, "reloads"),
+        format_reloads(response.reload_count, response.last_reload.as_ref()),
     );
     // The `·` separators paint as siblings — counts and trailing text stay unstyled, so the line
     // reads identically when plain.
     let _ = writeln!(
         out,
         "{}{} attached {} {} disabled (toml) {} {} disabled (runtime)",
-        label_cell(sty, "subs"),
-        resp.sub_total,
-        sty.paint(style::DELIM, "·"),
-        resp.sub_disabled_toml,
-        sty.paint(style::DELIM, "·"),
-        resp.sub_disabled_runtime,
+        label_cell(styler, "subs"),
+        response.sub_total,
+        styler.paint(style::DELIMITER, "·"),
+        response.sub_disabled_toml,
+        styler.paint(style::DELIMITER, "·"),
+        response.sub_disabled_runtime,
     );
-    let _ = writeln!(out, "{}{} active", label_cell(sty, "profiles"), resp.profile_active);
+    let _ = writeln!(out, "{}{} active", label_cell(styler, "profiles"), response.profile_active);
     let _ = writeln!(
         out,
         "{}{}",
-        label_cell(sty, "discovery"),
-        counted(resp.discovery_active, "template", "templates"),
+        label_cell(styler, "discovery"),
+        counted(response.discovery_active, "template", "templates"),
     );
     // The kernel's watches go under `kernel`, as templates under `discovery`: a `watches` label would
     // count the operator's.
     let _ = write!(
         out,
         "{}{}",
-        label_cell(sty, "kernel"),
-        counted(resp.kernel_watch_held, "watch", "watches"),
+        label_cell(styler, "kernel"),
+        counted(response.kernel_watch_held, "watch", "watches"),
     );
-    if let Some(share) = resp.kernel_watch_share {
+    if let Some(share) = response.kernel_watch_share {
         let _ = write!(out, " of a share of {share}");
     }
     out.push('\n');
     // `WirePath: Display` writes its inner UTF-8 / lossy-projected string verbatim — zero-alloc into
     // `out`, no intermediate.
-    let _ = writeln!(out, "{}{}", label_cell(sty, "config"), resp.config_path);
-    let _ = writeln!(out, "{}{}", label_cell(sty, "socket"), resp.socket_path);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "config"), response.config_path);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "socket"), response.socket_path);
 }
 
 /// Format `uptime_secs` as `D:HH:MM:SS` (days drop if 0). At operator latency the resolution of

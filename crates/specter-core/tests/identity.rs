@@ -7,7 +7,7 @@
 use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, ExecAction, GlobPattern,
-    Placeholder, Profile, ProfileIdentity, ProfileMap, ResourceRole, SpawnSpec, Sub, SubParams,
+    Placeholder, Profile, ProfileIdentity, ProfileMap, ResourceRole, SpawnSpec, Sub, SubParameters,
     SubRegistry, SubtreeScan, Tree,
 };
 use std::num::NonZeroU32;
@@ -56,7 +56,7 @@ fn shared_profile_via_config_hash() {
     let _sub_a = subs.insert(Sub::declared(
         profile_a,
         "build-a".into(),
-        SubParams {
+        SubParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(build_program(), EffectScope::SubtreeRoot),
         },

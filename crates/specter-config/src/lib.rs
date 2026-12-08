@@ -14,7 +14,7 @@ mod config;
 mod diff;
 mod duration;
 mod error;
-mod meta;
+mod metadata;
 mod path;
 mod raw;
 mod template;
@@ -27,5 +27,5 @@ pub use config::{Config, LogConfig, LogDestination, LogLevel, SubSpec, WatchTarg
 pub use diff::diff;
 pub use duration::DisplayDuration;
 pub use error::{ConfigError, IssueKind, ValidationIssue};
-pub use meta::FileMeta;
+pub use metadata::FileMetadata;
 pub use template::{TemplateError, parse_arg};

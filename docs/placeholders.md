@@ -26,7 +26,7 @@ the entire surrounding slot.
 
 | Placeholder                | Source                                        |
 |----------------------------|-----------------------------------------------|
-| `${specter.created}`       | New entries (anchor-relative segments)        |
+| `${specter.created}`       | New entries (anchor-relative paths)           |
 | `${specter.deleted}`       | Deleted entries                               |
 | `${specter.modified}`      | Entries whose size or modification time moved |
 | `${specter.renamed_from}`  | Source side of each rename                    |

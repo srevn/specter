@@ -18,7 +18,7 @@
 //!
 //! Lives at `crate::driver::ipc` (next to `reactor`, `tick`, `forward`) because every concern here
 //! holds or reaches `&mut Engine` / `&mut DriverState`. The wire vocabulary itself (`framing`,
-//! `protocol`, `wire`, `sockpath`) is a true leaf under [`crate::ipc`]; the direction is one-way
+//! `protocol`, `wire`, `socket`) is a true leaf under [`crate::ipc`]; the direction is one-way
 //! (`driver::ipc` consumes `crate::ipc`, never the reverse).
 //!
 //! # Visibility

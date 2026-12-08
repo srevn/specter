@@ -16,7 +16,7 @@ use crate::path::empty_path;
 use crate::transitions::{NoteOrigin, ParkNarration};
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMeta, EntryKind,
+    ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMetadata, EntryKind,
     EntryNote, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId,
     StepOutput, Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
     subtree_at_dir,
@@ -151,10 +151,10 @@ impl ViewVerdict {
     }
 
     /// A directory listed under `read`.
-    fn dir(read: DirMeta, bound: &EntryStat) -> Self {
+    fn dir(read: DirMetadata, bound: &EntryStat) -> Self {
         match *bound {
-            EntryStat::Dir(meta) if meta.fs_id() == read.fs_id() => {
-                if meta == read {
+            EntryStat::Dir(metadata) if metadata.fs_id() == read.fs_id() => {
+                if metadata == read {
                     Self::AsRead
                 } else {
                     Self::Moved
@@ -167,7 +167,7 @@ impl ViewVerdict {
     /// A directory the view holds by its identity alone: a boundary the shape does not list.
     fn identity(read: FsIdentity, bound: &EntryStat) -> Self {
         match *bound {
-            EntryStat::Dir(meta) if meta.fs_id() == read => Self::AsRead,
+            EntryStat::Dir(metadata) if metadata.fs_id() == read => Self::AsRead,
             EntryStat::File { .. } | EntryStat::Dir(_) => Self::Other,
         }
     }
@@ -181,8 +181,8 @@ impl Engine {
     /// Two carrier classes:
     ///
     /// - **Descent** ([`ProfileId`]): Profiles currently descending whose
-    ///   `DescentState.current_prefix() == resource` (`ProfileState::Pending(d)`). Each descent owner
-    ///   gets a fresh probe via [`Engine::on_descent_event`].
+    ///   `DescentState.current_prefix() == resource` (`ProfileState::Pending(descent)`). Each descent
+    ///   owner gets a fresh probe via [`Engine::on_descent_event`].
     /// - **Recovery** ([`ProfileId`]): `Parked` Profiles whose `watch_root_parent == Some(resource)`
     ///   **or** whose own anchor slot is `resource` (alive only via a co-claimer's FD — another
     ///   Profile's parent claim, a co-anchored Profile, a descent prefix; a free, legitimate recovery
@@ -216,7 +216,7 @@ impl Engine {
         {
             debug_assert_eq!(
                 self.profiles.nonsteady(),
-                self.profiles.iter().filter(|(_, p)| p.is_nonsteady()).count(),
+                self.profiles.iter().filter(|(_, profile)| profile.is_nonsteady()).count(),
                 "ProfileMap.nonsteady desynced from a full carrier recount",
             );
         }
@@ -224,15 +224,16 @@ impl Engine {
             return EventCarriers::empty();
         }
         let mut out = EventCarriers::empty();
-        for (profile, p) in self.profiles.iter() {
-            match p.state() {
-                ProfileState::Pending(d) if d.current_prefix() == resource => {
-                    out.descents.push(profile);
+        for (id, profile) in self.profiles.iter() {
+            match profile.state() {
+                ProfileState::Pending(descent) if descent.current_prefix() == resource => {
+                    out.descents.push(id);
                 }
                 ProfileState::Parked
-                    if p.watch_root_parent() == Some(resource) || p.resource() == resource =>
+                    if profile.watch_root_parent() == Some(resource)
+                        || profile.resource() == resource =>
                 {
-                    out.recoveries.push(profile);
+                    out.recoveries.push(id);
                 }
                 ProfileState::Pending(_)
                 | ProfileState::Parked
@@ -318,12 +319,13 @@ impl Engine {
         }
     }
 
-    /// The claims on `resource` that hold a view of its entry.
-    fn viewers(&self, resource: ResourceId) -> SmallVec<[Viewer; 2]> {
-        let Some(slot) = self.tree.get(resource) else {
+    /// The claims on `id` that hold a view of its entry.
+    fn viewers(&self, id: ResourceId) -> SmallVec<[Viewer; 2]> {
+        let Some(resource) = self.tree.get(id) else {
             return SmallVec::new();
         };
-        slot.contributions()
+        resource
+            .contributions()
             .keys()
             .filter_map(|key| match *key {
                 ContribKey::Anchor(profile) => Some(Viewer::Anchor(profile)),
@@ -363,7 +365,7 @@ impl Engine {
         match viewer {
             Viewer::Anchor(_) => Some(match profile.view()? {
                 TreeSnapshot::File(leaf) => ViewVerdict::leaf(&leaf, bound),
-                TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_meta(), bound),
+                TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_metadata(), bound),
             }),
             Viewer::Entry(_) => {
                 let listing = subtree_at_dir(
@@ -375,7 +377,7 @@ impl Engine {
                 Some(match listing.entries().get(self.tree.name(resource)?)? {
                     ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
                     ChildEntry::Dir(DirChild::Covered(dir)) => {
-                        ViewVerdict::dir(dir.root_meta(), bound)
+                        ViewVerdict::dir(dir.root_metadata(), bound)
                     }
                     ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
                         ViewVerdict::identity(*read, bound)
@@ -431,10 +433,8 @@ impl Engine {
         // The slot's claims name who leans on it, a claim's key being written with its owner's flag.
         // They are taken before any is purged: a purge moves its Profile out of the state that holds
         // the claim.
-        let claims: SmallVec<[ContribKey; 4]> = self
-            .tree
-            .get(resource)
-            .map_or_default(|slot| slot.contributions().keys().copied().collect());
+        let claims: SmallVec<[ContribKey; 4]> =
+            self.tree.get(resource).map_or_default(|r| r.contributions().keys().copied().collect());
 
         // Unbound before any claim is purged: a purge's release then asks no narrowed union of the
         // watch the sensor refused, and the last one lets it go.
@@ -485,11 +485,11 @@ mod tests {
         attach_seeded, pre_place_dir, verify_walk,
     };
     use specter_core::testkit::{
-        PRESSURE, anchor_ok, covered_at, dir_snap, dir_snap_nested, file_leaf, refused,
+        PRESSURE, anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, file_leaf, refused,
         segment_observed, watch_response,
     };
     use specter_core::{
-        ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMeta,
+        ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMetadata,
         EntryKind, EntryStat, FsEvent, FsIdentity, Input, ProbeOutcome, ProbeResponse, ProfileId,
         Resource, ResourceId, ResourceRole, Stamp, StateLabel, StepOutput, SubAttachAnchor,
         SubtreeScan, Tree, WatchOp, WatchOutcome,
@@ -507,7 +507,7 @@ mod tests {
 
     /// A directory's stat, its mtime `secs` past the epoch the fixtures' listings are stamped at.
     fn dir(inode: u64, secs: u64) -> EntryStat {
-        EntryStat::Dir(DirMeta::synthetic(
+        EntryStat::Dir(DirMetadata::synthetic(
             UNIX_EPOCH + Duration::from_secs(secs),
             FsIdentity::synthetic(inode, 0),
         ))
@@ -548,7 +548,7 @@ mod tests {
             "a file of the link's number"
         );
 
-        let listed = DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(3, 0));
+        let listed = DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(3, 0));
         assert_eq!(ViewVerdict::dir(listed, &dir(3, 0)), ViewVerdict::AsRead);
         assert_eq!(ViewVerdict::dir(listed, &dir(3, 1)), ViewVerdict::Moved);
         assert_eq!(ViewVerdict::dir(listed, &dir(4, 0)), ViewVerdict::Other);
@@ -576,7 +576,7 @@ mod tests {
             SubtreeScan::builder().build(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap_nested(&[("d", covered_at(2, &[]))]),
+            &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
         let d = e.tree().find(Some(w), "d").expect("the read holds d");
@@ -614,7 +614,7 @@ mod tests {
             scan.clone(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap(&[]),
+            &dir_snapshot(&[]),
             start,
         );
         let (_, outer, at) = attach_seeded(
@@ -624,7 +624,7 @@ mod tests {
             scan,
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap_nested(&[("w", covered_at(2, &[]))]),
+            &dir_snapshot_nested(&[("w", covered_at(2, &[]))]),
             start,
         );
 
@@ -779,7 +779,7 @@ mod tests {
             scan.clone(),
             ClassSet::CONTENT,
             MAX_SETTLE,
-            &dir_snap(&[]),
+            &dir_snapshot(&[]),
             Instant::now(),
         );
         let _ = attach_returning(
@@ -859,7 +859,7 @@ mod tests {
             SubtreeScan::builder().build(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap_nested(&[("d", covered_at(2, &[]))]),
+            &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
         let d = e.tree().find(Some(w), "d").expect("the read holds d");
@@ -885,7 +885,7 @@ mod tests {
             SubtreeScan::builder().build(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap_nested(&[("d", covered_at(2, &[]))]),
+            &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
         let d = e.tree().find(Some(w), "d").expect("the read holds d");

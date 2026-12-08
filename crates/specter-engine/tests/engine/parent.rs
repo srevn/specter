@@ -2,12 +2,12 @@
 //! parent Resource so the engine can detect rename/delete of the anchor itself; the contribution is
 //! released on `detach_sub` reap.
 
-use specter_core::testkit::dir_snap;
+use specter_core::testkit::dir_snapshot;
 use specter_core::{
     Input, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
-use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, anchor_req, attach, seed_to_idle};
+use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, anchor_request, attach, seed_to_idle};
 use std::num::NonZeroU32;
 use std::time::Instant;
 
@@ -81,7 +81,7 @@ fn detach_sub_releases_watch_root_parent_contribution() {
     );
 
     // Drive Seed → Idle.
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
 
     // Detach. The detach releases the anchor's contribution and the watch-root parent's contribution;
@@ -116,14 +116,14 @@ fn multiple_profiles_share_one_watch_root_parent() {
     let _ = e.step(
         Input::AttachSub(SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("A", SubAttachAnchor::Resource(src_a))
+            ..anchor_request("A", SubAttachAnchor::Resource(src_a))
         }),
         now,
     );
     let _ = e.step(
         Input::AttachSub(SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("B", SubAttachAnchor::Resource(src_b))
+            ..anchor_request("B", SubAttachAnchor::Resource(src_b))
         }),
         now,
     );
@@ -150,7 +150,7 @@ fn watch_root_parent_role_stays_user_when_already_user() {
     let _ = e.step(
         Input::AttachSub(SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("outer", SubAttachAnchor::Resource(root))
+            ..anchor_request("outer", SubAttachAnchor::Resource(root))
         }),
         now,
     );
@@ -160,7 +160,7 @@ fn watch_root_parent_role_stays_user_when_already_user() {
     let _ = e.step(
         Input::AttachSub(SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_req("inner", SubAttachAnchor::Resource(src))
+            ..anchor_request("inner", SubAttachAnchor::Resource(src))
         }),
         now,
     );

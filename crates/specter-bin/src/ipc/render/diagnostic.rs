@@ -22,11 +22,11 @@
 //!
 //! Pure writer: `(&mut String, &WireLine, Styler)`. No I/O. The leading timestamp paints
 //! [`style::SECONDARY`], the level word and the tag the level's hue ([`style::level`]) but for a
-//! fire's tag ([`style::FIRED`]), and each field's key/`=` paint [`style::LABEL`] / [`style::DELIM`]
-//! (values stay unstyled). Under `Styler::Plain` the line is byte-identical to the pre-color form,
-//! and the painted path stays allocation-free — the caller owns the buffer's lifetime so the
-//! per-event work amortizes across stream-loop iterations ([`crate::ipc::client::tail::run`] reuses
-//! one buffer for the lifetime of the subscription).
+//! fire's tag ([`style::FIRED`]), and each field's key/`=` paint [`style::LABEL`] /
+//! [`style::DELIMITER`] (values stay unstyled). Under `Styler::Plain` the line is byte-identical to
+//! the pre-color form, and the painted path stays allocation-free — the caller owns the buffer's
+//! lifetime so the per-event work amortizes across stream-loop iterations
+//! ([`crate::ipc::client::tail::run`] reuses one buffer for the lifetime of the subscription).
 
 use std::fmt::{self, Display, Write as _};
 
@@ -44,21 +44,21 @@ const LEVEL_WIDTH: usize = 5;
 /// carries no per-event allocation through the human path; the compound-enum Display impls
 /// ([`crate::ipc::wire::WireOverflowScope`] / [`crate::ipc::wire::WireWatchFailure`]) write through
 /// the same formatter so the compound fields likewise carry no allocation.
-pub(crate) fn render(out: &mut String, line: &WireLine, sty: Styler) {
-    let (level, d) = (line.level(), line.diag());
+pub(crate) fn render(out: &mut String, line: &WireLine, styler: Styler) {
+    let (level, diagnostic) = (line.level(), line.diagnostic());
     let hue = style::level(level);
-    let tag_hue = match d {
+    let tag_hue = match diagnostic {
         WireDiagnostic::SubFired { .. } => style::FIRED,
         _ => hue,
     };
     let _ = write!(
         out,
         "{}  {}  {}",
-        sty.paint(style::SECONDARY, line.at()),
-        sty.paint(hue, PadRight(level.as_str(), LEVEL_WIDTH)),
-        sty.paint(tag_hue, d.variant_name()),
+        styler.paint(style::SECONDARY, line.at()),
+        styler.paint(hue, PadRight(level.as_str(), LEVEL_WIDTH)),
+        styler.paint(tag_hue, diagnostic.variant_name()),
     );
-    let _ = write_fields(out, d, sty);
+    let _ = write_fields(out, diagnostic, styler);
     out.push('\n');
 }
 
@@ -71,20 +71,25 @@ impl Display for WireDiagnostic {
     }
 }
 
-/// Append one ` key=value` field — `key` painted [`style::LABEL`], the `=` painted [`style::DELIM`],
-/// the value unstyled. The two leading spaces are the inter-field separator every line uses, so a
-/// run of `field` calls reproduces the pre-color `  k=v  k2=v2` shape byte-for-byte under
-/// `Styler::Plain`.
-fn field(out: &mut impl fmt::Write, sty: Styler, key: &str, value: impl Display) -> fmt::Result {
-    write!(out, "  {}{}{value}", sty.paint(style::LABEL, key), sty.paint(style::DELIM, "="))
+/// Append one ` key=value` field — `key` painted [`style::LABEL`], the `=` painted
+/// [`style::DELIMITER`], the value unstyled. The two leading spaces are the inter-field separator
+/// every line uses, so a run of `field` calls reproduces the pre-color `  k=v  k2=v2` shape
+/// byte-for-byte under `Styler::Plain`.
+fn field(out: &mut impl fmt::Write, styler: Styler, key: &str, value: impl Display) -> fmt::Result {
+    write!(
+        out,
+        "  {}{}{value}",
+        styler.paint(style::LABEL, key),
+        styler.paint(style::DELIMITER, "=")
+    )
 }
 
 /// [`field`] where `value` is present, nothing where it is not: a line omits a field that does not
 /// apply to it.
 fn optional_field(
-    out: &mut impl fmt::Write, sty: Styler, key: &str, value: Option<impl Display>,
+    out: &mut impl fmt::Write, styler: Styler, key: &str, value: Option<impl Display>,
 ) -> fmt::Result {
-    value.map_or(Ok(()), |value| field(out, sty, key, value))
+    value.map_or(Ok(()), |value| field(out, styler, key, value))
 }
 
 /// Append every field as ` key=value` pairs via [`field`], into a `tail` line or the log's formatter
@@ -98,147 +103,153 @@ fn optional_field(
 ///
 /// Snake-rename'd wire enum fields render through `Display`; see the per-enum `as_str` impls in
 /// [`super::super::wire`] and [`super::super::protocol`].
-fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> fmt::Result {
-    match d {
+fn write_fields(
+    out: &mut impl fmt::Write, diagnostic: &WireDiagnostic, styler: Styler,
+) -> fmt::Result {
+    match diagnostic {
         WireDiagnostic::StaleProbeResponse { owner, correlation } => {
-            field(out, sty, "owner", owner.0)?;
-            field(out, sty, "correlation", correlation)
+            field(out, styler, "owner", owner.0)?;
+            field(out, styler, "correlation", correlation)
         }
-        WireDiagnostic::StaleTimer { id } => field(out, sty, "id", id),
+        WireDiagnostic::StaleTimer { id } => field(out, styler, "id", id),
         WireDiagnostic::EffectCompleteUnawaited {
             sub: WireSubRef { name, .. },
             profile,
             correlation,
             outcome,
         } => {
-            field(out, sty, "watch", name)?;
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "correlation", correlation)?;
-            field(out, sty, "outcome", outcome)
+            field(out, styler, "watch", name)?;
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "correlation", correlation)?;
+            field(out, styler, "outcome", outcome)
         }
         WireDiagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome } => {
-            field(out, sty, "sub", sub.0)?;
-            field(out, sty, "correlation", correlation)?;
-            field(out, sty, "outcome", outcome)
+            field(out, styler, "sub", sub.0)?;
+            field(out, styler, "correlation", correlation)?;
+            field(out, styler, "outcome", outcome)
         }
-        WireDiagnostic::DetachUnknownSub { sub } => field(out, sty, "sub", sub.0),
+        WireDiagnostic::DetachUnknownSub { sub } => field(out, styler, "sub", sub.0),
         WireDiagnostic::ConfigDiffUnknownSub { name }
-        | WireDiagnostic::ConfigDiffRebindFallbackAttach { name } => field(out, sty, "name", name),
-        WireDiagnostic::ProbeVanished { profile } => field(out, sty, "profile", profile.0),
+        | WireDiagnostic::ConfigDiffRebindFallbackAttach { name } => {
+            field(out, styler, "name", name)
+        }
+        WireDiagnostic::ProbeVanished { profile } => field(out, styler, "profile", profile.0),
         WireDiagnostic::ProbeFailed { profile, failure } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "failure", failure)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "failure", failure)
         }
         WireDiagnostic::EventClassDropped { resource, event, profile }
         | WireDiagnostic::EventOutsideProofObject { resource, event, profile } => {
-            field(out, sty, "resource", resource.0)?;
-            field(out, sty, "event", event)?;
-            field(out, sty, "profile", profile.0)
+            field(out, styler, "resource", resource.0)?;
+            field(out, styler, "event", event)?;
+            field(out, styler, "profile", profile.0)
         }
         WireDiagnostic::EventOnUnwatchedResource { resource }
         | WireDiagnostic::EventNoConsumer { resource }
         | WireDiagnostic::AttachResourceStale { resource } => {
-            field(out, sty, "resource", resource.0)
+            field(out, styler, "resource", resource.0)
         }
         WireDiagnostic::WatchOpRejected { resource, failure } => {
-            field(out, sty, "resource", resource.0)?;
-            field(out, sty, "failure", failure)
+            field(out, styler, "resource", resource.0)?;
+            field(out, styler, "failure", failure)
         }
         WireDiagnostic::BoundNotAsRead { profile, resource } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "resource", resource.0)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "resource", resource.0)
         }
         WireDiagnostic::PendingPathProbeVanished { profile, prefix } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "prefix", prefix.0)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "prefix", prefix.0)
         }
         WireDiagnostic::PendingPathProbeFailed { profile, prefix, failure } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "prefix", prefix.0)?;
-            field(out, sty, "failure", failure)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "prefix", prefix.0)?;
+            field(out, styler, "failure", failure)
         }
         WireDiagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "prefix", prefix.0)?;
-            field(out, sty, "segment", segment)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "prefix", prefix.0)?;
+            field(out, styler, "segment", segment)
         }
         WireDiagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "prefix", prefix.0)?;
-            field(out, sty, "segment", segment)?;
-            field(out, sty, "kind", kind)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "prefix", prefix.0)?;
+            field(out, styler, "segment", segment)?;
+            field(out, styler, "kind", kind)
         }
         WireDiagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "prefix", prefix.0)?;
-            field(out, sty, "retries", retries)?;
-            field(out, sty, "errno", errno)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "prefix", prefix.0)?;
+            field(out, styler, "retries", retries)?;
+            field(out, styler, "errno", errno)
         }
         WireDiagnostic::PendingPathMaterialized { profile, anchor, entry, witness } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "anchor", anchor.0)?;
-            field(out, sty, "entry", entry)?;
-            field(out, sty, "witness", witness)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "anchor", anchor.0)?;
+            field(out, styler, "entry", entry)?;
+            field(out, styler, "witness", witness)
         }
         WireDiagnostic::ReapPendingCancelled { profile }
-        | WireDiagnostic::QuiescenceAbsorbed { profile } => field(out, sty, "profile", profile.0),
+        | WireDiagnostic::QuiescenceAbsorbed { profile } => {
+            field(out, styler, "profile", profile.0)
+        }
         WireDiagnostic::AbsorbArmed { profile, mode } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "mode", mode)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "mode", mode)
         }
         WireDiagnostic::ProfileReaped { profile, via } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "via", via)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "via", via)
         }
         WireDiagnostic::ProfileParked { profile, recovery } => {
-            field(out, sty, "profile", profile.0)?;
-            optional_field(out, sty, "recovery", recovery.map(|parent| parent.0))
+            field(out, styler, "profile", profile.0)?;
+            optional_field(out, styler, "recovery", recovery.map(|parent| parent.0))
         }
         WireDiagnostic::ProfileClaimPurged { profile, claim, resource, failure } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "claim", claim)?;
-            field(out, sty, "resource", resource.0)?;
-            field(out, sty, "failure", failure)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "claim", claim)?;
+            field(out, styler, "resource", resource.0)?;
+            field(out, styler, "failure", failure)
         }
         WireDiagnostic::AttachPathInvalid { path, hint } => {
-            field(out, sty, "path", path)?;
-            field(out, sty, "hint", hint)
+            field(out, styler, "path", path)?;
+            field(out, styler, "hint", hint)
         }
         WireDiagnostic::AnchorKindMismatch { profile, prior_kind, response_kind } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "prior_kind", prior_kind)?;
-            field(out, sty, "response_kind", response_kind)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "prior_kind", prior_kind)?;
+            field(out, styler, "response_kind", response_kind)
         }
         WireDiagnostic::SpliceCrossedUncovered { profile, target, cause } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "target", target.0)?;
-            field(out, sty, "cause", cause)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "target", target.0)?;
+            field(out, styler, "cause", cause)
         }
         WireDiagnostic::EventAbsorbedByRun { profile, resource, event } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "resource", resource.0)?;
-            field(out, sty, "event", event)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "resource", resource.0)?;
+            field(out, styler, "event", event)
         }
         WireDiagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "first_unread", first_unread)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "first_unread", first_unread)
         }
         WireDiagnostic::QuiescenceUnreadable { profile, unread } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "unread", unread)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "unread", unread)
         }
-        WireDiagnostic::SensorOverflow { scope } => field(out, sty, "scope", scope),
+        WireDiagnostic::SensorOverflow { scope } => field(out, styler, "scope", scope),
         WireDiagnostic::SubAttached { sub: WireSubRef { sub, name, minted_by }, profile } => {
-            field(out, sty, "watch", name)?;
-            field(out, sty, "sub", sub.0)?;
-            field(out, sty, "profile", profile.0)?;
-            optional_field(out, sty, "minted_by", minted_by.map(|t| t.0))
+            field(out, styler, "watch", name)?;
+            field(out, styler, "sub", sub.0)?;
+            field(out, styler, "profile", profile.0)?;
+            optional_field(out, styler, "minted_by", minted_by.map(|t| t.0))
         }
         WireDiagnostic::SubFired { sub: WireSubRef { name, .. }, profile, count, forced } => {
-            field(out, sty, "watch", name)?;
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "count", count)?;
-            optional_field(out, sty, "forced", forced.as_ref())
+            field(out, styler, "watch", name)?;
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "count", count)?;
+            optional_field(out, styler, "forced", forced.as_ref())
         }
         WireDiagnostic::RunFailed {
             sub: WireSubRef { name, .. },
@@ -246,52 +257,52 @@ fn write_fields(out: &mut impl fmt::Write, d: &WireDiagnostic, sty: Styler) -> f
             commands,
             failures: WireFailures { failed, last },
         } => {
-            field(out, sty, "watch", name)?;
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "commands", commands)?;
-            field(out, sty, "failed", failed)?;
-            field(out, sty, "last", last)
+            field(out, styler, "watch", name)?;
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "commands", commands)?;
+            field(out, styler, "failed", failed)?;
+            field(out, styler, "last", last)
         }
         WireDiagnostic::SubDetached { sub: WireSubRef { name, .. }, profile, reason } => {
-            field(out, sty, "watch", name)?;
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "reason", reason)
+            field(out, styler, "watch", name)?;
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "reason", reason)
         }
         WireDiagnostic::SubRebound { sub: WireSubRef { name, .. } } => {
-            field(out, sty, "watch", name)
+            field(out, styler, "watch", name)
         }
-        WireDiagnostic::RebindUnknownSub { sub } => field(out, sty, "sub", sub.0),
+        WireDiagnostic::RebindUnknownSub { sub } => field(out, styler, "sub", sub.0),
         WireDiagnostic::DiscoveryMinted { template, path, kind, entry } => {
-            field(out, sty, "template", template.0)?;
-            field(out, sty, "path", path)?;
-            field(out, sty, "kind", kind)?;
-            field(out, sty, "entry", entry)
+            field(out, styler, "template", template.0)?;
+            field(out, styler, "path", path)?;
+            field(out, styler, "kind", kind)?;
+            field(out, styler, "entry", entry)
         }
         WireDiagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => {
-            field(out, sty, "template", template.0)?;
-            field(out, sty, "path", path)?;
-            field(out, sty, "kind", kind)
+            field(out, styler, "template", template.0)?;
+            field(out, styler, "path", path)?;
+            field(out, styler, "kind", kind)
         }
         WireDiagnostic::DiscoveryFanoutThreshold { template, count } => {
-            field(out, sty, "template", template.0)?;
-            field(out, sty, "count", count)
+            field(out, styler, "template", template.0)?;
+            field(out, styler, "count", count)
         }
         WireDiagnostic::DiscoverySubReaped { template, sub, path } => {
-            field(out, sty, "template", template.0)?;
-            field(out, sty, "sub", sub.0)?;
-            field(out, sty, "path", path)
+            field(out, styler, "template", template.0)?;
+            field(out, styler, "sub", sub.0)?;
+            field(out, styler, "path", path)
         }
         WireDiagnostic::DiscoveryDenied { template, path } => {
-            field(out, sty, "template", template.0)?;
-            field(out, sty, "path", path)
+            field(out, styler, "template", template.0)?;
+            field(out, styler, "path", path)
         }
         WireDiagnostic::InvalidBurstTransition { profile, helper, observed } => {
-            field(out, sty, "profile", profile.0)?;
-            field(out, sty, "helper", helper)?;
-            field(out, sty, "observed", observed)
+            field(out, styler, "profile", profile.0)?;
+            field(out, styler, "helper", helper)?;
+            field(out, styler, "observed", observed)
         }
-        WireDiagnostic::WalkerContractViolated { owner } => field(out, sty, "owner", owner.0),
-        WireDiagnostic::Missed { count } => field(out, sty, "count", count),
+        WireDiagnostic::WalkerContractViolated { owner } => field(out, styler, "owner", owner.0),
+        WireDiagnostic::Missed { count } => field(out, styler, "count", count),
     }
 }
 
@@ -315,7 +326,7 @@ mod tests {
             let wire: WireLine = serde_json::from_value(line).expect("a line of the stream parses");
             let mut rendered = String::new();
             render(&mut rendered, &wire, Styler::Plain);
-            let (level, tag) = (wire.level().as_str(), wire.diag().variant_name());
+            let (level, tag) = (wire.level().as_str(), wire.diagnostic().variant_name());
             assert_eq!(rendered, format!("1970-01-01T00:00:00Z  {level:<5}  {tag}  {fields}\n"));
         }
     }
@@ -358,7 +369,7 @@ mod tests {
             (breach, style::level(WireLevel::Error), style::level(WireLevel::Error)),
         ] {
             let line = WireLine::new(at(), diag);
-            let (level, name) = (line.level().as_str(), line.diag().variant_name());
+            let (level, name) = (line.level().as_str(), line.diagnostic().variant_name());
             let mut active = String::new();
             render(&mut active, &line, Styler::Active);
             for (style, painted) in [(word, format!("{level:<5}")), (tag, name.to_owned())] {

@@ -35,12 +35,13 @@ use super::{millis, project_last_run, project_wall};
 /// outlives every borrow and round-trips into [`ListRow::name`] without a second allocation —
 /// [`BTreeMap::into_values`] consumes the map.
 pub(crate) fn list(
-    engine: &Engine, ds: &DriverState, disabled_runtime: &BTreeSet<CompactString>, config: &Config,
+    engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
+    config: &Config,
 ) -> ListResponse {
     let mut rows: BTreeMap<String, ListRow> = BTreeMap::new();
 
     for (id, sub) in engine.subs().iter() {
-        rows.insert(sub.name.to_string(), project_attached(id, sub, engine, ds));
+        rows.insert(sub.name.to_string(), project_attached(id, sub, engine, driver_state));
     }
 
     for name in disabled_runtime {
@@ -62,7 +63,7 @@ pub(crate) fn list(
 /// missing Profile or unresolved anchor is an engine invariant breach. The projection surfaces the
 /// partial row (`state: None` / `anchor: None`) rather than panicking — the breach is
 /// operator-visible, not hidden behind a crash.
-fn project_attached(id: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) -> ListRow {
+fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &DriverState) -> ListRow {
     let profile = engine.profiles().get(sub.profile());
     let state = profile.map(|p| WireStateLabel::from(p.state().label()));
     let anchor =
@@ -70,8 +71,9 @@ fn project_attached(id: SubId, sub: &Sub, engine: &Engine, ds: &DriverState) -> 
     // Honest render across the reaction sum: a template has no fire history — its stat columns stay
     // `None`, attributed by the `reaction` discriminator.
     let history = sub.fire_history();
-    let last_fired_at = history.and_then(|h| h.last_fired_at).map(|t| project_wall(ds, t));
-    let last_run = history.and_then(|h| h.last_run).map(|run| project_last_run(ds, run));
+    let last_fired_at =
+        history.and_then(|h| h.last_fired_at).map(|t| project_wall(driver_state, t));
+    let last_run = history.and_then(|h| h.last_run).map(|run| project_last_run(driver_state, run));
     ListRow {
         name: sub.name.to_string(),
         state,

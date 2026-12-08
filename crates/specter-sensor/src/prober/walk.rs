@@ -30,7 +30,7 @@ use crate::prober::PROBER_FAULT;
 use crate::{ProbeFailureExt, uninterrupted};
 use compact_str::CompactString;
 use specter_core::{
-    ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, LeafEntry, PriorDir,
+    ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, LeafEntry, PriorDir,
     ProbeFailure, ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath,
 };
 use std::collections::BTreeSet;
@@ -79,7 +79,7 @@ enum LevelEntry<'p> {
 /// A directory a level holds that the walk reads: the `lstat` that named it, and what the earlier
 /// listing holds under its name.
 struct Subdir<'p> {
-    meta: DirMeta,
+    metadata: DirMetadata,
     held: Option<&'p ChildEntry>,
 }
 
@@ -112,40 +112,40 @@ impl WalkContext<'_> {
     }
 
     /// True iff the walk has cause to read the directory at `path` afresh over `listing`, its earlier
-    /// listing: an obligation runs through it, or its `lstat` (`root_meta`) moved since.
-    fn owes_read(&self, path: &Path, root_meta: DirMeta, listing: &DirSnapshot) -> bool {
+    /// listing: an obligation runs through it, or its `lstat` (`root_metadata`) moved since.
+    fn owes_read(&self, path: &Path, root_metadata: DirMetadata, listing: &DirSnapshot) -> bool {
         matches!(self.obligation, ProofObligation::WholeSubtree)
-            || listing.root_meta() != root_meta
+            || listing.root_metadata() != root_metadata
             || self.chain_through(path)
     }
 
     /// The earlier listing the walk stands on without reading the directory.
     fn mtime_skip<'p>(
-        &self, path: &Path, root_meta: DirMeta, prior: PriorDir<'p>,
+        &self, path: &Path, root_metadata: DirMetadata, prior: PriorDir<'p>,
     ) -> Option<&'p Arc<DirSnapshot>> {
-        prior.listing().filter(|listing| !self.owes_read(path, root_meta, listing))
+        prior.listing().filter(|listing| !self.owes_read(path, root_metadata, listing))
     }
 
     /// What a failed read says of the level it was reading — the one place a walk classifies an
     /// error. `read` is the path the read named: the level, or one of its children.
     fn level_fault<T>(
-        &self, read: &Path, e: &io::Error, prior: PriorDir<'_>,
+        &self, read: &Path, error: &io::Error, prior: PriorDir<'_>,
     ) -> Result<ReachedDir<T>, ProbeFailure> {
         let anchor = self.anchor_path;
-        if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) {
-            tracing::trace!(?anchor, ?read, ?e, "probe_subtree: the level is gone");
+        if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) {
+            tracing::trace!(?anchor, ?read, ?error, "probe_subtree: the level is gone");
             return Ok(ReachedDir::Gone);
         }
-        match ProbeFailure::from_io(e) {
+        match ProbeFailure::from_io(error) {
             failure @ ProbeFailure::Pressure { .. } => {
-                tracing::debug!(?anchor, ?read, ?e, "probe_subtree: want of a resource");
+                tracing::debug!(?anchor, ?read, ?error, "probe_subtree: want of a resource");
                 Err(failure)
             }
             ProbeFailure::Denied { errno } => {
                 if matches!(prior, PriorDir::Denied) {
-                    tracing::trace!(?anchor, ?read, ?e, "probe_subtree: still denied");
+                    tracing::trace!(?anchor, ?read, ?error, "probe_subtree: still denied");
                 } else {
-                    tracing::debug!(?anchor, ?read, ?e, "probe_subtree: the level is denied");
+                    tracing::debug!(?anchor, ?read, ?error, "probe_subtree: the level is denied");
                 }
                 Ok(ReachedDir::Denied { errno })
             }
@@ -159,28 +159,28 @@ impl WalkContext<'_> {
 /// engine's `covers` measures it, even where the walk roots below it.
 struct Frame {
     path: PathBuf,
-    rel: ScanPath,
+    relative: ScanPath,
 }
 
 impl Frame {
     /// The frame of a walk rooted at `root`; `None` where `root` is not at or under `anchor`, or a
     /// name between them is not plain UTF-8.
     fn new(root: &Path, anchor: &Path) -> Option<Self> {
-        let mut rel = ScanPath::default();
+        let mut relative = ScanPath::default();
         for component in root.strip_prefix(anchor).ok()?.components() {
             let Component::Normal(name) = component else {
                 return None;
             };
-            rel.push(name.to_str()?);
+            relative.push(name.to_str()?);
         }
-        Some(Self { path: root.to_path_buf(), rel })
+        Some(Self { path: root.to_path_buf(), relative })
     }
 
     /// This frame at `name`, an entry of its directory, until the guard drops.
     fn child(&mut self, name: &str) -> FrameGuard<'_> {
         let path_len = self.path.as_os_str().len();
         self.path.push(name);
-        self.rel.push(name);
+        self.relative.push(name);
         FrameGuard { frame: self, path_len }
     }
 }
@@ -215,22 +215,22 @@ impl Drop for FrameGuard<'_> {
         let mut bytes = mem::take(&mut self.frame.path).into_os_string().into_vec();
         bytes.truncate(self.path_len);
         self.frame.path = PathBuf::from(OsString::from_vec(bytes));
-        self.frame.rel.pop();
+        self.frame.relative.pop();
     }
 }
 
 /// One `lstat` of a file anchor. Anything but a regular file is `Vanished`, as is nothing at all.
 pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
-    let meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
+    let metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
         Err(e) => return ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
     };
-    if !meta.is_file() {
+    if !metadata.is_file() {
         return ProbeOutcome::Vanished;
     }
     // `is_file` upholds `from_metadata`'s non-directory precondition.
-    ProbeOutcome::AnchorOk(LeafEntry::from_metadata(&meta))
+    ProbeOutcome::AnchorOk(LeafEntry::from_metadata(&metadata))
 }
 
 /// The walk of the directory at `target_path` under `config`, measured from `anchor_path`, over
@@ -239,8 +239,8 @@ pub(super) fn probe_subtree(
     target_path: &Path, anchor_path: &Path, config: &ScanConfig, captured_with: u64,
     prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
 ) -> ProbeOutcome {
-    let root_meta = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
-        Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
+    let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
+        Ok(metadata) if metadata.is_dir() => DirMetadata::from_metadata(&metadata),
         Ok(_) => return ProbeOutcome::Vanished,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
         Err(e) => return ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
@@ -248,18 +248,18 @@ pub(super) fn probe_subtree(
     let Some(mut frame) = Frame::new(target_path, anchor_path) else {
         return ProbeOutcome::Failed(walker_fault(target_path, "a walk rooted outside its anchor"));
     };
-    let ctx = WalkContext {
+    let context = WalkContext {
         anchor_path,
         config,
         captured_with,
         obligation,
-        root_dev: root_meta.fs_id().device(),
+        root_dev: root_metadata.fs_id().device(),
     };
-    let prior = PriorDir::root(prior, root_meta.fs_id());
+    let prior = PriorDir::root(prior, root_metadata.fs_id());
     let mut denied = BTreeSet::new();
-    let reached = match ctx.mtime_skip(&frame.path, root_meta, prior) {
+    let reached = match context.mtime_skip(&frame.path, root_metadata, prior) {
         Some(listing) => Ok(ReachedDir::Listed(Arc::clone(listing))),
-        None => read_dir(&ctx, &mut frame, root_meta, prior, &mut denied),
+        None => read_dir(&context, &mut frame, root_metadata, prior, &mut denied),
     };
     match reached {
         Ok(ReachedDir::Listed(snapshot)) => {
@@ -278,11 +278,15 @@ pub(super) fn probe_subtree(
 /// saw.
 pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
     match uninterrupted(|| std::fs::symlink_metadata(prefix.join(segment))) {
-        Ok(meta) => ProbeOutcome::SegmentObserved { kind: Some(EntryKind::from(meta.file_type())) },
+        Ok(metadata) => {
+            ProbeOutcome::SegmentObserved { kind: Some(EntryKind::from(metadata.file_type())) }
+        }
         // `ENOTDIR`: a component on the way stopped being a directory.
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+        Err(error)
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) =>
+        {
             match uninterrupted(|| std::fs::symlink_metadata(prefix)) {
-                Ok(meta) if meta.is_dir() => ProbeOutcome::SegmentObserved { kind: None },
+                Ok(metadata) if metadata.is_dir() => ProbeOutcome::SegmentObserved { kind: None },
                 Ok(_) => ProbeOutcome::Vanished,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => ProbeOutcome::Vanished,
                 Err(e) => ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
@@ -297,10 +301,10 @@ pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
 /// had cause to read and could not. It is the earlier listing itself where the read finds the
 /// directory as that listing holds it.
 fn read_dir(
-    ctx: &WalkContext<'_>, frame: &mut Frame, stamp: DirMeta, prior: PriorDir<'_>,
+    context: &WalkContext<'_>, frame: &mut Frame, stamp: DirMetadata, prior: PriorDir<'_>,
     denied: &mut BTreeSet<Arc<Path>>,
 ) -> Result<ReachedDir<Arc<DirSnapshot>>, ProbeFailure> {
-    Ok(match read_level(ctx, frame, prior)? {
+    Ok(match read_level(context, frame, prior)? {
         // The level is known whole before any child is entered, so whatever a child answers can no
         // longer deny the level, and everything `denied` names is an entry of the snapshot.
         ReachedDir::Listed(level) => {
@@ -308,8 +312,10 @@ fn read_dir(
             for (name, entry) in level {
                 match entry {
                     LevelEntry::Child(child) => entries.push((name, child)),
-                    LevelEntry::Subdir(sub) => {
-                        if let Some(child) = enter(ctx, &mut frame.child(&name), &sub, denied)? {
+                    LevelEntry::Subdir(subdir) => {
+                        if let Some(child) =
+                            enter(context, &mut frame.child(&name), &subdir, denied)?
+                        {
                             entries.push((name, ChildEntry::Dir(child)));
                         }
                     }
@@ -321,7 +327,7 @@ fn read_dir(
                 Some(listing) if listing.holds(stamp, &entries) => Arc::clone(listing),
                 _ => Arc::new(DirSnapshot::new(
                     stamp,
-                    ctx.captured_with,
+                    context.captured_with,
                     entries.into_iter().collect(),
                 )),
             })
@@ -351,28 +357,29 @@ fn stand_in(
     }
 }
 
-/// What the listing of a level holds for `sub`, a directory it names and the walk reads, in `frame`,
-/// the frame at its name: nothing, once it is no directory; a boundary, once the shape's edge refuses
-/// the device it is on. The read takes the `lstat` again first: by then the level's is older than
-/// the listing by the walks of the siblings before it, and a stamp older than its listing would skip,
-/// at the next walk, what was made in between.
+/// What the listing of a level holds for `subdir`, a directory it names and the walk reads, in
+/// `frame`, the frame at its name: nothing, once it is no directory; a boundary, once the shape's
+/// edge refuses the device it is on. The read takes the `lstat` again first: by then the level's is
+/// older than the listing by the walks of the siblings before it, and a stamp older than its listing
+/// would skip, at the next walk, what was made in between.
 fn enter(
-    ctx: &WalkContext<'_>, frame: &mut Frame, sub: &Subdir<'_>, denied: &mut BTreeSet<Arc<Path>>,
+    context: &WalkContext<'_>, frame: &mut Frame, subdir: &Subdir<'_>,
+    denied: &mut BTreeSet<Arc<Path>>,
 ) -> Result<Option<DirChild>, ProbeFailure> {
     let stamp = match uninterrupted(|| std::fs::symlink_metadata(&frame.path)) {
-        Ok(meta) if meta.is_dir() => DirMeta::from_metadata(&meta),
+        Ok(metadata) if metadata.is_dir() => DirMetadata::from_metadata(&metadata),
         Ok(_) => return Ok(None),
         // The listing's own read meets what this one met, and says what it means.
-        Err(_) => sub.meta,
+        Err(_) => subdir.metadata,
     };
     // A volume mounted on the directory since its level read it: the shape's edge is asked again of
     // the device it is on now, and a refusal is the boundary the level would have recorded.
-    if !ctx.should_recurse(frame.rel.depth(), stamp.fs_id().device()) {
+    if !context.should_recurse(frame.relative.depth(), stamp.fs_id().device()) {
         return Ok(Some(DirChild::Uncovered(stamp.fs_id())));
     }
     // Another directory under the name is not the one the earlier listing is of.
-    let prior = PriorDir::from_entry(sub.held, stamp.fs_id());
-    Ok(read_dir(ctx, frame, stamp, prior, denied)?.into_dir_child(stamp.fs_id()))
+    let prior = PriorDir::from_entry(subdir.held, stamp.fs_id());
+    Ok(read_dir(context, frame, stamp, prior, denied)?.into_dir_child(stamp.fs_id()))
 }
 
 /// Read the level of the directory `frame` stands in whole, through the shape's gates, in name order:
@@ -381,11 +388,11 @@ fn enter(
 /// on its earlier listing, and any other the shape enters is set aside to be read. It takes no denial
 /// set, so it can enter no other directory. The directory is closed once its listing is read.
 fn read_level<'p>(
-    ctx: &WalkContext<'_>, frame: &mut Frame, prior: PriorDir<'p>,
+    context: &WalkContext<'_>, frame: &mut Frame, prior: PriorDir<'p>,
 ) -> Result<ReachedDir<Vec<(CompactString, LevelEntry<'p>)>>, ProbeFailure> {
     let mut names = match uninterrupted(|| listing(&frame.path)) {
         Ok(names) => names,
-        Err(e) => return ctx.level_fault(&frame.path, &e, prior),
+        Err(e) => return context.level_fault(&frame.path, &e, prior),
     };
     // Each entry of the earlier listing is passed once, so the names are put in its order, each once:
     // a name a listing repeats would find its entry passed.
@@ -395,9 +402,9 @@ fn read_level<'p>(
     let mut level = Vec::with_capacity(names.len());
     for name in names {
         let entry = frame.child(&name);
-        if !ctx.config.accepts_structural(&entry.rel) {
+        if !context.config.accepts_structural(&entry.relative) {
             // The engine chains only a path `covers` admits, by this gate from this basis.
-            if ctx.chain_through(&entry.path) {
+            if context.chain_through(&entry.path) {
                 return Err(walker_fault(
                     &entry.path,
                     "scope regression: the structural gate dropped a dirent on an obligation chain",
@@ -405,36 +412,42 @@ fn read_level<'p>(
             }
             continue;
         }
-        let meta = match uninterrupted(|| std::fs::symlink_metadata(&entry.path)) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        let metadata = match uninterrupted(|| std::fs::symlink_metadata(&entry.path)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 tracing::trace!(path = ?entry.path, "probe_subtree: gone before its lstat");
                 continue;
             }
             // Any other error speaks of the level: `lstat` does not follow the child, so `ENOTDIR`
             // and `ELOOP` say the level is no longer a directory, and the rest leave it unread whole.
-            Err(e) => return ctx.level_fault(&entry.path, &e, prior),
+            Err(error) => return context.level_fault(&entry.path, &error, prior),
         };
         // A chained name's kind can flip under an atomic replace: the entry left scope, and its
         // absence differs from the prior that held it.
-        if !ctx.config.accepts_kinded(&entry.rel, meta.is_dir()) {
+        if !context.config.accepts_kinded(&entry.relative, metadata.is_dir()) {
             tracing::trace!(path = ?entry.path, "probe_subtree: its kind is out of scope");
             continue;
         }
         while earlier.next_if(|(listed, _)| **listed < name).is_some() {}
         let held = earlier.next_if(|(listed, _)| **listed == name).map(|(_, held)| held);
-        let read = if !meta.is_dir() {
-            LevelEntry::Child(ChildEntry::Leaf(LeafEntry::from_metadata_or_inherit(&meta, held)))
-        } else if !ctx.should_recurse(entry.rel.depth(), meta.dev()) {
-            let boundary = DirChild::Uncovered(FsIdentity::from_metadata(&meta));
+        let read = if !metadata.is_dir() {
+            LevelEntry::Child(ChildEntry::Leaf(LeafEntry::from_metadata_or_inherit(
+                &metadata, held,
+            )))
+        } else if !context.should_recurse(entry.relative.depth(), metadata.dev()) {
+            let boundary = DirChild::Uncovered(FsIdentity::from_metadata(&metadata));
             LevelEntry::Child(ChildEntry::Dir(boundary))
         } else {
-            let meta = DirMeta::from_metadata(&meta);
-            match ctx.mtime_skip(&entry.path, meta, PriorDir::from_entry(held, meta.fs_id())) {
+            let metadata = DirMetadata::from_metadata(&metadata);
+            match context.mtime_skip(
+                &entry.path,
+                metadata,
+                PriorDir::from_entry(held, metadata.fs_id()),
+            ) {
                 Some(listing) => {
                     LevelEntry::Child(ChildEntry::Dir(DirChild::Covered(Arc::clone(listing))))
                 }
-                None => LevelEntry::Subdir(Subdir { meta, held }),
+                None => LevelEntry::Subdir(Subdir { metadata, held }),
             }
         };
         level.push((name, read));
@@ -482,9 +495,9 @@ mod tests {
     };
     use compact_str::CompactString;
     use specter_core::{
-        ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, FsIdentity, GlobPattern, LeafEntry,
-        NonEmptyPathSet, PatternSpec, PriorDir, ProbeFailure, ProbeOutcome, ProofAuthority,
-        ProofObligation, ScanConfig, Stamp, SubtreeScan,
+        ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern,
+        LeafEntry, NonEmptyPathSet, PatternSpec, PriorDir, ProbeFailure, ProbeOutcome,
+        ProofAuthority, ProofObligation, ScanConfig, Stamp, SubtreeScan,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -526,14 +539,14 @@ mod tests {
         };
 
         std::fs::write(sub.join("made"), b"x").unwrap();
-        let after = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
+        let after = DirMetadata::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         let mut denied = BTreeSet::new();
         let entered = enter(&ctx, &mut frame.child("sub"), subdir, &mut denied);
 
         let Ok(Some(DirChild::Covered(listing))) = entered else { panic!("sub is listed") };
         assert!(listing.entries().contains_key("made"));
-        assert_ne!(after, subdir.meta, "the entry moved the directory's stamp");
-        assert_eq!(listing.root_meta(), after, "the listing is stamped by its entry's lstat");
+        assert_ne!(after, subdir.metadata, "the entry moved the directory's stamp");
+        assert_eq!(listing.root_metadata(), after, "the listing is stamped by its entry's lstat");
     }
 
     /// A directory replaced under its name between its level's read and its entry is another
@@ -560,7 +573,7 @@ mod tests {
         // The old directory stays alive under another name, so the new one takes another inode.
         std::fs::rename(&sub, tmp.path().join("old")).unwrap();
         std::fs::create_dir(&sub).unwrap();
-        let replaced = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
+        let replaced = DirMetadata::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         let _locked = Mode::set(&sub, 0o000);
         let mut denied = BTreeSet::new();
         let entered = enter(&ctx, &mut frame.child("sub"), subdir, &mut denied);
@@ -595,7 +608,7 @@ mod tests {
         let mut denied = BTreeSet::new();
         let entered = enter(&ctx, &mut frame.child("sub"), subdir, &mut denied);
 
-        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
+        let stamp = DirMetadata::from_metadata(&std::fs::symlink_metadata(&sub).unwrap());
         assert!(
             matches!(entered, Ok(Some(DirChild::Uncovered(id))) if id == stamp.fs_id()),
             "a boundary of the stamp's identity: {entered:?}",
@@ -736,9 +749,9 @@ mod tests {
         let rewritten =
             ChildEntry::Leaf(LeafEntry::from_metadata(&std::fs::symlink_metadata(&path).unwrap()));
         let dir = path.parent().expect("the file lies in a directory");
-        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(dir).unwrap());
+        let stamp = DirMetadata::from_metadata(&std::fs::symlink_metadata(dir).unwrap());
         assert_ne!(held, &rewritten, "the rewrite moves the leaf");
-        assert_eq!(stamp, holder.root_meta(), "and not its directory's stamp");
+        assert_eq!(stamp, holder.root_metadata(), "and not its directory's stamp");
         rewritten
     }
 
@@ -1078,9 +1091,9 @@ mod tests {
 
     // ---------------------------------------------------------------- mtime-skip
     //
-    // The mtime-skip path: equal `(mtime, inode, device)` between `prior.root_meta()` and the freshly
-    // `lstat`ed directory ⇒ return `Arc::clone(prior)`. These tests pin the exact-match success case
-    // and each defeat case.
+    // The mtime-skip path: equal `(mtime, inode, device)` between `prior.root_metadata()` and the
+    // freshly `lstat`ed directory ⇒ return `Arc::clone(prior)`. These tests pin the exact-match
+    // success case and each defeat case.
 
     #[test]
     fn mtime_skip_stands_on_the_listing_when_root_meta_matches() {
@@ -1103,7 +1116,7 @@ mod tests {
         let (prior, _) = proven(first_walk(tmp.path(), &cfg));
         // Forge a prior with a different mtime; walker enumerates fresh.
         let forged = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(std::time::UNIX_EPOCH, prior.root_meta().fs_id()),
+            DirMetadata::synthetic(std::time::UNIX_EPOCH, prior.root_metadata().fs_id()),
             prior.captured_with(),
             prior.entries().clone(),
         ));
@@ -1111,7 +1124,11 @@ mod tests {
             probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&forged), &chain_elsewhere());
         let (arc2, _) = proven(result);
         assert_eq!(arc2.entries(), forged.entries(), "the read finds what the listing holds");
-        assert_eq!(arc2.root_meta(), prior.root_meta(), "and answers it under the stamp it took");
+        assert_eq!(
+            arc2.root_metadata(),
+            prior.root_metadata(),
+            "and answers it under the stamp it took"
+        );
     }
 
     #[test]
@@ -1121,11 +1138,11 @@ mod tests {
         let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         let (prior, _) = proven(first_walk(tmp.path(), &cfg));
         let forged = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(
-                prior.root_meta().mtime(),
+            DirMetadata::synthetic(
+                prior.root_metadata().mtime(),
                 FsIdentity::synthetic(
-                    prior.root_meta().fs_id().inode().wrapping_add(1),
-                    prior.root_meta().fs_id().device(),
+                    prior.root_metadata().fs_id().inode().wrapping_add(1),
+                    prior.root_metadata().fs_id().device(),
                 ),
             ),
             prior.captured_with(),
@@ -1144,11 +1161,11 @@ mod tests {
         let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         let (prior, _) = proven(first_walk(tmp.path(), &cfg));
         let forged = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(
-                prior.root_meta().mtime(),
+            DirMetadata::synthetic(
+                prior.root_metadata().mtime(),
                 FsIdentity::synthetic(
-                    prior.root_meta().fs_id().inode(),
-                    prior.root_meta().fs_id().device().wrapping_add(1),
+                    prior.root_metadata().fs_id().inode(),
+                    prior.root_metadata().fs_id().device().wrapping_add(1),
                 ),
             ),
             prior.captured_with(),
@@ -1205,9 +1222,12 @@ mod tests {
         // The stamp put back stands for a removal no stamp shows: one racing the read, after the
         // stamp the read took, or one inside a coarse volume's granule.
         std::fs::remove_file(tmp.path().join("removed.c")).unwrap();
-        std::fs::File::open(tmp.path()).unwrap().set_modified(prior.root_meta().mtime()).unwrap();
-        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(tmp.path()).unwrap());
-        assert_eq!(stamp, prior.root_meta(), "the stamp is put back");
+        std::fs::File::open(tmp.path())
+            .unwrap()
+            .set_modified(prior.root_metadata().mtime())
+            .unwrap();
+        let stamp = DirMetadata::from_metadata(&std::fs::symlink_metadata(tmp.path()).unwrap());
+        assert_eq!(stamp, prior.root_metadata(), "the stamp is put back");
         // Chains = {tmp/removed.c}: the burst its removal opened.
         let obligation = chain(&tmp.path().join("removed.c"));
         let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &obligation);
@@ -1225,9 +1245,12 @@ mod tests {
         // As the removal's stamp, for a rename no stamp shows. It moves nothing of its leaf either:
         // the read finds as many entries as the listing holds, each equal to the one in its place.
         std::fs::rename(tmp.path().join("old.c"), tmp.path().join("new.c")).unwrap();
-        std::fs::File::open(tmp.path()).unwrap().set_modified(prior.root_meta().mtime()).unwrap();
-        let stamp = DirMeta::from_metadata(&std::fs::symlink_metadata(tmp.path()).unwrap());
-        assert_eq!(stamp, prior.root_meta(), "the stamp is put back");
+        std::fs::File::open(tmp.path())
+            .unwrap()
+            .set_modified(prior.root_metadata().mtime())
+            .unwrap();
+        let stamp = DirMetadata::from_metadata(&std::fs::symlink_metadata(tmp.path()).unwrap());
+        assert_eq!(stamp, prior.root_metadata(), "the stamp is put back");
         // Chains = {tmp/old.c}: the burst its rename opened.
         let obligation = chain(&tmp.path().join("old.c"));
         let second = probe_subtree(tmp.path(), tmp.path(), &cfg, 0, Some(&prior), &obligation);
@@ -1294,8 +1317,8 @@ mod tests {
     // the freshly-stat'd output.
 
     /// Forge a prior whose `a.c` entry has the contents `leaf_override` (defaulting to the disk
-    /// file's own leaf). `root_meta`'s mtime is set to `UNIX_EPOCH` to defeat the walker's top-level
-    /// mtime-skip, forcing the per-child cache-transfer path to run.
+    /// file's own leaf). `root_metadata`'s mtime is set to `UNIX_EPOCH` to defeat the walker's
+    /// top-level mtime-skip, forcing the per-child cache-transfer path to run.
     fn prior_at_unix_epoch(
         real: &Arc<DirSnapshot>, leaf_override: Option<LeafEntry>,
     ) -> Arc<DirSnapshot> {
@@ -1307,7 +1330,7 @@ mod tests {
         let mut entries = real.entries().clone();
         entries.insert(CompactString::new("a.c"), ChildEntry::Leaf(overlay));
         Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(std::time::UNIX_EPOCH, real.root_meta().fs_id()),
+            DirMetadata::synthetic(std::time::UNIX_EPOCH, real.root_metadata().fs_id()),
             real.captured_with(),
             entries,
         ))
@@ -1398,7 +1421,7 @@ mod tests {
         };
 
         let prior_sub = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(std::time::UNIX_EPOCH, real_sub.root_meta().fs_id()),
+            DirMetadata::synthetic(std::time::UNIX_EPOCH, real_sub.root_metadata().fs_id()),
             real_sub.captured_with(),
             real_sub.entries().clone(),
         ));
@@ -1408,7 +1431,7 @@ mod tests {
             ChildEntry::Dir(DirChild::Covered(Arc::clone(&prior_sub))),
         );
         let prior = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(std::time::UNIX_EPOCH, real.root_meta().fs_id()),
+            DirMetadata::synthetic(std::time::UNIX_EPOCH, real.root_metadata().fs_id()),
             real.captured_with(),
             root_entries,
         ));
@@ -1434,8 +1457,8 @@ mod tests {
         let cfg = ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         let raw = std::fs::symlink_metadata(tmp.path()).unwrap();
         let (arc, _) = proven(first_walk(tmp.path(), &cfg));
-        assert_eq!(arc.root_meta().fs_id().inode(), raw.ino());
-        assert_eq!(arc.root_meta().fs_id().device(), raw.dev());
+        assert_eq!(arc.root_metadata().fs_id().inode(), raw.ino());
+        assert_eq!(arc.root_metadata().fs_id().device(), raw.dev());
     }
 
     #[test]
@@ -1849,7 +1872,7 @@ mod tests {
         // The same directory listed at another moment: its identity, an older `lstat`.
         let real_d = real.find_covered_dir("d").unwrap();
         let moved_d = Arc::new(DirSnapshot::new(
-            DirMeta::synthetic(std::time::UNIX_EPOCH, real_d.root_meta().fs_id()),
+            DirMetadata::synthetic(std::time::UNIX_EPOCH, real_d.root_metadata().fs_id()),
             real_d.captured_with(),
             real_d.entries().clone(),
         ));
@@ -1858,7 +1881,7 @@ mod tests {
             CompactString::new("d"),
             ChildEntry::Dir(DirChild::Covered(Arc::clone(&moved_d))),
         );
-        let prior = Arc::new(DirSnapshot::new(real.root_meta(), real.captured_with(), entries));
+        let prior = Arc::new(DirSnapshot::new(real.root_metadata(), real.captured_with(), entries));
         let _locked = Mode::set(&d, 0o000);
 
         // The chain names a sibling: the root is read, and `d` lies off every chain.
@@ -1908,7 +1931,7 @@ mod tests {
         std::fs::create_dir(&d).unwrap();
         let cfg = ScanConfig::from(SubtreeScan::builder().build());
         let (prior, _) = proven(first_walk(tmp.path(), &cfg));
-        let old_id = prior.find_covered_dir("d").unwrap().root_meta().fs_id();
+        let old_id = prior.find_covered_dir("d").unwrap().root_metadata().fs_id();
         // The replacement exists beside the old directory before it takes the name, so the two cannot
         // share an inode.
         let staged = tmp.path().join("d.new");

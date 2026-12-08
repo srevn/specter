@@ -34,10 +34,12 @@ enum ObjectKind {
 
 impl WatchedObject {
     /// What a watch put on `path`, registered for `events`, holds of the object `stat` describes,
-    /// read from `meta`.
-    pub(crate) fn new(path: Arc<Path>, stat: EntryStat, meta: &Metadata, events: ClassSet) -> Self {
+    /// read from `metadata`.
+    pub(crate) fn new(
+        path: Arc<Path>, stat: EntryStat, metadata: &Metadata, events: ClassSet,
+    ) -> Self {
         let kind = match stat {
-            EntryStat::File { .. } => ObjectKind::File(FileStat::from_metadata(meta)),
+            EntryStat::File { .. } => ObjectKind::File(FileStat::from_metadata(metadata)),
             EntryStat::Dir(_) => ObjectKind::Dir,
         };
         Self { path, id: stat.fs_id(), events, kind }
@@ -82,7 +84,7 @@ impl WatchedObject {
     pub(crate) fn classes(
         &mut self, notes: NoteSet, look: impl FnOnce() -> Option<Metadata>,
     ) -> ClassSet {
-        self.judge(notes, || look().map(|meta| FileStat::from_metadata(&meta)))
+        self.judge(notes, || look().map(|metadata| FileStat::from_metadata(&metadata)))
     }
 
     fn judge(&mut self, notes: NoteSet, look: impl FnOnce() -> Option<FileStat>) -> ClassSet {
@@ -131,13 +133,13 @@ enum StatChange {
 }
 
 impl FileStat {
-    fn from_metadata(meta: &Metadata) -> Self {
+    fn from_metadata(metadata: &Metadata) -> Self {
         Self {
-            stamp: Stamp::from_metadata(meta),
-            ctime: (meta.ctime(), meta.ctime_nsec()),
-            mode: meta.mode(),
-            owner: (meta.uid(), meta.gid()),
-            links: meta.nlink(),
+            stamp: Stamp::from_metadata(metadata),
+            ctime: (metadata.ctime(), metadata.ctime_nsec()),
+            mode: metadata.mode(),
+            owner: (metadata.uid(), metadata.gid()),
+            links: metadata.nlink(),
         }
     }
 
@@ -223,8 +225,8 @@ impl Notes {
 
     /// The flags gathered for `id`, where `gathered` holds it.
     fn flags_mut(&mut self, id: ResourceId) -> Option<&mut u32> {
-        let &i = self.at.get(id)?;
-        match self.gathered.get_mut(i)? {
+        let &index = self.at.get(id)?;
+        match self.gathered.get_mut(index)? {
             (owner, flags) if *owner == id => Some(flags),
             _ => None,
         }

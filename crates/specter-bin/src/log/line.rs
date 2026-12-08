@@ -5,8 +5,8 @@
 //! <time> <level> <thread> <target>: <message> <key>=<value> <key>=<value> ...
 //! ```
 //!
-//! A pure writer, as [`crate::ipc::render::diag::render`] is: its caller reads the clock and the
-//! thread, and owns the buffer.
+//! A pure writer, as [`crate::ipc::render::diagnostic::render`] is: its caller reads the clock and
+//! the thread, and owns the buffer.
 
 use crate::ipc::render::style::{self, Styler};
 use anstyle::{AnsiColor, Style};
@@ -37,7 +37,7 @@ const fn hue(level: Level) -> Style {
 /// its own. Painted, the time, the target and the `:` are dim, and the level word wears its [`hue`],
 /// its pad inside the paint.
 pub(super) fn render(
-    out: &mut String, at: SystemTime, thread: &Thread, event: &Event<'_>, sty: Styler,
+    out: &mut String, at: SystemTime, thread: &Thread, event: &Event<'_>, styler: Styler,
 ) {
     let metadata = event.metadata();
     let level = *metadata.level();
@@ -47,8 +47,8 @@ pub(super) fn render(
     let _ = write!(
         out,
         "{} {} ",
-        sty.paint(style::SECONDARY, format_args!("{at:.6}")),
-        sty.paint(hue(level), format_args!("{:>5}", level.as_str())),
+        styler.paint(style::SECONDARY, format_args!("{at:.6}")),
+        styler.paint(hue(level), format_args!("{:>5}", level.as_str())),
     );
     let _ = match thread.name() {
         Some(name) => write!(out, "{name} "),
@@ -58,10 +58,10 @@ pub(super) fn render(
     let _ = write!(
         out,
         "{}{}",
-        sty.paint(style::SECONDARY, metadata.target()),
-        sty.paint(style::DELIM, ":")
+        styler.paint(style::SECONDARY, metadata.target()),
+        styler.paint(style::DELIMITER, ":")
     );
-    event.record(&mut Fields { out, sty });
+    event.record(&mut Fields { out, styler });
     out.push('\n');
 }
 
@@ -70,7 +70,7 @@ pub(super) fn render(
 /// the `=` dim.
 struct Fields<'a> {
     out: &'a mut String,
-    sty: Styler,
+    styler: Styler,
 }
 
 impl Visit for Fields<'_> {
@@ -83,8 +83,8 @@ impl Visit for Fields<'_> {
             key => write!(
                 self.out,
                 " {}{}{value:?}",
-                self.sty.paint(KEY, key),
-                self.sty.paint(style::DELIM, "=")
+                self.styler.paint(KEY, key),
+                self.styler.paint(style::DELIMITER, "=")
             ),
         };
     }

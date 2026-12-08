@@ -98,7 +98,7 @@ pub enum SpliceFailureCause {
 /// - [`Self::ConfigDiffIdentityChanged`]: the operator changed the Sub's identity (anchor / scan
 ///   config / `max_settle` / events) in config; the diff's `modified_identity` bucket routes through
 ///   detach + attach, so the same operator name briefly leaves the registry. Distinct from the
-///   in-place `modified_params` arm (which emits [`Diagnostic::SubRebound`] without any
+///   in-place `modified_parameters` arm (which emits [`Diagnostic::SubRebound`] without any
 ///   `SubDetached`). The bucket name is the precise term: `identity` is what changed; `name` and
 ///   run-history continuity is what the in-place arm preserves.
 /// - [`Self::IpcDisabled`]: an operator runtime-disabled the Sub via the bin's IPC `disable` verb;
@@ -182,12 +182,12 @@ pub enum Diagnostic {
     /// registry. Benign and informational: there is nothing to detach. The resolution shim emits
     /// this rather than attempting a detach.
     ConfigDiffUnknownSub { name: CompactString },
-    /// `Input::ConfigDiff`'s Sub `modified_params` bucket named a watch the engine has no record of
-    /// — typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it never entered
-    /// the registry. The dispatcher cannot rebind a Sub that does not exist, so it degrades the entry
-    /// to a fresh attach (the same effect a future operator-driven attach would have on a clean
-    /// registry). This variant frames the *reason* for triage; the fallback attach emits its own
-    /// lifecycle diagnostics ([`Self::SubAttached`] on success, [`Self::AttachPathInvalid`] /
+    /// `Input::ConfigDiff`'s Sub `modified_parameters` bucket named a watch the engine has no record
+    /// of — typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it never
+    /// entered the registry. The dispatcher cannot rebind a Sub that does not exist, so it degrades
+    /// the entry to a fresh attach (the same effect a future operator-driven attach would have on a
+    /// clean registry). This variant frames the *reason* for triage; the fallback attach emits its
+    /// own lifecycle diagnostics ([`Self::SubAttached`] on success, [`Self::AttachPathInvalid`] /
     /// [`Self::AttachResourceStale`] on failure) independently.
     ConfigDiffRebindFallbackAttach { name: CompactString },
     /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
@@ -416,11 +416,11 @@ pub enum Diagnostic {
     ///   `SubDetached`.
     /// - [`Self::DiscoverySubReaped`] — the template's line for a match it reaps, carrying the path;
     ///   this variant is the reaped Sub's own `(sub, profile, reason)`.
-    /// - [`Self::SubRebound`] — in-place `modified_params` rebind; the per-Sub history survives, no
-    ///   `SubDetached`. The `modified_identity` arm IS a detach + attach and DOES emit `SubDetached`
-    ///   with [`DetachReason::ConfigDiffIdentityChanged`].
+    /// - [`Self::SubRebound`] — in-place `modified_parameters` rebind; the per-Sub history survives,
+    ///   no `SubDetached`. The `modified_identity` arm IS a detach + attach and DOES emit
+    ///   `SubDetached` with [`DetachReason::ConfigDiffIdentityChanged`].
     SubDetached { sub: SubRef, profile: ProfileId, reason: DetachReason },
-    /// A Sub's [`crate::SubParams`] were rebound in place — the `modified_params` arm of
+    /// A Sub's [`crate::SubParameters`] were rebound in place — the `modified_parameters` arm of
     /// [`crate::SubRegistryDiff`]; what a rebind keeps is [`crate::SubRegistry::rebind`]'s, so the
     /// next fire runs the new program. Symmetric with [`Self::SubAttached`]; pure operator narration.
     ///

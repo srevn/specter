@@ -13,7 +13,7 @@
 //! the rationale lives on the method.
 
 use super::EngineDriver;
-use super::ipc::conns::DiagSub;
+use super::ipc::conns::DiagnosticSub;
 use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireTime};
 use specter_core::{Diagnostic, Input, ProbeOp, StepOutput, WatchOp, WatchOutcome, WatchResponse};
 use specter_engine::Engine;
@@ -92,20 +92,23 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// **Subscriber-empty short-circuit.** When no operator is subscribed
     /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), the stream has no time: the clock is
-    /// not read, and no line is built, nor [`diag_sub`] asked, nor `dispatch_to_subscribers` called.
-    /// For a `StepOutput` carrying N diags on a quiet daemon this collapses to N projections and
-    /// tracing emits plus one conn-map walk, rather than N times the same walk inside the dispatch
-    /// path's defensive inner gate.
+    /// not read, and no line is built, nor [`diagnostic_sub`] asked, nor `dispatch_to_subscribers`
+    /// called. For a `StepOutput` carrying N diagnostics on a quiet daemon this collapses to N
+    /// projections and tracing emits plus one conn-map walk, rather than N times the same walk inside
+    /// the dispatch path's defensive inner gate.
     fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
         if diagnostics.is_empty() {
             return;
         }
         let stream_at = self.ipc.has_any_subscriber().then(|| WireTime::from(SystemTime::now()));
-        for diag in diagnostics {
-            let wire = WireDiagnostic::from(diag);
+        for diagnostic in diagnostics {
+            let wire = WireDiagnostic::from(diagnostic);
             log(&wire);
             if let Some(at) = &stream_at {
-                self.ipc.dispatch_to_subscribers(&WireLine::new(at.clone(), wire), diag_sub(diag));
+                self.ipc.dispatch_to_subscribers(
+                    &WireLine::new(at.clone(), wire),
+                    diagnostic_sub(diagnostic),
+                );
             }
         }
     }
@@ -176,7 +179,7 @@ fn log(wire: &WireDiagnostic) {
     }
 }
 
-/// What a [`Diagnostic`] is about, as a filtered stream reads it ([`DiagSub`]): the `about`
+/// What a [`Diagnostic`] is about, as a filtered stream reads it ([`DiagnosticSub`]): the `about`
 /// [`super::Hub::dispatch_to_subscribers`] takes, projected here so the hub never names
 /// [`Diagnostic`] internals. A Profile-keyed line (`ProfileReaped`, `ReapPendingCancelled`, …) is
 /// about no Sub and reaches unfiltered subscribers only.
@@ -186,35 +189,37 @@ fn log(wire: &WireDiagnostic) {
 /// The verbose `None`-arm enumeration is deliberate: a future variant carrying a Sub that this
 /// function silently projects to `None` would be a `wait` bug; the exhaustive `match` forces the
 /// author to pick a side at the point of variant introduction.
-pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
+pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<DiagnosticSub> {
     use Diagnostic as D;
-    match d {
+    match diagnostic {
         D::SubAttached { sub, .. }
         | D::SubFired { sub, .. }
         | D::RunFailed { sub, .. }
         | D::SubDetached { sub, .. }
         | D::SubRebound { sub }
         | D::EffectCompleteUnawaited { sub, .. } => {
-            Some(DiagSub { sub: sub.id, minted_by: sub.minted_by })
+            Some(DiagnosticSub { sub: sub.id, minted_by: sub.minted_by })
         }
 
         // A Sub the engine no longer holds names no template.
         D::DetachUnknownSub { sub }
         | D::RebindUnknownSub { sub }
         | D::EffectCompleteForUnknownSub { sub, .. } => {
-            Some(DiagSub { sub: *sub, minted_by: None })
+            Some(DiagnosticSub { sub: *sub, minted_by: None })
         }
 
         // A reap is about the match, and so the template that minted it.
         D::DiscoverySubReaped { template, sub, .. } => {
-            Some(DiagSub { sub: *sub, minted_by: Some(*template) })
+            Some(DiagnosticSub { sub: *sub, minted_by: Some(*template) })
         }
 
         // A pass's lines are about the template that runs it.
         D::DiscoveryMinted { template, .. }
         | D::DiscoveryUnsupportedAnchorKind { template, .. }
         | D::DiscoveryFanoutThreshold { template, .. }
-        | D::DiscoveryDenied { template, .. } => Some(DiagSub { sub: *template, minted_by: None }),
+        | D::DiscoveryDenied { template, .. } => {
+            Some(DiagnosticSub { sub: *template, minted_by: None })
+        }
 
         D::StaleProbeResponse { .. }
         | D::StaleTimer { .. }
@@ -255,8 +260,8 @@ pub(super) const fn diag_sub(d: &Diagnostic) -> Option<DiagSub> {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_watch_ops, diag_sub, log};
-    use crate::driver::ipc::conns::DiagSub;
+    use super::{answer_watch_ops, diagnostic_sub, log};
+    use crate::driver::ipc::conns::DiagnosticSub;
     use crate::ipc::wire::WireDiagnostic;
     use crate::testkit::diagnostic_lines;
     use compact_str::CompactString;
@@ -370,7 +375,7 @@ mod tests {
     #[test]
     fn diag_sub_pairs_each_line_with_its_template() {
         let (sub, template, profile) = (key(1), key(2), key(0xAA));
-        let about = |sub, minted_by| Some(DiagSub { sub, minted_by });
+        let about = |sub, minted_by| Some(DiagnosticSub { sub, minted_by });
         let held = SubRef {
             id: sub,
             name: CompactString::const_new("t@/srv/a"),
@@ -403,7 +408,7 @@ mod tests {
                 outcome: EffectOutcome::Ok,
             },
         ] {
-            assert_eq!(diag_sub(&line), about(sub, Some(template)), "{line:?}");
+            assert_eq!(diagnostic_sub(&line), about(sub, Some(template)), "{line:?}");
         }
         // A Sub the engine no longer holds names no template.
         for gone in [
@@ -415,15 +420,19 @@ mod tests {
                 outcome: EffectOutcome::Ok,
             },
         ] {
-            assert_eq!(diag_sub(&gone), about(sub, None), "{gone:?}");
+            assert_eq!(diagnostic_sub(&gone), about(sub, None), "{gone:?}");
         }
         let path: Arc<Path> = Arc::from(Path::new("/srv/a"));
         assert_eq!(
-            diag_sub(&Diagnostic::DiscoverySubReaped { template, sub, path: Arc::clone(&path) }),
+            diagnostic_sub(&Diagnostic::DiscoverySubReaped {
+                template,
+                sub,
+                path: Arc::clone(&path)
+            }),
             about(sub, Some(template)),
         );
         assert_eq!(
-            diag_sub(&Diagnostic::DiscoveryDenied { template, path }),
+            diagnostic_sub(&Diagnostic::DiscoveryDenied { template, path }),
             about(template, None)
         );
     }
@@ -435,16 +444,16 @@ mod tests {
     fn diag_sub_profile_keyed_returns_none() {
         let profile = key(0xAA);
         assert_eq!(
-            diag_sub(&Diagnostic::ProfileReaped {
+            diagnostic_sub(&Diagnostic::ProfileReaped {
                 profile,
                 via: specter_core::ReapTrigger::Immediate,
             }),
             None
         );
-        assert_eq!(diag_sub(&Diagnostic::ReapPendingCancelled { profile }), None);
-        assert_eq!(diag_sub(&Diagnostic::ProbeVanished { profile }), None);
+        assert_eq!(diagnostic_sub(&Diagnostic::ReapPendingCancelled { profile }), None);
+        assert_eq!(diagnostic_sub(&Diagnostic::ProbeVanished { profile }), None);
         assert_eq!(
-            diag_sub(&Diagnostic::StaleProbeResponse {
+            diagnostic_sub(&Diagnostic::StaleProbeResponse {
                 owner: profile,
                 correlation: ProbeCorrelation::from(7),
             }),

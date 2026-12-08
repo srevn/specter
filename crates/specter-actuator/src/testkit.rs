@@ -274,7 +274,7 @@ pub fn per_file_effect(
         anchor_path: Arc::from(cwd),
         target: EffectTarget::PerFile {
             resource: key(resource),
-            segment: CompactString::default(),
+            relative: CompactString::default(),
             diff: Arc::default(),
         },
         ..effect()
@@ -301,22 +301,22 @@ pub fn subtree_effect(
 
 #[cfg(test)]
 impl MockSpawner {
-    /// `n` stages over processes the mock spawned, each running `/bin/true` in `/`, as the pool holds
-    /// a step's.
-    pub(crate) fn stages(&self, n: usize) -> Vec<crate::lifecycle::Stage> {
-        let specs: Vec<_> = (0..n).map(|_| stage(&["/bin/true"])).collect();
+    /// `count` stages over processes the mock spawned, each running `/bin/true` in `/`, as the pool
+    /// holds a step's.
+    pub(crate) fn stages(&self, count: usize) -> Vec<crate::lifecycle::Stage> {
+        let specs: Vec<_> = (0..count).map(|_| stage(&["/bin/true"])).collect();
         let children = self.spawn(&specs, Path::new("/")).expect("the mock spawns");
         children.into_iter().map(crate::lifecycle::Stage::new).collect()
     }
 
-    /// A step of `n` stages, as [`Self::stages`] makes them: the first op of a subtree Effect's
+    /// A step of `count` stages, as [`Self::stages`] makes them: the first op of a subtree Effect's
     /// program.
-    pub(crate) fn step(&self, n: usize) -> crate::lifecycle::Step {
+    pub(crate) fn step(&self, count: usize) -> crate::lifecycle::Step {
         crate::lifecycle::Step {
             watch: "build".into(),
             file: None,
             index: 0,
-            stages: self.stages(n).into(),
+            stages: self.stages(count).into(),
         }
     }
 }

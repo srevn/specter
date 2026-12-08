@@ -43,7 +43,7 @@ impl NonEmptyPathSet {
     /// never an ancestor of `/ab`. Borrowed from the first path; the empty path where the two share
     /// no component, as an absolute path and a relative one do.
     #[must_use]
-    pub fn lca(&self) -> &Path {
+    pub fn lowest_common_ancestor(&self) -> &Path {
         let (Some(first), Some(last)) = (self.0.first(), self.0.last()) else {
             unreachable!("a NonEmptyPathSet holds at least one path by construction");
         };
@@ -409,7 +409,7 @@ mod tests {
     fn the_lca_is_component_wise_not_a_byte_prefix() {
         // `/w/a` is NOT a prefix of `/w/ab`: a byte-prefix LCA would root the walk at `/w/a` and
         // clip `/w/ab`. Component-wise, the only shared ancestor is `/w`.
-        let lca = |paths: &[&str]| set(paths).lca().to_owned();
+        let lca = |paths: &[&str]| set(paths).lowest_common_ancestor().to_owned();
         assert_eq!(lca(&["/w/a", "/w/ab"]), Path::new("/w"));
         // A divergent pair reduces to its real ancestor, and a set to its first's and last's.
         assert_eq!(lca(&["/w/x/a", "/w/y/b"]), Path::new("/w"));

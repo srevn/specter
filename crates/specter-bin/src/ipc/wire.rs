@@ -102,8 +102,8 @@ pub(crate) struct WireTime(Arc<str>);
 impl Serialize for WireTime {
     /// Wire form is a bare JSON string — invariant-by-construction RFC 3339 second-resolution UTF-8
     /// thanks to [`Self::from`] and the matching [`Deserialize`] gate.
-    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-        ser.serialize_str(&self.0)
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
     }
 }
 
@@ -113,12 +113,12 @@ impl<'de> Deserialize<'de> for WireTime {
     /// server-side `From` projection's renderer, so the wire vocabulary is invariant in both
     /// directions; a future malformed daemon emit or a hostile client cannot smuggle arbitrary text
     /// — or a second spelling of a timestamp — past this gate.
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(de)?;
-        let ts: Timestamp = raw
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        let timestamp: Timestamp = raw
             .parse()
             .map_err(|e| serde::de::Error::custom(format!("invalid RFC 3339 timestamp: {e}")))?;
-        let canonical = render(ts);
+        let canonical = render(timestamp);
         if raw != canonical {
             return Err(serde::de::Error::custom(format!(
                 "non-canonical RFC 3339 timestamp {raw:?}: expected {canonical:?}"
@@ -129,28 +129,29 @@ impl<'de> Deserialize<'de> for WireTime {
 }
 
 impl From<SystemTime> for WireTime {
-    fn from(t: SystemTime) -> Self {
-        let ts = match Timestamp::try_from(t) {
-            Ok(ts) if ts >= Timestamp::UNIX_EPOCH => ts,
+    fn from(system_time: SystemTime) -> Self {
+        let timestamp = match Timestamp::try_from(system_time) {
+            Ok(converted) if converted >= Timestamp::UNIX_EPOCH => converted,
             _ => {
-                let clamped = if t < UNIX_EPOCH { Timestamp::UNIX_EPOCH } else { Timestamp::MAX };
+                let clamped =
+                    if system_time < UNIX_EPOCH { Timestamp::UNIX_EPOCH } else { Timestamp::MAX };
                 tracing::warn!(
-                    ?t,
+                    ?system_time,
                     %clamped,
                     "specter ipc: SystemTime outside the renderable range clamped",
                 );
                 clamped
             }
         };
-        Self(Arc::from(render(ts)))
+        Self(Arc::from(render(timestamp)))
     }
 }
 
 /// The one shape every [`WireTime`] holds — RFC 3339 UTC at second resolution, fractional seconds
 /// truncated. Shared by the `From<SystemTime>` projection and the [`Deserialize`] gate's
 /// canonical-form check so the two cannot drift.
-fn render(ts: Timestamp) -> String {
-    format!("{ts:.0}")
+fn render(timestamp: Timestamp) -> String {
+    format!("{timestamp:.0}")
 }
 
 impl std::fmt::Display for WireTime {
@@ -186,16 +187,16 @@ impl std::fmt::Display for WireTime {
 pub(crate) struct WirePath(String);
 
 impl From<&Path> for WirePath {
-    fn from(p: &Path) -> Self {
-        Self(p.to_string_lossy().into_owned())
+    fn from(path: &Path) -> Self {
+        Self(path.to_string_lossy().into_owned())
     }
 }
 
 impl From<&PathBuf> for WirePath {
     /// Convenience for the common `WirePath::from(&driver_state.socket_path)` shape. Delegates to
     /// the `&Path` projection.
-    fn from(p: &PathBuf) -> Self {
-        Self::from(p.as_path())
+    fn from(path: &PathBuf) -> Self {
+        Self::from(path.as_path())
     }
 }
 
@@ -203,8 +204,8 @@ impl From<&Arc<Path>> for WirePath {
     /// Diagnostic-side projection — the engine emits `path: Arc<Path>` fields and the
     /// [`WireDiagnostic::from`] arms reach this impl to project them. Delegates to the `&Path`
     /// projection.
-    fn from(p: &Arc<Path>) -> Self {
-        Self::from(p.as_ref())
+    fn from(path: &Arc<Path>) -> Self {
+        Self::from(path.as_ref())
     }
 }
 
@@ -228,13 +229,13 @@ pub(crate) struct WireLine {
     at: WireTime,
     level: WireLevel,
     #[serde(flatten)]
-    diag: WireDiagnostic,
+    diagnostic: WireDiagnostic,
 }
 
 impl WireLine {
-    /// The line `diag` makes at `at`, at the level `diag` is judged.
-    pub(crate) const fn new(at: WireTime, diag: WireDiagnostic) -> Self {
-        Self { at, level: diag.level(), diag }
+    /// The line `diagnostic` makes at `at`, at the level `diagnostic` is judged.
+    pub(crate) const fn new(at: WireTime, diagnostic: WireDiagnostic) -> Self {
+        Self { at, level: diagnostic.level(), diagnostic }
     }
 
     pub(crate) const fn at(&self) -> &WireTime {
@@ -245,8 +246,8 @@ impl WireLine {
         self.level
     }
 
-    pub(crate) const fn diag(&self) -> &WireDiagnostic {
-        &self.diag
+    pub(crate) const fn diagnostic(&self) -> &WireDiagnostic {
+        &self.diagnostic
     }
 }
 
@@ -256,8 +257,8 @@ impl WireLine {
 /// [`WireId`]s, `Wire*` derives, [`CompactString`]s and [`WirePath`]s as quoted strings, and
 /// primitives. No field uses a `serialize_with` adapter that could return `Err`. Marks the fan-out
 /// ([`crate::driver::Hub::dispatch_to_subscribers`]), the back-pressure `_missed` marker's flush
-/// (`crate::driver::ipc::conns::ConnState::try_dispatch_diag`) and the client `tail -o json` re-emit
-/// ([`crate::ipc::client::tail`]) safe for [`crate::ipc::framing::encode_line`] without an
+/// (`crate::driver::ipc::conns::ConnState::try_dispatch_diagnostic`) and the client `tail -o json`
+/// re-emit ([`crate::ipc::client::tail`]) safe for [`crate::ipc::framing::encode_line`] without an
 /// `.expect`-at-a-distance.
 impl InfallibleSerialize for WireLine {}
 
@@ -290,8 +291,8 @@ impl WireLevel {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireLevel) -> WireLevel {
-        match v {
+    const fn all_complete(variant: WireLevel) -> WireLevel {
+        match variant {
             WireLevel::Error => WireLevel::ALL[0],
             WireLevel::Warn => WireLevel::ALL[1],
             WireLevel::Info => WireLevel::ALL[2],
@@ -546,11 +547,11 @@ pub(crate) enum WireDiagnostic {
     },
     /// Fan-out back-pressure marker — not derived from any `specter_core::Diagnostic`. Emitted by
     /// [`crate::driver::Hub::dispatch_to_subscribers`] when a wedged subscriber's queue overflowed
-    /// and the dispatch loop had to drop diag lines; the marker tells the operator how many were
-    /// skipped before the next reachable line. The underscore-prefix protects against collision with
-    /// any future core variant named `Missed`; `#[serde(rename = "_missed")]` overrides the enum's
-    /// `rename_all = "snake_case"` default (which would otherwise emit the bare `missed` token a
-    /// core variant could legitimately occupy).
+    /// and the dispatch loop had to drop diagnostic lines; the marker tells the operator how many
+    /// were skipped before the next reachable line. The underscore-prefix protects against collision
+    /// with any future core variant named `Missed`; `#[serde(rename = "_missed")]` overrides the
+    /// enum's `rename_all = "snake_case"` default (which would otherwise emit the bare `missed` token
+    /// a core variant could legitimately occupy).
     #[serde(rename = "_missed")]
     Missed {
         count: u32,
@@ -558,8 +559,8 @@ pub(crate) enum WireDiagnostic {
 }
 
 impl From<&Diagnostic> for WireDiagnostic {
-    fn from(d: &Diagnostic) -> Self {
-        match d {
+    fn from(diagnostic: &Diagnostic) -> Self {
+        match diagnostic {
             Diagnostic::StaleProbeResponse { owner, correlation } => Self::StaleProbeResponse {
                 owner: WireId::from(*owner),
                 correlation: correlation.as_u64(),
@@ -1057,8 +1058,8 @@ fn class_named(word: &str) -> Option<ClassSet> {
 }
 
 impl From<FsEvent> for WireFsEvent {
-    fn from(e: FsEvent) -> Self {
-        match e {
+    fn from(event: FsEvent) -> Self {
+        match event {
             FsEvent::Changed(classes) => Self::Changed(classes),
             FsEvent::Gone(departure) => Self::Gone(WireDeparture::from(departure)),
         }
@@ -1082,14 +1083,14 @@ impl std::fmt::Display for WireFsEvent {
 }
 
 impl Serialize for WireFsEvent {
-    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-        ser.collect_str(self)
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
 impl<'de> Deserialize<'de> for WireFsEvent {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(de)?;
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
         let event = match WireDeparture::ALL.into_iter().find(|d| d.as_str() == raw) {
             Some(departure) => Self::Gone(departure),
             None => Self::Changed(raw.split('+').try_fold(ClassSet::EMPTY, |classes, word| {
@@ -1131,14 +1132,14 @@ impl WireClassSet {
 }
 
 impl Serialize for WireClassSet {
-    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-        ser.collect_seq(self.words())
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.words())
     }
 }
 
 impl<'de> Deserialize<'de> for WireClassSet {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        let words = Vec::<String>::deserialize(de)?;
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let words = Vec::<String>::deserialize(deserializer)?;
         let set = Self(words.iter().try_fold(ClassSet::EMPTY, |classes, word| {
             class_named(word)
                 .map(|class| classes | class)
@@ -1164,8 +1165,8 @@ pub(crate) enum WireDeparture {
 }
 
 impl From<Departure> for WireDeparture {
-    fn from(d: Departure) -> Self {
-        match d {
+    fn from(departure: Departure) -> Self {
+        match departure {
             Departure::Removed => Self::Removed,
             Departure::Renamed => Self::Renamed,
             Departure::Revoked => Self::Revoked,
@@ -1189,8 +1190,8 @@ impl WireDeparture {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireDeparture) -> WireDeparture {
-        match v {
+    const fn all_complete(variant: WireDeparture) -> WireDeparture {
+        match variant {
             WireDeparture::Removed => WireDeparture::ALL[0],
             WireDeparture::Renamed => WireDeparture::ALL[1],
             WireDeparture::Revoked => WireDeparture::ALL[2],
@@ -1213,8 +1214,8 @@ pub(crate) enum WireOverflowScope {
 }
 
 impl From<OverflowScope> for WireOverflowScope {
-    fn from(s: OverflowScope) -> Self {
-        match s {
+    fn from(scope: OverflowScope) -> Self {
+        match scope {
             OverflowScope::Resource(resource) => {
                 Self::Resource { resource: WireId::from(resource) }
             }
@@ -1244,8 +1245,8 @@ pub(crate) enum WireProbeFailure {
 }
 
 impl From<ProbeFailure> for WireProbeFailure {
-    fn from(f: ProbeFailure) -> Self {
-        match f {
+    fn from(failure: ProbeFailure) -> Self {
+        match failure {
             ProbeFailure::Denied { errno } => Self::Denied { errno },
             ProbeFailure::Pressure { errno } => Self::Pressure { errno },
         }
@@ -1272,8 +1273,8 @@ pub(crate) enum WireWatchFailure {
 }
 
 impl From<WatchFailure> for WireWatchFailure {
-    fn from(f: WatchFailure) -> Self {
-        match f {
+    fn from(failure: WatchFailure) -> Self {
+        match failure {
             WatchFailure::Pressure { errno } => Self::Pressure { errno },
             WatchFailure::Unwatchable { errno } => Self::Unwatchable { errno },
             WatchFailure::Invariant { errno } => Self::Invariant { errno },
@@ -1305,8 +1306,8 @@ pub(crate) enum WireTermination {
 }
 
 impl From<Termination> for WireTermination {
-    fn from(t: Termination) -> Self {
-        match t {
+    fn from(termination: Termination) -> Self {
+        match termination {
             Termination::Internal => Self::Internal,
             Termination::Exit(code) => Self::Exit { code },
             Termination::Signal(signal) => Self::Signal { signal },
@@ -1337,8 +1338,8 @@ pub(crate) enum WireEffectOutcome {
 }
 
 impl From<EffectOutcome> for WireEffectOutcome {
-    fn from(o: EffectOutcome) -> Self {
-        match o {
+    fn from(outcome: EffectOutcome) -> Self {
+        match outcome {
             EffectOutcome::Ok => Self::Ok,
             EffectOutcome::Failed(ended) => Self::Failed(WireTermination::from(ended)),
         }
@@ -1363,8 +1364,8 @@ pub(crate) struct WireFailures {
 }
 
 impl From<Failures> for WireFailures {
-    fn from(f: Failures) -> Self {
-        Self { failed: f.count, last: WireTermination::from(f.last) }
+    fn from(failures: Failures) -> Self {
+        Self { failed: failures.count, last: WireTermination::from(failures.last) }
     }
 }
 
@@ -1376,8 +1377,8 @@ pub(crate) enum WireReapTrigger {
 }
 
 impl From<ReapTrigger> for WireReapTrigger {
-    fn from(t: ReapTrigger) -> Self {
-        match t {
+    fn from(trigger: ReapTrigger) -> Self {
+        match trigger {
             ReapTrigger::Immediate => Self::Immediate,
             ReapTrigger::DeferredFromBurst => Self::DeferredFromBurst,
         }
@@ -1399,8 +1400,8 @@ impl WireReapTrigger {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireReapTrigger) -> WireReapTrigger {
-        match v {
+    const fn all_complete(variant: WireReapTrigger) -> WireReapTrigger {
+        match variant {
             WireReapTrigger::Immediate => WireReapTrigger::ALL[0],
             WireReapTrigger::DeferredFromBurst => WireReapTrigger::ALL[1],
         }
@@ -1423,8 +1424,8 @@ pub(crate) enum WireResourceKind {
 }
 
 impl From<ResourceKind> for WireResourceKind {
-    fn from(k: ResourceKind) -> Self {
-        match k {
+    fn from(kind: ResourceKind) -> Self {
+        match kind {
             ResourceKind::File => Self::File,
             ResourceKind::Dir => Self::Dir,
             ResourceKind::Unknown => Self::Unknown,
@@ -1448,8 +1449,8 @@ impl WireResourceKind {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireResourceKind) -> WireResourceKind {
-        match v {
+    const fn all_complete(variant: WireResourceKind) -> WireResourceKind {
+        match variant {
             WireResourceKind::File => WireResourceKind::ALL[0],
             WireResourceKind::Dir => WireResourceKind::ALL[1],
             WireResourceKind::Unknown => WireResourceKind::ALL[2],
@@ -1467,8 +1468,8 @@ pub(crate) enum WireUnwatchableKind {
 }
 
 impl From<UnwatchableKind> for WireUnwatchableKind {
-    fn from(k: UnwatchableKind) -> Self {
-        match k {
+    fn from(kind: UnwatchableKind) -> Self {
+        match kind {
             UnwatchableKind::Symlink => Self::Symlink,
             UnwatchableKind::Special => Self::Special,
         }
@@ -1490,8 +1491,8 @@ impl WireUnwatchableKind {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireUnwatchableKind) -> WireUnwatchableKind {
-        match v {
+    const fn all_complete(variant: WireUnwatchableKind) -> WireUnwatchableKind {
+        match variant {
             WireUnwatchableKind::Symlink => WireUnwatchableKind::ALL[0],
             WireUnwatchableKind::Special => WireUnwatchableKind::ALL[1],
         }
@@ -1522,8 +1523,8 @@ pub(crate) enum WireDescentEntry {
 }
 
 impl From<DescentEntry> for WireDescentEntry {
-    fn from(e: DescentEntry) -> Self {
-        match e {
+    fn from(entry: DescentEntry) -> Self {
+        match entry {
             DescentEntry::Attach => Self::Attach,
             DescentEntry::Loss => Self::Loss,
             DescentEntry::Park => Self::Park,
@@ -1547,8 +1548,8 @@ impl WireDescentEntry {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireDescentEntry) -> WireDescentEntry {
-        match v {
+    const fn all_complete(variant: WireDescentEntry) -> WireDescentEntry {
+        match variant {
             WireDescentEntry::Attach => WireDescentEntry::ALL[0],
             WireDescentEntry::Loss => WireDescentEntry::ALL[1],
             WireDescentEntry::Park => WireDescentEntry::ALL[2],
@@ -1574,8 +1575,8 @@ pub(crate) enum WireDescentWitness {
 }
 
 impl From<DescentWitness> for WireDescentWitness {
-    fn from(w: DescentWitness) -> Self {
-        match w {
+    fn from(witness: DescentWitness) -> Self {
+        match witness {
             DescentWitness::Unobserved => Self::Unobserved,
             DescentWitness::Absent => Self::Absent,
             DescentWitness::Appeared => Self::Appeared,
@@ -1599,8 +1600,8 @@ impl WireDescentWitness {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireDescentWitness) -> WireDescentWitness {
-        match v {
+    const fn all_complete(variant: WireDescentWitness) -> WireDescentWitness {
+        match variant {
             WireDescentWitness::Unobserved => WireDescentWitness::ALL[0],
             WireDescentWitness::Absent => WireDescentWitness::ALL[1],
             WireDescentWitness::Appeared => WireDescentWitness::ALL[2],
@@ -1624,8 +1625,8 @@ pub(crate) enum WireMintEntry {
 }
 
 impl From<MintEntry> for WireMintEntry {
-    fn from(e: MintEntry) -> Self {
-        match e {
+    fn from(entry: MintEntry) -> Self {
+        match entry {
             MintEntry::Enumerated => Self::Enumerated,
             MintEntry::Appeared => Self::Appeared,
         }
@@ -1647,8 +1648,8 @@ impl WireMintEntry {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireMintEntry) -> WireMintEntry {
-        match v {
+    const fn all_complete(variant: WireMintEntry) -> WireMintEntry {
+        match variant {
             WireMintEntry::Enumerated => WireMintEntry::ALL[0],
             WireMintEntry::Appeared => WireMintEntry::ALL[1],
         }
@@ -1671,8 +1672,8 @@ pub(crate) enum WireClaimKind {
 }
 
 impl From<ClaimKind> for WireClaimKind {
-    fn from(c: ClaimKind) -> Self {
-        match c {
+    fn from(kind: ClaimKind) -> Self {
+        match kind {
             ClaimKind::Anchor => Self::Anchor,
             ClaimKind::WatchRootParent => Self::WatchRootParent,
             ClaimKind::DescentPrefix => Self::DescentPrefix,
@@ -1696,8 +1697,8 @@ impl WireClaimKind {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireClaimKind) -> WireClaimKind {
-        match v {
+    const fn all_complete(variant: WireClaimKind) -> WireClaimKind {
+        match variant {
             WireClaimKind::Anchor => WireClaimKind::ALL[0],
             WireClaimKind::WatchRootParent => WireClaimKind::ALL[1],
             WireClaimKind::DescentPrefix => WireClaimKind::ALL[2],
@@ -1721,8 +1722,8 @@ pub(crate) enum WireSpliceFailureCause {
 }
 
 impl From<SpliceFailureCause> for WireSpliceFailureCause {
-    fn from(c: SpliceFailureCause) -> Self {
-        match c {
+    fn from(cause: SpliceFailureCause) -> Self {
+        match cause {
             SpliceFailureCause::TargetOutsideAnchorSubtree => Self::TargetOutsideAnchorSubtree,
             SpliceFailureCause::SlotReapedMidGraft => Self::SlotReapedMidGraft,
             SpliceFailureCause::IntermediateUncovered => Self::IntermediateUncovered,
@@ -1747,8 +1748,8 @@ impl WireSpliceFailureCause {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireSpliceFailureCause) -> WireSpliceFailureCause {
-        match v {
+    const fn all_complete(variant: WireSpliceFailureCause) -> WireSpliceFailureCause {
+        match variant {
             WireSpliceFailureCause::TargetOutsideAnchorSubtree => WireSpliceFailureCause::ALL[0],
             WireSpliceFailureCause::SlotReapedMidGraft => WireSpliceFailureCause::ALL[1],
             WireSpliceFailureCause::IntermediateUncovered => WireSpliceFailureCause::ALL[2],
@@ -1774,8 +1775,8 @@ pub(crate) enum WireDetachReason {
 }
 
 impl From<DetachReason> for WireDetachReason {
-    fn from(r: DetachReason) -> Self {
-        match r {
+    fn from(reason: DetachReason) -> Self {
+        match reason {
             DetachReason::ConfigDiffRemoved => Self::ConfigDiffRemoved,
             DetachReason::ConfigDiffIdentityChanged => Self::ConfigDiffIdentityChanged,
             DetachReason::IpcDisabled => Self::IpcDisabled,
@@ -1809,8 +1810,8 @@ impl WireDetachReason {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireDetachReason) -> WireDetachReason {
-        match v {
+    const fn all_complete(variant: WireDetachReason) -> WireDetachReason {
+        match variant {
             WireDetachReason::ConfigDiffRemoved => WireDetachReason::ALL[0],
             WireDetachReason::ConfigDiffIdentityChanged => WireDetachReason::ALL[1],
             WireDetachReason::IpcDisabled => WireDetachReason::ALL[2],
@@ -1842,8 +1843,8 @@ pub(crate) enum WireBurstHelper {
 }
 
 impl From<BurstHelper> for WireBurstHelper {
-    fn from(h: BurstHelper) -> Self {
-        match h {
+    fn from(helper: BurstHelper) -> Self {
+        match helper {
             BurstHelper::StartSeedBurst => Self::StartSeedBurst,
             BurstHelper::StartStandardBurst => Self::StartStandardBurst,
             BurstHelper::Note => Self::Note,
@@ -1889,8 +1890,8 @@ impl WireBurstHelper {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireBurstHelper) -> WireBurstHelper {
-        match v {
+    const fn all_complete(variant: WireBurstHelper) -> WireBurstHelper {
+        match variant {
             WireBurstHelper::StartSeedBurst => WireBurstHelper::ALL[0],
             WireBurstHelper::StartStandardBurst => WireBurstHelper::ALL[1],
             WireBurstHelper::Note => WireBurstHelper::ALL[2],
@@ -1922,8 +1923,8 @@ pub(crate) enum WireProfileStateDiscriminant {
 }
 
 impl From<ProfileStateDiscriminant> for WireProfileStateDiscriminant {
-    fn from(d: ProfileStateDiscriminant) -> Self {
-        match d {
+    fn from(discriminant: ProfileStateDiscriminant) -> Self {
+        match discriminant {
             ProfileStateDiscriminant::Idle => Self::Idle,
             ProfileStateDiscriminant::Parked => Self::Parked,
             ProfileStateDiscriminant::Pending => Self::Pending,
@@ -1952,8 +1953,8 @@ impl WireProfileStateDiscriminant {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireProfileStateDiscriminant) -> WireProfileStateDiscriminant {
-        match v {
+    const fn all_complete(variant: WireProfileStateDiscriminant) -> WireProfileStateDiscriminant {
+        match variant {
             WireProfileStateDiscriminant::Idle => WireProfileStateDiscriminant::ALL[0],
             WireProfileStateDiscriminant::Parked => WireProfileStateDiscriminant::ALL[1],
             WireProfileStateDiscriminant::Pending => WireProfileStateDiscriminant::ALL[2],
@@ -1986,8 +1987,8 @@ pub(crate) enum WireStateLabel {
 }
 
 impl From<StateLabel> for WireStateLabel {
-    fn from(s: StateLabel) -> Self {
-        match s {
+    fn from(label: StateLabel) -> Self {
+        match label {
             StateLabel::Idle => Self::Idle,
             StateLabel::Parked => Self::Parked,
             StateLabel::Pending => Self::Pending,
@@ -2030,8 +2031,8 @@ impl WireStateLabel {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireStateLabel) -> WireStateLabel {
-        match v {
+    const fn all_complete(variant: WireStateLabel) -> WireStateLabel {
+        match variant {
             WireStateLabel::Idle => WireStateLabel::ALL[0],
             WireStateLabel::Parked => WireStateLabel::ALL[1],
             WireStateLabel::Pending => WireStateLabel::ALL[2],
@@ -2062,8 +2063,8 @@ pub(crate) enum WireEffectScope {
 }
 
 impl From<EffectScope> for WireEffectScope {
-    fn from(s: EffectScope) -> Self {
-        match s {
+    fn from(scope: EffectScope) -> Self {
+        match scope {
             EffectScope::SubtreeRoot => Self::SubtreeRoot,
             EffectScope::PerStableFile => Self::PerStableFile,
         }
@@ -2077,7 +2078,7 @@ impl WireEffectScope {
     /// Wire-form token — `snake_case`, mirroring the serde rename. The `show -o human` renderer
     /// carries its own hyphenated label table (`subtree-root` / `per-stable-file`) for the detail
     /// block; that view-local divergence stays in `show.rs`. This `as_str` is the uniform wire
-    /// vocabulary for diag / JSON / future consumers.
+    /// vocabulary for diagnostic / JSON / future consumers.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::SubtreeRoot => "subtree_root",
@@ -2089,8 +2090,8 @@ impl WireEffectScope {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireEffectScope) -> WireEffectScope {
-        match v {
+    const fn all_complete(variant: WireEffectScope) -> WireEffectScope {
+        match variant {
             WireEffectScope::SubtreeRoot => WireEffectScope::ALL[0],
             WireEffectScope::PerStableFile => WireEffectScope::ALL[1],
         }
@@ -2118,8 +2119,8 @@ pub(crate) enum WireReactionKind {
 }
 
 impl From<&Reaction> for WireReactionKind {
-    fn from(r: &Reaction) -> Self {
-        match r {
+    fn from(reaction: &Reaction) -> Self {
+        match reaction {
             Reaction::Spawn { .. } => Self::Spawn,
             Reaction::Mint { .. } => Self::Mint,
         }
@@ -2143,8 +2144,8 @@ impl WireReactionKind {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireReactionKind) -> WireReactionKind {
-        match v {
+    const fn all_complete(variant: WireReactionKind) -> WireReactionKind {
+        match variant {
             WireReactionKind::Spawn => WireReactionKind::ALL[0],
             WireReactionKind::Mint => WireReactionKind::ALL[1],
         }
@@ -2170,8 +2171,8 @@ pub(crate) enum WireAbsorbMode {
 }
 
 impl From<AbsorbMode> for WireAbsorbMode {
-    fn from(m: AbsorbMode) -> Self {
-        match m {
+    fn from(mode: AbsorbMode) -> Self {
+        match mode {
             AbsorbMode::ConsumeOnFirst => Self::ConsumeOnFirst,
             AbsorbMode::PersistUntil => Self::PersistUntil,
         }
@@ -2185,7 +2186,7 @@ impl WireAbsorbMode {
     /// Wire-form token — `snake_case`, mirroring the serde rename. The `show -o human` renderer
     /// carries its own table for the `absorbing until …` line (hyphenated `consume-on-first` / bare
     /// `persist`); that view-local divergence stays in `show.rs`. This `as_str` is the uniform wire
-    /// vocabulary for diag / JSON / future consumers.
+    /// vocabulary for diagnostic / JSON / future consumers.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::ConsumeOnFirst => "consume_on_first",
@@ -2197,8 +2198,8 @@ impl WireAbsorbMode {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireAbsorbMode) -> WireAbsorbMode {
-        match v {
+    const fn all_complete(variant: WireAbsorbMode) -> WireAbsorbMode {
+        match variant {
             WireAbsorbMode::ConsumeOnFirst => WireAbsorbMode::ALL[0],
             WireAbsorbMode::PersistUntil => WireAbsorbMode::ALL[1],
         }
@@ -2264,8 +2265,8 @@ pub(crate) enum WireWindowTrigger {
 }
 
 impl From<WindowTrigger> for WireWindowTrigger {
-    fn from(u: WindowTrigger) -> Self {
-        match u {
+    fn from(trigger: WindowTrigger) -> Self {
+        match trigger {
             WindowTrigger::Event => Self::Event,
             WindowTrigger::Surprise => Self::Surprise,
         }
@@ -2287,8 +2288,8 @@ impl WireWindowTrigger {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireWindowTrigger) -> WireWindowTrigger {
-        match v {
+    const fn all_complete(variant: WireWindowTrigger) -> WireWindowTrigger {
+        match variant {
             WireWindowTrigger::Event => WireWindowTrigger::ALL[0],
             WireWindowTrigger::Surprise => WireWindowTrigger::ALL[1],
         }
@@ -2311,8 +2312,11 @@ pub(crate) struct WireForcedWindow {
 }
 
 impl From<&ForcedWindow> for WireForcedWindow {
-    fn from(f: &ForcedWindow) -> Self {
-        Self { by: WireWindowTrigger::from(f.by), path: f.path.as_ref().map(WirePath::from) }
+    fn from(window: &ForcedWindow) -> Self {
+        Self {
+            by: WireWindowTrigger::from(window.by),
+            path: window.path.as_ref().map(WirePath::from),
+        }
     }
 }
 
@@ -2440,8 +2444,8 @@ impl WireReloadTrigger {
 // `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
 // until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
 const _: () = {
-    const fn all_complete(v: WireReloadTrigger) -> WireReloadTrigger {
-        match v {
+    const fn all_complete(variant: WireReloadTrigger) -> WireReloadTrigger {
+        match variant {
             WireReloadTrigger::Sighup => WireReloadTrigger::ALL[0],
             WireReloadTrigger::Auto => WireReloadTrigger::ALL[1],
             WireReloadTrigger::Ipc => WireReloadTrigger::ALL[2],
@@ -3062,7 +3066,7 @@ mod tests {
             .map(|(line, _)| {
                 let wire: WireLine = serde_json::from_value(line.clone()).expect("the line parses");
                 let tag = line["diag"].as_str().expect("a line names its tag");
-                assert_eq!(wire.diag().variant_name(), tag);
+                assert_eq!(wire.diagnostic().variant_name(), tag);
                 tag
             })
             .collect();

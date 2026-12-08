@@ -79,7 +79,7 @@ pub(super) fn kqueue_new() -> io::Result<OwnedFd> {
 /// (cancelled / dropped). `EV_ADD` on an existing `(fd, EVFILT_VNODE)` entry overwrites the prior
 /// fflags atomically.
 pub(super) fn register_vnode(
-    kq: &OwnedFd, target: BorrowedFd<'_>, udata: u64, fflags: u32,
+    kqueue: &OwnedFd, target: BorrowedFd<'_>, udata: u64, fflags: u32,
 ) -> io::Result<()> {
     let mut change = Kevent::zeroed();
     // A negative descriptor is no descriptor: panic rather than register fd 0's.
@@ -92,9 +92,9 @@ pub(super) fn register_vnode(
     uninterrupted(|| {
         // SAFETY: `change` is one valid `libc::kevent`, which the kernel reads and does not write:
         // `nchanges = 1`, `nevents = 0`. A NULL timeout makes the call non-blocking for changes.
-        let n = unsafe {
+        let answered = unsafe {
             kevent(
-                kq.as_raw_fd(),
+                kqueue.as_raw_fd(),
                 &raw const change.0,
                 1,
                 std::ptr::null_mut(),
@@ -102,7 +102,7 @@ pub(super) fn register_vnode(
                 std::ptr::null(),
             )
         };
-        if n < 0 { Err(Error::last_os_error()) } else { Ok(()) }
+        if answered < 0 { Err(Error::last_os_error()) } else { Ok(()) }
     })
 }
 
@@ -114,27 +114,27 @@ pub(super) fn register_vnode(
 /// surface, never inside this helper.
 ///
 /// Returns the number of slots in `out` populated by the kernel.
-pub(super) fn kevent_drain(kq: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize> {
-    let len_c: c_int = c_int::try_from(out.len()).unwrap_or(c_int::MAX);
+pub(super) fn kevent_drain(kqueue: &OwnedFd, out: &mut [Kevent]) -> io::Result<usize> {
+    let len: c_int = c_int::try_from(out.len()).unwrap_or(c_int::MAX);
     let timeout = timespec { tv_sec: 0, tv_nsec: 0 };
     uninterrupted(|| {
         // SAFETY: `out` is a `&mut [Kevent]` of length `out.len()`; `Kevent` is
         // `#[repr(transparent)]` over `libc::kevent`, so the slice's start pointer is a valid `*mut
-        // libc::kevent` for `len_c` elements. The kernel writes only the first `n` (returned) slots
-        // and treats the rest as undefined; callers consume only `out[..n]`. `timeout` is a stack
+        // libc::kevent` for `len` elements. The kernel writes only the first `count` (returned) slots
+        // and treats the rest as undefined; callers consume only `out[..count]`. `timeout` is a stack
         // binding that outlives the syscall.
-        let n = unsafe {
+        let count = unsafe {
             kevent(
-                kq.as_raw_fd(),
+                kqueue.as_raw_fd(),
                 std::ptr::null(),
                 0,
                 out.as_mut_ptr().cast::<libc::kevent>(),
-                len_c,
+                len,
                 &raw const timeout,
             )
         };
         // A negative count is the call failing, as `errno` says.
-        usize::try_from(n).map_err(|_| Error::last_os_error())
+        usize::try_from(count).map_err(|_| Error::last_os_error())
     })
 }
 

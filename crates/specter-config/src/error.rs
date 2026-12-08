@@ -117,8 +117,8 @@ pub enum IssueKind {
 }
 
 impl ConfigError {
-    pub(crate) fn parse(path: Option<&Path>, e: &toml::de::Error) -> Self {
-        Self::Parse { path: path.map(Path::to_owned), message: e.to_string() }
+    pub(crate) fn parse(path: Option<&Path>, error: &toml::de::Error) -> Self {
+        Self::Parse { path: path.map(Path::to_owned), message: error.to_string() }
     }
 }
 
@@ -137,18 +137,18 @@ impl fmt::Display for ConfigError {
                 // directly instead of routing through a transient `String` allocation. The `<inline>`
                 // literal stands in for the file-less (string-source) case where `Config::from_str`
                 // is the entry point.
-                let n = errors.len();
+                let count = errors.len();
                 match path {
-                    Some(p) => writeln!(f, "{}: {n} validation error(s):", p.display())?,
-                    None => writeln!(f, "<inline>: {n} validation error(s):")?,
+                    Some(p) => writeln!(f, "{}: {count} validation error(s):", p.display())?,
+                    None => writeln!(f, "<inline>: {count} validation error(s):")?,
                 }
                 // Trailing-newline hygiene: `writeln!` every issue except the last, which uses
                 // `write!`. The outer printer adds the final newline (println / eprintln / tracing).
                 // `split_last` returns `None` only on an empty slice — a shape the constructor never
                 // produces, but we degrade gracefully (header alone) rather than panic.
                 if let Some((last, rest)) = errors.split_last() {
-                    for e in rest {
-                        writeln!(f, "  {e}")?;
+                    for issue in rest {
+                        writeln!(f, "  {issue}")?;
                     }
                     write!(f, "  {last}")?;
                 }
@@ -175,16 +175,22 @@ impl ValidationIssue {
 impl fmt::Display for ValidationIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.watch_index {
-            Some(i) => {
-                write!(f, "watch[{i}].{}: {} ({})", self.field, self.detail, kind_label(self.kind))
+            Some(watch_index) => {
+                write!(
+                    f,
+                    "watch[{watch_index}].{}: {} ({})",
+                    self.field,
+                    self.detail,
+                    kind_label(self.kind)
+                )
             }
             None => write!(f, "{}: {} ({})", self.field, self.detail, kind_label(self.kind)),
         }
     }
 }
 
-const fn kind_label(k: IssueKind) -> &'static str {
-    match k {
+const fn kind_label(kind: IssueKind) -> &'static str {
+    match kind {
         IssueKind::EmptyName => "empty-name",
         IssueKind::EmptyLogPath => "empty-log-path",
         IssueKind::EmptyPath => "empty-path",
@@ -227,13 +233,14 @@ impl ValidationIssue {
     /// case is not representable on the source error (the builder panics on emit as a precondition
     /// failure — physically impossible to load).
     pub(crate) fn from_program_error(
-        e: &specter_core::program::ProgramError, watch_index: Option<usize>, field: &'static str,
+        error: &specter_core::program::ProgramError, watch_index: Option<usize>,
+        field: &'static str,
     ) -> Self {
         Self::new(
             watch_index,
             field,
             IssueKind::LoweringInternal,
-            format!("lowering invariant violated: {e}"),
+            format!("lowering invariant violated: {error}"),
         )
     }
 }

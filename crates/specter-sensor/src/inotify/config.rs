@@ -16,13 +16,13 @@
 //!   IN_CLOSE_WRITE`. Catches in-place edits, terminal flags (delete / move), `chmod` / `chown`
 //!   (`IN_ATTRIB`; the driver's lstat filter then sees the mode / ownership delta), and editor
 //!   close-after-write (`IN_CLOSE_WRITE`). `IN_ATTRIB` also fires on `setxattr` and `utimes`, but
-//!   the driver's `FileMeta` fingerprints only mode / uid / gid (not ctime), so those wakes collapse
-//!   to a no-op at the convergence point. Dropped to `None` on `IN_IGNORED` only — intermediate flags
-//!   like `IN_DELETE_SELF` / `IN_MOVE_SELF` just signal a real-event pulse and let the kernel's
-//!   subsequent `IN_IGNORED` finalise the drop. This avoids an ordering hazard: if `file_wd` were
-//!   nullified at `IN_DELETE_SELF`, the trailing `IN_IGNORED` for that wd would be misclassified by
-//!   the parent-loss check (`rec.wd != self.file_wd` ⇒ falls through to the parent-wd arm) and force
-//!   a spurious `Err`.
+//!   the driver's `FileMetadata` fingerprints only mode / uid / gid (not ctime), so those wakes
+//!   collapse to a no-op at the convergence point. Dropped to `None` on `IN_IGNORED` only —
+//!   intermediate flags like `IN_DELETE_SELF` / `IN_MOVE_SELF` just signal a real-event pulse and
+//!   let the kernel's subsequent `IN_IGNORED` finalise the drop. This avoids an ordering hazard: if
+//!   `file_wd` were nullified at `IN_DELETE_SELF`, the trailing `IN_IGNORED` for that wd would be
+//!   misclassified by the parent-loss check (`record.wd != self.file_wd` ⇒ falls through to the
+//!   parent-wd arm) and force a spurious `Err`.
 //!
 //! - **Parent-dir watch (`parent_wd`)** — installed on the canonicalised parent directory with
 //!   [`PARENT_MASK`]: `IN_CREATE | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM`. Held for the watcher's
@@ -220,11 +220,11 @@ impl InotifyConfigWatcher {
         let inotify_fd = ffi::inotify_init()?;
         let parent_wd = ffi::inotify_add_watch(&inotify_fd, &parent_path, PARENT_MASK)?;
 
-        // The TOCTOU window here is the price of `Config::from_path_with_meta` running before the
-        // watcher: bytes captured atomically with `FileMeta`, then watcher constructed. An edit
-        // landing between the two collapses to "file vanished" → leave `file_wd = None`; the bin's
-        // post-init `FileMeta::from_path` lstat compares against the captured meta to drive an
-        // immediate reload pulse if the on-disk state diverged.
+        // The TOCTOU window here is the price of `Config::from_path_with_metadata` running before
+        // the watcher: bytes captured atomically with `FileMetadata`, then watcher constructed. An
+        // edit landing between the two collapses to "file vanished" → leave `file_wd = None`; the
+        // bin's post-init `FileMetadata::from_path` lstat compares against the captured metadata to
+        // drive an immediate reload pulse if the on-disk state diverged.
         let mut watcher = Self {
             inotify_fd,
             file_wd: None,
@@ -277,9 +277,9 @@ impl InotifyConfigWatcher {
             }
             // Recreate hasn't materialised yet; the next parent event triggers another attempt.
             Ok(None) => {}
-            Err(e) => {
+            Err(error) => {
                 tracing::warn!(
-                    ?e,
+                    ?error,
                     name = %self.config_basename.to_string_lossy(),
                     "inotify config-watcher reopen failed",
                 );
@@ -300,11 +300,12 @@ impl ConfigWatcher for InotifyConfigWatcher {
     ///   the bin exits the watcher thread.
     /// - **`IN_IGNORED` on a stale wd** — silently dropped. This watcher never explicitly reuses a
     ///   wd, so a stale value means kernel-side reap of a wd we already nullified.
-    /// - **Parent record** (`rec.wd == parent_wd`) — basename filter: `rec.name == config_basename`
-    ///   ⇒ `real_seen = true` and `saw_basename_parent = true`. Mismatched basename drops at the
-    ///   watcher edge.
-    /// - **File record** (`rec.wd == file_wd`) — `real_seen = true`. The driver's lstat-vs-`FileMeta`
-    ///   filter at the convergence point decides whether the change was substantive.
+    /// - **Parent record** (`record.wd == parent_wd`) — basename filter: `record.name ==
+    ///   config_basename` ⇒ `real_seen = true` and `saw_basename_parent = true`. Mismatched basename
+    ///   drops at the watcher edge.
+    /// - **File record** (`record.wd == file_wd`) — `real_seen = true`. The driver's
+    ///   lstat-vs-`FileMetadata` filter at the convergence point decides whether the change was
+    ///   substantive.
     /// - **Other wd** — drop silently. Structurally unreachable (only two registrations), but
     ///   defensive against a future kernel surprise.
     ///
@@ -336,19 +337,19 @@ impl ConfigWatcher for InotifyConfigWatcher {
         // (`super::watcher::InotifyWatcher::drain_ready`): control-records first (`IN_Q_OVERFLOW`,
         // `IN_IGNORED`), then per-wd routing.
         loop {
-            let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)?;
-            if n_bytes == 0 {
+            let filled = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)?;
+            if filled == 0 {
                 // EAGAIN under IN_NONBLOCK ⇒ kernel queue drained; edge-triggered contract satisfied.
                 break;
             }
-            for rec in record::parse(&self.read_buf[..n_bytes]) {
+            for record in record::parse(&self.read_buf[..filled]) {
                 // 1. IN_Q_OVERFLOW: kernel-emitted overflow signal. The config watcher's per-instance
                 //    queue is normally not at risk (a handful of events per editor save), but
                 //    paranoia is cheap. Surface as a generic pulse so the driver's lstat filter takes
                 //    the hit on uncertain state. wd is `-1` per `inotify(7)`, falling outside
                 //    `file_wd` / `parent_wd` — ordering relative to `IN_IGNORED` is
                 //    intent-preserving, not load-bearing.
-                if rec.mask & libc::IN_Q_OVERFLOW != 0 {
+                if record.mask & libc::IN_Q_OVERFLOW != 0 {
                     tracing::warn!(
                         "inotify config-watcher: kernel queue overflow; signalling pulse"
                     );
@@ -357,10 +358,10 @@ impl ConfigWatcher for InotifyConfigWatcher {
                 }
 
                 // 2. IN_IGNORED: cleanup signal for a watch.
-                if rec.mask & libc::IN_IGNORED != 0 {
-                    if Some(rec.wd) == self.file_wd {
+                if record.mask & libc::IN_IGNORED != 0 {
+                    if Some(record.wd) == self.file_wd {
                         self.file_wd = None;
-                    } else if rec.wd == self.parent_wd {
+                    } else if record.wd == self.parent_wd {
                         // Terminal: parent watch is gone, no recovery. Drop the in-flight partial
                         // state (real_seen, saw_basename_parent) and propagate Err so the bin tears
                         // the watcher thread down.
@@ -372,13 +373,13 @@ impl ConfigWatcher for InotifyConfigWatcher {
                 }
 
                 // 3. Per-wd routing.
-                if rec.wd == self.parent_wd {
-                    if rec.name == self.config_basename.as_bytes() {
+                if record.wd == self.parent_wd {
+                    if record.name == self.config_basename.as_bytes() {
                         real_seen = true;
                         saw_basename_parent = true;
                     }
                     // Unmatched basename: dropped at the watcher edge.
-                } else if Some(rec.wd) == self.file_wd {
+                } else if Some(record.wd) == self.file_wd {
                     real_seen = true;
                 }
                 // Unknown wd (neither parent nor file): drop silently. Reachable only across a

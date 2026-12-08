@@ -24,7 +24,7 @@
 //! `crates/specter-engine/tests/engine/lifecycle.rs` — `step_output_is_sorted` and
 //! `cancel_all_probes_returns_sealed_output`.
 
-use crate::diag::Diagnostic;
+use crate::diagnostic::Diagnostic;
 use crate::effect::Effect;
 use crate::ids::ProfileId;
 use crate::op::{ProbeOp, WatchOp};
@@ -43,8 +43,8 @@ pub struct SortedEffects(SmallVec<[Effect; 2]>);
 impl SortedEffects {
     /// Append without re-establishing order. The companion [`Self::reseal`] restores the invariant
     /// before the value escapes.
-    fn push_unsorted(&mut self, e: Effect) {
-        self.0.push(e);
+    fn push_unsorted(&mut self, effect: Effect) {
+        self.0.push(effect);
     }
 
     /// Restore the emission order ([`Effect::sort_key`]).
@@ -119,8 +119,8 @@ pub struct StepOutput {
 impl StepOutput {
     /// Append an [`Effect`] in unsorted (insertion) order. [`Self::sort_for_emission`] re-establishes
     /// the contract before the value is handed downstream.
-    pub fn push_effect(&mut self, e: Effect) {
-        self.effects.push_unsorted(e);
+    pub fn push_effect(&mut self, effect: Effect) {
+        self.effects.push_unsorted(effect);
     }
 
     /// The emitted effects: in sort order once the step reseals them, in push order before.
@@ -204,7 +204,7 @@ mod tests {
             EffectKey::Subtree { .. } => EffectTarget::Subtree { diff: None },
             EffectKey::PerFile { resource, .. } => EffectTarget::PerFile {
                 resource,
-                segment: CompactString::default(),
+                relative: CompactString::default(),
                 diff: Arc::default(),
             },
         };

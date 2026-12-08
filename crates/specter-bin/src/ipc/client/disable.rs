@@ -16,6 +16,6 @@ use crate::ipc::client::connect::Verb;
 use crate::ipc::protocol::WireRequest;
 
 pub(crate) fn run(args: &NameTargetArgs) -> ExitCode {
-    let req = WireRequest::Disable { name: CompactString::from(args.name.as_str()) };
-    Verb::new(&args.client, "disable").one_shot_unit(&req)
+    let request = WireRequest::Disable { name: CompactString::from(args.name.as_str()) };
+    Verb::new(&args.client, "disable").one_shot_unit(&request)
 }

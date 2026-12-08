@@ -80,27 +80,27 @@ impl SpawnSpec {
 }
 
 /// What a template stamps onto each Sub it mints: the identity of the Profile the Sub fires on, and
-/// its params there.
+/// its parameters there.
 ///
 /// Sealed by the engine, once per template attach, from the request's knobs ([`Self::new`]): the
 /// identity is built from a subtree scan, so no minted Sub sits on a chain. It is the mint dedup's
 /// key, and its sealed hash the Profile partition key, one source by construction; it is frozen for
-/// the template's lifetime, and an edit of it replaces the template, where an edit of the params
+/// the template's lifetime, and an edit of it replaces the template, where an edit of the parameters
 /// rebinds them ([`SubRegistry::rebind`]).
 #[derive(Debug)]
 pub struct MintSpec {
     identity: ProfileIdentity,
-    params: SubParams,
+    parameters: SubParameters,
 }
 
 impl MintSpec {
     /// The spec a template stamps: its minted Profiles' identity, from `scan` under `max_settle`
-    /// and `events`, and the params each Sub it mints runs.
+    /// and `events`, and the parameters each Sub it mints runs.
     #[must_use]
     pub fn new(
-        scan: SubtreeScan, max_settle: Duration, events: ClassSet, params: SubParams,
+        scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: SubParameters,
     ) -> Self {
-        Self { identity: ProfileIdentity::new(scan, max_settle, events), params }
+        Self { identity: ProfileIdentity::new(scan, max_settle, events), parameters }
     }
 
     /// The identity of the Profile each minted Sub fires on.
@@ -109,21 +109,21 @@ impl MintSpec {
         &self.identity
     }
 
-    /// The params each minted Sub runs.
+    /// The parameters each minted Sub runs.
     #[must_use]
-    pub const fn params(&self) -> &SubParams {
-        &self.params
+    pub const fn parameters(&self) -> &SubParameters {
+        &self.parameters
     }
 }
 
 /// Per-Sub run history — what a Sub's own runs leave for the operator to read; `Default` is "never
 /// run". Whether a burst runs is its Profile's to decide, by the baseline: nothing here decides.
 ///
-/// Lives on the `Spawn` reaction variant, not in [`SubParams`]: params are what an edit replaces
-/// and a template stamps onto each Sub it mints, while each Sub keeps its own history through both
-/// — state and spec must not share a struct. Written only through [`SubRegistry::record_fired`] and
-/// [`SubRegistry::record_ended`] (the registry holds the sole `&mut Sub`); its lifetime *is* the
-/// slotmap entry's.
+/// Lives on the `Spawn` reaction variant, not in [`SubParameters`]: parameters are what an edit
+/// replaces and a template stamps onto each Sub it mints, while each Sub keeps its own history
+/// through both — state and spec must not share a struct. Written only through
+/// [`SubRegistry::record_fired`] and [`SubRegistry::record_ended`] (the registry holds the sole `&mut
+/// Sub`); its lifetime *is* the slotmap entry's.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FireHistory {
     /// Engine instant of this Sub's last Effect emission; `None` until the first. Rendered by the
@@ -196,7 +196,7 @@ impl MintState {
     }
 }
 
-/// What a firing Sub runs: its debounce and what it launches — the unit an edit of its params
+/// What a firing Sub runs: its debounce and what it launches — the unit an edit of its parameters
 /// replaces, and what a template stamps onto each Sub it mints.
 ///
 /// Carries no Profile-identity field, so a Sub cannot express (or leak) a sibling Profile's
@@ -207,7 +207,7 @@ impl MintState {
 /// let _ = |p: SubParams| p.events;
 /// ```
 #[derive(Clone, Debug)]
-pub struct SubParams {
+pub struct SubParameters {
     /// The Sub's debounce — the least on a Profile is its floor ([`SubRegistry::settle_floor`]).
     /// Distinct from `max_settle`, which is identity (folds into `config_hash`) and lives on
     /// [`ProfileIdentity`].
@@ -243,13 +243,13 @@ pub struct SubAttachRequest {
     pub scan: SubtreeScan,
     pub max_settle: Duration,
     pub events: ClassSet,
-    pub params: SubParams,
+    pub parameters: SubParameters,
 }
 
 /// Hot-reload diff. Computed by the TOML loader; consumed by `Engine::step(Input::ConfigDiff(_))`.
 ///
 /// Name-keyed: `removed` carries operator watch names; `added`, `modified_identity`, and
-/// `modified_params` carry pre-id [`SubAttachRequest`]s, each naming its Sub. The engine resolves
+/// `modified_parameters` carry pre-id [`SubAttachRequest`]s, each naming its Sub. The engine resolves
 /// name → [`SubId`] at apply time through its own authoritative `by_name` index — identity resolution
 /// is a registry-owner operation, not the loader's.
 ///
@@ -262,15 +262,15 @@ pub struct SubAttachRequest {
 ///   ProfileIdentity::config_hash())`). The engine asks the attach's gate first, then performs
 ///   `detach_old → attach_new`; a refused target leaves the old Sub in place — structural rollback
 ///   at the composition layer.
-/// - **Params change** (`modified_params`): the target and identity are unchanged; only the
-///   [`SubParams`] differ. The engine rebinds the live Sub in place, a template with the set it
+/// - **Params change** (`modified_parameters`): the target and identity are unchanged; only the
+///   [`SubParameters`] differ. The engine rebinds the live Sub in place, a template with the set it
 ///   minted ([`SubRegistry::rebind`]): no Profile churn, no kernel-watch flap, no baseline loss. On
 ///   the rare case where the prior attach failed and the Sub never entered the registry, the engine
 ///   degrades the entry to a fresh attach ([`crate::Diagnostic::ConfigDiffRebindFallbackAttach`]
 ///   narrates the reason).
 ///
-/// Engine processes `removed → modified_params → modified_identity → added` atomically in one step.
-/// The four buckets are name-disjoint by diff construction.
+/// Engine processes `removed → modified_parameters → modified_identity → added` atomically in one
+/// step. The four buckets are name-disjoint by diff construction.
 #[derive(Clone, Debug, Default)]
 pub struct SubRegistryDiff {
     /// Fresh attaches.
@@ -280,7 +280,7 @@ pub struct SubRegistryDiff {
     /// Identity changes: each replaces the Sub of its name.
     pub modified_identity: Vec<SubAttachRequest>,
     /// Params changes: each rebinds the Sub of its name in place.
-    pub modified_params: Vec<SubAttachRequest>,
+    pub modified_parameters: Vec<SubAttachRequest>,
 }
 
 impl SubRegistryDiff {
@@ -292,7 +292,7 @@ impl SubRegistryDiff {
         self.added.is_empty()
             && self.removed.is_empty()
             && self.modified_identity.is_empty()
-            && self.modified_params.is_empty()
+            && self.modified_parameters.is_empty()
     }
 }
 
@@ -463,8 +463,8 @@ impl std::ops::Sub for ClassSet {
     }
 }
 
-/// A live Sub's reaction: the params it runs or the spec it stamps, and the state it carries at rest
-/// — a fire history on the spawn side, a [`MintState`] on the mint side.
+/// A live Sub's reaction: the parameters it runs or the spec it stamps, and the state it carries at
+/// rest — a fire history on the spawn side, a [`MintState`] on the mint side.
 ///
 /// A spawn field is reached through this sum alone — matched, or through one of [`Sub`]'s
 /// projections, `None` on the other side — so the template case cannot be forgotten: a `Mint` Sub
@@ -473,7 +473,7 @@ impl std::ops::Sub for ClassSet {
 #[derive(Debug)]
 pub enum Reaction {
     Spawn {
-        params: SubParams,
+        parameters: SubParameters,
         /// The template that minted this Sub — written by [`Sub::minted`] alone; `None` for a Sub a
         /// request declared. Living inside `Spawn`, a minted template is unrepresentable and the
         /// detach cascade is depth one: a minted Sub mints nothing.
@@ -487,11 +487,11 @@ pub enum Reaction {
 }
 
 impl Reaction {
-    /// The params an edit of this Sub replaces: a firing Sub's own, or those a template stamps.
-    const fn params_mut(&mut self) -> &mut SubParams {
+    /// The parameters an edit of this Sub replaces: a firing Sub's own, or those a template stamps.
+    const fn parameters_mut(&mut self) -> &mut SubParameters {
         match self {
-            Self::Spawn { params, .. } => params,
-            Self::Mint { spec, .. } => &mut spec.params,
+            Self::Spawn { parameters, .. } => parameters,
+            Self::Mint { spec, .. } => &mut spec.parameters,
         }
     }
 }
@@ -517,14 +517,18 @@ pub struct Sub {
 }
 
 impl Sub {
-    /// A Sub a request declared at one anchor: it runs `params`, and starts never fired. The slotmap
-    /// key is the Sub's identity authority — there is no `id` field.
+    /// A Sub a request declared at one anchor: it runs `parameters`, and starts never fired. The
+    /// slotmap key is the Sub's identity authority — there is no `id` field.
     #[must_use]
-    pub fn declared(profile: ProfileId, name: CompactString, params: SubParams) -> Self {
+    pub fn declared(profile: ProfileId, name: CompactString, parameters: SubParameters) -> Self {
         Self {
             name,
             profile,
-            reaction: Reaction::Spawn { params, minted_by: None, history: FireHistory::default() },
+            reaction: Reaction::Spawn {
+                parameters,
+                minted_by: None,
+                history: FireHistory::default(),
+            },
         }
     }
 
@@ -534,9 +538,9 @@ impl Sub {
         Self { name, profile, reaction: Reaction::Mint { spec, state: MintState::new() } }
     }
 
-    /// A Sub `template` minted: it runs the params the template stamps, and starts never fired. The
-    /// one constructor that names a template, so a Sub's provenance is the engine's mint entry's to
-    /// write, never a request's.
+    /// A Sub `template` minted: it runs the parameters the template stamps, and starts never fired.
+    /// The one constructor that names a template, so a Sub's provenance is the engine's mint entry's
+    /// to write, never a request's.
     #[must_use]
     pub fn minted(
         profile: ProfileId, name: CompactString, template: SubId, spec: &MintSpec,
@@ -545,7 +549,7 @@ impl Sub {
             name,
             profile,
             reaction: Reaction::Spawn {
-                params: spec.params.clone(),
+                parameters: spec.parameters.clone(),
                 minted_by: Some(template),
                 history: FireHistory::default(),
             },
@@ -566,12 +570,12 @@ impl Sub {
         &self.reaction
     }
 
-    /// This Sub's debounce: its params', or — a template's reaction being its Profile's walk — the
-    /// discovery debounce ([`DISCOVERY_SETTLE`]).
+    /// This Sub's debounce: its parameters', or — a template's reaction being its Profile's walk —
+    /// the discovery debounce ([`DISCOVERY_SETTLE`]).
     #[must_use]
     pub const fn settle(&self) -> Duration {
         match &self.reaction {
-            Reaction::Spawn { params, .. } => params.settle,
+            Reaction::Spawn { parameters, .. } => parameters.settle,
             Reaction::Mint { .. } => DISCOVERY_SETTLE,
         }
     }
@@ -600,7 +604,7 @@ impl Sub {
     #[must_use]
     pub const fn spawn_spec(&self) -> Option<&SpawnSpec> {
         match &self.reaction {
-            Reaction::Spawn { params, .. } => Some(&params.spawn),
+            Reaction::Spawn { parameters, .. } => Some(&parameters.spawn),
             Reaction::Mint { .. } => None,
         }
     }
@@ -708,9 +712,9 @@ impl SubRegistry {
     #[must_use]
     pub fn remove(&mut self, id: SubId) -> Option<RemovedSub> {
         let sub = self.subs.remove(id)?;
-        if let Some(v) = self.by_profile.get_mut(&sub.profile) {
-            v.retain(|other| *other != id);
-            if v.is_empty() {
+        if let Some(subs) = self.by_profile.get_mut(&sub.profile) {
+            subs.retain(|other| *other != id);
+            if subs.is_empty() {
                 self.by_profile.remove(&sub.profile);
             }
         }
@@ -840,49 +844,50 @@ impl SubRegistry {
     /// and the per-file count for a `PerStableFile` emission. A stale `SubId` is a silent no-op —
     /// the counter already died with the slotmap entry.
     pub fn record_fired(&mut self, id: SubId, count: NonZeroU32, now: Instant) {
-        if let Some(h) = self.spawn_history_mut(id, "record_fired") {
-            h.fire_count = h.fire_count.saturating_add(u64::from(count.get()));
-            h.last_fired_at = Some(now);
+        if let Some(history) = self.spawn_history_mut(id, "record_fired") {
+            history.fire_count = history.fire_count.saturating_add(u64::from(count.get()));
+            history.last_fired_at = Some(now);
         }
     }
 
     /// Record that `id`'s run ended as `end` at `now`: [`FireHistory::last_run`]. A stale `SubId`
     /// is a silent no-op, as at [`Self::record_fired`]: a Sub detached mid-run keeps no history.
     pub fn record_ended(&mut self, id: SubId, end: RunEnd, now: Instant) {
-        if let Some(h) = self.spawn_history_mut(id, "record_ended") {
-            h.last_run = Some((now, end));
+        if let Some(history) = self.spawn_history_mut(id, "record_ended") {
+            history.last_run = Some((now, end));
         }
     }
 
-    /// Replace `id`'s params in place, and those of every Sub it minted — the `modified_params` arm
-    /// of hot-reload's [`SubRegistryDiff`] split. A template's edit reaches its minted set in the
-    /// one edge, so no Sub of the set runs params its template no longer holds.
+    /// Replace `id`'s parameters in place, and those of every Sub it minted — the
+    /// `modified_parameters` arm of hot-reload's [`SubRegistryDiff`] split. A template's edit reaches
+    /// its minted set in the one edge, so no Sub of the set runs parameters its template no longer
+    /// holds.
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
     /// dedup's key outlives every rebind. Ids and Profile joins are invariants of a Sub's lifetime,
     /// and a request carries no provenance to change `minted_by` with; `name` is the key the caller
-    /// found `id` by ([`Self::find_by_name`]), and params carry none. A Sub's run history records
+    /// found `id` by ([`Self::find_by_name`]), and parameters carry none. A Sub's run history records
     /// its runs under its operator-facing name, which a program swap leaves. A template's enumeration
     /// stands as it was, so a match that appears after the edit is still an appearance.
     ///
-    /// **Replaces**: the [`SubParams`] wholesale — a firing Sub's own, or a template's spec's and
-    /// each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived at
-    /// [`SpawnSpec::new`], so there is no recompute here to forget.
+    /// **Replaces**: the [`SubParameters`] wholesale — a firing Sub's own, or a template's spec's
+    /// and each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived
+    /// at [`SpawnSpec::new`], so there is no recompute here to forget.
     ///
     /// Returns the Sub, rebound; `None` for a stale id.
     #[must_use]
-    pub fn rebind(&mut self, id: SubId, params: SubParams) -> Option<&Sub> {
+    pub fn rebind(&mut self, id: SubId, parameters: SubParameters) -> Option<&Sub> {
         for &minted in self.by_template.get(&id).into_iter().flatten() {
             self.subs
                 .get_mut(minted)
                 .expect("a minted set holds live Subs")
                 .reaction
-                .params_mut()
-                .clone_from(&params);
+                .parameters_mut()
+                .clone_from(&parameters);
         }
         let rebound = self.subs.get_mut(id)?;
-        *rebound.reaction.params_mut() = params;
+        *rebound.reaction.parameters_mut() = parameters;
         Some(rebound)
     }
 
@@ -926,8 +931,8 @@ impl SubRegistry {
 mod tests {
     use super::{
         ActionProgram, ClassSet, EffectScope, MintEntry, MintNarration, MintSpec, MintState,
-        SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams, SubRegistry,
-        SubRegistryDiff, SubtreeScan,
+        SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters,
+        SubRegistry, SubRegistryDiff, SubtreeScan,
     };
     use crate::ids::{ProfileId, SubId};
     use crate::program::{ArgPart, ArgTemplate, Placeholder};
@@ -954,8 +959,8 @@ mod tests {
     }
 
     /// What a fixture Sub runs: `program` at `scope`, debounced at `SETTLE`.
-    fn params(program: Arc<ActionProgram>, scope: EffectScope) -> SubParams {
-        SubParams { settle: SETTLE, spawn: SpawnSpec::new(program, scope) }
+    fn params(program: Arc<ActionProgram>, scope: EffectScope) -> SubParameters {
+        SubParameters { settle: SETTLE, spawn: SpawnSpec::new(program, scope) }
     }
 
     /// A Sub a request declared on `profile`, running the fixture program.
@@ -1285,7 +1290,7 @@ mod tests {
             scan: SubtreeScan::builder().build(),
             max_settle: Duration::from_hours(1),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            params: params(anchor_only_program(), EffectScope::SubtreeRoot),
+            parameters: params(anchor_only_program(), EffectScope::SubtreeRoot),
         };
 
         for (label, d) in [
@@ -1299,8 +1304,8 @@ mod tests {
                 SubRegistryDiff { modified_identity: vec![req()], ..Default::default() },
             ),
             (
-                "modified_params",
-                SubRegistryDiff { modified_params: vec![req()], ..Default::default() },
+                "modified_parameters",
+                SubRegistryDiff { modified_parameters: vec![req()], ..Default::default() },
             ),
         ] {
             assert!(!d.is_empty(), "populating `{label}` must flip is_empty to false");
@@ -1322,7 +1327,7 @@ mod tests {
         let s = reg
             .rebind(
                 sub,
-                SubParams {
+                SubParameters {
                     settle: new_settle,
                     spawn: SpawnSpec::new(Arc::clone(&new_program), EffectScope::PerStableFile),
                 },
@@ -1451,7 +1456,7 @@ mod tests {
         let program = program_with(Placeholder::Created);
         let rebound = reg.rebind(
             disc,
-            SubParams {
+            SubParameters {
                 settle: SETTLE * 2,
                 spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot),
             },
@@ -1472,8 +1477,8 @@ mod tests {
         assert!(!beside.into_iter().any(runs), "no other Sub on their Profiles moves");
         let stamped = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
         assert!(
-            Arc::ptr_eq(stamped.params().spawn.program(), &program),
-            "the template stamps the new params from now on",
+            Arc::ptr_eq(stamped.parameters().spawn.program(), &program),
+            "the template stamps the new parameters from now on",
         );
         assert_eq!(identity(&reg), frozen, "its identity stands");
         assert_eq!(

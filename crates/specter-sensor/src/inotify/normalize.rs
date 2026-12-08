@@ -15,7 +15,7 @@ use specter_core::Departure;
 /// The departure `mask` says whatever the watch's name holds: an unmount, then a delete-self, which
 /// the kernel raises once the inode's last link and last holder are gone. Never looked at the name
 /// for: a file system may hand the gone inode's number to the next file made there.
-pub(super) const fn gone(mask: u32) -> Option<Departure> {
+pub(super) const fn departure(mask: u32) -> Option<Departure> {
     if mask & IN_UNMOUNT != 0 {
         Some(Departure::Revoked)
     } else if mask & IN_DELETE_SELF != 0 {
@@ -42,7 +42,7 @@ pub(super) fn note_set(mask: u32) -> NoteSet {
 
 #[cfg(test)]
 mod tests {
-    use super::{gone, note_set};
+    use super::{departure, note_set};
     use crate::held::NoteSet;
     use libc::{
         IN_ATTRIB, IN_CLOSE_WRITE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MODIFY, IN_MOVE_SELF,
@@ -53,9 +53,9 @@ mod tests {
     /// An unmount outranks a delete-self; a move-self is no departure the mask says alone.
     #[test]
     fn an_unmount_then_a_delete_self_is_a_departure_whatever_the_name_holds() {
-        assert_eq!(gone(IN_UNMOUNT | IN_DELETE_SELF | IN_MODIFY), Some(Departure::Revoked));
-        assert_eq!(gone(IN_DELETE_SELF | IN_MOVE_SELF | IN_ATTRIB), Some(Departure::Removed));
-        assert_eq!(gone(IN_MOVE_SELF | IN_ATTRIB | IN_MODIFY), None);
+        assert_eq!(departure(IN_UNMOUNT | IN_DELETE_SELF | IN_MODIFY), Some(Departure::Revoked));
+        assert_eq!(departure(IN_DELETE_SELF | IN_MOVE_SELF | IN_ATTRIB), Some(Departure::Removed));
+        assert_eq!(departure(IN_MOVE_SELF | IN_ATTRIB | IN_MODIFY), None);
     }
 
     /// A file's write and a directory's child each write the object's data; the attribute record

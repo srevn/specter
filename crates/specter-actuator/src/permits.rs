@@ -26,12 +26,12 @@ pub(crate) struct Permits {
 }
 
 impl Permits {
-    /// Construct with `n` tokens.
+    /// Construct with `count` tokens.
     #[must_use]
-    pub fn new(n: NonZeroUsize) -> Self {
-        let n = n.get();
-        let (tx, rx) = bounded::<()>(n);
-        for _ in 0..n {
+    pub fn new(count: NonZeroUsize) -> Self {
+        let capacity = count.get();
+        let (tx, rx) = bounded::<()>(capacity);
+        for _ in 0..capacity {
             tx.send(()).expect("bounded channel just constructed; send must succeed");
         }
         Self { rx, tx }
@@ -75,7 +75,7 @@ mod tests {
     //! Sibling unit tests for [`crate::permits`].
 
     use super::*;
-    use specter_core::testkit::nz;
+    use specter_core::testkit::non_zero;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn permits_with_n_tokens_allows_n_acquisitions() {
-        let p = Permits::new(nz(3));
+        let p = Permits::new(non_zero(3));
         let _a = p.try_acquire().expect("first acquire");
         let _b = p.try_acquire().expect("second acquire");
         let _c = p.try_acquire().expect("third acquire");
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn permit_drop_releases_for_subsequent_acquire() {
-        let p = Permits::new(nz(1));
+        let p = Permits::new(non_zero(1));
         {
             let _g = p.try_acquire().expect("acquire");
             assert!(p.try_acquire().is_none(), "second acquire fails while held");
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn permits_concurrent_acquire_release_safe() {
-        let p = Arc::new(Permits::new(nz(4)));
+        let p = Arc::new(Permits::new(non_zero(4)));
         let counter = Arc::new(AtomicUsize::new(0));
         let mut handles = Vec::new();
         for _ in 0..8 {
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn permits_drop_with_held_permits_does_not_panic() {
-        let p = Permits::new(nz(2));
+        let p = Permits::new(non_zero(2));
         let g = p.try_acquire().expect("acquire");
         drop(p);
         drop(g); // permit's send to a dropped Permits silently fails — no panic
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn permits_debug_does_not_drain_tokens() {
-        let p = Permits::new(nz(2));
+        let p = Permits::new(non_zero(2));
         let _ = format!("{p:?}");
         let _a = p.try_acquire().expect("acquire post-Debug");
         let _b = p.try_acquire().expect("acquire post-Debug");

@@ -100,8 +100,8 @@ impl<W: FsWatcher> EngineDriver<W> {
             let mut lines: Vec<Vec<u8>> = Vec::new();
             let outcome = match self.ipc.read_conn_into_lines(token, &mut lines) {
                 Ok(o) => o,
-                Err(e) => {
-                    tracing::debug!(?token, ?e, "ipc read pipeline failed; closing conn");
+                Err(error) => {
+                    tracing::debug!(?token, ?error, "ipc read pipeline failed; closing conn");
                     self.ipc.terminate_conn(token);
                     continue;
                 }
@@ -160,32 +160,32 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// The trailing `\n` is stripped before serde sees the bytes — mirror of the standard
     /// `BufRead::read_line` convention; the JSON parser would reject a trailing newline as a
     /// structural token. The [`Option::expect`] is the framing invariant:
-    /// [`super::Hub::read_conn_into_lines`] produces every line via `drain(..=nl)` (LF inclusive),
-    /// so a missing trailing LF would mean an upstream framing breach. A loud panic at this seam
-    /// beats a misleading "json parse" surfacing one frame later.
+    /// [`super::Hub::read_conn_into_lines`] produces every line via `drain(..=newline)` (LF
+    /// inclusive), so a missing trailing LF would mean an upstream framing breach. A loud panic at
+    /// this seam beats a misleading "json parse" surfacing one frame later.
     ///
     /// # Mutating-verb shutdown gate
     ///
-    /// `Reload`, `Disable`, `Enable`, and `Absorb` are gated on `EngineDriver::first_term.is_none()`
-    /// — once the driver has observed a SIGINT / SIGTERM, mutating verbs refuse with
-    /// [`WireErrorCode::ShuttingDown`]. The actuator is in the middle of its grace pipeline;
-    /// admitting a fresh `engine.step` from `Reload` (which can attach new Subs that arm probes),
-    /// `Disable` / `Enable` (which mutate engine state), or `Absorb` (which arms a window and may
-    /// retro-latch an in-flight burst) would invalidate the shutdown's premise that the engine is
-    /// winding down. Read-only verbs (`Status`, `List`, `Show`) and `Subscribe` (bin-local mutation
-    /// only — flips `conn.role` without touching engine state) stay accessible so operators can
-    /// `tail` the wind-down.
+    /// `Reload`, `Disable`, `Enable`, and `Absorb` are gated on
+    /// `EngineDriver::first_termination.is_none()` — once the driver has observed a SIGINT / SIGTERM,
+    /// mutating verbs refuse with [`WireErrorCode::ShuttingDown`]. The actuator is in the middle of
+    /// its grace pipeline; admitting a fresh `engine.step` from `Reload` (which can attach new Subs
+    /// that arm probes), `Disable` / `Enable` (which mutate engine state), or `Absorb` (which arms
+    /// a window and may retro-latch an in-flight burst) would invalidate the shutdown's premise that
+    /// the engine is winding down. Read-only verbs (`Status`, `List`, `Show`) and `Subscribe`
+    /// (bin-local mutation only — flips `conn.role` without touching engine state) stay accessible
+    /// so operators can `tail` the wind-down.
     fn on_ipc_line(&mut self, token: Token, line: &[u8], now: Instant) -> ControlFlow<()> {
         let trimmed =
             line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
         let request: WireRequest = match parse_strict(trimmed) {
             Ok(r) => r,
-            Err(e) => {
+            Err(error) => {
                 self.respond(
                     token,
                     &ResponsePayload::Err {
                         code: WireErrorCode::Malformed,
-                        error: format!("json parse: {e}"),
+                        error: format!("json parse: {error}"),
                     },
                 );
                 return ControlFlow::Continue(());
@@ -195,7 +195,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // handler) so the four mutating-verb arms below stay focused on their happy path; the refusal
         // carries the structured `ShuttingDown` code so operator scripts can branch
         // deterministically.
-        if self.first_term.is_some()
+        if self.first_termination.is_some()
             && matches!(
                 request,
                 WireRequest::Reload
@@ -215,7 +215,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
         match request {
             WireRequest::Status => {
-                let resp = project::status(
+                let response = project::status(
                     &self.engine,
                     &self.driver_state,
                     &self.disabled_runtime,
@@ -223,21 +223,21 @@ impl<W: FsWatcher> EngineDriver<W> {
                     &self.config_path,
                     self.reactor.watcher().count(),
                 );
-                self.respond(token, &ResponsePayload::Status(resp));
+                self.respond(token, &ResponsePayload::Status(response));
                 ControlFlow::Continue(())
             }
             WireRequest::List => {
-                let resp = project::list(
+                let response = project::list(
                     &self.engine,
                     &self.driver_state,
                     &self.disabled_runtime,
                     self.loader.current_config(),
                 );
-                self.respond(token, &ResponsePayload::List(resp));
+                self.respond(token, &ResponsePayload::List(response));
                 ControlFlow::Continue(())
             }
             WireRequest::Show { name } => {
-                let resp = project::show(
+                let response = project::show(
                     &self.engine,
                     &self.driver_state,
                     &self.disabled_runtime,
@@ -245,7 +245,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                     name.as_str(),
                     now,
                 );
-                self.respond(token, &ResponsePayload::Show(resp));
+                self.respond(token, &ResponsePayload::Show(response));
                 ControlFlow::Continue(())
             }
             WireRequest::Subscribe { name } => self.on_subscribe(token, name.as_ref()),
@@ -266,13 +266,13 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    [`WireErrorCode::AlreadySubscribed`] so the operator sees a deterministic failure rather
     ///    than an invisible state mutation.
     /// 2. **Unknown-name gate.** A `Some(name)` that does not resolve through the engine's
-    ///    `find_by_name` index returns [`WireErrorCode::UnknownSub`]. The conn stays in `Reqs` (no
-    ///    role flip), so a retry with a valid name still goes through the unfiltered path.
-    /// 3. **Ack-then-flip.** With `conn.role` still in `Reqs`, any concurrent
-    ///    `dispatch_to_subscribers` call skips this conn — no diag can interleave between the ack
-    ///    enqueue and the role flip. The ack bytes are already in the `write_queue` when
+    ///    `find_by_name` index returns [`WireErrorCode::UnknownSub`]. The conn stays in `Requests`
+    ///    (no role flip), so a retry with a valid name still goes through the unfiltered path.
+    /// 3. **Ack-then-flip.** With `conn.role` still in `Requests`, any concurrent
+    ///    `dispatch_to_subscribers` call skips this conn — no diagnostic can interleave between the
+    ///    ack enqueue and the role flip. The ack bytes are already in the `write_queue` when
     ///    [`ConnRole::Sub`] takes effect, so the wire-order contract (`SubscribeAck` precedes every
-    ///    future diag) holds structurally. Pinned by the `subscribe_ack_precedes_diag_on_wire`
+    ///    future diagnostic) holds structurally. Pinned by the `subscribe_ack_precedes_diag_on_wire`
     ///    regression test.
     fn on_subscribe(&mut self, token: Token, name: Option<&CompactString>) -> ControlFlow<()> {
         // Gate 1: refuse a second Subscribe with a structured error. `is_some_and` consumes the
@@ -303,9 +303,9 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
             return ControlFlow::Continue(());
         }
-        // Ack-then-flip: enqueue the ack while `conn.role == Reqs` (fan-out skips this conn); flip
-        // iff the ack landed (a Refused or ConnGone outcome means the conn is already on its way
-        // out and the role flip would be a no-op against a gone conn or a flush-in-progress one).
+        // Ack-then-flip: enqueue the ack while `conn.role == Requests` (fan-out skips this conn);
+        // flip iff the ack landed (a Refused or ConnGone outcome means the conn is already on its
+        // way out and the role flip would be a no-op against a gone conn or a flush-in-progress one).
         let ack = ResponsePayload::SubscribeAck { sub: resolved.map(WireId::from) };
         if matches!(self.ipc.enqueue_response(token, &ack), EnqueueOutcome::Accepted) {
             // Structural invariant: an `Accepted` outcome means the conn was in the map at enqueue
@@ -429,7 +429,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    false`" AND "entry left the TOML entirely"; both surface the same
     ///    [`WireErrorCode::TomlDisabled`] to the operator. On a hit, a fresh [`Input::AttachSub`]
     ///    step drives re-attach, and per-anchor outcomes (Pending descent, `AttachPathInvalid`)
-    ///    surface via diag fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
+    ///    surface via diagnostic fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
     ///
     /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`].
     fn on_enable(&mut self, token: Token, name: &str, now: Instant) -> ControlFlow<()> {
@@ -479,12 +479,13 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`]
     /// / [`Self::on_enable`].
     fn on_absorb(
-        &mut self, token: Token, name: &str, duration_ms: Option<u64>, now: Instant,
+        &mut self, token: Token, name: &str, duration_millis: Option<u64>, now: Instant,
     ) -> ControlFlow<()> {
         let Some(sub) = self.admit_watch(token, name) else {
             return ControlFlow::Continue(());
         };
-        let duration = duration_ms.map(|ms| Duration::from_millis(ms).min(MAX_ABSORB_WINDOW));
+        let duration =
+            duration_millis.map(|millis| Duration::from_millis(millis).min(MAX_ABSORB_WINDOW));
         let outcome = self.step(Input::ArmAbsorb { sub, duration }, now);
         self.respond(token, &ResponsePayload::Ok);
         outcome

@@ -5,7 +5,7 @@
 //! is closed. Recovery rides the next in-mask signal, never a poll: the park preserves the terminal's
 //! stop-burning-probes intent.
 
-use specter_core::testkit::{denied, dir_snap, dir_snap_nested, leaf, proven};
+use specter_core::testkit::{denied, dir_snapshot, dir_snapshot_nested, leaf, proven};
 use specter_core::{
     ClassSet, Diagnostic, EntryKind, FsEvent, Input, OverflowScope, ProbeOutcome, ProbeRequest,
     ProbeResponse, ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole,
@@ -42,7 +42,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // `Chains` obligation (the parked chain is visible on the wire, not folded into a
     // `WholeSubtree`).
     let now = Instant::now();
-    let snap = dir_snap(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
+    let snap = dir_snapshot(&[("a", EntryKind::File, 1), ("b", EntryKind::File, 2)]);
     let (_, profile) = attach(
         &mut e,
         "test",
@@ -61,7 +61,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
 
     let a_path: Arc<Path> = Arc::clone(e.tree().get(file_a).unwrap().path());
     let locked: Arc<Path> = Arc::from(a_path.with_file_name("locked"));
-    let with_locked = dir_snap_nested(&[
+    let with_locked = dir_snapshot_nested(&[
         ("a", leaf(EntryKind::File, 1)),
         ("b", leaf(EntryKind::File, 2)),
         ("locked", denied(3)),
@@ -146,7 +146,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     // differs from the stale baseline). What an earlier burst was told is this one's to read, not
     // its announcement: the change is a surprise, the window reopens, and the read a `settle` on
     // fires the originally-witnessed change.
-    let healed = dir_snap(&[("a", EntryKind::File, 9), ("b", EntryKind::File, 2)]);
+    let healed = dir_snapshot(&[("a", EntryKind::File, 9), ("b", EntryKind::File, 2)]);
     let reopened = e.step(
         Input::ProbeResponse(ProbeResponse {
             owner: profile,
@@ -177,7 +177,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     e.tree_mut().set_kind(file_a, ResourceKind::File);
 
     let now = Instant::now();
-    let snap = dir_snap(&[("a", EntryKind::File, 1)]);
+    let snap = dir_snapshot(&[("a", EntryKind::File, 1)]);
     let (_, profile) = attach(
         &mut e,
         "test",
@@ -196,7 +196,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
         e.step(Input::FsEvent { resource: file_a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
     let locked: Arc<Path> = Arc::from(Path::new("/src/locked"));
     let undischarged = || ProbeOutcome::SubtreeProven {
-        snapshot: dir_snap_nested(&[("a", leaf(EntryKind::File, 1)), ("locked", denied(3))]),
+        snapshot: dir_snapshot_nested(&[("a", leaf(EntryKind::File, 1)), ("locked", denied(3))]),
         authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&locked)])),
     };
     let t1 = t0 + MAX_SETTLE + Duration::from_secs(1);
@@ -220,7 +220,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     // `a` was replaced while the change went unread. The Seed's first read meets its window open
     // and rests; its closing read a `settle` on concludes, and runs: its view differs from its
     // baseline.
-    let replaced = dir_snap(&[("a", EntryKind::File, 9)]);
+    let replaced = dir_snapshot(&[("a", EntryKind::File, 9)]);
     let rested = answer_probe(&mut e, profile, proven(Arc::clone(&replaced)), t2);
     assert!(rested.effects().is_empty(), "the Seed rests on its first read");
     let Verify { out, .. } = conclude_with(&mut e, profile, || proven(Arc::clone(&replaced)), t2);

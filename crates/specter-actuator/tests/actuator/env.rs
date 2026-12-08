@@ -4,7 +4,7 @@ use super::{Harness, next_corr};
 use compact_str::CompactString;
 use smallvec::smallvec;
 use specter_actuator::testkit::{per_file_effect, steps_program, subtree_effect};
-use specter_core::testkit::nz;
+use specter_core::testkit::non_zero;
 use specter_core::{
     CorrelationId, Diff, Effect, EffectOutcome, EffectTarget, EntryKind, EntryRef, FsIdentity,
     Input,
@@ -21,7 +21,7 @@ fn set_relative(seg: &'static str) -> impl FnOnce(&mut Effect) {
     move |e: &mut Effect| {
         let resource = e.sort_key().1;
         let diff = Arc::clone(e.diff().expect("per_file_effect carries a diff"));
-        e.target = EffectTarget::PerFile { resource, segment: CompactString::from(seg), diff };
+        e.target = EffectTarget::PerFile { resource, relative: CompactString::from(seg), diff };
     }
 }
 
@@ -43,7 +43,7 @@ fn assert_env_var_received(
     let out_path = dir.path().join("out");
     let script =
         format!("printf '%s' \"${{{name}}}\" > {out}", name = name, out = out_path.display());
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     let mut e = per_file_effect(
         1,
         1,
@@ -119,16 +119,16 @@ fn child_receives_specter_created_newline_separated() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out_path = dir.path().join("out");
     let script = format!("printf '%s' \"$SPECTER_CREATED\" > {out}", out = out_path.display());
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     let diff = Arc::new(Diff {
         created: smallvec![
             EntryRef {
-                segment: CompactString::from("a.rs"),
+                relative: CompactString::from("a.rs"),
                 kind: EntryKind::File,
                 fs_id: FsIdentity::synthetic(1, 0),
             },
             EntryRef {
-                segment: CompactString::from("src/b.rs"),
+                relative: CompactString::from("src/b.rs"),
                 kind: EntryKind::File,
                 fs_id: FsIdentity::synthetic(2, 0),
             },
@@ -145,7 +145,7 @@ fn child_receives_specter_created_newline_separated() {
     );
     e.target = EffectTarget::PerFile {
         resource: e.sort_key().1,
-        segment: CompactString::from(e.relative()),
+        relative: CompactString::from(e.relative()),
         diff,
     };
     h.submit(e);
@@ -172,10 +172,10 @@ fn child_receives_specter_diff_path_when_diff_present() {
         dbg = dbg_path.display(),
         out = out_path.display(),
     );
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     let diff = Arc::new(Diff {
         created: smallvec![EntryRef {
-            segment: CompactString::from("a.rs"),
+            relative: CompactString::from("a.rs"),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(7, 0),
         }],
@@ -193,7 +193,7 @@ fn child_receives_specter_diff_path_when_diff_present() {
     );
     e.target = EffectTarget::PerFile {
         resource: e.sort_key().1,
-        segment: CompactString::from(e.relative()),
+        relative: CompactString::from(e.relative()),
         diff,
     };
     h.submit(e);
@@ -218,7 +218,7 @@ fn child_does_not_receive_specter_diff_path_without_diff() {
     // Script writes the variable's value (or an empty string if unset).
     let script =
         format!("printf '%s' \"${{SPECTER_DIFF_PATH-}}\" > {out}", out = out_path.display());
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     // Subtree is the only shape that can carry no diff: a PerFile effect's diff is mandatory, so
     // "no diff" is exercised here via a diff-less Subtree fire.
     let e =
@@ -240,10 +240,10 @@ fn tmp_diff_file_cleaned_up_after_completion() {
     let path_record = dir.path().join("path");
     // Echo the path so we can read it post-completion.
     let script = format!("printf '%s' \"$SPECTER_DIFF_PATH\" > {p}", p = path_record.display());
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     let diff = Arc::new(Diff {
         created: smallvec![EntryRef {
-            segment: CompactString::from("a"),
+            relative: CompactString::from("a"),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(1, 0),
         }],
@@ -259,7 +259,7 @@ fn tmp_diff_file_cleaned_up_after_completion() {
     );
     e.target = EffectTarget::PerFile {
         resource: e.sort_key().1,
-        segment: CompactString::from(e.relative()),
+        relative: CompactString::from(e.relative()),
         diff,
     };
     h.submit(e);

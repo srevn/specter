@@ -98,28 +98,30 @@ impl ProgramBuilder {
         OpHandle(index)
     }
 
-    /// Patch the `on_ok` edge of `h`. The internal `patch_target_check` helper enforces the
+    /// Patch the `on_ok` edge of `handle`. The internal `patch_target_check` helper enforces the
     /// patch-time invariants.
-    pub fn patch_on_ok(&mut self, h: OpHandle, target: BranchTarget) -> Result<(), ProgramError> {
-        self.patch(h, Edge::OnOk, target)
-    }
-
-    /// Patch the `on_failed` edge of `h`. The internal `patch_target_check` helper enforces the
-    /// patch-time invariants.
-    pub fn patch_on_failed(
-        &mut self, h: OpHandle, target: BranchTarget,
+    pub fn patch_on_ok(
+        &mut self, handle: OpHandle, target: BranchTarget,
     ) -> Result<(), ProgramError> {
-        self.patch(h, Edge::OnFailed, target)
+        self.patch(handle, Edge::OnOk, target)
     }
 
-    /// Patch the named `edge` of `h`. Equivalent to [`Self::patch_on_ok`] / [`Self::patch_on_failed`]
-    /// but selects the edge by [`Edge`] value — for callers (the lowering pass) that carry the edge
-    /// as a runtime token alongside the handle.
+    /// Patch the `on_failed` edge of `handle`. The internal `patch_target_check` helper enforces
+    /// the patch-time invariants.
+    pub fn patch_on_failed(
+        &mut self, handle: OpHandle, target: BranchTarget,
+    ) -> Result<(), ProgramError> {
+        self.patch(handle, Edge::OnFailed, target)
+    }
+
+    /// Patch the named `edge` of `handle`. Equivalent to [`Self::patch_on_ok`] /
+    /// [`Self::patch_on_failed`] but selects the edge by [`Edge`] value — for callers (the lowering
+    /// pass) that carry the edge as a runtime token alongside the handle.
     ///
     /// Two independent preconditions:
     ///
-    /// - **Origin in range.** `h` must index this builder's pending ops (this method indexes
-    ///   `pending[h.0]`). A handle that does not is only obtainable by reusing one minted by a
+    /// - **Origin in range.** `handle` must index this builder's pending ops (this method indexes
+    ///   `pending[handle.0]`). A handle that does not is only obtainable by reusing one minted by a
     ///   different builder; it is rejected as [`ProgramError::StaleHandle`]. This is `patch`'s own
     ///   precondition, totally checked here.
     /// - **Target valid.** Delegated to `patch_target_check`, which validates `Continue` targets
@@ -127,19 +129,19 @@ impl ProgramBuilder {
     ///
     /// The origin check runs *first* and unconditionally: a stale handle is a stale handle regardless
     /// of the target, and the target check early-returns for `Terminate` / `Escape`, so deferring
-    /// to it would leave `pending[h.0]` to panic on those targets (release-mode: silent
+    /// to it would leave `pending[handle.0]` to panic on those targets (release-mode: silent
     /// out-of-bounds).
     pub fn patch(
-        &mut self, h: OpHandle, edge: Edge, target: BranchTarget,
+        &mut self, handle: OpHandle, edge: Edge, target: BranchTarget,
     ) -> Result<(), ProgramError> {
         let len = u32::try_from(self.pending.len())
             .expect("program length cannot exceed u32::MAX; emit() enforces this");
-        if h.0 >= len {
-            return Err(ProgramError::StaleHandle { handle: h.0, len });
+        if handle.0 >= len {
+            return Err(ProgramError::StaleHandle { handle: handle.0, len });
         }
-        self.patch_target_check(h.0, target)?;
+        self.patch_target_check(handle.0, target)?;
         // Origin range-checked above; this slice index is in bounds.
-        let slot = &mut self.pending[h.0 as usize];
+        let slot = &mut self.pending[handle.0 as usize];
         match edge {
             Edge::OnOk => slot.on_ok = Some(target),
             Edge::OnFailed => slot.on_failed = Some(target),
@@ -170,9 +172,9 @@ impl ProgramBuilder {
             .expect("program length cannot exceed u32::MAX; emit() enforces this");
 
         let mut ops: Vec<ProgramOp> = Vec::with_capacity(self.pending.len());
-        for (idx, pending_op) in self.pending.into_iter().enumerate() {
-            // `idx < pending.len()`, which fit `u32` above.
-            let origin = u32::try_from(idx).expect("idx < pending.len() <= u32::MAX");
+        for (index, pending_op) in self.pending.into_iter().enumerate() {
+            // `index < pending.len()`, which fit `u32` above.
+            let origin = u32::try_from(index).expect("index < pending.len() <= u32::MAX");
             let on_ok = pending_op
                 .on_ok
                 .ok_or(ProgramError::UnpatchedEdge { op_index: origin, edge: Edge::OnOk })?;
@@ -193,21 +195,21 @@ impl ProgramBuilder {
     ///
     /// `Terminate` / `Escape` never carry an index, so the check is a no-op for them.
     fn patch_target_check(&self, origin: u32, target: BranchTarget) -> Result<(), ProgramError> {
-        let BranchTarget::Continue(idx) = target else {
+        let BranchTarget::Continue(index) = target else {
             return Ok(());
         };
-        let target_idx = idx.get();
-        if target_idx <= origin {
-            return Err(ProgramError::BackwardEdge { origin, target: target_idx });
+        let target_index = index.get();
+        if target_index <= origin {
+            return Err(ProgramError::BackwardEdge { origin, target: target_index });
         }
         // `pending.len()` is the loose bound — equal-to is the deferred future slot; greater-than
         // is unambiguously out of range.
         let pending_len = u32::try_from(self.pending.len())
             .expect("program length cannot exceed u32::MAX; emit() enforces this");
-        if target_idx > pending_len {
+        if target_index > pending_len {
             return Err(ProgramError::OutOfBoundsEdge {
                 origin,
-                target: target_idx,
+                target: target_index,
                 len: pending_len,
             });
         }
@@ -218,12 +220,12 @@ impl ProgramBuilder {
 const fn check_final_in_bounds(
     origin: u32, target: BranchTarget, final_len: u32,
 ) -> Result<(), ProgramError> {
-    let BranchTarget::Continue(idx) = target else {
+    let BranchTarget::Continue(index) = target else {
         return Ok(());
     };
-    let target_idx = idx.get();
-    if target_idx >= final_len {
-        return Err(ProgramError::OutOfBoundsEdge { origin, target: target_idx, len: final_len });
+    let target_index = index.get();
+    if target_index >= final_len {
+        return Err(ProgramError::OutOfBoundsEdge { origin, target: target_index, len: final_len });
     }
     Ok(())
 }

@@ -7,7 +7,7 @@
 //! unchanged on disk.
 
 use super::fire_standard_once;
-use specter_core::testkit::{anchor_ok, dir_snap, file_leaf, segment_observed};
+use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, segment_observed};
 use specter_core::{
     ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, ForcedWindow, FsEvent,
     Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind,
@@ -104,7 +104,7 @@ fn attach_sub_path_pending_then_anchor_appears() {
 
     // Drive the Seed proof. `t0` is the instant the Seed burst started — the step that materialized
     // the anchor (`now`), not the original attach.
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Profile should now be Idle with baseline established.
     let p = e.profiles().get(profile).unwrap();
@@ -368,7 +368,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
         e.pending_probe_for(profile).is_some(),
         "a cold Seed reads at its birth — attach-over-existing, not an appearance",
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t1);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t1);
 
     assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
     assert!(
@@ -532,7 +532,7 @@ fn anchor_disappears_re_enters_pending_via_watch_root_parent() {
     // The immediate Seed reads at its birth: a probe at attach.
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the Seed proof → Idle (`t0` is the attach instant).
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
     assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
     assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), Some(root_dir));
 
@@ -732,7 +732,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     assert!(probe_requests(&out_b).next().is_some(), "a Seed reads at its birth");
     // Drive B's Seed proof → Idle (`t0` is B's attach instant). A is Pending with an empty descent
     // slot (no settle timer), so its timers do not interfere with B's settle drain.
-    let seed_done_b = seed_to_idle(&mut e, profile_b, &dir_snap(&[]), now);
+    let seed_done_b = seed_to_idle(&mut e, profile_b, &dir_snapshot(&[]), now);
     assert_eq!(
         e.profiles().get(profile_b).unwrap().watch_root_parent(),
         Some(root_dir),
@@ -775,7 +775,7 @@ fn classifier_routes_descent_and_recovery_in_single_pass() {
     );
     assert!(probe_requests(&out_c).next().is_some(), "a Seed reads at its birth");
     // Drive C's Seed proof → Idle (`t0` is C's attach instant).
-    let seed_done_c = seed_to_idle(&mut e, profile_c, &dir_snap(&[]), attach_at_c);
+    let seed_done_c = seed_to_idle(&mut e, profile_c, &dir_snapshot(&[]), attach_at_c);
     assert!(matches!(e.profiles().get(profile_c).unwrap().state(), ProfileState::Idle));
 
     // The trigger: a single structure change at /root.

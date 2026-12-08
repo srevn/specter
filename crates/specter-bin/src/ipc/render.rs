@@ -12,7 +12,7 @@
 //! - [`status`] — `specter status` key/value block.
 //! - [`list`] — `specter list` padded table.
 //! - [`show`] — `specter show <name>` detail block.
-//! - [`diag`] — per-event line for `specter tail` / `specter wait`.
+//! - [`diagnostic`] — per-event line for `specter tail` / `specter wait`.
 //! - [`style`] — the semantic color vocabulary (palette, `Styler`, gating) shared across all four.
 //!
 //! # Visibility
@@ -24,7 +24,7 @@ use std::fmt::{self, Display};
 
 use self::style::{PadRight, Styler};
 
-pub(crate) mod diag;
+pub(crate) mod diagnostic;
 pub(crate) mod list;
 pub(crate) mod show;
 pub(crate) mod status;
@@ -39,12 +39,12 @@ const LABEL_WIDTH: usize = 20;
 /// line. The padding is applied to the plain text ([`PadRight`]) and the paint wraps the padded
 /// result, so column alignment survives styling.
 #[must_use]
-pub(crate) fn label_cell(sty: Styler, label: &str) -> impl Display + '_ {
-    sty.paint(style::LABEL, PadRight(label, LABEL_WIDTH))
+pub(crate) fn label_cell(styler: Styler, label: &str) -> impl Display + '_ {
+    styler.paint(style::LABEL, PadRight(label, LABEL_WIDTH))
 }
 
-/// `n`, then the noun for it: `one` for exactly one, `many` otherwise — `1 match`, `3 matches`.
+/// `count`, then the noun for it: `one` for exactly one, `many` otherwise — `1 match`, `3 matches`.
 #[must_use]
-pub(crate) fn counted(n: usize, one: &'static str, many: &'static str) -> impl Display {
-    fmt::from_fn(move |f| write!(f, "{n} {}", if n == 1 { one } else { many }))
+pub(crate) fn counted(count: usize, one: &'static str, many: &'static str) -> impl Display {
+    fmt::from_fn(move |f| write!(f, "{count} {}", if count == 1 { one } else { many }))
 }

@@ -22,9 +22,10 @@ use std::collections::BTreeMap;
 /// - **`modified_identity`** — the target / scan / `max_settle` / events differ, for either kind of
 ///   watch; a path edit across the `is_dynamic` boundary changes the target's kind. The engine asks
 ///   the attach's gate, then runs `detach_old → attach_new`.
-/// - **`modified_params`** — only what the request's [`SubParams`](specter_core::SubParams) carries
-///   differs, for either kind. The engine rebinds the live Sub in place, a template with the set it
-///   minted; no Profile churn, no kernel-watch flap, no baseline loss.
+/// - **`modified_parameters`** — only what the request's
+///   [`SubParameters`](specter_core::SubParameters) carries differs, for either kind. The engine
+///   rebinds the live Sub in place, a template with the set it minted; no Profile churn, no
+///   kernel-watch flap, no baseline loss.
 ///
 /// The partition is exhaustive and disjoint: every modified entry lands in exactly one bucket.
 ///
@@ -43,7 +44,7 @@ pub fn diff(old: &Config, new: &Config) -> SubRegistryDiff {
 
     let mut added: Vec<SubAttachRequest> = Vec::new();
     let mut modified_identity: Vec<SubAttachRequest> = Vec::new();
-    let mut modified_params: Vec<SubAttachRequest> = Vec::new();
+    let mut modified_parameters: Vec<SubAttachRequest> = Vec::new();
     let mut removed: Vec<CompactString> = Vec::new();
 
     for spec in new.active_watches() {
@@ -53,7 +54,7 @@ pub fn diff(old: &Config, new: &Config) -> SubRegistryDiff {
             Some(old_spec) if old_spec.requires_new_profile(spec) => {
                 modified_identity.push(spec.to_attach_request());
             }
-            Some(_) => modified_params.push(spec.to_attach_request()),
+            Some(_) => modified_parameters.push(spec.to_attach_request()),
         }
     }
 
@@ -70,9 +71,9 @@ pub fn diff(old: &Config, new: &Config) -> SubRegistryDiff {
     // so `sort_unstable_by` is observably indistinguishable from a stable sort and strictly cheaper.
     debug_assert!(removed.is_sorted(), "removed must inherit BTreeMap key order");
     modified_identity.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    modified_params.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    modified_parameters.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
-    SubRegistryDiff { added, removed, modified_identity, modified_params }
+    SubRegistryDiff { added, removed, modified_identity, modified_parameters }
 }
 
 #[cfg(test)]
@@ -132,7 +133,7 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     #[test]
@@ -148,7 +149,7 @@ mod tests {
         assert_eq!(d.added[1].name, "b");
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     #[test]
@@ -162,7 +163,7 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, vec![CompactString::from("a")]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     #[test]
@@ -175,10 +176,10 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
-    /// Command change ⇒ per-Sub field only ⇒ `modified_params`. The identity bucket stays empty:
+    /// Command change ⇒ per-Sub field only ⇒ `modified_parameters`. The identity bucket stays empty:
     /// the partition is exhaustive and disjoint per watch name.
     #[test]
     fn different_command_lands_in_modified_params() {
@@ -191,8 +192,8 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_params.len(), 1);
-        assert_eq!(d.modified_params[0].name, "a");
+        assert_eq!(d.modified_parameters.len(), 1);
+        assert_eq!(d.modified_parameters[0].name, "a");
     }
 
     #[test]
@@ -209,10 +210,10 @@ mod tests {
 
         assert_eq!(d.removed, vec![CompactString::from("b")]);
 
-        // `block("a", "echo") → block("a", "fmt")` is a program-only change ⇒ `modified_params`.
+        // `block("a", "echo") → block("a", "fmt")` is a program-only change ⇒ `modified_parameters`.
         assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_params.len(), 1);
-        assert_eq!(d.modified_params[0].name, "a");
+        assert_eq!(d.modified_parameters.len(), 1);
+        assert_eq!(d.modified_parameters[0].name, "a");
     }
 
     #[test]
@@ -226,7 +227,7 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     #[test]
@@ -241,12 +242,12 @@ mod tests {
         assert_eq!(d.added[0].name, "z");
         assert_eq!(d.removed, vec![CompactString::from("a")]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
-    /// `settle` is a per-Sub field, not a Profile-identity field ⇒ `modified_params`. Pinning the
-    /// bucket guards against a future `settle`-into-identity drift that would silently re-route this
-    /// case through `modified_identity` (detach+attach with baseline loss) instead of in-place
+    /// `settle` is a per-Sub field, not a Profile-identity field ⇒ `modified_parameters`. Pinning
+    /// the bucket guards against a future `settle`-into-identity drift that would silently re-route
+    /// this case through `modified_identity` (detach+attach with baseline loss) instead of in-place
     /// rebind.
     #[test]
     fn settle_change_lands_in_modified_params() {
@@ -259,7 +260,7 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_params.len(), 1);
+        assert_eq!(d.modified_parameters.len(), 1);
     }
 
     #[test]
@@ -281,7 +282,7 @@ mod tests {
         let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
         let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
         let d = diff(&old, &new);
-        let order: Vec<&str> = d.modified_params.iter().map(|r| r.name.as_str()).collect();
+        let order: Vec<&str> = d.modified_parameters.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(order, vec!["a", "b"]);
     }
 
@@ -301,7 +302,7 @@ mod tests {
         let d = diff(&old, &new);
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
         assert_eq!(d.modified_identity.len(), 1);
         assert_eq!(d.modified_identity[0].name, "a");
         assert_eq!(d.modified_identity[0].events, specter_core::ClassSet::CONTENT);
@@ -320,7 +321,7 @@ mod tests {
         let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
         let d = diff(&old, &new);
         assert!(d.modified_identity.is_empty(), "identity bucket: {:?}", d.modified_identity);
-        assert!(d.modified_params.is_empty(), "params bucket: {:?}", d.modified_params);
+        assert!(d.modified_parameters.is_empty(), "parameters bucket: {:?}", d.modified_parameters);
     }
 
     #[test]
@@ -339,7 +340,7 @@ mod tests {
         let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
         let d = diff(&old, &new);
         assert!(d.modified_identity.is_empty(), "identity bucket: {:?}", d.modified_identity);
-        assert!(d.modified_params.is_empty(), "params bucket: {:?}", d.modified_params);
+        assert!(d.modified_parameters.is_empty(), "parameters bucket: {:?}", d.modified_parameters);
     }
 
     /// `scan` (recursive flag) folds into `ProfileIdentity::config_hash` ⇒ `modified_identity`. Same
@@ -358,7 +359,7 @@ mod tests {
         let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
         let d = diff(&old, &new);
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
         assert_eq!(d.modified_identity.len(), 1);
         assert_eq!(d.modified_identity[0].name, "a");
     }
@@ -382,7 +383,7 @@ mod tests {
         assert!(d.added.iter().all(|r| matches!(r.target, SubAttachTarget::Pattern(_))));
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     /// Removing a dynamic [[watch]] populates `removed` with the operator name — the engine's detach
@@ -397,11 +398,11 @@ mod tests {
         assert_eq!(d.removed, vec![CompactString::from("logs")]);
         assert!(d.added.is_empty());
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
-    /// A **program-only** change on a dynamic pair lands in `modified_params`, as the same edit on
-    /// a static spec does (see [`different_command_lands_in_modified_params`]): the engine rebinds
+    /// A **program-only** change on a dynamic pair lands in `modified_parameters`, as the same edit
+    /// on a static spec does (see [`different_command_lands_in_modified_params`]): the engine rebinds
     /// the template and the set it minted in place.
     #[test]
     fn discovery_command_change_lands_in_modified_params() {
@@ -414,8 +415,8 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_params.len(), 1);
-        assert_eq!(d.modified_params[0].name, "logs");
+        assert_eq!(d.modified_parameters.len(), 1);
+        assert_eq!(d.modified_parameters[0].name, "logs");
     }
 
     /// Pattern source change re-anchors the discovery Profile; diff surfaces it as
@@ -436,7 +437,7 @@ mod tests {
         assert_eq!(spec.source(), "/srv/log/*.json");
     }
 
-    /// A `settle`-only change on a dynamic watch lands in `modified_params`: it debounces the
+    /// A `settle`-only change on a dynamic watch lands in `modified_parameters`: it debounces the
     /// reaction of each Sub the template mints, a param as it is for a static watch, never the
     /// discovery walk's own debounce.
     #[test]
@@ -448,7 +449,7 @@ mod tests {
 
         let d = diff(&old, &new);
         assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_params.len(), 1);
+        assert_eq!(d.modified_parameters.len(), 1);
     }
 
     /// A scan-knob change on a dynamic watch, its pattern unchanged, lands in `modified_identity`:
@@ -463,7 +464,7 @@ mod tests {
         let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
         let d = diff(&old, &new);
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
         assert_eq!(d.modified_identity.len(), 1);
         assert_eq!(d.modified_identity[0].name, "logs");
     }
@@ -480,7 +481,7 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     // ---- Cross-kind: static ↔ dynamic migration via path edit ----
@@ -500,7 +501,7 @@ mod tests {
 
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
         assert_eq!(d.modified_identity.len(), 1);
         assert_eq!(d.modified_identity[0].name, "foo");
         assert!(matches!(d.modified_identity[0].target, SubAttachTarget::Pattern(_)));
@@ -519,7 +520,7 @@ mod tests {
 
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
         assert_eq!(d.modified_identity.len(), 1);
         assert_eq!(d.modified_identity[0].name, "foo");
         assert!(matches!(d.modified_identity[0].target, SubAttachTarget::At(_)));
@@ -551,8 +552,8 @@ mod tests {
         assert_eq!(d.added[0].name, "dyn_new");
         // `static_keep`: echo → fmt is a program-only change on a static spec ⇒ params bucket.
         assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_params.len(), 1);
-        assert_eq!(d.modified_params[0].name, "static_keep");
+        assert_eq!(d.modified_parameters.len(), 1);
+        assert_eq!(d.modified_parameters[0].name, "static_keep");
     }
 
     // ---- Enabled-toggle transitions ----
@@ -582,7 +583,7 @@ mod tests {
         assert_eq!(d.removed, vec![CompactString::from("a")]);
         assert!(d.added.is_empty());
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     /// Reverse: `false → true` re-introduces the entry, surfacing as `subs.added`.
@@ -595,7 +596,7 @@ mod tests {
         assert_eq!(d.added[0].name, "a");
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     /// Edits to other fields while the entry is disabled produce no diff: both sides are filtered
@@ -609,7 +610,7 @@ mod tests {
         assert!(d.added.is_empty());
         assert_eq!(d.removed, [] as [CompactString; 0]);
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
     }
 
     /// Dynamic-block enabled flip mirrors the static side — discovery specs ride the same
@@ -623,7 +624,7 @@ mod tests {
         assert_eq!(d.removed, vec![CompactString::from("logs")]);
         assert!(d.added.is_empty());
         assert!(d.modified_identity.is_empty());
-        assert!(d.modified_params.is_empty());
+        assert!(d.modified_parameters.is_empty());
 
         let d = diff(&cfg(&[off.as_str()]), &cfg(&[on.as_str()]));
         assert_eq!(d.added.len(), 1);

@@ -75,14 +75,14 @@ const SUN_MAX: usize = 104;
 /// the terminating NUL are accounted for.
 ///
 /// [`SUN_MAX`] (the `sun_path` capacity, NUL included) is resolve's own platform knowledge; the
-/// staging suffix width is single-sourced from `sockpath::STAGING_SUFFIX_MAX`, beside the
+/// staging suffix width is single-sourced from `socket::STAGING_SUFFIX_MAX`, beside the
 /// `temp_sibling` code that emits the `.tmp.<pid>` format, so the reserve cannot drift from the
 /// format it guards. `bind_socket_atomic` binds the staging name *before* renaming onto the committed
 /// path, so the staging name — not the committed path — is the longest entry the kernel ever stores
 /// in `sun_path`; reserving its worst-case width makes any path that passes [`validate`] also fit
 /// at bind time. Convention paths are far shorter; this bound guards only operator-supplied
 /// overrides.
-const MAX_SOCKET_PATH_LEN: usize = SUN_MAX - super::sockpath::STAGING_SUFFIX_MAX - 1;
+const MAX_SOCKET_PATH_LEN: usize = SUN_MAX - super::socket::STAGING_SUFFIX_MAX - 1;
 
 /// Where a resolved socket path came from — drives both-side diagnostics and (for the daemon) the
 /// bind-failure escape hint.

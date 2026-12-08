@@ -91,8 +91,8 @@ fn normalize_structure(input: &Path) -> Result<(), PathError> {
     if !input.is_absolute() {
         return Err(PathError::NonAbsolute);
     }
-    for c in input.components() {
-        match c {
+    for component in input.components() {
+        match component {
             Component::ParentDir => return Err(PathError::ContainsParentDir),
             // Exhaustive remainder: forward-compat against future `Component` variants. `Prefix` is
             // Windows-only; never appears on Unix targets but matched explicitly so a new variant
@@ -119,13 +119,13 @@ fn resolve_filesystem(input: &Path) -> Result<PathBuf, PathError> {
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
         match std::fs::canonicalize(&cursor) {
-            Ok(mut canon) => {
-                for seg in tail.iter().rev() {
-                    canon.push(seg);
+            Ok(mut canonical) => {
+                for segment in tail.iter().rev() {
+                    canonical.push(segment);
                 }
-                return Ok(canon);
+                return Ok(canonical);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let name = cursor
                     .file_name()
                     .expect("pre-normalisation: cursor has a file_name until pop returns false")
@@ -154,8 +154,8 @@ fn resolve_filesystem(input: &Path) -> Result<PathBuf, PathError> {
 /// [`specter_core::Tree::parse_attach_path`] gate would reject; catch it here so the validator's
 /// contract ("ok ⇒ engine accepts the path") holds. Original TOML input is UTF-8 by construction,
 /// so the only way this fails is through symlink resolution.
-fn enforce_utf8(p: PathBuf) -> Result<PathBuf, PathError> {
-    if p.to_str().is_some() { Ok(p) } else { Err(PathError::NonUtf8 { resolved: p }) }
+fn enforce_utf8(resolved: PathBuf) -> Result<PathBuf, PathError> {
+    if resolved.to_str().is_some() { Ok(resolved) } else { Err(PathError::NonUtf8 { resolved }) }
 }
 
 #[cfg(test)]

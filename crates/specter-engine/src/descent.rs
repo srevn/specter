@@ -195,25 +195,26 @@ impl crate::Engine {
     /// is idempotent on the recovery path (it short-circuits when the cache already names the
     /// parent).
     pub(crate) fn enter_descent(
-        &mut self, profile: ProfileId, prefix: ResourceId, remaining: DescentRemaining,
+        &mut self, id: ProfileId, prefix: ResourceId, remaining: DescentRemaining,
         entry: DescentEntry, out: &mut StepOutput,
     ) {
         debug_assert!(
-            self.profiles.get(profile).is_some_and(|p| matches!(
-                (entry, p.state()),
+            self.profiles.get(id).is_some_and(|profile| matches!(
+                (entry, profile.state()),
                 (DescentEntry::Park, ProfileState::Parked)
                     | (DescentEntry::Attach | DescentEntry::Loss, ProfileState::Idle)
             )),
             "enter_descent: a park's descent begins Parked, any other Idle \
-             (entry = {entry:?}, profile = {profile:?})",
+             (entry = {entry:?}, profile = {id:?})",
         );
         debug_assert!(
-            self.profiles
-                .get(profile)
-                .is_some_and(|p| matches!(p.anchor_claim(), specter_core::AnchorClaim::None)),
+            self.profiles.get(id).is_some_and(|profile| matches!(
+                profile.anchor_claim(),
+                specter_core::AnchorClaim::None
+            )),
             "enter_descent: a claim-Held Profile must never enter \
              descent — Pending ∧ Held breaches the reap trichotomy and the \
-             terminus' materialize_anchor precondition (profile = {profile:?})",
+             terminus' materialize_anchor precondition (profile = {id:?})",
         );
 
         // State-flip Idle/Parked → Pending, constructed armed.
@@ -224,7 +225,7 @@ impl crate::Engine {
         // `Pending`, whose armed `ProbeSlot` trips its `Drop` guard loudly in every build, naming
         // the orphaned correlation. The discard *is* the enforcement.
         self.profiles.transition_state(
-            profile,
+            id,
             ProfileState::Pending(DescentState::new(
                 prefix,
                 remaining,
@@ -236,14 +237,14 @@ impl crate::Engine {
         claim_watch(
             &mut self.tree,
             prefix,
-            ContribKey::DescentPrefix(profile),
+            ContribKey::DescentPrefix(id),
             ClassSet::STRUCTURE,
             out,
         );
 
         // The choke reads the correlation back off the Pending descent slot and resolves the prefix
         // target off state.
-        self.emit_owner_probe(profile, out);
+        self.emit_owner_probe(id, out);
     }
 
     /// Fan a typed descent response out to its terminal helper — symmetric with
@@ -352,7 +353,7 @@ impl crate::Engine {
         // advance / rewind probes emitted below are non-signal-bearing and must not inherit a marker.
         descent.clear_signal_probe();
         let prefix = descent.current_prefix();
-        let is_terminal = descent.remaining_components().is_terminal();
+        let is_terminal = descent.remaining_segments().is_terminal();
 
         // A descent ends only on what a watch is put on, and goes on only through a directory: any
         // other segment is one not there yet. Advanced onto, it would rewind at its next walk; a
@@ -373,7 +374,7 @@ impl crate::Engine {
                     _ => None,
                 };
                 descent.note_observed_absent(unwatchable);
-                let segment = descent.remaining_components().head();
+                let segment = descent.remaining_segments().head();
                 match unwatchable {
                     Some(kind) => {
                         out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
@@ -403,7 +404,7 @@ impl crate::Engine {
 
         // The next segment's slot: the one the Tree holds, its role as it stands, or a fresh
         // `DescentScaffold` (the terminal arm may promote it to `User` via `promote_scaffold`).
-        let segment = descent.remaining_components().head();
+        let segment = descent.remaining_segments().head();
         let child = self
             .tree
             .ensure_child(prefix, segment, ResourceRole::DescentScaffold)
@@ -422,7 +423,7 @@ impl crate::Engine {
         // and its slot — disarmed before the response was routed here — armed again; the prefix's
         // claim moves with it.
         descent.advance_to(child);
-        descent.remaining_components_mut().advance();
+        descent.remaining_segments_mut().advance();
         descent.arm_probe(self.correlations.next());
 
         let key = ContribKey::DescentPrefix(owner);
@@ -458,7 +459,7 @@ impl crate::Engine {
     ///    The release reads no Profile state (a contribution is attributed by its explicit
     ///    [`ContribKey`]), so its place after the Seed has started is free.
     fn materialize_profile_anchor(
-        &mut self, profile: ProfileId, prefix: ResourceId, anchor: ResourceId, kind: ResourceKind,
+        &mut self, id: ProfileId, prefix: ResourceId, anchor: ResourceId, kind: ResourceKind,
         now: Instant, out: &mut StepOutput,
     ) {
         // Loud read: `dispatch_descent_ok`'s found-segment latch just proved the owner in descent
@@ -466,9 +467,9 @@ impl crate::Engine {
         // unwitnessed degrade here would turn an owed first fire into a quiet pin, the worst failure
         // shape this terminus can produce. Same discipline as the dispatch family's entry
         // resolutions.
-        let Some(descent) = self.descent_state(profile) else {
+        let Some(descent) = self.descent_state(id) else {
             unreachable!(
-                "materialize_profile_anchor: owner {profile:?} not in descent \
+                "materialize_profile_anchor: owner {id:?} not in descent \
                  at the terminus — dispatch_descent_ok proved it"
             );
         };
@@ -476,25 +477,25 @@ impl crate::Engine {
 
         // Through the ProfileMap chokepoint: the bundled `Pending → (Idle, classified)` write is a
         // carrier-count edge (`Pending` counted, `Idle` not) the wrapper reconciles.
-        self.profiles.materialize_anchor(profile, kind);
+        self.profiles.materialize_anchor(id, kind);
 
         // Profile.resource was assigned to the anchor's slot at attach time; the materialised slot's
         // id should match by construction.
         debug_assert!(
-            self.profiles.get(profile).is_some_and(|p| p.resource() == anchor),
+            self.profiles.get(id).is_some_and(|profile| profile.resource() == anchor),
             "descent anchor materialization: Profile.resource diverges from descent anchor",
         );
 
         out.diagnostics.push(Diagnostic::PendingPathMaterialized {
-            profile,
+            profile: id,
             anchor,
             entry,
             witness,
         });
 
-        self.seed_at_anchor(profile, SeedWitness::from(witness), now, out);
+        self.seed_at_anchor(id, SeedWitness::from(witness), now, out);
 
-        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(profile), out);
+        release_watch(&mut self.tree, prefix, ContribKey::DescentPrefix(id), out);
     }
 
     /// **Rewind chain depth.** A `Vanished` response on a rewound prefix triggers a further rewind
@@ -560,7 +561,7 @@ impl crate::Engine {
         // Rewind: the descent stands on `parent` and awaits the vanished prefix's own segment again,
         // prepended onto what it still awaits below it.
         descent.advance_to(parent);
-        descent.remaining_components_mut().prepend(CompactString::from(name));
+        descent.remaining_segments_mut().prepend(CompactString::from(name));
         descent.arm_probe(self.correlations.next());
 
         let key = ContribKey::DescentPrefix(owner);
@@ -737,11 +738,11 @@ mod tests {
 
     use crate::Engine;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe, attach,
         attach_returning, attach_seeded, pre_place_dir, probe_requests, probes,
     };
     use compact_str::CompactString;
-    use specter_core::testkit::{PRESSURE, dir_snap, refused, segment_observed};
+    use specter_core::testkit::{PRESSURE, dir_snapshot, refused, segment_observed};
     use specter_core::{
         AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState, DescentWitness,
         Diagnostic, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
@@ -790,7 +791,7 @@ mod tests {
         assert!(e.descent_state(profile).is_some());
         let descent = e.descent_state(profile).unwrap();
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
 
@@ -877,7 +878,7 @@ mod tests {
         let descent = e.descent_state(profile).unwrap();
         let corr1 = e.pending_probe_for(profile).unwrap();
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar"), CompactString::from("baz")],
         );
 
@@ -887,7 +888,7 @@ mod tests {
         // Now descent should be at /foo/bar with remaining=[baz].
         let descent = e.descent_state(profile).expect("still pending");
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("baz")],
         );
         let _bar = e.tree().find(Some(foo), "bar").expect("bar materialized");
@@ -1024,7 +1025,7 @@ mod tests {
             cfg(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &dir_snap(&[("p", EntryKind::Special, 5), ("l", EntryKind::Symlink, 6)]),
+            &dir_snapshot(&[("p", EntryKind::Special, 5), ("l", EntryKind::Symlink, 6)]),
             now,
         );
         for (path, found, named) in [
@@ -1073,7 +1074,7 @@ mod tests {
         // Still pending; no new probe.
         let descent = e.descent_state(profile).unwrap();
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
         assert!(e.pending_probe_for(profile).is_none(), "no probe in flight");
@@ -1118,7 +1119,7 @@ mod tests {
         let descent = e.descent_state(profile).expect("still descending");
         assert_eq!(descent.current_prefix(), root, "rewound to the parent");
         assert_eq!(
-            descent.remaining_components().iter().map(CompactString::as_str).collect::<Vec<_>>(),
+            descent.remaining_segments().iter().map(CompactString::as_str).collect::<Vec<_>>(),
             ["foo", "bar"],
         );
         assert_eq!(descent.witness(), DescentWitness::Absent, "the departure is the absence half");
@@ -1357,7 +1358,7 @@ mod tests {
         // Still pending; no probe in flight.
         let descent = e.descent_state(profile).unwrap();
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
         assert!(e.pending_probe_for(profile).is_none());
@@ -1436,7 +1437,7 @@ mod tests {
             e.descent_state(profile).expect("absolute attach against empty Tree is pending");
         assert_eq!(descent.current_prefix(), root);
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("tmp")],
         );
         assert!(e.pending_probe_for(profile).is_some());
@@ -1475,8 +1476,8 @@ mod tests {
     #[test]
     fn second_absolute_attach_reuses_fs_root() {
         let mut e = Engine::new();
-        let req1 = anchor_req("a", SubAttachAnchor::Path(PathBuf::from("/foo")));
-        let req2 = anchor_req("b", SubAttachAnchor::Path(PathBuf::from("/bar")));
+        let req1 = anchor_request("a", SubAttachAnchor::Path(PathBuf::from("/foo")));
+        let req2 = anchor_request("b", SubAttachAnchor::Path(PathBuf::from("/bar")));
         let _ = e.step(Input::AttachSub(req1), Instant::now());
         let _ = e.step(Input::AttachSub(req2), Instant::now());
 
@@ -1490,7 +1491,7 @@ mod tests {
         let _ = e.cancel_all_probes();
     }
 
-    /// Deep absolute paths walk one segment at a time: the descent's `remaining_components` reflects
+    /// Deep absolute paths walk one segment at a time: the descent's `remaining_segments` reflects
     /// the unmaterialized tail.
     #[test]
     fn deep_absolute_attach_decomposes_to_one_remaining_per_segment() {
@@ -1509,7 +1510,7 @@ mod tests {
         let descent = e.descent_state(profile).unwrap();
         assert_eq!(descent.current_prefix(), root);
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![
                 CompactString::from("var"),
                 CompactString::from("log"),
@@ -1535,7 +1536,7 @@ mod tests {
             .build();
         let req = SubAttachRequest {
             scan: user_cfg,
-            ..anchor_req("g", SubAttachAnchor::Path(PathBuf::from("/foo/bar")))
+            ..anchor_request("g", SubAttachAnchor::Path(PathBuf::from("/foo/bar")))
         };
         let out = e.step(Input::AttachSub(req), Instant::now());
 
@@ -1685,7 +1686,7 @@ mod tests {
         let (mut e, _sub, profile) = setup_pending_one_level();
         let descent = e.descent_state(profile).expect("Pending state populated");
         assert_eq!(
-            descent.remaining_components().iter().cloned().collect::<Vec<_>>(),
+            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
             vec![CompactString::from("bar")],
         );
         assert!(e.pending_probe_for(profile).is_some());

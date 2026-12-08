@@ -108,8 +108,8 @@ impl Subscription {
     /// internal buffer is preserved across this call — a partial line in the buffer (the daemon's
     /// last dispatch landed before a deadline fired) is still readable on the next successful
     /// `read_next`.
-    pub(crate) fn set_read_timeout(&mut self, t: Option<Duration>) -> io::Result<()> {
-        self.reader.get_mut().set_read_timeout(t)
+    pub(crate) fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.reader.get_mut().set_read_timeout(timeout)
     }
 
     /// Read the next streamed line, parse to [`WireLine`].
@@ -126,8 +126,8 @@ impl Subscription {
     /// call clears before reading), so each call observes a clean buffer as if freshly allocated.
     pub(crate) fn read_next(&mut self) -> io::Result<Option<WireLine>> {
         self.line_buf.clear();
-        let n = self.reader.read_line(&mut self.line_buf)?;
-        if n == 0 {
+        let read = self.reader.read_line(&mut self.line_buf)?;
+        if read == 0 {
             return Ok(None);
         }
         serde_json::from_str::<WireLine>(self.line_buf.trim_end_matches('\n'))

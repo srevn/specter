@@ -1,11 +1,12 @@
-//! Hierarchical snapshot — `DirSnapshot`, `LeafEntry`, `DirChild`, `ChildEntry`, `DirMeta`, and the
-//! engine-facing `TreeSnapshot` enum (re-exported at the lib root as [`crate::TreeSnapshot`]).
+//! Hierarchical snapshot — `DirSnapshot`, `LeafEntry`, `DirChild`, `ChildEntry`, `DirMetadata`, and
+//! the engine-facing `TreeSnapshot` enum (re-exported at the lib root as [`crate::TreeSnapshot`]).
 //!
 //! ## Identity model
 //!
-//! - Snapshots are tree-shaped. Each `DirSnapshot` owns one directory's `lstat` triple ([`DirMeta`]),
-//!   the `ScanConfig` hash they were captured under (`captured_with`), and a `BTreeMap<CompactString,
-//!   ChildEntry>` of direct children (string-keyed — keeps the hash cross-process stable).
+//! - Snapshots are tree-shaped. Each `DirSnapshot` owns one directory's `lstat` triple
+//!   ([`DirMetadata`]), the `ScanConfig` hash they were captured under (`captured_with`), and a
+//!   `BTreeMap<CompactString, ChildEntry>` of direct children (string-keyed — keeps the hash
+//!   cross-process stable).
 //! - Children are either [`LeafEntry`] (file/symlink/other; no recursion) or [`DirChild`] (directory;
 //!   a sum type of the three things a walk can truthfully say of one — `Covered(Arc<DirSnapshot>)`,
 //!   `Uncovered(FsIdentity)` and `Denied(FsIdentity)`). `Uncovered` means the shape does not list
@@ -26,11 +27,11 @@
 //!   distinguishing the four child shapes: `Leaf` contributes `leaf_hash`, `Dir(Covered)` contributes
 //!   the subtree's `dir_hash`, and `Dir(Uncovered)` and `Dir(Denied)` each contribute the raw `fs_id`
 //!   under their own tag (the walk holds no observation beyond the directory's identity, and a
-//!   boundary and a denied directory of one identity fold apart). `root_meta.mtime` is **not** folded
-//!   — `dir_hash` is filter-aware identity ("are these snapshots observably the same to the user?"),
-//!   and a directory's mtime bumps on every dirent-block change including filtered-out entries
-//!   (`.DS_Store`, hidden files, excluded paths) the user-configured filter would never present.
-//!   The walker's mtime-skip optimisation reads `root_meta.mtime` as a struct field on
+//!   boundary and a denied directory of one identity fold apart). `root_metadata.mtime` is **not**
+//!   folded — `dir_hash` is filter-aware identity ("are these snapshots observably the same to the
+//!   user?"), and a directory's mtime bumps on every dirent-block change including filtered-out
+//!   entries (`.DS_Store`, hidden files, excluded paths) the user-configured filter would never
+//!   present. The walker's mtime-skip optimisation reads `root_metadata.mtime` as a struct field on
 //!   [`DirSnapshot`] (its own kernel-aware identity); no consumer needs the value composed into the
 //!   hash.
 //! - Both hashes are computed **eagerly at construction** and stored as plain `u128` fields. The
@@ -56,7 +57,7 @@
 //!   walker can share `Arc<DirSnapshot>` handles without locks.
 
 use crate::burst::PathSet;
-use crate::diag::SpliceFailureCause;
+use crate::diagnostic::SpliceFailureCause;
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::hash::{hasher_128, put_systemtime_into};
 use crate::ids::ResourceId;
@@ -86,21 +87,21 @@ use std::time::SystemTime;
 /// `mtime` and `fs_id` are meaningful only as the pair read from a *single* `lstat`: across two
 /// `lstat`s the kernel can bump the mtime and recycle the inode independently, so a torn `(mtime,
 /// fs_id)` assembled from separate observations names no coherent directory state. The fields are
-/// private and the sole production constructor, [`DirMeta::from_metadata`], reads both halves from
-/// one `&Metadata`. The pair feeds both `hash_dir` (via `fs_id`) and the walker's whole-`DirMeta`
-/// mtime-skip compare, so a torn pair is correctness-adjacent, not hygiene — the invariant is
-/// discharged by the type, not by caller convention.
+/// private and the sole production constructor, [`DirMetadata::from_metadata`], reads both halves
+/// from one `&Metadata`. The pair feeds both `hash_dir` (via `fs_id`) and the walker's
+/// whole-`DirMetadata` mtime-skip compare, so a torn pair is correctness-adjacent, not hygiene —
+/// the invariant is discharged by the type, not by caller convention.
 ///
-/// `Ord`/`PartialOrd` are intentionally absent: nothing orders `DirMeta` (the `pair_renames` index
-/// keys on `FsIdentity`). `Eq`/ `PartialEq` are load-bearing — the walker's mtime-skip compares the
-/// whole pair and [`DirSnapshot`]'s derived `PartialEq` composes it.
+/// `Ord`/`PartialOrd` are intentionally absent: nothing orders `DirMetadata` (the `pair_renames`
+/// index keys on `FsIdentity`). `Eq`/ `PartialEq` are load-bearing — the walker's mtime-skip compares
+/// the whole pair and [`DirSnapshot`]'s derived `PartialEq` composes it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct DirMeta {
+pub struct DirMetadata {
     mtime: SystemTime,
     fs_id: FsIdentity,
 }
 
-impl DirMeta {
+impl DirMetadata {
     /// Construct from a single freshly-`lstat`ed `Metadata`.
     ///
     /// Both halves are read here, inside the constructor, from the *same* `&Metadata` — this is what
@@ -109,13 +110,13 @@ impl DirMeta {
     /// syscalls, so this stays consistent with `core`'s no-I/O discipline.
     ///
     /// The `UNIX_EPOCH` mtime fallback (platform without a usable modified-time) is centralised here
-    /// — the single production source of a `DirMeta` mtime, so the sentinel cannot vary across walker
-    /// call sites.
+    /// — the single production source of a `DirMetadata` mtime, so the sentinel cannot vary across
+    /// walker call sites.
     #[must_use]
-    pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Self {
         Self {
-            mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            fs_id: FsIdentity::from_metadata(meta),
+            mtime: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            fs_id: FsIdentity::from_metadata(metadata),
         }
     }
 
@@ -132,7 +133,7 @@ impl DirMeta {
     }
 
     /// Test-only constructor from explicit halves, bypassing the single-`lstat` provenance
-    /// [`DirMeta::from_metadata`] enforces. Compiled only under the `testkit` feature, mirroring
+    /// [`DirMetadata::from_metadata`] enforces. Compiled only under the `testkit` feature, mirroring
     /// [`FsIdentity::synthetic`].
     #[cfg(feature = "testkit")]
     #[must_use]
@@ -186,14 +187,14 @@ impl LeafEntry {
 
     /// Construct from a single freshly-`lstat`ed `Metadata`, computing `leaf_hash` eagerly.
     ///
-    /// **Precondition:** `meta` is *not* a directory. There is no `is_dir` arm — a directory would
-    /// degrade to a special leaf; the precondition holds by caller contract and is not re-checked
-    /// here.
+    /// **Precondition:** `metadata` is *not* a directory. There is no `is_dir` arm — a directory
+    /// would degrade to a special leaf; the precondition holds by caller contract and is not
+    /// re-checked here.
     ///
     /// `Metadata` field reads are not syscalls — consistent with `core`'s no-I/O discipline.
     #[must_use]
-    pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
-        Self::from_parts(LeafBody::from_metadata(meta), FsIdentity::from_metadata(meta))
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self::from_parts(LeafBody::from_metadata(metadata), FsIdentity::from_metadata(metadata))
     }
 
     /// As [`LeafEntry::from_metadata`], but answers the leaf `held` is — what an earlier listing
@@ -202,9 +203,11 @@ impl LeafEntry {
     /// built through `from_parts`, so its hash is what its fields fold. Same non-directory
     /// precondition as [`LeafEntry::from_metadata`].
     #[must_use]
-    pub fn from_metadata_or_inherit(meta: &std::fs::Metadata, held: Option<&ChildEntry>) -> Self {
-        let body = LeafBody::from_metadata(meta);
-        let fs_id = FsIdentity::from_metadata(meta);
+    pub fn from_metadata_or_inherit(
+        metadata: &std::fs::Metadata, held: Option<&ChildEntry>,
+    ) -> Self {
+        let body = LeafBody::from_metadata(metadata);
+        let fs_id = FsIdentity::from_metadata(metadata);
         match held {
             Some(ChildEntry::Leaf(held)) if held.body == body && held.fs_id == fs_id => {
                 held.clone()
@@ -261,11 +264,11 @@ impl LeafBody {
     }
 
     /// What one `lstat` says a leaf is.
-    fn from_metadata(meta: &std::fs::Metadata) -> Self {
-        let file_type = meta.file_type();
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        let file_type = metadata.file_type();
         Self::new(
             entry_kind_from_flags(file_type.is_file(), file_type.is_symlink()),
-            Stamp::from_metadata(meta),
+            Stamp::from_metadata(metadata),
         )
     }
 
@@ -288,8 +291,8 @@ impl LeafBody {
 impl Stamp {
     /// The size and mtime one stat read.
     #[must_use]
-    pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
-        Self { size: meta.len(), mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) }
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self { size: metadata.len(), mtime: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH) }
     }
 
     /// The leaf's byte size at `lstat` time.
@@ -319,27 +322,27 @@ impl Stamp {
 
 /// What one stat says of an entry a watch can be on: a regular file or a directory.
 ///
-/// A watch op answers with it ([`crate::WatchOutcome`]). Built from one `&Metadata`, as [`DirMeta`]
-/// and [`LeafEntry`] are, so its identity and its stamp are one stat's.
+/// A watch op answers with it ([`crate::WatchOutcome`]). Built from one `&Metadata`, as
+/// [`DirMetadata`] and [`LeafEntry`] are, so its identity and its stamp are one stat's.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum EntryStat {
     File { fs_id: FsIdentity, stamp: Stamp },
-    Dir(DirMeta),
+    Dir(DirMetadata),
 }
 
 impl EntryStat {
-    /// What `meta` says of its entry, where a watch can be on it: `None` for a symlink or a special
-    /// file.
+    /// What `metadata` says of its entry, where a watch can be on it: `None` for a symlink or a
+    /// special file.
     #[must_use]
-    pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
-        let file_type = meta.file_type();
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        let file_type = metadata.file_type();
         if file_type.is_file() {
             Some(Self::File {
-                fs_id: FsIdentity::from_metadata(meta),
-                stamp: Stamp::from_metadata(meta),
+                fs_id: FsIdentity::from_metadata(metadata),
+                stamp: Stamp::from_metadata(metadata),
             })
         } else if file_type.is_dir() {
-            Some(Self::Dir(DirMeta::from_metadata(meta)))
+            Some(Self::Dir(DirMetadata::from_metadata(metadata)))
         } else {
             None
         }
@@ -350,7 +353,7 @@ impl EntryStat {
     pub const fn fs_id(self) -> FsIdentity {
         match self {
             Self::File { fs_id, .. } => fs_id,
-            Self::Dir(meta) => meta.fs_id(),
+            Self::Dir(metadata) => metadata.fs_id(),
         }
     }
 }
@@ -381,8 +384,12 @@ pub enum EntryKind {
 /// reached for a directory); a structural query has no such precondition, so its classification must
 /// cover every kind.
 impl From<std::fs::FileType> for EntryKind {
-    fn from(ft: std::fs::FileType) -> Self {
-        if ft.is_dir() { Self::Dir } else { entry_kind_from_flags(ft.is_file(), ft.is_symlink()) }
+    fn from(file_type: std::fs::FileType) -> Self {
+        if file_type.is_dir() {
+            Self::Dir
+        } else {
+            entry_kind_from_flags(file_type.is_file(), file_type.is_symlink())
+        }
     }
 }
 
@@ -409,7 +416,7 @@ const fn entry_kind_from_flags(is_file: bool, is_symlink: bool) -> EntryKind {
 /// Direct child that *is* a directory: one of the three things a walk can truthfully say of one.
 ///
 /// - `Covered` — the walk listed it. The recursive `Arc<DirSnapshot>` is the listing; its
-///   `root_meta.fs_id` is the kernel identity.
+///   `root_metadata.fs_id` is the kernel identity.
 /// - `Uncovered` — the shape does not list it: the scan shape's recursion edge
 ///   (`ScanConfig::descends_into`) refused the level — `Subtree`'s beyond-`max_depth` or
 ///   cross-filesystem gates (the child's `fs_id.device` differs from the walk root's), or
@@ -429,16 +436,16 @@ const fn entry_kind_from_flags(is_file: bool, is_symlink: bool) -> EntryKind {
 /// applies.
 ///
 /// Subtree mtime is **not** stored on `DirChild` — the canonical mtime lives at
-/// `Covered(_).root_meta.mtime` and is consumed by the walker's mtime-skip directly off the
+/// `Covered(_).root_metadata.mtime` and is consumed by the walker's mtime-skip directly off the
 /// [`DirSnapshot`] struct field. The parent `dir_hash` fold deliberately omits subtree mtime
 /// (filter-aware identity is independent of kernel-side dirent-block churn).
 ///
-/// Every variant projects a uniform `fs_id()` (sourced from the subtree's `root_meta.fs_id` on
+/// Every variant projects a uniform `fs_id()` (sourced from the subtree's `root_metadata.fs_id` on
 /// `Covered`, stored directly on the other two); the hash fold tags each variant, so the three shapes
 /// contribute distinct payloads even when their identities coincide.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DirChild {
-    /// The walk listed it. The kernel identity lives at `arc.root_meta.fs_id`.
+    /// The walk listed it. The kernel identity lives at `arc.root_metadata.fs_id`.
     Covered(Arc<DirSnapshot>),
     /// The shape does not list it: a boundary. Its identity is all the proof folds.
     Uncovered(FsIdentity),
@@ -448,12 +455,13 @@ pub enum DirChild {
 }
 
 impl DirChild {
-    /// Kernel identity of the directory. For `Covered`, sourced from the subtree's `root_meta.fs_id`;
-    /// for the other two, the stored value. Single source of truth per variant.
+    /// Kernel identity of the directory. For `Covered`, sourced from the subtree's
+    /// `root_metadata.fs_id`; for the other two, the stored value. Single source of truth per
+    /// variant.
     #[must_use]
     pub fn fs_id(&self) -> FsIdentity {
         match self {
-            Self::Covered(s) => s.root_meta.fs_id,
+            Self::Covered(s) => s.root_metadata.fs_id,
             Self::Uncovered(id) | Self::Denied(id) => *id,
         }
     }
@@ -484,7 +492,7 @@ impl<'a> PriorDir<'a> {
     #[must_use]
     pub fn root(snapshot: Option<&'a Arc<DirSnapshot>>, fs_id: FsIdentity) -> Self {
         match snapshot {
-            Some(listing) if listing.root_meta.fs_id == fs_id => Self::Listed(listing),
+            Some(listing) if listing.root_metadata.fs_id == fs_id => Self::Listed(listing),
             _ => Self::Unseen,
         }
     }
@@ -494,8 +502,10 @@ impl<'a> PriorDir<'a> {
     #[must_use]
     pub fn from_entry(held: Option<&'a ChildEntry>, fs_id: FsIdentity) -> Self {
         match held {
-            Some(ChildEntry::Dir(DirChild::Covered(sub))) if sub.root_meta.fs_id == fs_id => {
-                Self::Listed(sub)
+            Some(ChildEntry::Dir(DirChild::Covered(listing)))
+                if listing.root_metadata.fs_id == fs_id =>
+            {
+                Self::Listed(listing)
             }
             Some(ChildEntry::Dir(DirChild::Denied(id))) if *id == fs_id => Self::Denied,
             _ => Self::Unseen,
@@ -567,8 +577,8 @@ impl ChildEntry {
 ///
 /// All data fields are private and there is no mutator, so **no crate outside this module can desync
 /// the eager `dir_hash` or assemble a snapshot from torn observations** — the engine/sensor lifecycle
-/// the seal closes. `root_meta` is an atomic-by-construction [`DirMeta`] (one `lstat`, via
-/// [`DirMeta::from_metadata`]); the sole constructor [`Self::new`] folds `dir_hash` eagerly from
+/// the seal closes. `root_metadata` is an atomic-by-construction [`DirMetadata`] (one `lstat`, via
+/// [`DirMetadata::from_metadata`]); the sole constructor [`Self::new`] folds `dir_hash` eagerly from
 /// the inputs. Within this module every constructor folds eagerly, so the module — not a caller
 /// convention — is the trust boundary: there is no public surface, in any crate, that installs a
 /// `dir_hash` disagreeing with the data. `Clone` / `PartialEq` / `Debug` auto-derive correctly
@@ -576,7 +586,7 @@ impl ChildEntry {
 /// pinned in tests.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DirSnapshot {
-    root_meta: DirMeta,
+    root_metadata: DirMetadata,
     captured_with: u64,
     entries: BTreeMap<CompactString, ChildEntry>,
     dir_hash: u128,
@@ -589,17 +599,18 @@ impl DirSnapshot {
     /// is a pure read.
     #[must_use]
     pub fn new(
-        root_meta: DirMeta, captured_with: u64, entries: BTreeMap<CompactString, ChildEntry>,
+        root_metadata: DirMetadata, captured_with: u64,
+        entries: BTreeMap<CompactString, ChildEntry>,
     ) -> Self {
-        let dir_hash = hash_dir(&root_meta, captured_with, &entries);
-        Self { root_meta, captured_with, entries, dir_hash }
+        let dir_hash = hash_dir(&root_metadata, captured_with, &entries);
+        Self { root_metadata, captured_with, entries, dir_hash }
     }
 
-    /// The directory's atomic `lstat` pair ([`DirMeta`]) at capture time. `DirMeta` is `Copy`; the
-    /// walker's mtime-skip compares the whole pair against a fresh `lstat`.
+    /// The directory's atomic `lstat` pair ([`DirMetadata`]) at capture time. `DirMetadata` is
+    /// `Copy`; the walker's mtime-skip compares the whole pair against a fresh `lstat`.
     #[must_use]
-    pub const fn root_meta(&self) -> DirMeta {
-        self.root_meta
+    pub const fn root_metadata(&self) -> DirMetadata {
+        self.root_metadata
     }
 
     /// The `ScanConfig` hash this directory was captured under — equal values mean two snapshots
@@ -616,9 +627,9 @@ impl DirSnapshot {
         &self.entries
     }
 
-    /// 128-bit fingerprint of `(captured_with, root_meta.fs_id, entries)`. `root_meta.mtime` is
-    /// intentionally absent from the fold — `dir_hash` is filter-aware identity, while the raw
-    /// `lstat` mtime lives on the [`DirSnapshot::root_meta`] struct field for kernel-aware
+    /// 128-bit fingerprint of `(captured_with, root_metadata.fs_id, entries)`. `root_metadata.mtime`
+    /// is intentionally absent from the fold — `dir_hash` is filter-aware identity, while the raw
+    /// `lstat` mtime lives on the [`DirSnapshot::root_metadata`] struct field for kernel-aware
     /// comparisons (the walker's mtime-skip). Computed at construction; this accessor is `const fn`
     /// and reads the stored field.
     #[must_use]
@@ -642,11 +653,11 @@ impl DirSnapshot {
         }
     }
 
-    /// The entry at `rel`, a path below this listing, and the listing that holds it. `None` where
-    /// `rel` names nothing, or crosses an entry this snapshot holds no listing of.
+    /// The entry at `relative`, a path below this listing, and the listing that holds it. `None`
+    /// where `relative` names nothing, or crosses an entry this snapshot holds no listing of.
     #[must_use]
-    pub fn entry_at(&self, rel: &str) -> Option<(&Self, &ChildEntry)> {
-        let mut segments = rel.split('/').filter(|segment| !segment.is_empty());
+    pub fn entry_at(&self, relative: &str) -> Option<(&Self, &ChildEntry)> {
+        let mut segments = relative.split('/').filter(|segment| !segment.is_empty());
         let mut name = segments.next()?;
         let mut listing = self;
         for next in segments {
@@ -660,8 +671,8 @@ impl DirSnapshot {
     /// entry is one of `entries` under the same name, a listed directory by its listing's own
     /// allocation and any other by value; and none is left over. It walks no listing below this one.
     #[must_use]
-    pub fn holds(&self, stamp: DirMeta, entries: &[(CompactString, ChildEntry)]) -> bool {
-        self.root_meta == stamp
+    pub fn holds(&self, stamp: DirMetadata, entries: &[(CompactString, ChildEntry)]) -> bool {
+        self.root_metadata == stamp
             && self.entries.len() == entries.len()
             && self.entries.iter().zip(entries).all(|((name, held), (read_name, read))| {
                 name == read_name
@@ -747,31 +758,32 @@ const DIR_UNCOVERED_TAG: u8 = 3;
 const DIR_DENIED_TAG: u8 = 4;
 
 fn hash_leaf(body: LeafBody, fs_id: FsIdentity) -> u128 {
-    let mut h = hasher_128();
-    h.put_u8(body.kind() as u8);
+    let mut hasher = hasher_128();
+    hasher.put_u8(body.kind() as u8);
     if let Some(Stamp { size, mtime }) = body.stamp() {
-        h.put_u64(size);
-        put_systemtime_into(mtime, &mut h);
+        hasher.put_u64(size);
+        put_systemtime_into(mtime, &mut hasher);
     }
-    encode_into(fs_id, &mut h);
-    h.finish_u128()
+    encode_into(fs_id, &mut hasher);
+    hasher.finish_u128()
 }
 
 fn hash_dir(
-    root_meta: &DirMeta, captured_with: u64, entries: &BTreeMap<CompactString, ChildEntry>,
+    root_metadata: &DirMetadata, captured_with: u64, entries: &BTreeMap<CompactString, ChildEntry>,
 ) -> u128 {
-    let mut h = hasher_128();
+    let mut hasher = hasher_128();
 
-    // Header: ScanConfig hash + the directory's own kernel identity. `root_meta.mtime` is **not**
+    // Header: ScanConfig hash + the directory's own kernel identity. `root_metadata.mtime` is **not**
     // folded — filter-aware identity is independent of kernel-side dirent-block churn (filtered-out
-    // entries bump mtime without changing the user-visible state). The walker reads `root_meta.mtime`
-    // directly off the struct field for its mtime-skip; no consumer needs it via the hash.
-    h.put_u64(captured_with);
-    encode_into(root_meta.fs_id, &mut h);
+    // entries bump mtime without changing the user-visible state). The walker reads
+    // `root_metadata.mtime` directly off the struct field for its mtime-skip; no consumer needs it
+    // via the hash.
+    hasher.put_u64(captured_with);
+    encode_into(root_metadata.fs_id, &mut hasher);
 
     // Length prefix: belt-and-suspenders alongside SipHash-2-4's prefix-freeness. Keeps the golden
     // test legible.
-    h.put_u64(entries.len() as u64);
+    hasher.put_u64(entries.len() as u64);
 
     // Sequential lex-order fold (BTreeMap iterates in lex order). XOR was rejected: sequential
     // preserves ordering information and avoids commutative-fold subtleties at no real cost (entries
@@ -784,34 +796,34 @@ fn hash_dir(
     // - `Leaf`          contributes `leaf_hash` (transitively folds
     //                   its kind, its stamp where held, and its `fs_id`).
     // - `Dir(Covered)`   contributes `dir_hash` (transitively folds
-    //                   `(root_meta.fs_id, entries...)`).
+    //                   `(root_metadata.fs_id, entries...)`).
     // - `Dir(Uncovered)` contributes the raw `fs_id` — the walker has no observation beyond the
     //   directory's identity.
     // - `Dir(Denied)`    contributes the raw `fs_id` under its own tag — likewise identity alone,
     //   kept apart from a boundary of the same identity.
     for (name, child) in entries {
-        h.put_str(name.as_str());
+        hasher.put_str(name.as_str());
         match child {
-            ChildEntry::Leaf(l) => {
-                h.put_u8(LEAF_TAG);
-                h.put_u128(l.leaf_hash());
+            ChildEntry::Leaf(leaf) => {
+                hasher.put_u8(LEAF_TAG);
+                hasher.put_u128(leaf.leaf_hash());
             }
-            ChildEntry::Dir(DirChild::Covered(s)) => {
-                h.put_u8(DIR_COVERED_TAG);
-                h.put_u128(s.dir_hash());
+            ChildEntry::Dir(DirChild::Covered(listing)) => {
+                hasher.put_u8(DIR_COVERED_TAG);
+                hasher.put_u128(listing.dir_hash());
             }
             ChildEntry::Dir(DirChild::Uncovered(fs_id)) => {
-                h.put_u8(DIR_UNCOVERED_TAG);
-                encode_into(*fs_id, &mut h);
+                hasher.put_u8(DIR_UNCOVERED_TAG);
+                encode_into(*fs_id, &mut hasher);
             }
             ChildEntry::Dir(DirChild::Denied(fs_id)) => {
-                h.put_u8(DIR_DENIED_TAG);
-                encode_into(*fs_id, &mut h);
+                hasher.put_u8(DIR_DENIED_TAG);
+                encode_into(*fs_id, &mut hasher);
             }
         }
     }
 
-    h.finish_u128()
+    hasher.finish_u128()
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,10 +1024,10 @@ fn splice_dir(
     // interior segment. We don't synthesise empty intermediates — that would lie to `dir_hash`.
     // Surface as IntermediateUncovered; the engine keeps its prior view and converges on the next
     // probe.
-    let pc: Arc<DirSnapshot> =
+    let prior_child: Arc<DirSnapshot> =
         Arc::clone(prior.find_covered_dir(name).ok_or(SpliceFailureCause::IntermediateUncovered)?);
-    let new_child = splice_dir(&pc, deeper, replacement, tree)?;
-    if Arc::ptr_eq(&new_child, &pc) {
+    let new_child = splice_dir(&prior_child, deeper, replacement, tree)?;
+    if Arc::ptr_eq(&new_child, &prior_child) {
         return Ok(Arc::clone(prior));
     }
 
@@ -1030,7 +1042,7 @@ fn splice_dir(
     // Preserve prior's `captured_with` on the rebuilt parent: it is conceptually "still the same
     // observation as prior, with one child subtree spliced in", and `captured_with` is constant
     // within a Profile by construction.
-    Ok(Arc::new(DirSnapshot::new(prior.root_meta, prior.captured_with, new_entries)))
+    Ok(Arc::new(DirSnapshot::new(prior.root_metadata, prior.captured_with, new_entries)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1064,7 +1076,7 @@ pub fn keeping(
         Some((root, below)) if root.is_empty() => (true, below),
         _ => (false, kept.as_slice()),
     };
-    let earlier = earlier.filter(|earlier| earlier.root_meta.fs_id == view.root_meta.fs_id);
+    let earlier = earlier.filter(|earlier| earlier.root_metadata.fs_id == view.root_metadata.fs_id);
     if members && earlier.is_none() {
         return None;
     }
@@ -1092,7 +1104,7 @@ fn keep_listing(
             (
                 Some(ChildEntry::Dir(DirChild::Covered(dir))),
                 Some(ChildEntry::Dir(DirChild::Covered(same))),
-            ) if dir.root_meta.fs_id == same.root_meta.fs_id => {
+            ) if dir.root_metadata.fs_id == same.root_metadata.fs_id => {
                 let listing = keep_listing(dir, Some(same), below, depth + 1, here);
                 if Arc::ptr_eq(&listing, dir) {
                     continue;
@@ -1119,7 +1131,7 @@ fn keep_listing(
     match entries {
         Cow::Borrowed(_) => Arc::clone(view),
         Cow::Owned(entries) => {
-            Arc::new(DirSnapshot::new(view.root_meta, view.captured_with, entries))
+            Arc::new(DirSnapshot::new(view.root_metadata, view.captured_with, entries))
         }
     }
 }
@@ -1162,10 +1174,11 @@ fn put(
     }
 }
 
-/// The names `rel`, a path below a tree's root, runs through; `None` where one is not a plain UTF-8
-/// name.
-fn names(rel: &Path) -> Option<Vec<&str>> {
-    rel.components()
+/// The names `relative`, a path below a tree's root, runs through; `None` where one is not a plain
+/// UTF-8 name.
+fn names(relative: &Path) -> Option<Vec<&str>> {
+    relative
+        .components()
         .map(|component| match component {
             Component::Normal(name) => name.to_str(),
             Component::Prefix(_)
@@ -1265,7 +1278,7 @@ pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
 
 /// A file anchor's own leaf as a diff entry: at the anchor's empty segment.
 fn at_anchor(leaf: &LeafEntry) -> EntryRef {
-    EntryRef { segment: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
+    EntryRef { relative: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
 }
 
 /// An entry the walk staged on one side of a diff, before renames are paired.
@@ -1283,7 +1296,7 @@ struct StagedEntry {
 
 impl StagedEntry {
     fn new(relative: CompactString, child: &ChildEntry, pair_eligible: bool) -> Self {
-        let entry = EntryRef { segment: relative, kind: child.kind(), fs_id: child.fs_id() };
+        let entry = EntryRef { relative, kind: child.kind(), fs_id: child.fs_id() };
         Self { entry, pair_eligible }
     }
 }
@@ -1356,7 +1369,7 @@ fn diff_same_name(
                 stage_replaced(prefix, name, old, new, staged_created, staged_deleted);
             } else if old_leaf.leaf_hash() != new_leaf.leaf_hash() {
                 modified.push(EntryRef {
-                    segment: compose_rel(prefix, name),
+                    relative: compose_relative(prefix, name),
                     kind: new_leaf.kind(),
                     fs_id: new_leaf.fs_id,
                 });
@@ -1368,7 +1381,7 @@ fn diff_same_name(
             match (old_dir, new_dir) {
                 (DirChild::Covered(old_listing), DirChild::Covered(new_listing)) => {
                     if old_listing.dir_hash() != new_listing.dir_hash() {
-                        let relative = compose_rel(prefix, name);
+                        let relative = compose_relative(prefix, name);
                         collect_dir_pair(
                             old_listing,
                             new_listing,
@@ -1440,14 +1453,14 @@ fn stage(
 ) {
     match entry {
         ChildEntry::Dir(DirChild::Covered(listing)) => {
-            let relative = compose_rel(prefix, name);
+            let relative = compose_relative(prefix, name);
             staged.push(StagedEntry::new(relative.clone(), entry, pair_eligible));
             for (name, child) in &listing.entries {
                 stage(&relative, name, child, true, staged);
             }
         }
         ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {
-            staged.push(StagedEntry::new(compose_rel(prefix, name), entry, pair_eligible));
+            staged.push(StagedEntry::new(compose_relative(prefix, name), entry, pair_eligible));
         }
         // A denied directory stages nothing: a diff entry is a slot and, for an interior directory,
         // a watch — on a directory the process may not read, a watch the kernel refuses. It enters
@@ -1547,7 +1560,7 @@ fn pair_renames(
         match paired {
             Some(created) => {
                 debug_assert!(
-                    created.entry.segment != deleted.entry.segment,
+                    created.entry.relative != deleted.entry.relative,
                     "staging invariant: eligible same-path pairs should be \
                      reduced upstream (modified, dir-recursion, or marked \
                      ineligible) and never reach pair_renames",
@@ -1562,28 +1575,28 @@ fn pair_renames(
     out.created.extend(unpaired.into_iter().flatten().map(|created| created.entry));
 }
 
-fn compose_rel(prefix: &str, name: &CompactString) -> CompactString {
+fn compose_relative(prefix: &str, name: &CompactString) -> CompactString {
     if prefix.is_empty() {
         name.clone()
     } else {
         // Sized once: appended to a prefix that is itself past the inline bytes, the separator
         // reallocates the string and the name may again (`compact_str` `repr/mod.rs Repr::reserve`).
-        let mut s = CompactString::with_capacity(prefix.len() + 1 + name.len());
-        s.push_str(prefix);
-        s.push('/');
-        s.push_str(name);
-        s
+        let mut relative = CompactString::with_capacity(prefix.len() + 1 + name.len());
+        relative.push_str(prefix);
+        relative.push('/');
+        relative.push_str(name);
+        relative
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, LeafEntry, PriorDir, SpliceResult,
-        TreeSnapshot, diff_dir_pair, diff_tree, keeping, splice, subtree_at_dir,
+        ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, PriorDir,
+        SpliceResult, TreeSnapshot, diff_dir_pair, diff_tree, keeping, splice, subtree_at_dir,
     };
     use crate::burst::PathSet;
-    use crate::diag::SpliceFailureCause;
+    use crate::diagnostic::SpliceFailureCause;
     use crate::diff::{Diff, EntryRef, Rename};
     use crate::ids::ResourceId;
     use crate::inode::FsIdentity;
@@ -1600,8 +1613,8 @@ mod tests {
     // Fixture helpers
     // ---------------------------------------------------------------------------
 
-    fn meta(mtime_secs: u64, inode: u64, device: u64) -> DirMeta {
-        DirMeta::synthetic(
+    fn meta(mtime_secs: u64, inode: u64, device: u64) -> DirMetadata {
+        DirMetadata::synthetic(
             UNIX_EPOCH + Duration::from_secs(mtime_secs),
             FsIdentity::synthetic(inode, device),
         )
@@ -1624,7 +1637,7 @@ mod tests {
     }
 
     fn make_dir(
-        root_meta: DirMeta, captured_with: u64, entries: BTreeMap<CompactString, ChildEntry>,
+        root_meta: DirMetadata, captured_with: u64, entries: BTreeMap<CompactString, ChildEntry>,
     ) -> Arc<DirSnapshot> {
         Arc::new(DirSnapshot::new(root_meta, captured_with, entries))
     }
@@ -1673,7 +1686,7 @@ mod tests {
     fn dir_snapshot_new_empty_well_formed() {
         let m = meta(1, 100, 1);
         let d = make_dir(m, 7, BTreeMap::new());
-        assert_eq!(d.root_meta(), m);
+        assert_eq!(d.root_metadata(), m);
         assert_eq!(d.captured_with(), 7);
         assert!(d.entries().is_empty());
     }
@@ -1705,8 +1718,8 @@ mod tests {
     const _: fn() = || {
         fn assert_send<T: Send>() {}
         fn assert_sync<T: Sync>() {}
-        assert_send::<DirMeta>();
-        assert_sync::<DirMeta>();
+        assert_send::<DirMetadata>();
+        assert_sync::<DirMetadata>();
         assert_send::<LeafEntry>();
         assert_sync::<LeafEntry>();
         assert_send::<DirChild>();
@@ -1750,7 +1763,7 @@ mod tests {
 
     #[test]
     fn dir_hash_invariant_under_root_meta_mtime() {
-        // `root_meta.mtime` is intentionally absent from the dir_hash fold: filter-aware identity
+        // `root_metadata.mtime` is intentionally absent from the dir_hash fold: filter-aware identity
         // must be independent of the directory's own lstat-mtime, which the kernel bumps for any
         // dirent-block change (including filtered-out entries the user-configured filter removes
         // from `entries`). Two snapshots whose `(captured_with, inode, device, entries)` agree must
@@ -1863,7 +1876,10 @@ mod tests {
             )),
         );
         let d = make_dir(
-            DirMeta::synthetic(UNIX_EPOCH + Duration::from_secs(7), FsIdentity::synthetic(1, 99)),
+            DirMetadata::synthetic(
+                UNIX_EPOCH + Duration::from_secs(7),
+                FsIdentity::synthetic(1, 99),
+            ),
             13,
             entries,
         );
@@ -2081,9 +2097,9 @@ mod tests {
         );
         let read = |sub| [(name("d"), dir(200, 1, Some(sub)))];
 
-        assert!(listing.holds(listing.root_meta(), &read(Arc::clone(&sub))));
+        assert!(listing.holds(listing.root_metadata(), &read(Arc::clone(&sub))));
         assert!(
-            !listing.holds(listing.root_meta(), &read(Arc::new(DirSnapshot::clone(&sub)))),
+            !listing.holds(listing.root_metadata(), &read(Arc::new(DirSnapshot::clone(&sub)))),
             "an equal listing built anew",
         );
     }
@@ -2563,7 +2579,7 @@ mod tests {
             let got = keeping(&view, Some(&earlier), &kept(&["d/a"]), Path::new("/w"))
                 .expect("the view stands");
             let d = got.find_covered_dir("d").expect("`d` is the view's");
-            assert_eq!(d.root_meta().fs_id(), FsIdentity::synthetic(2, 0));
+            assert_eq!(d.root_metadata().fs_id(), FsIdentity::synthetic(2, 0));
             assert_eq!(d.entries(), listing(2, [("b", file(1, 11))]).entries(), "`a` alone goes");
         }
     }
@@ -2681,7 +2697,7 @@ mod tests {
     #[test]
     fn diff_tree_across_a_kind_change_deletes_the_old_anchor_and_creates_the_new() {
         fn segments(entries: &[EntryRef]) -> Vec<&str> {
-            entries.iter().map(|e| e.segment.as_str()).collect()
+            entries.iter().map(|e| e.relative.as_str()).collect()
         }
         let listed = TreeSnapshot::Dir(make_dir(
             meta(1, 1, 0),
@@ -2715,7 +2731,7 @@ mod tests {
         ));
         let d = diff_tree(&a, &b);
         assert_eq!(d.modified.len(), 1);
-        assert_eq!(d.modified[0].segment.as_str(), "foo");
+        assert_eq!(d.modified[0].relative.as_str(), "foo");
         assert_eq!(d.modified[0].kind, EntryKind::File);
         assert!(d.created.is_empty());
         assert!(d.deleted.is_empty());
@@ -2735,7 +2751,7 @@ mod tests {
         ));
         let d = diff_tree(&a, &b);
         assert_eq!(d.created.len(), 1);
-        assert_eq!(d.created[0].segment.as_str(), "foo");
+        assert_eq!(d.created[0].relative.as_str(), "foo");
         assert!(d.deleted.is_empty());
         assert!(d.modified.is_empty());
         assert!(d.renamed.is_empty());
@@ -2754,7 +2770,7 @@ mod tests {
         let b = TreeSnapshot::Dir(make_dir(meta(2, 1, 0), 0, BTreeMap::new()));
         let d = diff_tree(&a, &b);
         assert_eq!(d.deleted.len(), 1);
-        assert_eq!(d.deleted[0].segment.as_str(), "foo");
+        assert_eq!(d.deleted[0].relative.as_str(), "foo");
         assert!(d.created.is_empty());
     }
 
@@ -2775,7 +2791,7 @@ mod tests {
             BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
         ));
         let d = diff_tree(&a, &b);
-        let segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segs, vec!["d", "d/file"], "Dir create emits dir + descendants");
         assert!(d.deleted.is_empty());
         assert!(d.renamed.is_empty());
@@ -2798,7 +2814,7 @@ mod tests {
         ));
         let b = TreeSnapshot::Dir(make_dir(meta(2, 1, 0), 0, BTreeMap::new()));
         let d = diff_tree(&a, &b);
-        let segs: Vec<_> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
+        let segs: Vec<_> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segs, vec!["d", "d/file"]);
     }
 
@@ -2823,8 +2839,8 @@ mod tests {
         ));
         let d = diff_tree(&a, &b);
         assert_eq!(d.renamed.len(), 1);
-        assert_eq!(d.renamed[0].from.segment.as_str(), "foo");
-        assert_eq!(d.renamed[0].to.segment.as_str(), "bar");
+        assert_eq!(d.renamed[0].from.relative.as_str(), "foo");
+        assert_eq!(d.renamed[0].to.relative.as_str(), "bar");
         assert!(d.created.is_empty());
         assert!(d.deleted.is_empty());
     }
@@ -2860,7 +2876,7 @@ mod tests {
         ));
         let d = diff_tree(&baseline, &current);
         let renames: Vec<(&str, &str)> =
-            d.renamed.iter().map(|r| (r.from.segment.as_str(), r.to.segment.as_str())).collect();
+            d.renamed.iter().map(|r| (r.from.relative.as_str(), r.to.relative.as_str())).collect();
         // The pair_renames pass should match the inode-7 leaf across levels.
         assert!(
             renames.contains(&("a/foo", "b/foo")),
@@ -2892,8 +2908,8 @@ mod tests {
         assert!(d.renamed.is_empty(), "same name + new inode is not a rename");
         assert_eq!(d.deleted.len(), 1);
         assert_eq!(d.created.len(), 1);
-        assert_eq!(d.deleted[0].segment.as_str(), "foo");
-        assert_eq!(d.created[0].segment.as_str(), "foo");
+        assert_eq!(d.deleted[0].relative.as_str(), "foo");
+        assert_eq!(d.created[0].relative.as_str(), "foo");
         assert_eq!(d.deleted[0].fs_id.inode(), 7);
         assert_eq!(d.created[0].fs_id.inode(), 8);
     }
@@ -2951,13 +2967,13 @@ mod tests {
         ));
         let d = diff_tree(&a, &b);
 
-        let created_segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let created_segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(
             created_segs,
             vec!["foo", "foo/x", "foo/y"],
             "kind change → Dir must surface descendants in lex order",
         );
-        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
+        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(deleted_segs, vec!["foo"]);
         assert!(d.renamed.is_empty());
     }
@@ -2989,13 +3005,13 @@ mod tests {
         ));
         let d = diff_tree(&a, &b);
 
-        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
+        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(
             deleted_segs,
             vec!["foo", "foo/x", "foo/y"],
             "kind change → Leaf must surface prior descendants in lex order",
         );
-        let created_segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let created_segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(created_segs, vec!["foo"]);
         assert!(d.renamed.is_empty());
     }
@@ -3075,8 +3091,8 @@ mod tests {
             "cross-kind inode collision is not a rename, got {:?}",
             d.renamed,
         );
-        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
-        let created_segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
+        let created_segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(deleted_segs, vec!["alpha"]);
         assert_eq!(created_segs, vec!["beta"]);
         assert_eq!(d.deleted[0].kind, EntryKind::File);
@@ -3117,13 +3133,13 @@ mod tests {
         ));
         let d = diff_tree(&a, &b);
 
-        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
+        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(
             deleted_segs,
             vec!["foo", "foo/x", "foo/y"],
             "dir-replace must surface prior descendants in lex order",
         );
-        let created_segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let created_segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(
             created_segs,
             vec!["foo", "foo/p", "foo/q"],
@@ -3215,7 +3231,7 @@ mod tests {
     }
 
     fn segments(entries: &[EntryRef]) -> Vec<&str> {
-        entries.iter().map(|e| e.segment.as_str()).collect()
+        entries.iter().map(|e| e.relative.as_str()).collect()
     }
 
     /// A denied directory never enters a diff: at one name, a pair holding a denied entry diffs
@@ -3344,14 +3360,14 @@ mod tests {
         let d = diff_tree(&a, &b);
 
         let renames: Vec<(&str, &str)> =
-            d.renamed.iter().map(|r| (r.from.segment.as_str(), r.to.segment.as_str())).collect();
+            d.renamed.iter().map(|r| (r.from.relative.as_str(), r.to.relative.as_str())).collect();
         assert_eq!(
             renames,
             vec![("something/dir", "old/x")],
             "cross-level rename into kind-changed slot must be detected",
         );
-        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
-        let created_segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let deleted_segs: Vec<_> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
+        let created_segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(deleted_segs, vec!["old"], "kind change at /old must surface as Deleted (File)");
         assert_eq!(
             created_segs,
@@ -3400,7 +3416,7 @@ mod tests {
             ]),
         ));
         let d = diff_tree(&a, &b);
-        let segs: Vec<_> = d.modified.iter().map(|e| e.segment.as_str()).collect();
+        let segs: Vec<_> = d.modified.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segs, vec!["a_first", "m_mid", "z_last"]);
     }
 
@@ -3417,7 +3433,7 @@ mod tests {
             ]),
         ));
         let d = diff_tree(&a, &b);
-        let segs: Vec<_> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let segs: Vec<_> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segs, vec!["a_first", "m_mid", "z_last"]);
     }
 
@@ -3451,7 +3467,7 @@ mod tests {
         );
 
         let d = diff_dir_pair(&baseline, &current);
-        let created: Vec<&str> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let created: Vec<&str> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(
             created,
             vec!["d", "d/file", "d.txt"],
@@ -3477,7 +3493,7 @@ mod tests {
         let b = TreeSnapshot::File(leaf(EntryKind::File, 10, 2, 7, 0)); // mtime bumped
         let d = diff_tree(&a, &b);
         assert_eq!(d.modified.len(), 1);
-        assert_eq!(d.modified[0].segment.as_str(), "");
+        assert_eq!(d.modified[0].relative.as_str(), "");
         assert_eq!(d.modified[0].fs_id.inode(), 7);
     }
 
@@ -3532,7 +3548,7 @@ mod tests {
         // short-circuit at that sibling.
         let d = diff_tree(&baseline, &current);
         assert_eq!(d.modified.len(), 1);
-        assert_eq!(d.modified[0].segment.as_str(), "a/b/file");
+        assert_eq!(d.modified[0].relative.as_str(), "a/b/file");
         assert!(d.created.is_empty());
         assert!(d.deleted.is_empty());
         assert!(d.renamed.is_empty());
@@ -3564,7 +3580,7 @@ mod tests {
 
         let d = Diff::all_created(&snap);
         assert_eq!(d.created.len(), 1);
-        assert_eq!(d.created[0].segment.as_str(), "a.rs");
+        assert_eq!(d.created[0].relative.as_str(), "a.rs");
         assert_eq!(d.created[0].kind, EntryKind::File);
         assert_eq!(d.created[0].fs_id.inode(), 42);
         assert!(d.deleted.is_empty());
@@ -3580,7 +3596,7 @@ mod tests {
 
         let d = Diff::all_deleted(&snap);
         assert_eq!(d.deleted.len(), 1);
-        assert_eq!(d.deleted[0].segment.as_str(), "a.rs");
+        assert_eq!(d.deleted[0].relative.as_str(), "a.rs");
         assert_eq!(d.deleted[0].kind, EntryKind::File);
         assert_eq!(d.deleted[0].fs_id.inode(), 42);
         assert!(d.created.is_empty());
@@ -3598,7 +3614,7 @@ mod tests {
 
         let d = Diff::all_created(&snap);
         assert_eq!(d.created.len(), 1);
-        assert_eq!(d.created[0].segment.as_str(), "sub");
+        assert_eq!(d.created[0].relative.as_str(), "sub");
         assert_eq!(d.created[0].kind, EntryKind::Dir);
         assert_eq!(d.created[0].fs_id.inode(), 7);
     }
@@ -3618,7 +3634,7 @@ mod tests {
         let snap = DirSnapshot::new(meta(1, 100, 0), 0, entries);
 
         let d = Diff::all_created(&snap);
-        let segments: Vec<&str> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let segments: Vec<&str> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segments, vec!["a", "a/b.rs", "c.rs"]);
     }
 
@@ -3635,7 +3651,7 @@ mod tests {
         let snap = DirSnapshot::new(meta(1, 100, 0), 0, entries);
 
         let d = Diff::all_deleted(&snap);
-        let segments: Vec<&str> = d.deleted.iter().map(|e| e.segment.as_str()).collect();
+        let segments: Vec<&str> = d.deleted.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segments, vec!["a", "a/b.rs", "c.rs"]);
     }
 
@@ -3655,7 +3671,7 @@ mod tests {
         let snap = DirSnapshot::new(meta(1, 10, 0), 0, l1);
 
         let d = Diff::all_created(&snap);
-        let segments: Vec<&str> = d.created.iter().map(|e| e.segment.as_str()).collect();
+        let segments: Vec<&str> = d.created.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(segments, vec!["x", "x/y", "x/y/leaf.rs"]);
     }
 
@@ -3680,12 +3696,12 @@ mod tests {
         let canon_tuples: Vec<(String, EntryKind, u64)> = canonical
             .created
             .iter()
-            .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+            .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
             .collect();
         let short_tuples: Vec<(String, EntryKind, u64)> = shorthand
             .created
             .iter()
-            .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+            .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
             .collect();
         assert_eq!(canon_tuples, short_tuples);
 
@@ -3713,12 +3729,12 @@ mod tests {
         let canon_tuples: Vec<(String, EntryKind, u64)> = canonical
             .deleted
             .iter()
-            .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+            .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
             .collect();
         let short_tuples: Vec<(String, EntryKind, u64)> = shorthand
             .deleted
             .iter()
-            .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+            .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
             .collect();
         assert_eq!(canon_tuples, short_tuples);
     }
@@ -3837,24 +3853,24 @@ mod tests {
             let fwd_created: std::collections::BTreeSet<(String, EntryKind, u64)> = fwd
                 .created
                 .iter()
-                .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
                 .collect();
             let rev_deleted: std::collections::BTreeSet<(String, EntryKind, u64)> = rev
                 .deleted
                 .iter()
-                .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
                 .collect();
             prop_assert_eq!(fwd_created, rev_deleted);
 
             let fwd_deleted: std::collections::BTreeSet<(String, EntryKind, u64)> = fwd
                 .deleted
                 .iter()
-                .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
                 .collect();
             let rev_created: std::collections::BTreeSet<(String, EntryKind, u64)> = rev
                 .created
                 .iter()
-                .map(|e| (e.segment.to_string(), e.kind, e.fs_id.inode()))
+                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
                 .collect();
             prop_assert_eq!(fwd_deleted, rev_created);
         }
@@ -3888,7 +3904,7 @@ mod tests {
 
             // Replacement carries a child whose size is proptest-driven; this yields a structurally
             // distinct snapshot whose dir_hash differs from the empty prior_a regardless of
-            // `root_meta.mtime`.
+            // `root_metadata.mtime`.
             let mut replacement_entries = BTreeMap::new();
             replacement_entries.insert(
                 name("file"),

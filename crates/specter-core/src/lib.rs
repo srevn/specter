@@ -10,7 +10,7 @@ pub mod hash;
 pub mod program;
 
 mod burst;
-mod diag;
+mod diagnostic;
 mod diff;
 mod ids;
 mod inode;
@@ -32,7 +32,7 @@ pub use burst::{
     Run, RunEnd, StableReason, SubRun, TimerKind, Window, WindowOpening, WindowReopening,
     WindowTrigger, quiescence_verdict, reopens,
 };
-pub use diag::{
+pub use diagnostic::{
     BurstHelper, ClaimKind, DetachReason, Diagnostic, ForcedWindow, SpliceFailureCause, SubRef,
 };
 pub use diff::{Diff, EntryRef, Rename};
@@ -61,13 +61,13 @@ pub use scan::{
     SubtreeScan, SubtreeScanBuilder,
 };
 pub use snapshot::{
-    ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
+    ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
     SpliceResult, Stamp, TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, keeping, splice,
     subtree_at_dir,
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintEntry, MintNarration, MintSpec, MintState, Reaction,
-    RemovedSub, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParams,
+    RemovedSub, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters,
     SubRegistry, SubRegistryDiff,
 };
 pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, StaleIdError, Tree, TreePath};

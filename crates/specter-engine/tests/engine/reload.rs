@@ -2,17 +2,17 @@
 //! mid-burst handling; in-flight Effect race after detach.
 
 use compact_str::CompactString;
-use specter_core::testkit::{dir_snap, empty_program, proven, single_exec_program};
+use specter_core::testkit::{dir_snapshot, empty_program, proven, single_exec_program};
 use specter_core::{
     ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
     EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, Input, MintEntry,
     ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest,
-    SubParams, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
+    SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_req, answer_probe, attach,
-    attach_request, conclude_with, discovery_req, drain_due, minted_subs_of, pre_place_dir,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_request, answer_probe, attach,
+    attach_request, conclude_with, discovery_request, drain_due, minted_subs_of, pre_place_dir,
     probe_requests, probes, profile_of, seed_to_idle, verify,
 };
 use std::num::NonZeroU32;
@@ -44,7 +44,7 @@ fn config_diff_add_sub_to_existing_profile() {
     let mut diff = SubRegistryDiff::default();
     diff.added.push(SubAttachRequest {
         scan: cfg,
-        ..anchor_req("B", SubAttachAnchor::Resource(resource))
+        ..anchor_request("B", SubAttachAnchor::Resource(resource))
     });
     let out = e.step(Input::ConfigDiff(diff), now);
 
@@ -74,7 +74,7 @@ fn config_diff_remove_sole_sub_reaps_profile() {
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Profile is Idle. Remove via ConfigDiff (by operator watch name).
     let post_seed = seed_done + SETTLE;
@@ -108,7 +108,7 @@ fn config_diff_mid_burst_remove_defers_reap() {
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Drive a Standard burst (after the Seed's two settle windows).
     let t1 = seed_done + SETTLE;
@@ -132,18 +132,18 @@ fn config_diff_mid_burst_remove_defers_reap() {
 
     // The single Authoritative verify response folds to `Stable`; reap-pending suppresses the Effect
     // and finishes by reaping.
-    let v = verify(&mut e, profile, &dir_snap(&[]), t2);
+    let v = verify(&mut e, profile, &dir_snapshot(&[]), t2);
     let out = v.out;
     assert!(out.effects().is_empty(), "reap_pending suppresses Effect");
     assert!(e.profiles().get(profile).is_none(), "Profile reaped at burst end");
 }
 
 /// Same identity (anchor + scan + `max_settle` + events), different per-Sub fields ⇒
-/// `modified_params`. Mid-Standard-burst, the engine rebinds the live Sub in place: the burst stays
-/// on the same `ProfileId`, the anchor's `watch_demand` is unchanged (no Unwatch/re-Watch), no fresh
-/// probe is emitted (the existing settle timer still owns the burst lifecycle), and `SubRebound`
-/// narrates the edge. Under `modified_params` the path does not go through detach+attach via the
-/// zombie-revival branch, so `ReapPendingCancelled` must **not** appear.
+/// `modified_parameters`. Mid-Standard-burst, the engine rebinds the live Sub in place: the burst
+/// stays on the same `ProfileId`, the anchor's `watch_demand` is unchanged (no Unwatch/re-Watch),
+/// no fresh probe is emitted (the existing settle timer still owns the burst lifecycle), and
+/// `SubRebound` narrates the edge. Under `modified_parameters` the path does not go through
+/// detach+attach via the zombie-revival branch, so `ReapPendingCancelled` must **not** appear.
 #[test]
 fn config_diff_modified_params_mid_burst_rebinds_in_place() {
     let mut e = Engine::new();
@@ -160,25 +160,25 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Drive a Standard burst (after the Seed's two settle windows).
     let t1 = seed_done + SETTLE;
     e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let watch_demand_before = e.tree().get(resource).unwrap().watch_demand();
 
-    // Mid-burst ConfigDiff: rebind the watch "A" via `modified_params` (same identity; different
+    // Mid-burst ConfigDiff: rebind the watch "A" via `modified_parameters` (same identity; different
     // per-Sub field — same `empty_program` here, but the path is exercised by the bucket choice).
     let mut diff = SubRegistryDiff::default();
-    diff.modified_params.push(SubAttachRequest {
+    diff.modified_parameters.push(SubAttachRequest {
         scan: cfg,
-        ..anchor_req("A", SubAttachAnchor::Resource(resource))
+        ..anchor_request("A", SubAttachAnchor::Resource(resource))
     });
     let out = e.step(Input::ConfigDiff(diff), t1);
 
     // Rebind preserves the SubId — `A` still resolves to `sub_a`.
     let sub_b = e.subs().find_by_name("A").expect("A still live");
-    assert_eq!(sub_b, sub_a, "modified_params rebind preserves SubId");
+    assert_eq!(sub_b, sub_a, "modified_parameters rebind preserves SubId");
     assert_eq!(e.subs().get(sub_a).unwrap().profile(), profile, "Sub stays on the same Profile");
     assert_eq!(e.subs().at(profile).len(), 1, "exactly one live Sub (A)");
     assert_eq!(
@@ -195,7 +195,7 @@ fn config_diff_modified_params_mid_burst_rebinds_in_place() {
     );
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ReapPendingCancelled { .. })),
-        "modified_params does not go through detach+reap_pending+revival; \
+        "modified_parameters does not go through detach+reap_pending+revival; \
          ReapPendingCancelled must not appear",
     );
     let new_probes = probe_requests(&out).count();
@@ -226,19 +226,19 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
         MAX_SETTLE,
         now,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Rebind to a longer settle. Everything else identical, including the program Arc.
     let new_settle = SETTLE + SETTLE; // doubled
     let mut diff = SubRegistryDiff::default();
-    diff.modified_params.push(SubAttachRequest {
+    diff.modified_parameters.push(SubAttachRequest {
         scan: cfg,
         events: ClassSet::DEFAULT_SUBTREE_ROOT,
-        params: SubParams {
+        parameters: SubParameters {
             settle: new_settle,
             spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
         },
-        ..anchor_req("A", SubAttachAnchor::Resource(resource))
+        ..anchor_request("A", SubAttachAnchor::Resource(resource))
     });
     let watch_demand_before = e.tree().get(resource).unwrap().watch_demand();
 
@@ -270,7 +270,7 @@ fn config_diff_modified_params_settle_change_moves_the_next_window() {
         .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, post_seed);
     // The listing's look goes at once, and its answer rests the burst for the window's close.
     drain_due(&mut e, post_seed);
-    let _ = answer_probe(&mut e, profile, proven(dir_snap(&[])), post_seed);
+    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), post_seed);
     assert_eq!(
         e.next_deadline(),
         Some(post_seed + new_settle),
@@ -296,14 +296,14 @@ fn config_diff_modified_identity_validate_failure_leaves_old_sub_in_place() {
         MAX_SETTLE,
         now,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // modified_identity with a malformed path — `Tree::parse_attach_path` rejects relative paths,
     // so this fails validation.
     let mut diff = SubRegistryDiff::default();
     diff.modified_identity.push(SubAttachRequest {
         scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        ..anchor_req("A", SubAttachAnchor::Path(PathBuf::from("relative/path")))
+        ..anchor_request("A", SubAttachAnchor::Path(PathBuf::from("relative/path")))
     });
     let post_seed = now + SETTLE + SETTLE + SETTLE;
     let out = e.step(Input::ConfigDiff(diff), post_seed);
@@ -343,7 +343,7 @@ fn effect_complete_after_detach_drops_silently() {
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, profile, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
 
     // Detach via ConfigDiff (by operator watch name).
     let post_seed = seed_done + SETTLE;
@@ -396,7 +396,7 @@ fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
         MAX_SETTLE,
         now,
     );
-    let seed_done = seed_to_idle(&mut e, profile_a, &dir_snap(&[]), now);
+    let seed_done = seed_to_idle(&mut e, profile_a, &dir_snapshot(&[]), now);
 
     // Same path, different scan ⇒ `modified_identity`. Path-based anchor to exercise the
     // re-materialise-after-reap path that the prepare/commit shape would have broken.
@@ -404,7 +404,7 @@ fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
     let mut diff = SubRegistryDiff::default();
     diff.modified_identity.push(SubAttachRequest {
         scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        ..anchor_req("A", SubAttachAnchor::Path(PathBuf::from("/src")))
+        ..anchor_request("A", SubAttachAnchor::Path(PathBuf::from("/src")))
     });
     let _out = e.step(Input::ConfigDiff(diff), post_seed);
 
@@ -427,13 +427,14 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
     let now = Instant::now();
 
     let mut diff = SubRegistryDiff::default();
-    diff.added.push(discovery_req("disc", "/data/*"));
+    diff.added.push(discovery_request("disc", "/data/*"));
     let out = e.step(Input::ConfigDiff(diff), now);
     let sub = specter_core::testkit::first_attached_sub(&out).expect("diff added the template");
     let profile = profile_of(&e, sub);
     assert!(probes(&out, profile), "cold Seed probe rides the ConfigDiff step");
 
-    let minted = answer_probe(&mut e, profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
+    let minted =
+        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
     assert!(
         minted.diagnostics.iter().any(|d| matches!(
             d,
@@ -454,7 +455,7 @@ fn config_diff_add_dynamic_with_missing_prefix_goes_pending() {
     let now = Instant::now();
 
     let mut diff = SubRegistryDiff::default();
-    diff.added.push(discovery_req("disc", "/data/x/*"));
+    diff.added.push(discovery_request("disc", "/data/x/*"));
     let out = e.step(Input::ConfigDiff(diff), now);
     let sub = specter_core::testkit::first_attached_sub(&out).expect("diff added the template");
     let profile = profile_of(&e, sub);
@@ -475,18 +476,19 @@ fn config_diff_modify_template_cascades_and_remints() {
     let mut e = Engine::new();
     pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
-    let attach = e.step(Input::AttachSub(discovery_req("disc", "/data/*")), now);
+    let attach = e.step(Input::AttachSub(discovery_request("disc", "/data/*")), now);
     let old_template =
         specter_core::testkit::first_attached_sub(&attach).expect("template attached");
     let old_profile = profile_of(&e, old_template);
-    let _ = answer_probe(&mut e, old_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
+    let _ =
+        answer_probe(&mut e, old_profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
     let old_minted = *minted_subs_of(&e, old_template).values().next().expect("minted");
 
     // The minted Profile's cold Seed probe is deliberately left in flight: the cascade owns its
     // cancellation.
     let t1 = now + SETTLE;
     let mut diff = SubRegistryDiff::default();
-    diff.modified_identity.push(discovery_req("disc", "/data/*"));
+    diff.modified_identity.push(discovery_request("disc", "/data/*"));
     let out = e.step(Input::ConfigDiff(diff), t1);
 
     assert!(
@@ -512,7 +514,8 @@ fn config_diff_modify_template_cascades_and_remints() {
     assert_ne!(new_template, old_template, "wholesale replace mints a fresh template");
 
     let new_profile = profile_of(&e, new_template);
-    let _ = answer_probe(&mut e, new_profile, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), t1);
+    let _ =
+        answer_probe(&mut e, new_profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), t1);
     let new_minted = *minted_subs_of(&e, new_template).values().next().expect("re-minted");
     assert_ne!(new_minted, old_minted, "the re-mint is a fresh Sub, not a revival");
     let _ = e.cancel_all_probes();
@@ -525,13 +528,13 @@ fn config_diff_remove_dynamic_cascades() {
     let mut e = Engine::new();
     pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
-    let attach = e.step(Input::AttachSub(discovery_req("disc", "/data/*")), now);
+    let attach = e.step(Input::AttachSub(discovery_request("disc", "/data/*")), now);
     let sub = specter_core::testkit::first_attached_sub(&attach).expect("template attached");
     let profile = profile_of(&e, sub);
     let _ = answer_probe(
         &mut e,
         profile,
-        proven(dir_snap(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
+        proven(dir_snapshot(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
         now,
     );
     let minted = minted_subs_of(&e, sub);
@@ -540,7 +543,7 @@ fn config_diff_remove_dynamic_cascades() {
     // (reap deferred to burst end) is pinned by the modify gate above.
     for &minted_sub in minted.values() {
         let minted_profile = profile_of(&e, minted_sub);
-        let _ = answer_probe(&mut e, minted_profile, proven(dir_snap(&[])), now);
+        let _ = answer_probe(&mut e, minted_profile, proven(dir_snapshot(&[])), now);
     }
 
     let t1 = now + SETTLE;
@@ -577,34 +580,37 @@ fn config_diff_remove_dynamic_cascades() {
 
 /// A diff whose one entry is `req`, in the params bucket.
 fn params_edit(req: SubAttachRequest) -> Input {
-    Input::ConfigDiff(SubRegistryDiff { modified_params: vec![req], ..SubRegistryDiff::default() })
+    Input::ConfigDiff(SubRegistryDiff {
+        modified_parameters: vec![req],
+        ..SubRegistryDiff::default()
+    })
 }
 
-/// `modified_params` naming a template rebinds it and the set it minted in place: one `SubRebound`
-/// and no other line — nothing detached, reaped or attached — no watch op, and every minted Sub keeps
-/// its id. A match's next fire runs the new program, and a match that appears after the edit is an
-/// appearance: the template's enumeration stands closed.
+/// `modified_parameters` naming a template rebinds it and the set it minted in place: one
+/// `SubRebound` and no other line — nothing detached, reaped or attached — no watch op, and every
+/// minted Sub keeps its id. A match's next fire runs the new program, and a match that appears after
+/// the edit is an appearance: the template's enumeration stands closed.
 #[test]
 fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let mut e = Engine::new();
     let data = pre_place_dir(&mut e, &["data"]);
     let now = Instant::now();
     // A content mask, so one sample proves each minted Seed and burst.
-    let mut watch = discovery_req("disc", "/data/*");
+    let mut watch = discovery_request("disc", "/data/*");
     watch.events = DEFAULT_EVENTS;
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
     let listing = [("a", EntryKind::Dir, 1), ("b", EntryKind::Dir, 2)];
-    let _ = answer_probe(&mut e, discovery, proven(dir_snap(&listing)), now);
+    let _ = answer_probe(&mut e, discovery, proven(dir_snapshot(&listing)), now);
     let minted = minted_subs_of(&e, template);
     for &sub in minted.values() {
         let profile = profile_of(&e, sub);
-        let _ = answer_probe(&mut e, profile, proven(dir_snap(&[])), now);
+        let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
     }
 
     let program =
         single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX);
     let mut edit = watch;
-    edit.params.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
+    edit.parameters.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
     let t1 = now + SETTLE;
     let out = e.step(params_edit(edit), t1);
     assert_eq!(
@@ -625,7 +631,7 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let a_profile = profile_of(&e, a_sub);
     // `f`, seen for the first time, reopens the match's window; the read a `settle` on fires.
     let Verify { out: fired, at: t2 } =
-        conclude_with(&mut e, a_profile, || proven(dir_snap(&[("f", EntryKind::File, 3)])), t2);
+        conclude_with(&mut e, a_profile, || proven(dir_snapshot(&[("f", EntryKind::File, 3)])), t2);
     assert!(
         matches!(&fired.effects()[..], [effect] if Arc::ptr_eq(&effect.program, &program)),
         "the match's next fire runs the new program; got {:?}",
@@ -637,7 +643,7 @@ fn config_diff_modified_params_rebinds_a_template_and_the_set_it_minted() {
     let t3 = t2 + SETTLE * 2;
     drain_due(&mut e, t3);
     let grown = [listing[0], listing[1], ("c", EntryKind::Dir, 4)];
-    let Verify { out, .. } = conclude_with(&mut e, discovery, || proven(dir_snap(&grown)), t3);
+    let Verify { out, .. } = conclude_with(&mut e, discovery, || proven(dir_snapshot(&grown)), t3);
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,
@@ -661,30 +667,30 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     let now = Instant::now();
     let watch = SubAttachRequest {
         events: ClassSet::DEFAULT_SUBTREE_ROOT,
-        ..discovery_req("disc", "/srv/*")
+        ..discovery_request("disc", "/srv/*")
     };
     let (template, discovery, _) = attach_request(&mut e, watch.clone(), now);
-    let _ = answer_probe(&mut e, discovery, proven(dir_snap(&[("x", EntryKind::Dir, 1)])), now);
+    let _ = answer_probe(&mut e, discovery, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
     let minted = e.subs().minted(template).next().expect("one match");
     let profile = profile_of(&e, minted);
     let x = e.tree().find(Some(srv), "x").expect("the match's slot");
     let operator = SubAttachRequest {
         events: ClassSet::DEFAULT_SUBTREE_ROOT,
-        params: SubParams {
+        parameters: SubParameters {
             settle: SETTLE * 3,
             spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
         },
-        ..anchor_req("op", SubAttachAnchor::Resource(x))
+        ..anchor_request("op", SubAttachAnchor::Resource(x))
     };
     let (_, joined, _) = attach_request(&mut e, operator, now);
     assert_eq!(joined, profile, "premise: the operator's Sub shares the minted Profile");
     let mut slow = watch.clone();
-    slow.params.settle = SETTLE * 5;
+    slow.parameters.settle = SETTLE * 5;
     let _ = e.step(params_edit(slow.clone()), now);
 
     let mut apart = watch;
     apart.name = e.subs().get(minted).expect("live").name.clone();
-    apart.params.settle = SETTLE / 2;
+    apart.parameters.settle = SETTLE / 2;
     let name = apart.name.clone();
     let out = e.step(params_edit(apart), now);
     assert_eq!(
@@ -699,7 +705,7 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     );
 
     let mut command = slow;
-    command.params.spawn = SpawnSpec::new(
+    command.parameters.spawn = SpawnSpec::new(
         single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX),
         EffectScope::SubtreeRoot,
     );
@@ -711,11 +717,11 @@ fn config_diff_modified_params_of_a_template_moves_each_minted_window() {
     );
     let _ =
         e.step(Input::FsEvent { resource: x, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snap(&[])), now);
+    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
     // The listing heard while the first read ran is owed a look, which goes at once; its answer rests
     // the burst for the window's close.
     drain_due(&mut e, now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snap(&[])), now);
+    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
     assert_eq!(
         e.next_deadline(),
         Some(now + SETTLE * 3),

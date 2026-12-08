@@ -5,7 +5,7 @@
 
 use crate::testkit::single_exec_program;
 use crate::{
-    ActionProgram, ArgPart, ArgTemplate, ChildEntry, DirChild, DirMeta, DirSnapshot, EntryKind,
+    ActionProgram, ArgPart, ArgTemplate, ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind,
     FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProofAuthority,
 };
 use compact_str::CompactString;
@@ -19,20 +19,20 @@ use std::time::{Duration, UNIX_EPOCH};
 /// Build a flat single-level directory snapshot from `(name, kind, inode)` triples.
 ///
 /// Every leaf gets `size = 0`, `mtime = UNIX_EPOCH`, `device = 0`; a `Dir` child is stored
-/// `Uncovered` (the walker did not recurse). The root meta is the zero sentinel. This is the
-/// synthetic shape engine tests use to drive verdicts by hash equality — two `dir_snap` calls with
-/// equal children hash equal.
+/// `Uncovered` (the walker did not recurse). The root metadata is the zero sentinel. This is the
+/// synthetic shape engine tests use to drive verdicts by hash equality — two `dir_snapshot` calls
+/// with equal children hash equal.
 ///
 /// Names must be single path components: a `'/'` is a fixture bug (a nested key never round-trips
 /// through the `BTreeMap<CompactString, _>`), caught loudly in dev/CI and inert in release — the
 /// same discipline as the engine's own tripwires.
 #[must_use]
-pub fn dir_snap(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
+pub fn dir_snapshot(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
     let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
     for &(name, kind, inode) in children {
         debug_assert!(
             !name.contains('/'),
-            "dir_snap: '{name}' must be a single path component, not a nested path",
+            "dir_snapshot: '{name}' must be a single path component, not a nested path",
         );
         let child = match kind {
             EntryKind::Dir => ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, 0))),
@@ -45,12 +45,16 @@ pub fn dir_snap(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
         };
         map.insert(CompactString::new(name), child);
     }
-    Arc::new(DirSnapshot::new(DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)), 0, map))
+    Arc::new(DirSnapshot::new(
+        DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
+        0,
+        map,
+    ))
 }
 
 /// A synthetic file `LeafEntry` for [`anchor_ok`] / File-anchored quiescence proofs.
 ///
-/// The leaf analogue of [`dir_snap`]'s per-child construction (`size = 0`, `mtime = UNIX_EPOCH`,
+/// The leaf analogue of [`dir_snapshot`]'s per-child construction (`size = 0`, `mtime = UNIX_EPOCH`,
 /// `device = 0`; only `kind` and `inode` identify it). Two equal-arg calls hash equal, so two reads
 /// of one leaf agree by construction.
 #[must_use]
@@ -58,49 +62,50 @@ pub fn file_leaf(kind: EntryKind, inode: u64) -> LeafEntry {
     LeafEntry::synthetic(kind, 0, UNIX_EPOCH, FsIdentity::synthetic(inode, 0))
 }
 
-/// A `Covered` Dir child wrapping `snap` — the walker-recursed shape [`dir_snap`] cannot express.
+/// A `Covered` Dir child wrapping `snapshot` — the walker-recursed shape [`dir_snapshot`] cannot
+/// express.
 ///
-/// Compose with [`dir_snap_nested`] to build the chain-shaped snapshots a `MatchChain` walk produces:
-/// covered chain dirs down to the terminus, `Uncovered` dirs / `Leaf`s at it.
+/// Compose with [`dir_snapshot_nested`] to build the chain-shaped snapshots a `MatchChain` walk
+/// produces: covered chain dirs down to the terminus, `Uncovered` dirs / `Leaf`s at it.
 #[must_use]
-pub const fn covered(snap: Arc<DirSnapshot>) -> ChildEntry {
-    ChildEntry::Dir(DirChild::Covered(snap))
+pub const fn covered(snapshot: Arc<DirSnapshot>) -> ChildEntry {
+    ChildEntry::Dir(DirChild::Covered(snapshot))
 }
 
 /// An `Uncovered` Dir child identified by `inode` — the recursion-edge refusal shape.
 ///
-/// A chain terminus dir or a cross-fs boundary; mirrors [`dir_snap`]'s Dir-child construction as a
-/// standalone entry for [`dir_snap_nested`].
+/// A chain terminus dir or a cross-fs boundary; mirrors [`dir_snapshot`]'s Dir-child construction
+/// as a standalone entry for [`dir_snapshot_nested`].
 #[must_use]
 pub const fn uncovered(inode: u64) -> ChildEntry {
     ChildEntry::Dir(DirChild::Uncovered(FsIdentity::synthetic(inode, 0)))
 }
 
 /// A `Denied` Dir child identified by `inode` — a directory the shape lists that the walk could not
-/// read and holds no earlier listing of. Standalone entry for [`dir_snap_nested`].
+/// read and holds no earlier listing of. Standalone entry for [`dir_snapshot_nested`].
 #[must_use]
 pub const fn denied(inode: u64) -> ChildEntry {
     ChildEntry::Dir(DirChild::Denied(FsIdentity::synthetic(inode, 0)))
 }
 
 /// A `Leaf` child of `kind` identified by `inode` — [`file_leaf`] wrapped as a [`ChildEntry`] for
-/// [`dir_snap_nested`].
+/// [`dir_snapshot_nested`].
 #[must_use]
 pub fn leaf(kind: EntryKind, inode: u64) -> ChildEntry {
     ChildEntry::Leaf(file_leaf(kind, inode))
 }
 
-/// Build a directory snapshot from pre-built children — the nested sibling of [`dir_snap`].
+/// Build a directory snapshot from pre-built children — the nested sibling of [`dir_snapshot`].
 ///
-/// For fixtures that need `Covered` Dir chains, which `dir_snap`'s flat `(name, kind, inode)` triples
-/// cannot express. Children come from [`covered`] / [`covered_at`] / [`uncovered`] / [`denied`] /
-/// [`leaf`]; the root meta is the same zero sentinel as [`dir_snap`]'s, so equal children hash equal
-/// across calls.
+/// For fixtures that need `Covered` Dir chains, which `dir_snapshot`'s flat `(name, kind, inode)`
+/// triples cannot express. Children come from [`covered`] / [`covered_at`] / [`uncovered`] /
+/// [`denied`] / [`leaf`]; the root metadata is the same zero sentinel as [`dir_snapshot`]'s, so equal
+/// children hash equal across calls.
 ///
-/// Names must be single path components — same loud-in-dev discipline as [`dir_snap`].
+/// Names must be single path components — same loud-in-dev discipline as [`dir_snapshot`].
 #[must_use]
-pub fn dir_snap_nested(children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
-    dir_snap_nested_at(0, children)
+pub fn dir_snapshot_nested(children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
+    dir_snapshot_nested_at(0, children)
 }
 
 /// A `Covered` Dir child of identity `inode` listing `children`.
@@ -109,23 +114,23 @@ pub fn dir_snap_nested(children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
 /// `inode` opens into; [`covered`] wraps a snapshot whose root carries the zero sentinel instead.
 #[must_use]
 pub fn covered_at(inode: u64, children: &[(&str, ChildEntry)]) -> ChildEntry {
-    covered(dir_snap_nested_at(inode, children))
+    covered(dir_snapshot_nested_at(inode, children))
 }
 
-/// [`dir_snap_nested`] for a directory of identity `inode`, where a fixture tells its listings apart
-/// by their roots.
+/// [`dir_snapshot_nested`] for a directory of identity `inode`, where a fixture tells its listings
+/// apart by their roots.
 #[must_use]
-pub fn dir_snap_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
+pub fn dir_snapshot_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
     let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
     for (name, child) in children {
         debug_assert!(
             !name.contains('/'),
-            "dir_snap_nested: '{name}' must be a single path component, not a nested path",
+            "dir_snapshot_nested: '{name}' must be a single path component, not a nested path",
         );
         map.insert(CompactString::new(name), child.clone());
     }
     Arc::new(DirSnapshot::new(
-        DirMeta::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
+        DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
         0,
         map,
     ))
@@ -136,7 +141,7 @@ pub fn dir_snap_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<Di
 ///
 /// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
 /// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
-/// inert in release (the same discipline as [`dir_snap`]'s single-component-name check).
+/// inert in release (the same discipline as [`dir_snapshot`]'s single-component-name check).
 #[must_use]
 pub fn path_set(paths: &[&str]) -> PathSet {
     paths
@@ -186,14 +191,14 @@ pub fn empty_program() -> Arc<ActionProgram> {
     single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
 }
 
-/// Slot `n`'s first key, of the family its field asks for.
+/// Slot `number`'s first key, of the family its field asks for.
 #[must_use]
-pub fn key<K: From<KeyData>>(n: u64) -> K {
-    K::from(KeyData::from_ffi(n))
+pub fn key<K: From<KeyData>>(number: u64) -> K {
+    K::from(KeyData::from_ffi(number))
 }
 
-/// `n` as a concurrency, for a count a test knows is not zero.
+/// `count` as a concurrency, for a count a test knows is not zero.
 #[must_use]
-pub const fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).expect("a concurrency a test writes is not zero")
+pub const fn non_zero(count: usize) -> NonZeroUsize {
+    NonZeroUsize::new(count).expect("a concurrency a test writes is not zero")
 }

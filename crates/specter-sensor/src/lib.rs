@@ -44,12 +44,12 @@ pub trait WatchFailureExt: Sized {
     /// as watch-pressure. Absence is the install's to draw first: a call that found nothing at the
     /// name answers [`WatchOutcome::Vanished`], no failure. And the call was made through
     /// `uninterrupted`, so the error is never an interruption.
-    fn from_io(e: &io::Error) -> Self;
+    fn from_io(error: &io::Error) -> Self;
 }
 
 impl WatchFailureExt for WatchFailure {
-    fn from_io(e: &io::Error) -> Self {
-        let errno = e.raw_os_error().unwrap_or(0);
+    fn from_io(error: &io::Error) -> Self {
+        let errno = error.raw_os_error().unwrap_or(0);
         match errno {
             libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM => Self::Pressure { errno },
             // A symlink refuses an `O_NOFOLLOW` open with `ELOOP`, and with `EMLINK` on FreeBSD.
@@ -70,15 +70,15 @@ pub trait ProbeFailureExt: Sized {
     /// The error comes from a read — an `lstat`, a directory's open or its next entry — so `ENOSPC`
     /// is never a full disk: a read writes nothing. And the read was made through `uninterrupted`,
     /// so the error is never an interruption.
-    fn from_io(e: &io::Error) -> Self;
+    fn from_io(error: &io::Error) -> Self;
 }
 
 impl ProbeFailureExt for ProbeFailure {
-    fn from_io(e: &io::Error) -> Self {
-        match e.raw_os_error() {
+    fn from_io(error: &io::Error) -> Self {
+        match error.raw_os_error() {
             Some(
-                n @ (libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM | libc::EAGAIN),
-            ) => Self::Pressure { errno: n },
+                errno @ (libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM | libc::EAGAIN),
+            ) => Self::Pressure { errno },
             other => Self::Denied { errno: other.unwrap_or(libc::EIO) },
         }
     }
@@ -90,7 +90,7 @@ impl ProbeFailureExt for ProbeFailure {
 pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match call() {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             answer => return answer,
         }
     }
@@ -164,8 +164,8 @@ pub enum WatcherEvent {
 /// )?;
 /// loop {
 ///     poll.poll(&mut mio_events, Some(timeout))?;
-///     for ev in &mio_events {
-///         if ev.token() == WATCHER_TOKEN {
+///     for event in &mio_events {
+///         if event.token() == WATCHER_TOKEN {
 ///             events.clear();
 ///             watcher.drain_ready(&mut events)?;
 ///             for w in events.drain(..) {
@@ -254,8 +254,8 @@ pub trait FsWatcher: Send + AsFd {
 ///
 /// **Why no engine vocabulary?** The kqueue parent-dir filter cannot see basename, so every
 /// dir-contents change in the config's parent becomes a pulse — the watcher cannot pre-classify "this
-/// was about the config file" without a syscall. The driver's lstat-vs-`FileMeta` filter is the
-/// natural place to suppress noise *and* the place that owns the prior-meta-known state, so the
+/// was about the config file" without a syscall. The driver's lstat-vs-`FileMetadata` filter is the
+/// natural place to suppress noise *and* the place that owns the prior-metadata-known state, so the
 /// watcher stays a minimal kernel-event pump.
 ///
 /// # Caller pattern (illustrative)
@@ -268,12 +268,12 @@ pub trait FsWatcher: Send + AsFd {
 /// )?;
 /// loop {
 ///     poll.poll(&mut events, None)?;
-///     for ev in &events {
-///         if ev.token() == CONFIG_TOKEN {
+///     for event in &events {
+///         if event.token() == CONFIG_TOKEN {
 ///             match watcher.drain_ready() {
-///                 Ok(true)  => { let _ = config_event_tx.try_send(()); }
-///                 Ok(false) => { /* spurious wake / non-substantive */ }
-///                 Err(e)    => { tracing::error!(?e, "config-watcher exit"); return; }
+///                 Ok(true)   => { let _ = config_event_tx.try_send(()); }
+///                 Ok(false)  => { /* spurious wake / non-substantive */ }
+///                 Err(error) => { tracing::error!(?error, "config-watcher exit"); return; }
 ///             }
 ///         }
 ///     }
@@ -325,7 +325,7 @@ pub trait Prober: Send + Sync {
     /// Queue a probe request. Returns immediately. The work item runs on a worker thread; the
     /// resulting [`ProbeResponse`] ships to the [`ProberResponseSender`] wired in at constructor
     /// time.
-    fn submit(&self, req: ProbeRequest);
+    fn submit(&self, request: ProbeRequest);
 
     /// Best-effort cancel of any *queued* probe for `owner`. In-flight probes are not interrupted;
     /// the engine drops their responses via stale-correlation discipline. `cancel` clears the owner's

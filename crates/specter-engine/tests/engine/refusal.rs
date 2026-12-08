@@ -1,4 +1,4 @@
-use specter_core::testkit::{PRESSURE, covered_at, dir_snap, dir_snap_nested, refused};
+use specter_core::testkit::{PRESSURE, covered_at, dir_snapshot, dir_snapshot_nested, refused};
 use specter_core::{
     AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, FsEvent, Input, ProbeOp,
     ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole, SubAttachAnchor,
@@ -32,7 +32,7 @@ fn anchor_claim_purged_then_detach_no_panic() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
     assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 1);
 
@@ -92,8 +92,8 @@ fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
     );
     // Each Seed burst is driven on its own settle timer (the helper steps only the named Profile's
     // Batching id), so P and Q never cross-fire despite sharing the anchor.
-    let _ = seed_to_idle(&mut e, profile_p, &dir_snap(&[]), t_p);
-    let _ = seed_to_idle(&mut e, profile_q, &dir_snap(&[]), t_q);
+    let _ = seed_to_idle(&mut e, profile_p, &dir_snapshot(&[]), t_p);
+    let _ = seed_to_idle(&mut e, profile_q, &dir_snapshot(&[]), t_q);
 
     // Pre-condition: both Profiles cache the anchor's kind.
     assert_eq!(e.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::Dir));
@@ -144,8 +144,8 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     );
     assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
     // Per-Profile settle stepping keeps P and Q from cross-firing.
-    let _ = seed_to_idle(&mut e, profile_p, &dir_snap(&[]), t_p);
-    let _ = seed_to_idle(&mut e, profile_q, &dir_snap(&[]), t_q);
+    let _ = seed_to_idle(&mut e, profile_p, &dir_snapshot(&[]), t_p);
+    let _ = seed_to_idle(&mut e, profile_q, &dir_snapshot(&[]), t_q);
 
     // Reject the kernel watch.
     let purge_out = e.step(refused(root, PRESSURE), Instant::now());
@@ -209,7 +209,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snap(&[]), t0);
+    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
     // The attach installed the watch-root parent claim; parent has +1 STRUCTURE.
     assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
     assert_eq!(e.tree().get(parent).unwrap().watch_demand(), 1);
@@ -316,7 +316,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
         scan.clone(),
         ClassSet::CONTENT,
         MAX_SETTLE,
-        &dir_snap(&[]),
+        &dir_snapshot(&[]),
         start,
     );
     let (_, outer, at) = attach_seeded(
@@ -326,7 +326,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
         scan.clone(),
         ClassSet::STRUCTURE,
         MAX_SETTLE,
-        &dir_snap_nested(&[("w", covered_at(2, &[]))]),
+        &dir_snapshot_nested(&[("w", covered_at(2, &[]))]),
         start,
     );
 

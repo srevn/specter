@@ -134,26 +134,26 @@ pub struct SubtreeScanBuilder {
 
 impl SubtreeScanBuilder {
     #[must_use]
-    pub const fn hidden(mut self, v: bool) -> Self {
-        self.hidden = v;
+    pub const fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
         self
     }
 
     #[must_use]
-    pub fn exclude(mut self, g: GlobPattern) -> Self {
-        self.exclude.push(g);
+    pub fn exclude(mut self, glob: GlobPattern) -> Self {
+        self.exclude.push(glob);
         self
     }
 
     #[must_use]
-    pub fn excludes<I: IntoIterator<Item = GlobPattern>>(mut self, gs: I) -> Self {
-        self.exclude.extend(gs);
+    pub fn excludes<I: IntoIterator<Item = GlobPattern>>(mut self, globs: I) -> Self {
+        self.exclude.extend(globs);
         self
     }
 
     #[must_use]
-    pub fn pattern(mut self, g: GlobPattern) -> Self {
-        self.pattern = Some(g);
+    pub fn pattern(mut self, pattern: GlobPattern) -> Self {
+        self.pattern = Some(pattern);
         self
     }
 
@@ -210,7 +210,7 @@ pub enum ScanConfig {
 }
 
 impl ScanConfig {
-    /// True iff an entry of `kind` at `rel` is in scope.
+    /// True iff an entry of `kind` at `relative` is in scope.
     ///
     /// The single source of the scope predicate, composed of its two halves
     /// ([`Self::accepts_structural`] ∧ [`Self::accepts_kinded`]), which a caller that learns an
@@ -226,15 +226,16 @@ impl ScanConfig {
     /// `From<EntryKind>`) before reaching this method, so `kind != Dir` here means the same thing
     /// as the walker's `!is_dir`.
     #[must_use]
-    pub fn accepts(&self, rel: &ScanPath, kind: ResourceKind) -> bool {
-        self.accepts_structural(rel) && self.accepts_kinded(rel, matches!(kind, ResourceKind::Dir))
+    pub fn accepts(&self, relative: &ScanPath, kind: ResourceKind) -> bool {
+        self.accepts_structural(relative)
+            && self.accepts_kinded(relative, matches!(kind, ResourceKind::Dir))
     }
 
     /// The kind-independent half of [`Self::accepts`]. For `Subtree`, folds the three gates that
     /// don't need a `ResourceKind`: `max_depth`, `hidden`, and `exclude`. For `MatchChain`, the
-    /// positional segment test — the name `rel` ends in against the pattern component at its depth
-    /// (the depth bound is [`PatternSpec::matches_at`]'s own totality: out-of-range depths are
-    /// `false`).
+    /// positional segment test — the name `relative` ends in against the pattern component at its
+    /// depth (the depth bound is [`PatternSpec::matches_at`]'s own totality: out-of-range depths
+    /// are `false`).
     ///
     /// Exists for the walker, which doesn't know `is_dir` until after the per-dirent `lstat`. Calling
     /// [`Self::accepts`] there with a guessed kind would either skip a covered Dir (guess `File` +
@@ -249,29 +250,29 @@ impl ScanConfig {
     /// [`Self::accepts_kinded`], where `pattern` lives). A new *variant* is a non-exhaustive-match
     /// compile error across every predicate and the hash at once.
     #[must_use]
-    pub fn accepts_structural(&self, rel: &ScanPath) -> bool {
+    pub fn accepts_structural(&self, relative: &ScanPath) -> bool {
         // Anchor depth bypasses every filter for every shape — the anchor is in scope by
         // construction.
-        if rel.depth() == 0 {
+        if relative.depth() == 0 {
             return true;
         }
         match self {
             // `pattern` lives here only to discharge the destructure; its gate is the kinded half.
             Self::Subtree(SubtreeScan { hidden, exclude, pattern: _, max_depth }) => {
-                if max_depth.is_some_and(|max| rel.depth() > max.get()) {
+                if max_depth.is_some_and(|max| relative.depth() > max.get()) {
                     return false;
                 }
-                if !*hidden && rel.name().starts_with('.') {
+                if !*hidden && relative.name().starts_with('.') {
                     return false;
                 }
-                if exclude.iter().any(|g| g.matches_path(rel.as_path())) {
+                if exclude.iter().any(|g| g.matches_path(relative.as_path())) {
                     return false;
                 }
                 true
             }
             // The positional test is the whole arm: `matches_at` already folds the depth bound
             // (beyond-terminus ⇒ false).
-            Self::MatchChain(spec) => spec.matches_at(rel.depth(), rel.name()),
+            Self::MatchChain(spec) => spec.matches_at(relative.depth(), relative.name()),
         }
     }
 
@@ -287,17 +288,17 @@ impl ScanConfig {
     /// `ResourceKind` folds every non-directory (symlinks included) to `File`, so `kind != Dir` ⟺
     /// `!is_dir` for every kind `accepts` can receive.
     #[must_use]
-    pub fn accepts_kinded(&self, rel: &ScanPath, is_dir: bool) -> bool {
+    pub fn accepts_kinded(&self, relative: &ScanPath, is_dir: bool) -> bool {
         // Anchor depth bypasses the kinded gate too — same "in scope by construction" contract as
         // the structural half.
-        if rel.depth() == 0 {
+        if relative.depth() == 0 {
             return true;
         }
         match self {
             Self::Subtree(SubtreeScan { pattern, .. }) => {
-                is_dir || pattern.as_ref().is_none_or(|pat| pat.matches_path(rel.as_path()))
+                is_dir || pattern.as_ref().is_none_or(|g| g.matches_path(relative.as_path()))
             }
-            Self::MatchChain(spec) => is_dir || rel.depth() >= spec.terminus_depth(),
+            Self::MatchChain(spec) => is_dir || relative.depth() >= spec.terminus_depth(),
         }
     }
 
@@ -464,11 +465,11 @@ pub enum GlobError {
 /// Universal-match globs (`**`, `**/*`) are deliberately not rejected: they're equivalent to no
 /// pattern, which is sometimes the intended shape (e.g. for the exclude list's "match everything
 /// below" form `<name>/**`).
-fn validate_source_reachability(s: &str) -> Result<(), GlobError> {
+fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
     // The tail-`/` arm rejects any glob whose last byte is `/`. `ends_with('/')` is a cheap
     // single-byte test and needs no companion guard: `**` (universal-match) and `<name>/**` (the
     // valid exclude shape) end in `*`, not `/`, so they can never reach this arm in the first place.
-    let reason = match s {
+    let reason = match source {
         "" => Some("glob is empty — matches no entry"),
         "." | ".." => Some(
             "lone `.` or `..` matches nothing — globs are matched against entry paths \
@@ -485,7 +486,10 @@ fn validate_source_reachability(s: &str) -> Result<(), GlobError> {
         _ => None,
     };
     if let Some(reason) = reason {
-        return Err(GlobError::Unreachable { source: s.to_owned(), reason: reason.to_owned() });
+        return Err(GlobError::Unreachable {
+            source: source.to_owned(),
+            reason: reason.to_owned(),
+        });
     }
     Ok(())
 }
@@ -500,7 +504,7 @@ fn validate_source_reachability(s: &str) -> Result<(), GlobError> {
 /// fork separate Profiles ("Profile-union infection" defence).
 #[must_use]
 pub(crate) fn hash_config(scan: &ScanConfig, max_settle: Duration, events: ClassSet) -> u64 {
-    let mut h = hasher();
+    let mut hasher = hasher();
 
     match scan {
         // Fold-completeness ratchet: this exhaustive destructure makes a new `SubtreeScan` field a
@@ -509,8 +513,8 @@ pub(crate) fn hash_config(scan: &ScanConfig, max_settle: Duration, events: Class
         // invariant. Never add `..`: it silently re-opens the silent-Profile-merge hole. A new
         // *variant* is a non-exhaustive-match compile error until it picks its own discriminant byte.
         ScanConfig::Subtree(SubtreeScan { hidden, exclude, pattern, max_depth }) => {
-            h.put_u8(0);
-            h.put_u8(u8::from(*hidden));
+            hasher.put_u8(0);
+            hasher.put_u8(u8::from(*hidden));
 
             // Canonical width: u32 for the count. The list arrives sorted *and* deduplicated from
             // `SubtreeScanBuilder::build`, so this count is over the canonical set — `["a", "a"]`
@@ -519,23 +523,23 @@ pub(crate) fn hash_config(scan: &ScanConfig, max_settle: Duration, events: Class
             // panic, which buys nothing for a config layer that cannot realistically reach 2^32
             // globs.
             let exclude_count = u32::try_from(exclude.len()).unwrap_or(u32::MAX);
-            h.put_u32(exclude_count);
-            for g in exclude {
-                h.put_str(g.source.as_str());
+            hasher.put_u32(exclude_count);
+            for glob in exclude {
+                hasher.put_str(glob.source.as_str());
             }
 
             match pattern {
-                Some(g) => {
-                    h.put_u8(1);
-                    h.put_str(g.source.as_str());
+                Some(included) => {
+                    hasher.put_u8(1);
+                    hasher.put_str(included.source.as_str());
                 }
                 None => {
-                    h.put_u8(0);
+                    hasher.put_u8(0);
                 }
             }
 
             // Zero is no bound, so the bound's niche is the encoding of "unbounded".
-            h.put_u32(max_depth.map_or(0, NonZeroU32::get));
+            hasher.put_u32(max_depth.map_or(0, NonZeroU32::get));
         }
         // `source` is the complete identity encoding of the positional predicate: it spells the
         // canonical literal prefix plus the glob tail, and equal source ⇒ byte-equal decomposition
@@ -547,15 +551,15 @@ pub(crate) fn hash_config(scan: &ScanConfig, max_settle: Duration, events: Class
         // separates distinct anchors — this fold's job is to separate distinct *tails* under one
         // anchor (`/a/*.log` vs `/a/*.txt`).
         ScanConfig::MatchChain(spec) => {
-            h.put_u8(1);
-            h.put_str(spec.source());
+            hasher.put_u8(1);
+            hasher.put_str(spec.source());
         }
     }
 
-    h.put_u128(max_settle.as_nanos());
-    h.put_u8(events.bits());
+    hasher.put_u128(max_settle.as_nanos());
+    hasher.put_u8(events.bits());
 
-    h.finish_u64()
+    hasher.finish_u64()
 }
 
 /// The settle a discovery Profile is founded at, and a template's debounce.

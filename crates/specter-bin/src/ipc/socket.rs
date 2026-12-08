@@ -1,5 +1,5 @@
-//! UNIX-socket path resolution, atomic-rename binding, stale-socket recovery, and the drop-guard
-//! that unlinks the socket on graceful shutdown or panic.
+//! The UNIX socket's bind: its parent's pre-check, atomic-rename binding, stale-socket recovery,
+//! and the drop-guard that unlinks the socket on graceful shutdown or panic.
 //!
 //! # Atomic-rename binding
 //!
@@ -56,14 +56,14 @@ const SOCKET_MODE: u32 = 0o600;
 /// structural fix is a sibling lockfile (`fs2::FileExt::try_lock_exclusive` or `rustix::fs::flock`)
 /// held for the daemon's lifetime — deferred until the multi-daemon-per-host scenario is required.
 pub(crate) fn bind_socket_atomic(path: &Path) -> io::Result<(UnixListener, UnlinkGuard)> {
-    let tmp = temp_sibling(path);
-    let _ = fs::remove_file(&tmp);
+    let temp = temp_sibling(path);
+    let _ = fs::remove_file(&temp);
 
-    let listener = UnixListener::bind(&tmp)?;
-    finalize_atomic_rename(listener, &tmp, path).inspect_err(|_e| {
+    let listener = UnixListener::bind(&temp)?;
+    finalize_atomic_rename(listener, &temp, path).inspect_err(|_| {
         // Chmod or rename failed: the staging file leaked. Clean up so a retry (or the next boot)
         // sees a tidy directory.
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&temp);
     })
 }
 
@@ -71,12 +71,12 @@ pub(crate) fn bind_socket_atomic(path: &Path) -> io::Result<(UnixListener, Unlin
 /// uniform staging-file cleanup via [`Result::map_err`] without duplicating the cleanup at each `?`
 /// site.
 fn finalize_atomic_rename(
-    listener: UnixListener, tmp: &Path, path: &Path,
+    listener: UnixListener, temp: &Path, path: &Path,
 ) -> io::Result<(UnixListener, UnlinkGuard)> {
-    let mut perms = fs::metadata(tmp)?.permissions();
-    perms.set_mode(SOCKET_MODE);
-    fs::set_permissions(tmp, perms)?;
-    fs::rename(tmp, path)?;
+    let mut permissions = fs::metadata(temp)?.permissions();
+    permissions.set_mode(SOCKET_MODE);
+    fs::set_permissions(temp, permissions)?;
+    fs::rename(temp, path)?;
     Ok((listener, UnlinkGuard::new(path.to_owned())))
 }
 
@@ -188,9 +188,9 @@ pub(crate) fn precheck_bind_parent(candidate: &SocketCandidate) -> Result<(), Bi
         return Ok(());
     };
     match fs::metadata(parent) {
-        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(BindFailure::new(candidate, parent, ParentKind::NotDir)),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             Err(BindFailure::new(candidate, parent, ParentKind::Missing))
         }
         Err(_) => Ok(()),
@@ -294,12 +294,12 @@ impl UnlinkGuard {
         if path.as_os_str().is_empty() {
             return;
         }
-        if let Err(e) = fs::remove_file(path)
-            && e.kind() != ErrorKind::NotFound
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != ErrorKind::NotFound
         {
             tracing::warn!(
                 path = %path.display(),
-                error = %e,
+                %error,
                 "specter ipc: failed to unlink socket on shutdown",
             );
         }

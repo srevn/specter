@@ -102,8 +102,8 @@ impl Stage {
         match (reaped, life) {
             (Ok(Ok(_)), Life::Stopping) => EffectOutcome::Failed(Termination::Stopped),
             (Ok(Ok(outcome)), _) => outcome,
-            (Ok(Err(e)), _) => {
-                tracing::warn!(pid = self.pid, ?e, "a stage's wait failed; it ends Internal");
+            (Ok(Err(error)), _) => {
+                tracing::warn!(pid = self.pid, ?error, "a stage's wait failed; it ends Internal");
                 EffectOutcome::Failed(Termination::Internal)
             }
             (Err(_), _) => {

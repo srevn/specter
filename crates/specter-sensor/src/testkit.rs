@@ -19,7 +19,7 @@ use crate::{
 };
 use slotmap::SecondaryMap;
 use specter_core::{
-    ClassSet, DirMeta, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
+    ClassSet, DirMetadata, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
     WatchOutcome,
 };
 use std::collections::{BTreeMap, VecDeque};
@@ -31,14 +31,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// The stat a bind answers with at a path no test served: a directory at the zero identity, stamped
-/// the epoch, the root meta [`dir_snap`](specter_core::testkit::dir_snap) and
-/// [`dir_snap_nested`](specter_core::testkit::dir_snap_nested) list under.
+/// the epoch, the root metadata [`dir_snapshot`](specter_core::testkit::dir_snapshot) and
+/// [`dir_snapshot_nested`](specter_core::testkit::dir_snapshot_nested) list under.
 ///
 /// A view holding that root, an anchor seeded with such a listing or an entry `covered` by one, reads
 /// it as read; any other reads another object, so a test whose binds meet entries its fixtures read
 /// serves their stats ([`MockFsWatcher::serve`]).
 pub const UNSERVED_STAT: EntryStat =
-    EntryStat::Dir(DirMeta::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
+    EntryStat::Dir(DirMetadata::synthetic(SystemTime::UNIX_EPOCH, FsIdentity::synthetic(0, 0)));
 
 /// Live record of a watch the mock holds. One entry per resource a `watch()` kept or placed; cleared
 /// on `unwatch()`.
@@ -110,8 +110,8 @@ impl MockFsWatcher {
     /// Queue a per-resource event for delivery on the next `drain_ready` call. The queue drains
     /// entirely on drain — caller is responsible for re-injecting between successive drains. Bumps
     /// the readiness substrate so a reactor on [`AsFd::as_fd`] sees the fd transition to readable.
-    pub fn inject(&mut self, resource: ResourceId, ev: FsEvent) {
-        self.queued_events.push((resource, ev));
+    pub fn inject(&mut self, resource: ResourceId, event: FsEvent) {
+        self.queued_events.push((resource, event));
         self.bump_fd();
     }
 
@@ -128,10 +128,10 @@ impl MockFsWatcher {
         self.bump_fd();
     }
 
-    /// Owe `ev` at `resource`: the next `drain_ready` hands it over first, and no readiness byte
+    /// Owe `event` at `resource`: the next `drain_ready` hands it over first, and no readiness byte
     /// announces it.
-    pub fn owe(&mut self, resource: ResourceId, ev: FsEvent) {
-        self.owed.push((resource, ev));
+    pub fn owe(&mut self, resource: ResourceId, event: FsEvent) {
+        self.owed.push((resource, event));
     }
 
     /// Have the next `watch` call no answer is set for yet answer `outcome`, holding the slot only
@@ -296,8 +296,8 @@ impl MockProber {
 }
 
 impl Prober for MockProber {
-    fn submit(&self, req: ProbeRequest) {
-        self.submitted.lock().expect("MockProber poisoned").push(req);
+    fn submit(&self, request: ProbeRequest) {
+        self.submitted.lock().expect("MockProber poisoned").push(request);
     }
 
     fn cancel(&self, owner: ProfileId) {

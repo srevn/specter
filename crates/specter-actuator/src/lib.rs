@@ -3,7 +3,7 @@
 //! The actuator's surface is intentionally narrow: a single [`SubprocessActuator`] consumes
 //! [`specter_core::Effect`]s over a channel, runs each Sub's one at a time in the order they arrive,
 //! the Subs taking turns for a global count of permits (default `2 × num_cpus`), spawns children
-//! via `std::process::Command`, materializes the diff tmp file when the [`specter_core::Effect`]
+//! via `std::process::Command`, materializes the diff temp file when the [`specter_core::Effect`]
 //! carries a [`specter_core::Diff`], reaps children in per-process wait threads, and ships effect
 //! completions back to the engine through an [`EffectCompleteSender`] wired in at constructor time.
 //!
@@ -31,8 +31,8 @@ mod pipe;
 mod pool;
 mod resolve;
 mod spawner;
+mod temp;
 mod timer;
-mod tmp;
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

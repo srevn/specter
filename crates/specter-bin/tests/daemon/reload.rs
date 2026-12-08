@@ -52,7 +52,7 @@ fn count(haystack: &str, needle: &str) -> usize {
 // ---------- 1. Edit triggers reload (golden path) -------------------
 
 /// Editor-lifecycle smoke: a regular in-place edit of the live config fires the kqueue / inotify
-/// event → `config_event` pulse → settle → lstat-vs-`config_meta` filter → `on_reload` → "config
+/// event → `config_event` pulse → settle → lstat-vs-`config_metadata` filter → `on_reload` → "config
 /// reload applied".
 #[test]
 fn edit_triggers_reload() {
@@ -128,8 +128,8 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
 // ---------- 4. Parse failure preserves running config ----------------
 
 /// Garbage TOML pulse logs the parse error and keeps the running config; a subsequent valid edit
-/// still reloads (the loader's `config_meta` was never rotated by the failed read, so the next edit's
-/// lstat still differs).
+/// still reloads (the loader's `config_metadata` was never rotated by the failed read, so the next
+/// edit's lstat still differs).
 #[test]
 fn parse_failure_keeps_config_after_auto_pulse() {
     let sb = Sandbox::new();
@@ -189,23 +189,23 @@ fn concurrent_sighup_and_edit_coalesces() {
 // ---------- 6. Startup-TOCTOU edit triggers a reload -----------------
 
 /// Startup TOCTOU: an edit that lands during the bin's startup window (between
-/// `Config::from_path_with_meta` and the post-init lstat) is still observed. The bin handles this
-/// via *either*:
+/// `Config::from_path_with_metadata` and the post-init lstat) is still observed. The bin handles
+/// this via *either*:
 ///
 /// 1. The post-init lstat catches the meta delta and queues a pulse on `reload_signal_tx` (logged:
 ///    "config changed during startup reload queued via SIGHUP path").
 /// 2. The watcher's first `wait` returns the pre-edit kernel event (logged: standard auto-reload
 ///    "config reload applied" trail).
 ///
-/// `tracing::info!("specter starting", ...)` is emitted *after* `Config::from_path_with_meta` but
-/// *before* the watcher init and the post-init lstat — that's the precise TOCTOU window. Waiting
+/// `tracing::info!("specter starting", ...)` is emitted *after* `Config::from_path_with_metadata`
+/// but *before* the watcher init and the post-init lstat — that's the precise TOCTOU window. Waiting
 /// for the log line guarantees the bin already captured `initial_meta` against configA; the immediate
 /// `write_two_watches` rotates the on-disk identity to configB; the bin's post-init lstat sees the
 /// delta and queues the SIGHUP-style pulse.
 ///
-/// (Editing *before* "specter starting" would race the bin's initial `Config::from_path_with_meta`;
-/// if the edit lands first, the bin reads configB directly and no reload ever fires — no TOCTOU
-/// window to traverse.)
+/// (Editing *before* "specter starting" would race the bin's initial
+/// `Config::from_path_with_metadata`; if the edit lands first, the bin reads configB directly and
+/// no reload ever fires — no TOCTOU window to traverse.)
 ///
 /// The assertion is "reload applied" + a clean exit. We additionally log-grep for the TOCTOU-specific
 /// info-line so a regression of the lstat path to "no-op" surfaces here, not as silent reliance on
@@ -276,9 +276,9 @@ fn enabled_toggle_round_trips_via_auto_reload() {
 // ---------- 8. chmod fires an empty reload (mode path) ---------------
 
 /// `chmod` doesn't move mtime — only mode (and ctime, which we don't fingerprint). The bin's
-/// `FileMeta` includes `mode` precisely so this case is observable. Behaviour: pulse → settle → lstat
-/// (mode differs from stored meta) → `on_reload` → re-parse the unchanged file → diff is empty →
-/// "config reload: no watch changes" + meta rotation.
+/// `FileMetadata` includes `mode` precisely so this case is observable. Behaviour: pulse → settle →
+/// lstat (mode differs from stored meta) → `on_reload` → re-parse the unchanged file → diff is empty
+/// → "config reload: no watch changes" + meta rotation.
 ///
 /// This is the "wasted parse" the design accepts as the price of recovering from
 /// `chmod`-after-EACCES; the test's whole purpose is to confirm the mode-bit path is wired. A

@@ -61,8 +61,8 @@ fn open(socket: &Path) -> io::Result<UnixStream> {
 /// ever sees the trailing frame delimiter. The wrapper's [`crate::ipc::framing::InfallibleSerialize`]
 /// bound asserts the `Vec<u8>`-build cannot fail for [`WireRequest`] (audited at the impl site in
 /// [`crate::ipc::protocol`]), so the only fallible step here is [`Write::write_all`].
-pub(crate) fn write_request(stream: &mut UnixStream, req: &WireRequest) -> io::Result<()> {
-    stream.write_all(&encode_line(req))
+pub(crate) fn write_request(stream: &mut UnixStream, request: &WireRequest) -> io::Result<()> {
+    stream.write_all(&encode_line(request))
 }
 
 /// Read the daemon's next JSON line and parse it as a [`ResponsePayload`]. Trailing newlines are
@@ -75,8 +75,8 @@ pub(crate) fn write_request(stream: &mut UnixStream, req: &WireRequest) -> io::R
 pub(crate) fn read_response(stream: &mut UnixStream) -> io::Result<ResponsePayload> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let n = reader.read_line(&mut line)?;
-    if n == 0 {
+    let read = reader.read_line(&mut line)?;
+    if read == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "daemon closed connection before responding",
@@ -188,9 +188,9 @@ impl<'a> Verb<'a> {
     }
 
     /// Operator-error text on stderr, `specter <verb>: <message>` — a transport-stage failure, an
-    /// unknown-name report. Painted [`style::ERR`] (red). The caller owns the exit code.
+    /// unknown-name report. Painted [`style::ERROR`] (red). The caller owns the exit code.
     pub(crate) fn emit_error(self, message: fmt::Arguments<'_>) {
-        emit_stderr(self.client, style::ERR, format_args!("specter {}: {message}", self.name));
+        emit_stderr(self.client, style::ERROR, format_args!("specter {}: {message}", self.name));
     }
 
     /// [`Self::emit_error`], then the failure exit code (`1`): callers `return verb.fail(…)`.
@@ -202,7 +202,7 @@ impl<'a> Verb<'a> {
     /// A stderr *hint* — a help continuation that follows an error line but is not itself one (e.g.
     /// `tail`'s `Known filters: …` listing the wire vocabulary), so it takes no prefix. Painted
     /// [`style::SECONDARY`] (dimmed) so it reads as guidance, not alarm, and stays visually distinct
-    /// from the [`style::ERR`] line it trails.
+    /// from the [`style::ERROR`] line it trails.
     pub(crate) fn emit_hint(self, message: fmt::Arguments<'_>) {
         emit_stderr(self.client, style::SECONDARY, message);
     }
@@ -222,8 +222,8 @@ impl<'a> Verb<'a> {
     /// - any other variant → `specter <verb>: unexpected response: <debug>` — a daemon-bug signal
     ///   surfaced loudly, not coerced.
     ///
-    /// The `code` paints [`style::ERR_CODE`] (bold) so it stands out from the surrounding
-    /// [`style::ERR`] amplification the operator scripts against; the three painted spans are
+    /// The `code` paints [`style::ERROR_CODE`] (bold) so it stands out from the surrounding
+    /// [`style::ERROR`] amplification the operator scripts against; the three painted spans are
     /// siblings, never nested. Under a plain Styler the line is byte-identical to the unpainted one.
     pub(crate) fn fail_response(self, payload: ResponsePayload) -> ExitCode {
         match payload {
@@ -231,9 +231,9 @@ impl<'a> Verb<'a> {
                 let styler = style::resolve(self.client.color, Stream::Stderr);
                 eprintln!(
                     "{}{}{}",
-                    styler.paint(style::ERR, format_args!("specter {}: ", self.name)),
-                    styler.paint(style::ERR_CODE, code),
-                    styler.paint(style::ERR, format_args!(": {error}")),
+                    styler.paint(style::ERROR, format_args!("specter {}: ", self.name)),
+                    styler.paint(style::ERROR_CODE, code),
+                    styler.paint(style::ERROR, format_args!(": {error}")),
                 );
                 ExitCode::from(1)
             }

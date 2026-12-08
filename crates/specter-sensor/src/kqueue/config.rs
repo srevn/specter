@@ -15,8 +15,8 @@
 //!   (delete / move / revoke), and `chmod` / `chown` (`NOTE_ATTRIB`; the driver's lstat filter then
 //!   sees the mode / ownership delta). `NOTE_ATTRIB` also fires on `setxattr` / `chflags` / `utimes`
 //!   — noisy on macOS where `LaunchServices` writes `com.apple.lastuseddate#PS` on every Finder open
-//!   / Quick Look — but the driver's `FileMeta` fingerprints only mode / uid / gid (not ctime), so
-//!   those wakes collapse to a no-op at the convergence point. Dropped to `None` on any terminal
+//!   / Quick Look — but the driver's `FileMetadata` fingerprints only mode / uid / gid (not ctime),
+//!   so those wakes collapse to a no-op at the convergence point. Dropped to `None` on any terminal
 //!   flag.
 //!
 //! - **Parent dir fd** — the directory the file is a name in, opened by its canonical path once and
@@ -30,7 +30,7 @@
 //!
 //! Kqueue events carry no name on the parent fd, so the watcher cannot pre-classify "this was about
 //! my basename" without an extra syscall. Every parent pulse becomes an `Ok(true)` return; the
-//! driver's lstat-vs-`FileMeta` filter at the convergence point suppresses no-op pulses.
+//! driver's lstat-vs-`FileMetadata` filter at the convergence point suppresses no-op pulses.
 //!
 //! # Opportunistic re-open
 //!
@@ -50,7 +50,7 @@
 //! - `file_fd` (`Option<OwnedFd>`) — kernel auto-removes the vnode registration when the fd closes.
 //! - `parent_fd` ([`OwnedFd`]) — same.
 //! - `name` — a heap drop, no syscall.
-//! - `kq` ([`OwnedFd`]) closes, kernel-reaping any queued events.
+//! - `kqueue` ([`OwnedFd`]) closes, kernel-reaping any queued events.
 
 use crate::ConfigWatcher;
 use crate::kqueue::ffi;
@@ -127,7 +127,7 @@ pub struct KqueueConfigWatcher {
     name: CString,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
-    kq: OwnedFd,
+    kqueue: OwnedFd,
 }
 
 impl KqueueConfigWatcher {
@@ -146,16 +146,16 @@ impl KqueueConfigWatcher {
         })?;
         let name = CString::new(name.as_bytes())?;
 
-        let kq = ffi::kqueue_new()?;
+        let kqueue = ffi::kqueue_new()?;
         let parent_fd = ffi::open_for_watch(parent)?;
-        ffi::register_vnode(&kq, parent_fd.as_fd(), PARENT_UDATA, PARENT_FFLAGS)?;
+        ffi::register_vnode(&kqueue, parent_fd.as_fd(), PARENT_UDATA, PARENT_FFLAGS)?;
 
-        // The TOCTOU window here is the price of `Config::from_path_with_meta` running before the
-        // watcher: bytes captured atomically with `FileMeta`, then watcher constructed. An edit
-        // landing between the two collapses to "file vanished" → leave `file_fd = None`; the bin's
-        // post-init `FileMeta::from_path` lstat compares against the captured meta to drive an
-        // immediate `reload_signal_tx` pulse if the on-disk state diverged.
-        let mut watcher = Self { file_fd: None, parent_fd, name, kq };
+        // The TOCTOU window here is the price of `Config::from_path_with_metadata` running before
+        // the watcher: bytes captured atomically with `FileMetadata`, then watcher constructed. An
+        // edit landing between the two collapses to "file vanished" → leave `file_fd = None`; the
+        // bin's post-init `FileMetadata::from_path` lstat compares against the captured metadata to
+        // drive an immediate `reload_signal_tx` pulse if the on-disk state diverged.
+        let mut watcher = Self { file_fd: None, parent_fd, name, kqueue };
         watcher.file_fd = watcher.open_file()?;
 
         tracing::debug!(
@@ -175,7 +175,7 @@ impl KqueueConfigWatcher {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        ffi::register_vnode(&self.kq, fd.as_fd(), FILE_UDATA, FILE_FFLAGS)?;
+        ffi::register_vnode(&self.kqueue, fd.as_fd(), FILE_UDATA, FILE_FFLAGS)?;
         Ok(Some(fd))
     }
 
@@ -197,9 +197,9 @@ impl KqueueConfigWatcher {
             // Recreate hasn't materialised yet; the next parent NOTE_WRITE event triggers another
             // attempt.
             Ok(None) => {}
-            Err(e) => {
+            Err(error) => {
                 tracing::warn!(
-                    ?e,
+                    ?error,
                     name = %self.name.to_string_lossy(),
                     "kqueue config-watcher reopen failed",
                 );
@@ -230,7 +230,7 @@ impl ConfigWatcher for KqueueConfigWatcher {
     fn drain_ready(&mut self) -> io::Result<bool> {
         let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
         let mut real_seen = false;
-        let filled = ffi::kevent_drain(&self.kq, &mut events)?;
+        let filled = ffi::kevent_drain(&self.kqueue, &mut events)?;
         for kevent in &events[..filled] {
             match kevent.udata() {
                 FILE_UDATA => {
@@ -267,7 +267,7 @@ impl ConfigWatcher for KqueueConfigWatcher {
 
 impl AsFd for KqueueConfigWatcher {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.kq.as_fd()
+        self.kqueue.as_fd()
     }
 }
 

@@ -110,13 +110,13 @@ impl Tail {
 /// the caller maps these to validation issues so an internal bug surfaces as a config-load error
 /// rather than a panic.
 pub(crate) fn lower_to_program(tree: &[Action]) -> Result<Arc<ActionProgram>, ProgramError> {
-    let mut b = ProgramBuilder::new();
-    let top_tails = lower_block(tree, &mut b)?;
+    let mut builder = ProgramBuilder::new();
+    let top_tails = lower_block(tree, &mut builder)?;
     // Top-level tails escape — natural completion terminates Ok.
     for tail in top_tails {
-        b.patch(tail.handle, tail.edge, BranchTarget::Escape)?;
+        builder.patch(tail.handle, tail.edge, BranchTarget::Escape)?;
     }
-    Ok(Arc::new(b.build()?))
+    Ok(Arc::new(builder.build()?))
 }
 
 /// Lower a block (a slice of [`Action`]s in execution order), returning the tails of the block's
@@ -125,13 +125,15 @@ pub(crate) fn lower_to_program(tree: &[Action]) -> Result<Arc<ActionProgram>, Pr
 /// For each non-last action, the tails are patched inline to point at the next action's first op
 /// slot — known at iteration end via [`ProgramBuilder::continue_to_next`] (the next iteration's first
 /// emit fills the deferred slot).
-fn lower_block(actions: &[Action], b: &mut ProgramBuilder) -> Result<Vec<Tail>, ProgramError> {
-    let n = actions.len();
+fn lower_block(
+    actions: &[Action], builder: &mut ProgramBuilder,
+) -> Result<Vec<Tail>, ProgramError> {
+    let len = actions.len();
     let mut returned_tails: Vec<Tail> = Vec::new();
 
-    for (idx, action) in actions.iter().enumerate() {
-        let is_last = idx + 1 == n;
-        let action_tails = lower_action(action, b)?;
+    for (index, action) in actions.iter().enumerate() {
+        let is_last = index + 1 == len;
+        let action_tails = lower_action(action, builder)?;
 
         if is_last {
             returned_tails.extend(action_tails);
@@ -139,9 +141,9 @@ fn lower_block(actions: &[Action], b: &mut ProgramBuilder) -> Result<Vec<Tail>, 
             // The next iteration's first emit lands at the slot `continue_to_next` names right now
             // — patch-time deferred-slot promise (accepted as `target == pending.len()`, filled by
             // the upcoming emit).
-            let next_slot = b.continue_to_next();
+            let next_slot = builder.continue_to_next();
             for tail in action_tails {
-                b.patch(tail.handle, tail.edge, next_slot)?;
+                builder.patch(tail.handle, tail.edge, next_slot)?;
             }
         }
     }
@@ -156,26 +158,26 @@ fn lower_block(actions: &[Action], b: &mut ProgramBuilder) -> Result<Vec<Tail>, 
 ///
 /// `Conditional` produces the predicate op plus the lowered then- and else-bodies. The predicate's
 /// edges are patched here for the non-empty-body sides; the empty-body side becomes a tail (pred's
-/// `on_ok` for empty-then, pred's `on_failed` for no-else). Body tails bubble up to the caller for
-/// patching with the post-conditional slot.
-fn lower_action(action: &Action, b: &mut ProgramBuilder) -> Result<Vec<Tail>, ProgramError> {
+/// `on_ok` for empty-then, predicate's `on_failed` for no-else). Body tails bubble up to the caller
+/// for patching with the post-conditional slot.
+fn lower_action(action: &Action, builder: &mut ProgramBuilder) -> Result<Vec<Tail>, ProgramError> {
     match action {
-        Action::Exec(e) => lower_spawn(SpawnBody::Exec(e.clone()), b),
+        Action::Exec(e) => lower_spawn(SpawnBody::Exec(e.clone()), builder),
         Action::Pipe { stages } => {
-            lower_spawn(SpawnBody::Pipe(MultiStage::new(Arc::clone(stages))?), b)
+            lower_spawn(SpawnBody::Pipe(MultiStage::new(Arc::clone(stages))?), builder)
         }
         Action::Conditional { when, then, otherwise } => {
-            let pred = b.emit(SpawnBody::Exec(when.clone()));
+            let predicate = builder.emit(SpawnBody::Exec(when.clone()));
             let mut tails: Vec<Tail> = Vec::new();
 
             // pred.on_ok: chain to then's first slot, or surface as a tail for empty-then (the caller
             // patches it with `after`).
             if then.is_empty() {
-                tails.push(Tail::on_ok(pred));
+                tails.push(Tail::on_ok(predicate));
             } else {
-                let then_first = b.continue_to_next();
-                b.patch_on_ok(pred, then_first)?;
-                tails.extend(lower_block(then, b)?);
+                let then_first = builder.continue_to_next();
+                builder.patch_on_ok(predicate, then_first)?;
+                tails.extend(lower_block(then, builder)?);
             }
 
             // pred.on_failed: chain to else's first slot when present and non-empty; otherwise
@@ -183,12 +185,12 @@ fn lower_action(action: &Action, b: &mut ProgramBuilder) -> Result<Vec<Tail>, Pr
             // outcome elision when `after` resolves to `Escape`).
             match otherwise {
                 Some(body) if !body.is_empty() => {
-                    let else_first = b.continue_to_next();
-                    b.patch_on_failed(pred, else_first)?;
-                    tails.extend(lower_block(body, b)?);
+                    let else_first = builder.continue_to_next();
+                    builder.patch_on_failed(predicate, else_first)?;
+                    tails.extend(lower_block(body, builder)?);
                 }
                 _ => {
-                    tails.push(Tail::on_failed(pred));
+                    tails.push(Tail::on_failed(predicate));
                 }
             }
 
@@ -200,10 +202,10 @@ fn lower_action(action: &Action, b: &mut ProgramBuilder) -> Result<Vec<Tail>, Pr
 /// Lower a "spawn-and-stop-on-failure" body (Exec or Pipe) — emit one op, patch `on_failed =
 /// Terminate`, surface `on_ok` as the tail. Shared by [`Action::Exec`] and [`Action::Pipe`] since
 /// they differ only in the [`SpawnBody`] discriminant.
-fn lower_spawn(body: SpawnBody, b: &mut ProgramBuilder) -> Result<Vec<Tail>, ProgramError> {
-    let h = b.emit(body);
-    b.patch_on_failed(h, BranchTarget::Terminate)?;
-    Ok(vec![Tail::on_ok(h)])
+fn lower_spawn(body: SpawnBody, builder: &mut ProgramBuilder) -> Result<Vec<Tail>, ProgramError> {
+    let handle = builder.emit(body);
+    builder.patch_on_failed(handle, BranchTarget::Terminate)?;
+    Ok(vec![Tail::on_ok(handle)])
 }
 
 #[cfg(test)]
@@ -384,10 +386,10 @@ mod tests {
         assert_eq!(ops(&program)[1].on_failed(), BranchTarget::Terminate);
     }
 
-    /// `Some(empty)` else is shape-equivalent to `None`: lowering emits `pred.on_failed` = Escape
-    /// (the no-else fall-through). Validation rejects this shape upstream (`EmptyConditional` fires
-    /// for then=[]+else=[]); pinning the lowering's response keeps the IR well-formed even if the
-    /// validator's check is bypassed.
+    /// `Some(empty)` else is shape-equivalent to `None`: lowering emits `predicate.on_failed` =
+    /// Escape (the no-else fall-through). Validation rejects this shape upstream (`EmptyConditional`
+    /// fires for then=[]+else=[]); pinning the lowering's response keeps the IR well-formed even if
+    /// the validator's check is bypassed.
     #[test]
     fn conditional_some_empty_else_falls_through_like_none() {
         let tree = [Action::Conditional {
@@ -434,8 +436,8 @@ mod tests {
     }
 
     /// Conditional inside a non-last sequence position: the conditional's tails (then-tail and
-    /// else-tail / `pred.on_failed` for no-else) chain to the next iteration's first slot, not to
-    /// Escape. The next iteration's own tail is what escapes.
+    /// else-tail / `predicate.on_failed` for no-else) chain to the next iteration's first slot, not
+    /// to Escape. The next iteration's own tail is what escapes.
     #[test]
     fn conditional_in_non_last_position_chains_to_next() {
         let tree = [

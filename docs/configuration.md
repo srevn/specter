@@ -65,7 +65,7 @@ the default ([Actions](#actions)).
   created, written or renamed into the tree since the watch's last
   successful run; a deletion, a directory and a special file run nothing.
   `${specter.path}` is the file. `${specter.relative}` is its
-  anchor-relative segment.
+  anchor-relative path.
 
 ### `events`
 

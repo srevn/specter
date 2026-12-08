@@ -26,12 +26,15 @@ use std::time::Duration;
 pub fn single_exec_program(
     argv: impl IntoIterator<Item = ArgTemplate>, timeout: Duration,
 ) -> Arc<ActionProgram> {
-    let mut b = ProgramBuilder::new();
-    let h = b.emit(SpawnBody::Exec(ExecAction::new(argv, timeout)));
-    b.patch_on_ok(h, BranchTarget::Escape).expect("Escape target is unconditionally accepted");
-    b.patch_on_failed(h, BranchTarget::Terminate)
+    let mut builder = ProgramBuilder::new();
+    let handle = builder.emit(SpawnBody::Exec(ExecAction::new(argv, timeout)));
+    builder
+        .patch_on_ok(handle, BranchTarget::Escape)
+        .expect("Escape target is unconditionally accepted");
+    builder
+        .patch_on_failed(handle, BranchTarget::Terminate)
         .expect("Terminate target is unconditionally accepted");
-    Arc::new(b.build().expect("one-op program with both edges patched"))
+    Arc::new(builder.build().expect("one-op program with both edges patched"))
 }
 
 /// Two-op `[pred (on_ok=Continue(1), on_failed=Escape), then-exec (on_ok=Escape,
@@ -46,20 +49,25 @@ pub fn single_exec_program(
 /// the config layer.
 #[must_use]
 pub fn predicate_then_program(when: ExecAction, then_exec: ExecAction) -> Arc<ActionProgram> {
-    let mut b = ProgramBuilder::new();
-    let pred = b.emit(SpawnBody::Exec(when));
+    let mut builder = ProgramBuilder::new();
+    let predicate_handle = builder.emit(SpawnBody::Exec(when));
     // Use the deferred-slot promise: target == pending.len() (= 1), filled by the upcoming `then`
     // emit.
-    let then_first = b.continue_to_next();
-    b.patch_on_ok(pred, then_first).expect("deferred slot target == pending.len() is accepted");
-    b.patch_on_failed(pred, BranchTarget::Escape)
+    let then_first = builder.continue_to_next();
+    builder
+        .patch_on_ok(predicate_handle, then_first)
+        .expect("deferred slot target == pending.len() is accepted");
+    builder
+        .patch_on_failed(predicate_handle, BranchTarget::Escape)
         .expect("Escape target is unconditionally accepted");
 
-    let then_handle = b.emit(SpawnBody::Exec(then_exec));
-    b.patch_on_ok(then_handle, BranchTarget::Escape)
+    let then_handle = builder.emit(SpawnBody::Exec(then_exec));
+    builder
+        .patch_on_ok(then_handle, BranchTarget::Escape)
         .expect("Escape target is unconditionally accepted");
-    b.patch_on_failed(then_handle, BranchTarget::Terminate)
+    builder
+        .patch_on_failed(then_handle, BranchTarget::Terminate)
         .expect("Terminate target is unconditionally accepted");
 
-    Arc::new(b.build().expect("two-op program with all edges patched and in bounds"))
+    Arc::new(builder.build().expect("two-op program with all edges patched and in bounds"))
 }

@@ -57,7 +57,7 @@ key_number!(ResourceId, ProfileId, SubId);
 ///
 /// Emits a tuple struct `pub struct $name(u64)` deriving the conventional correlation-token set
 /// (`Copy`, `Clone`, `Debug`, `Default`, `Eq`, `PartialEq`, `Ord`, `PartialOrd`), a [`From<u64>`]
-/// impl, an inherent `as_u64` accessor for formatting paths (env vars, tmp file names), and a
+/// impl, an inherent `as_u64` accessor for formatting paths (env vars, temp file names), and a
 /// `Display` that prints it.
 ///
 /// **What the macro guarantees: shape, not values.** The inner `u64` is private and tuple
@@ -95,8 +95,8 @@ key_number!(ResourceId, ProfileId, SubId);
 /// `MonotonicCounter<CorrelationId>` is expected is a type error. The macro doesn't widen this — it
 /// only declares the wrapper.
 macro_rules! monotonic_id {
-    ($(#[$attr:meta])* $name:ident) => {
-        $(#[$attr])*
+    ($(#[$attribute:meta])* $name:ident) => {
+        $(#[$attribute])*
         #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
         pub struct $name(u64);
 
@@ -109,7 +109,7 @@ macro_rules! monotonic_id {
 
         impl $name {
             /// Inner `u64` representation, exposed for the formatting paths that need it (env vars,
-            /// tmp file names). Not a construction surface — use [`From<u64>`] for that.
+            /// temp file names). Not a construction surface — use [`From<u64>`] for that.
             #[must_use]
             #[inline]
             pub const fn as_u64(self) -> u64 {
@@ -141,7 +141,7 @@ monotonic_id! {
     /// Engine-monotonic. Pairs each Effect dispatch with the actuator's
     /// [`Input::EffectComplete`](crate::input::Input::EffectComplete) echo, and is routed through
     /// the actuator's resolver as the `$SPECTER_CORRELATION` env value and into the per-Effect diff
-    /// tmp file name.
+    /// temp file name.
     CorrelationId
 }
 
@@ -151,7 +151,7 @@ monotonic_id! {
     /// Pairs each [`ProbeOp::Probe`](crate::op::ProbeOp::Probe) emission with the
     /// [`ProbeResponse`](crate::op::ProbeResponse) that answers it; the matching token lives in the
     /// owner state's in-flight probe slot, so off-route responses surface as
-    /// [`Diagnostic::StaleProbeResponse`](crate::diag::Diagnostic::StaleProbeResponse) without
+    /// [`Diagnostic::StaleProbeResponse`](crate::diagnostic::Diagnostic::StaleProbeResponse) without
     /// touching live burst state.
     ProbeCorrelation
 }

@@ -1,6 +1,6 @@
 //! A cold Seed pins its baseline on its first read, even on a structure-only mask.
 
-use specter_core::testkit::dir_snap;
+use specter_core::testkit::dir_snapshot;
 use specter_core::{Baseline, ClassSet};
 use specter_engine::Engine;
 use specter_engine::testkit::{SETTLE, anchor_dir, attach_structure_only, seed_to_idle};
@@ -29,7 +29,7 @@ fn cold_seed_on_structure_only_pins_on_one_read() {
          (so a burst's closing reads read the whole subtree)",
     );
 
-    let snap = dir_snap(&[]);
+    let snap = dir_snapshot(&[]);
     let done = seed_to_idle(&mut e, profile, &snap, now);
     assert_eq!(done, now + SETTLE, "cold-Seed bypass: one Authoritative read (no retry loop)");
     assert!(

@@ -21,14 +21,14 @@ use std::path::Path;
 /// An operator wanting "only declared, only attached" derives it from `list`. The minimal `status`
 /// shape avoids carrying multiple counts that would skew interpretation at a glance.
 pub(crate) fn status(
-    engine: &Engine, ds: &DriverState, disabled_runtime: &BTreeSet<CompactString>, config: &Config,
-    config_path: &Path, kernel_watches: WatchCount,
+    engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
+    config: &Config, config_path: &Path, kernel_watches: WatchCount,
 ) -> StatusResponse {
     StatusResponse {
-        uptime_secs: ds.start_instant.elapsed().as_secs(),
-        start_wall: WireTime::from(ds.start_wall),
-        reload_count: ds.reload_count,
-        last_reload: ds.last_reload.map(WireLastReload::from),
+        uptime_secs: driver_state.start_instant.elapsed().as_secs(),
+        start_wall: WireTime::from(driver_state.start_wall),
+        reload_count: driver_state.reload_count,
+        last_reload: driver_state.last_reload.map(WireLastReload::from),
         sub_total: engine.subs().len(),
         // Inline filter+count over `config.watches` rather than `Config::disabled_names()` — the
         // latter allocates a `Vec<&str>` just to read `.len()`, a heap allocation for what is
@@ -40,7 +40,7 @@ pub(crate) fn status(
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
         config_path: WirePath::from(config_path),
-        socket_path: WirePath::from(&ds.socket_path),
+        socket_path: WirePath::from(&driver_state.socket_path),
     }
 }
 

@@ -20,7 +20,7 @@
 //!
 //! # `SPECTER_DIFF_PATH` slots in alphabetically
 //!
-//! The pool materialises the diff tmp file at plan start (its path depends on the actuator process's
+//! The pool materialises the diff temp file at plan start (its path depends on the actuator process's
 //! pid, so it can't be derived purely) and passes the resulting `&Path` to [`resolve_stage`] as
 //! `diff_path`. The resolver inserts `SPECTER_DIFF_PATH` at its alphabetical position in the env
 //! vec rather than relying on the caller to append after the fact. The env-order golden test
@@ -68,9 +68,9 @@
 //! | `${specter.excluded}`    | `SPECTER_EXCLUDED`     |
 //!
 //! The env-side surface carries segments only — inodes and rename pairing live in the line-oriented
-//! `SPECTER_DIFF_PATH` tmp file.
+//! `SPECTER_DIFF_PATH` temp file.
 //!
-//! Segments carrying `\n` corrupt the newline-joined value — see [`crate::tmp`]'s module-level note
+//! Segments carrying `\n` corrupt the newline-joined value — see [`crate::temp`]'s module-level note
 //! on embedded delimiters.
 //!
 //! # Single-pass multi-value dispatch
@@ -171,7 +171,7 @@ struct DerivedValues<'a> {
 /// instant immediately before the kernel runs the user's command. Tests inject a deterministic `now`;
 /// production sources `SystemTime::now()`.
 ///
-/// `diff_path` is the absolute path of the actuator-materialised diff tmp file when the Effect
+/// `diff_path` is the absolute path of the actuator-materialised diff temp file when the Effect
 /// carries a [`specter_core::Diff`] AND the file write succeeded; otherwise `None`. The resolver
 /// emits `SPECTER_DIFF_PATH` in alphabetical position iff this is `Some`, keeping env order total
 /// across the spawn-time set the child observes.
@@ -215,26 +215,26 @@ pub(crate) fn resolve_stage<'a>(
 /// invocations and re-walk the same `Path` twice.
 fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str>) {
     match target_path {
-        Cow::Borrowed(p) => {
-            (p.to_string_lossy(), p.parent().map_or(Cow::Borrowed(""), Path::to_string_lossy))
+        Cow::Borrowed(path) => {
+            (path.to_string_lossy(), path.parent().map_or(Cow::Borrowed(""), Path::to_string_lossy))
         }
-        Cow::Owned(pb) => {
-            // Compute `parent` while `pb` is still owned here — the closure copies the slice's bytes
-            // into a fresh `String`, so once `map_or_else` returns, no borrow of `pb` remains and
-            // the consume below is unencumbered.
-            let parent = pb.parent().map_or_else(
+        Cow::Owned(path) => {
+            // Compute `parent_lossy` while `path` is still owned here — the closure copies the
+            // slice's bytes into a fresh `String`, so once `map_or_else` returns, no borrow of `path`
+            // remains and the consume below is unencumbered.
+            let parent_lossy = path.parent().map_or_else(
                 || Cow::Owned(String::new()),
                 |q| Cow::Owned(q.to_string_lossy().into_owned()),
             );
-            // Consume `pb` for the path side. On valid UTF-8, `OsString::into_string()` reuses the
-            // underlying `Vec<u8>` as the `String`'s buffer — zero additional allocation past the
-            // `PathBuf` the caller already paid for. On non-UTF-8 we fall back to lossy-copy with
-            // replacement chars.
-            let path = match pb.into_os_string().into_string() {
+            // Consume `path` for the path side. On valid UTF-8, `OsString::into_string()` reuses
+            // the underlying `Vec<u8>` as the `String`'s buffer — zero additional allocation past
+            // the `PathBuf` the caller already paid for. On non-UTF-8 we fall back to lossy-copy
+            // with replacement chars.
+            let path_lossy = match path.into_os_string().into_string() {
                 Ok(s) => Cow::Owned(s),
                 Err(os) => Cow::Owned(os.to_string_lossy().into_owned()),
             };
-            (path, parent)
+            (path_lossy, parent_lossy)
         }
     }
 }
@@ -334,12 +334,12 @@ fn substitute_one(
                 | Placeholder::RenamedTo
                 | Placeholder::Excluded => {
                     // Exact-size allocation per emitted entry. The scratch prefix is the accumulated
-                    // literal+single-value content up to this point; `v` is the per-entry suffix.
-                    // Sizing precisely here is one alloc per emitted slot, no growth.
-                    for_each_multivalue(*p, effect, |v| {
-                        let mut slot = String::with_capacity(scratch.len() + v.len());
+                    // literal+single-value content up to this point; `suffix` is the per-entry
+                    // suffix. Sizing precisely here is one alloc per emitted slot, no growth.
+                    for_each_multivalue(*p, effect, |suffix| {
+                        let mut slot = String::with_capacity(scratch.len() + suffix.len());
                         slot.push_str(scratch);
-                        slot.push_str(v);
+                        slot.push_str(suffix);
                         out.push(slot);
                         emitted_any = true;
                     });
@@ -402,27 +402,27 @@ fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl
         }
         (Placeholder::Created, Some(diff)) => {
             for entry in &diff.created {
-                emit(entry.segment.as_str());
+                emit(entry.relative.as_str());
             }
         }
         (Placeholder::Deleted, Some(diff)) => {
             for entry in &diff.deleted {
-                emit(entry.segment.as_str());
+                emit(entry.relative.as_str());
             }
         }
         (Placeholder::Modified, Some(diff)) => {
             for entry in &diff.modified {
-                emit(entry.segment.as_str());
+                emit(entry.relative.as_str());
             }
         }
         (Placeholder::RenamedFrom, Some(diff)) => {
             for rename in &diff.renamed {
-                emit(rename.from.segment.as_str());
+                emit(rename.from.relative.as_str());
             }
         }
         (Placeholder::RenamedTo, Some(diff)) => {
             for rename in &diff.renamed {
-                emit(rename.to.segment.as_str());
+                emit(rename.to.relative.as_str());
             }
         }
         (
@@ -458,16 +458,16 @@ fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl
 /// Returns `Cow<'static, str>` because neither arm borrows from the caller's inputs: the empty arm
 /// is `&'static str` and the non-empty arm is fully owned. The surrounding [`EnvVar<'a>`] field
 /// coerces via the standard `'static: 'a` covariance.
-fn env_multivalue(p: Placeholder, effect: &Effect) -> Cow<'static, str> {
+fn env_multivalue(placeholder: Placeholder, effect: &Effect) -> Cow<'static, str> {
     let mut out: Option<String> = None;
     let mut first = true;
-    for_each_multivalue(p, effect, |v| {
+    for_each_multivalue(placeholder, effect, |value| {
         let buf = out.get_or_insert_with(String::new);
         if !first {
             buf.push('\n');
         }
         first = false;
-        buf.push_str(v);
+        buf.push_str(value);
     });
     out.map_or(Cow::Borrowed(""), Cow::Owned)
 }
@@ -482,8 +482,8 @@ fn env_multivalue(p: Placeholder, effect: &Effect) -> Cow<'static, str> {
 /// the moment it fires so a wedged clock surfaces in the operator's journal instead of silently
 /// rendering the clamped value for every spawn.
 fn format_now(now: SystemTime) -> String {
-    let ts = match Timestamp::try_from(now) {
-        Ok(ts) if ts >= Timestamp::UNIX_EPOCH => ts,
+    let timestamp = match Timestamp::try_from(now) {
+        Ok(timestamp) if timestamp >= Timestamp::UNIX_EPOCH => timestamp,
         _ => {
             let clamped =
                 if now < SystemTime::UNIX_EPOCH { Timestamp::UNIX_EPOCH } else { Timestamp::MAX };
@@ -495,7 +495,7 @@ fn format_now(now: SystemTime) -> String {
             clamped
         }
     };
-    format!("{ts:.0}")
+    format!("{timestamp:.0}")
 }
 
 /// Unconditional `SPECTER_*` key count emitted by [`build_env`] — every key landing alphabetically
@@ -539,8 +539,8 @@ fn build_env<'a>(
         EffectTarget::Subtree { .. } => "dir-subtree",
         EffectTarget::PerFile { .. } => "file",
     };
-    let cap = SPECTER_ENV_BASE_COUNT + usize::from(diff_path.is_some());
-    let mut env: Vec<EnvVar<'a>> = Vec::with_capacity(cap);
+    let capacity = SPECTER_ENV_BASE_COUNT + usize::from(diff_path.is_some());
+    let mut env: Vec<EnvVar<'a>> = Vec::with_capacity(capacity);
     env.push(EnvVar { key: "SPECTER_ANCHOR", value: anchor_lossy });
     env.push(EnvVar {
         key: "SPECTER_CORRELATION",
@@ -554,8 +554,8 @@ fn build_env<'a>(
         key: "SPECTER_DELETED",
         value: env_multivalue(Placeholder::Deleted, effect),
     });
-    if let Some(p) = diff_path {
-        env.push(EnvVar { key: "SPECTER_DIFF_PATH", value: p.to_string_lossy() });
+    if let Some(path) = diff_path {
+        env.push(EnvVar { key: "SPECTER_DIFF_PATH", value: path.to_string_lossy() });
     }
     env.push(EnvVar { key: "SPECTER_EVENT_KIND", value: Cow::Borrowed(event_kind) });
     env.push(EnvVar {
@@ -648,7 +648,7 @@ mod tests {
             EffectScope::SubtreeRoot => EffectTarget::Subtree { diff },
             EffectScope::PerStableFile => EffectTarget::PerFile {
                 resource: ResourceId::default(),
-                segment: CompactString::from(segment),
+                relative: CompactString::from(segment),
                 // PerFile diff is mandatory. Callers that passed `None` did not reference a
                 // diff-derived placeholder, which an empty `Diff::default()` renders as no diff
                 // would.
@@ -678,7 +678,7 @@ mod tests {
 
     fn entry_ref(seg: &str, inode: u64) -> EntryRef {
         EntryRef {
-            segment: CompactString::from(seg),
+            relative: CompactString::from(seg),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(inode, 0),
         }

@@ -54,20 +54,24 @@ pub(super) fn millis(duration: Duration) -> u64 {
 /// pair (`start_wall`, `start_instant`) is captured atomically in [`DriverState::new`], so the
 /// projection agrees with the operator's wall clock at boot.
 ///
-/// `t < start_instant` is structurally impossible (the engine records fires after the driver starts);
-/// `saturating_duration_since` guards the type-system corner anyway.
+/// `at < start_instant` is structurally impossible (the engine records fires after the driver
+/// starts); `saturating_duration_since` guards the type-system corner anyway.
 ///
 /// `start_wall + duration` overflow is unreachable in any realistic operating window (`i64::MAX`
 /// seconds past the epoch); no guard.
-pub(super) fn project_wall(ds: &DriverState, t: Instant) -> WireTime {
-    WireTime::from(ds.start_wall + t.saturating_duration_since(ds.start_instant))
+pub(super) fn project_wall(driver_state: &DriverState, at: Instant) -> WireTime {
+    WireTime::from(
+        driver_state.start_wall + at.saturating_duration_since(driver_state.start_instant),
+    )
 }
 
 /// Project how a Sub's last run ended, at `at` ([`specter_core::FireHistory::last_run`]), onto the
 /// wire: the `list` row's and the `show` detail block's `last_run`.
-pub(super) fn project_last_run(ds: &DriverState, (at, end): (Instant, RunEnd)) -> WireLastRun {
+pub(super) fn project_last_run(
+    driver_state: &DriverState, (at, end): (Instant, RunEnd),
+) -> WireLastRun {
     WireLastRun {
-        at: project_wall(ds, at),
+        at: project_wall(driver_state, at),
         commands: end.commands,
         failures: end.failures.map(WireFailures::from),
     }

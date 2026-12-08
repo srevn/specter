@@ -4,14 +4,14 @@
 use super::Harness;
 use specter_actuator::testkit::{per_file_effect, steps_program};
 use specter_core::Input;
-use specter_core::testkit::nz;
+use specter_core::testkit::non_zero;
 use std::time::{Duration, Instant};
 
 #[test]
 fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
     // With cap=2 and four distinct (sub, resource) pairs, the wall-clock time should be ~2x a single
     // child's runtime, not ~4x.
-    let mut h = Harness::new(nz(2));
+    let mut h = Harness::new(non_zero(2));
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for i in 0..4 {
@@ -42,7 +42,7 @@ fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
 fn per_sub_serializes_per_file_burst() {
     // Same Sub, four distinct resources → 4 PerFile keys; cap=4 so the permits aren't binding. A
     // Sub's Effects run one at a time all the same. Expect wall-time ~4x a single child's runtime.
-    let mut h = Harness::new(nz(4));
+    let mut h = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for i in 0..4 {
@@ -68,7 +68,7 @@ fn per_sub_serializes_per_file_burst() {
 #[test]
 fn distinct_subs_run_concurrently_under_cap() {
     // Distinct Subs and cap=4 → all 4 run concurrently; wall-time ~1x.
-    let mut h = Harness::new(nz(4));
+    let mut h = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
     let start = Instant::now();
     for i in 0..4 {
@@ -95,7 +95,7 @@ fn distinct_subs_run_concurrently_under_cap() {
 #[test]
 fn engine_receives_one_effect_complete_per_spawn() {
     // Sanity: the actuator emits exactly one EffectComplete per Effect; the wait_for helper counts.
-    let mut h = Harness::new(nz(4));
+    let mut h = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
     h.submit(per_file_effect(1, 1, 1, 1, steps_program([["/bin/sh", "-c", "exit 0"]]), dir.path()));
     h.submit(per_file_effect(2, 2, 2, 2, steps_program([["/bin/sh", "-c", "exit 0"]]), dir.path()));

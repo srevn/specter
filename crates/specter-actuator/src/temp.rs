@@ -1,9 +1,9 @@
 //! Tmp diff file lifecycle (`SPECTER_DIFF_PATH`).
 //!
-//! Path: `temp_dir.join("specter-{actuator_pid}-{corr:016x}.diff")`. Actuator-pid is used (not the
-//! child pid; child pid isn't known until after `Command::spawn`, but the env var must be set
-//! *before* spawn). Correlation is hex-padded to 16 chars for stable lexicographic ordering. Both
-//! `temp_dir` and `actuator_pid` are captured once at actuator startup and held on
+//! Path: `temp_dir.join("specter-{actuator_pid}-{correlation:016x}.diff")`. Actuator-pid is used
+//! (not the child pid; child pid isn't known until after `Command::spawn`, but the env var must be
+//! set *before* spawn). Correlation is hex-padded to 16 chars for stable lexicographic ordering.
+//! Both `temp_dir` and `actuator_pid` are captured once at actuator startup and held on
 //! `pool::state::ActuatorState` — no per-Effect `getenv` or `getpid` syscall on the spawn path.
 //!
 //! Format (one entry per line, tab-separated, in this order):
@@ -12,8 +12,8 @@
 //! created<TAB><relative-path><TAB><inode>
 //! deleted<TAB><relative-path><TAB><inode>
 //! modified<TAB><relative-path><TAB><inode>
-//! renamed_from<TAB><old-rel-path><TAB><inode>
-//! renamed_to<TAB><new-rel-path><TAB><inode>
+//! renamed_from<TAB><old-relative-path><TAB><inode>
+//! renamed_to<TAB><new-relative-path><TAB><inode>
 //! ```
 //!
 //! Each rename emits two consecutive lines (same inode in both, since a rename keeps its inode within
@@ -22,13 +22,13 @@
 //!
 //! # Lifecycle
 //!
-//! [`DiffTmpFile::create`] is atomic from the caller's perspective: either the file is fully written
+//! [`DiffTempFile::create`] is atomic from the caller's perspective: either the file is fully written
 //! and `sync_data`-flushed (`Ok`), or no file exists on disk (the `Err` arm runs a rollback unlink
 //! before returning). Callers treating `Err` as "no file to track" are correct by construction.
 //!
 //! The handle is owned by its `pool::state::Plan`, which every step of the plan reads it from, and
 //! dropped when the plan ends (`pool::state::ActuatorState::finish`), before its completion is sent:
-//! [`DiffTmpFile::drop`] unlinks the file (best-effort, ENOENT-silent). The leak-on-process-crash
+//! [`DiffTempFile::drop`] unlinks the file (best-effort, ENOENT-silent). The leak-on-process-crash
 //! case (no `Drop` runs on `process::exit`) is acceptable — a daemon crash is rare and tmpfiles.d /
 //! periodic sweeps catch the orphan.
 //!
@@ -45,24 +45,24 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-/// Creation mode for the diff tmp file. `0o600` is owner read/write only: the tab-separated body
+/// Creation mode for the diff temp file. `0o600` is owner read/write only: the tab-separated body
 /// discloses watched-path segments and inode numbers, and `temp_dir` is a shared location (real
 /// `/tmp` on Linux) that other local users can list. Applied at `open` time, so the file is never
 /// observable at a wider mode.
 const DIFF_FILE_MODE: u32 = 0o600;
 
-/// Owned handle to an actuator-materialised diff tmp file.
+/// Owned handle to an actuator-materialised diff temp file.
 ///
 /// Construction succeeds only when the file is fully written and `sync_data`-flushed; on any I/O
 /// error the partially-written file is rolled back (best-effort unlink) before [`Self::create`]
 /// returns. The handle's `Drop` impl unlinks the file (best-effort, ENOENT-silent) when its plan
 /// ends — see the module docs for the per-plan lifecycle.
 #[derive(Debug)]
-pub(crate) struct DiffTmpFile {
+pub(crate) struct DiffTempFile {
     path: PathBuf,
 }
 
-impl DiffTmpFile {
+impl DiffTempFile {
     /// Allocate a path under `temp_dir` and atomically materialise the [`Diff`] into it. The file's
     /// name follows `specter-{actuator_pid}-{correlation:016x}.diff` (hex-padded correlation for
     /// stable lexicographic ordering across many concurrent Effects in the same `temp_dir`). On any
@@ -82,74 +82,87 @@ impl DiffTmpFile {
     }
 }
 
-impl Drop for DiffTmpFile {
+impl Drop for DiffTempFile {
     fn drop(&mut self) {
         unlink_quiet(&self.path);
     }
 }
 
-/// Build the tmp path. Pure function; the caller decides whether to create the file at the returned
+/// Build the temp path. Pure function; the caller decides whether to create the file at the returned
 /// location.
 fn build_path(temp_dir: &Path, actuator_pid: u32, correlation: CorrelationId) -> PathBuf {
-    temp_dir.join(format!("specter-{actuator_pid}-{corr:016x}.diff", corr = correlation.as_u64()))
+    temp_dir.join(format!(
+        "specter-{actuator_pid}-{correlation:016x}.diff",
+        correlation = correlation.as_u64()
+    ))
 }
 
 /// Write the [`Diff`] to `path` in the tab-separated format documented in this module's header,
 /// creating `path` at [`DIFF_FILE_MODE`] (owner-only). The `BufWriter` coalesces the per-entry
 /// `writeln!` calls into one `write` syscall at flush time.
 fn write_diff(path: &Path, diff: &Diff) -> io::Result<()> {
-    let f = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(DIFF_FILE_MODE)
         .open(path)?;
-    let mut buf = std::io::BufWriter::new(f);
-    for e in &diff.created {
-        write_entry(&mut buf, "created", e)?;
+    let mut buf = std::io::BufWriter::new(file);
+    for entry in &diff.created {
+        write_entry(&mut buf, "created", entry)?;
     }
-    for e in &diff.deleted {
-        write_entry(&mut buf, "deleted", e)?;
+    for entry in &diff.deleted {
+        write_entry(&mut buf, "deleted", entry)?;
     }
-    for e in &diff.modified {
-        write_entry(&mut buf, "modified", e)?;
+    for entry in &diff.modified {
+        write_entry(&mut buf, "modified", entry)?;
     }
-    for r in &diff.renamed {
-        write_rename(&mut buf, r)?;
+    for rename in &diff.renamed {
+        write_rename(&mut buf, rename)?;
     }
     // `into_inner` flushes the buffer; an IntoInnerError carries the flush failure as its inner
     // `io::Error`.
     buf.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_data()
 }
 
-fn write_entry<W: Write>(w: &mut W, kind: &str, e: &EntryRef) -> io::Result<()> {
-    writeln!(w, "{kind}\t{seg}\t{inode}", seg = e.segment, inode = e.fs_id.inode())
+fn write_entry<W: Write>(writer: &mut W, kind: &str, entry: &EntryRef) -> io::Result<()> {
+    writeln!(
+        writer,
+        "{kind}\t{relative}\t{inode}",
+        relative = entry.relative,
+        inode = entry.fs_id.inode()
+    )
 }
 
-fn write_rename<W: Write>(w: &mut W, r: &Rename) -> io::Result<()> {
+fn write_rename<W: Write>(writer: &mut W, rename: &Rename) -> io::Result<()> {
     writeln!(
-        w,
-        "renamed_from\t{seg}\t{inode}",
-        seg = r.from.segment,
-        inode = r.from.fs_id.inode(),
+        writer,
+        "renamed_from\t{relative}\t{inode}",
+        relative = rename.from.relative,
+        inode = rename.from.fs_id.inode(),
     )?;
-    writeln!(w, "renamed_to\t{seg}\t{inode}", seg = r.to.segment, inode = r.to.fs_id.inode())?;
+    writeln!(
+        writer,
+        "renamed_to\t{relative}\t{inode}",
+        relative = rename.to.relative,
+        inode = rename.to.fs_id.inode()
+    )?;
     Ok(())
 }
 
 /// Best-effort unlink. Logs at `warn` on non-`NotFound` errors; ENOENT (already gone) is silent so
-/// the [`DiffTmpFile::drop`] arm tolerates a concurrent external unlink.
+/// the [`DiffTempFile::drop`] arm tolerates a concurrent external unlink.
 fn unlink_quiet(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != io::ErrorKind::NotFound
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
     {
-        tracing::warn!(?path, ?e, "tmp diff file cleanup failed");
+        tracing::warn!(?path, ?error, "tmp diff file cleanup failed");
     }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Sibling unit tests for [`crate::tmp`].
+    //! Sibling unit tests for [`crate::temp`].
 
     use super::*;
     use compact_str::CompactString;
@@ -158,7 +171,7 @@ mod tests {
 
     fn entry(seg: &str, inode: u64) -> EntryRef {
         EntryRef {
-            segment: CompactString::from(seg),
+            relative: CompactString::from(seg),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(inode, 0),
         }
@@ -172,7 +185,7 @@ mod tests {
     fn create_uses_provided_temp_dir_pid_and_correlation_in_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let handle =
-            DiffTmpFile::create(dir.path(), 42, CorrelationId::from(0xab), &Diff::default())
+            DiffTempFile::create(dir.path(), 42, CorrelationId::from(0xab), &Diff::default())
                 .expect("create");
         let path = handle.path();
         assert!(
@@ -195,7 +208,7 @@ mod tests {
             renamed: smallvec![Rename { from: entry("from", 4), to: entry("to", 4) }],
         };
         let handle =
-            DiffTmpFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
+            DiffTempFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
         let body = std::fs::read_to_string(handle.path()).expect("read");
         let expected = "created\tc1\t1\ndeleted\td1\t2\nmodified\tm1\t3\n\
                         renamed_from\tfrom\t4\nrenamed_to\tto\t4\n";
@@ -213,7 +226,7 @@ mod tests {
             ..Default::default()
         };
         let handle =
-            DiffTmpFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
+            DiffTempFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
         let body = std::fs::read_to_string(handle.path()).expect("read");
         let lines: Vec<&str> = body.lines().collect();
         assert_eq!(lines.len(), 4);
@@ -228,7 +241,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let diff = Diff { created: smallvec![entry("src/sub/a.c", 7)], ..Default::default() };
         let handle =
-            DiffTmpFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
+            DiffTempFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
         let body = std::fs::read_to_string(handle.path()).expect("read");
         assert!(body.contains("src/sub/a.c"));
         assert!(!body.contains("/abs"));
@@ -241,7 +254,7 @@ mod tests {
     fn create_sets_owner_only_file_mode() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let handle = DiffTmpFile::create(dir.path(), 1, CorrelationId::from(0), &Diff::default())
+        let handle = DiffTempFile::create(dir.path(), 1, CorrelationId::from(0), &Diff::default())
             .expect("create");
         let mode = std::fs::metadata(handle.path()).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "diff tmp file must be owner read/write only");
@@ -257,7 +270,7 @@ mod tests {
         let blocker = dir.path().join("not_a_dir");
         std::fs::write(&blocker, "x").expect("write blocker");
         let bad_temp = blocker.as_path();
-        let result = DiffTmpFile::create(bad_temp, 1, CorrelationId::from(0), &Diff::default());
+        let result = DiffTempFile::create(bad_temp, 1, CorrelationId::from(0), &Diff::default());
         assert!(result.is_err(), "create must fail when temp_dir is a regular file");
         let expected_path = bad_temp.join("specter-1-0000000000000000.diff");
         assert!(
@@ -271,7 +284,7 @@ mod tests {
     fn drop_unlinks_existing_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let handle =
-            DiffTmpFile::create(dir.path(), 1, CorrelationId::from(0xc0), &Diff::default())
+            DiffTempFile::create(dir.path(), 1, CorrelationId::from(0xc0), &Diff::default())
                 .expect("create");
         let path = handle.path().to_path_buf();
         assert!(path.exists(), "file exists pre-drop");
@@ -280,11 +293,11 @@ mod tests {
     }
 
     /// ENOENT-silent contract: a concurrent external unlink between create and drop must not panic
-    /// the daemon thread. Pins the `unlink_quiet` arm in [`DiffTmpFile::drop`].
+    /// the daemon thread. Pins the `unlink_quiet` arm in [`DiffTempFile::drop`].
     #[test]
     fn drop_silent_when_file_already_unlinked() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let handle = DiffTmpFile::create(dir.path(), 1, CorrelationId::from(0), &Diff::default())
+        let handle = DiffTempFile::create(dir.path(), 1, CorrelationId::from(0), &Diff::default())
             .expect("create");
         let path = handle.path().to_path_buf();
         std::fs::remove_file(&path).expect("preremove");

@@ -38,17 +38,17 @@ impl Spawner for OsSpawner {
         // dup2 onto its fd 0 or 1 clears the flag there only, and the parent's end keeps it.
         let mut children: Vec<Box<dyn Child>> = Vec::with_capacity(stages.len());
         let mut link: Option<io::PipeReader> = None;
-        for (idx, stage) in stages.iter().enumerate() {
-            let mut cmd = build_command(stage, cwd, self.open_file_limit);
+        for (index, stage) in stages.iter().enumerate() {
+            let mut command = build_command(stage, cwd, self.open_file_limit);
             if let Some(read) = link.take() {
-                cmd.stdin(read);
+                command.stdin(read);
             }
-            if idx + 1 < stages.len() {
+            if index + 1 < stages.len() {
                 let (read, write) = io::pipe().inspect_err(|_| rollback(&children))?;
-                cmd.stdout(write);
+                command.stdout(write);
                 link = Some(read);
             }
-            let child = cmd.spawn().inspect_err(|_| rollback(&children))?;
+            let child = command.spawn().inspect_err(|_| rollback(&children))?;
             children.push(Box::new(OsChild { pid: child.id() }));
         }
         Ok(children)
@@ -77,8 +77,9 @@ impl Spawner for OsSpawner {
 /// binaries by name. The child inherits every variable the daemon was started with, credentials
 /// included: a supervisor's environment is scrubbed before it starts the daemon.
 fn build_command(stage: &StageSpec<'_>, cwd: &Path, open_file_limit: Option<rlim_t>) -> Command {
-    let mut cmd = Command::new(&stage.program);
-    cmd.args(&stage.args)
+    let mut command = Command::new(&stage.program);
+    command
+        .args(&stage.args)
         .envs(stage.env.iter().map(|e| (e.key, e.value.as_ref())))
         .current_dir(cwd)
         .process_group(0)
@@ -94,10 +95,10 @@ fn build_command(stage: &StageSpec<'_>, cwd: &Path, open_file_limit: Option<rlim
         // and an exec while another thread of the parent holds a lock.
         #[expect(unsafe_code, reason = "pre_exec is unsafe: its hook runs between fork and exec")]
         unsafe {
-            cmd.pre_exec(move || open_file_limit.map_or(Ok(()), set_open_file_limit));
+            command.pre_exec(move || open_file_limit.map_or(Ok(()), set_open_file_limit));
         }
     }
-    cmd
+    command
 }
 
 /// Set the soft open-file limit to `soft`. The hard one is read here, not carried from the daemon's
@@ -114,11 +115,11 @@ fn set_open_file_limit(soft: rlim_t) -> io::Result<()> {
 /// the outcome.
 fn rollback(children: &[Box<dyn Child>]) {
     for child in children {
-        if let Err(e) = child.signal_kill() {
-            tracing::warn!(pid = child.pid(), ?e, "spawn rollback: SIGKILL failed");
+        if let Err(error) = child.signal_kill() {
+            tracing::warn!(pid = child.pid(), ?error, "spawn rollback: SIGKILL failed");
         }
-        if let Err(e) = child.wait() {
-            tracing::warn!(pid = child.pid(), ?e, "spawn rollback: wait failed");
+        if let Err(error) = child.wait() {
+            tracing::warn!(pid = child.pid(), ?error, "spawn rollback: wait failed");
         }
     }
 }
@@ -145,16 +146,16 @@ impl Child for OsChild {
             if reaped != -1 {
                 break;
             }
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
             }
         }
         let status = ExitStatus::from_raw(status);
         Ok(if status.success() {
             EffectOutcome::Ok
-        } else if let Some(sig) = status.signal() {
-            EffectOutcome::Failed(Termination::Signal(sig))
+        } else if let Some(signal) = status.signal() {
+            EffectOutcome::Failed(Termination::Signal(signal))
         } else {
             // Non-signal Unix exit always carries a code; the `None` arm is a defensive fallback,
             // not a reachable state.
@@ -184,13 +185,13 @@ fn pid_from_u32(pid: u32) -> nix::unistd::Pid {
     nix::unistd::Pid::from_raw(i32::try_from(pid).expect("kernel pid_max is well below i32::MAX"))
 }
 
-/// Sends `sig` to the group `pid` leads; a group already gone is no error. `EPERM` is a group with
-/// no member the daemon may signal — on macOS also one whose every member has exited unreaped, as a
-/// stage's own process has in the instant before its wait reaps it: xnu skips a zombie
+/// Sends `signal` to the group `pid` leads; a group already gone is no error. `EPERM` is a group
+/// with no member the daemon may signal — on macOS also one whose every member has exited unreaped,
+/// as a stage's own process has in the instant before its wait reaps it: xnu skips a zombie
 /// (`bsd/kern/kern_sig.c killpg1`), where Linux and FreeBSD count it signalled and answer `0`
 /// (`kernel/signal.c __kill_pgrp_info`, `sys/kern/kern_sig.c killpg1`).
-fn signal_group(pid: u32, sig: Signal) -> io::Result<()> {
-    match killpg(pid_from_u32(pid), sig) {
+fn signal_group(pid: u32, signal: Signal) -> io::Result<()> {
+    match killpg(pid_from_u32(pid), signal) {
         Ok(()) | Err(Errno::ESRCH) => Ok(()),
         Err(e) => Err(io::Error::from(e)),
     }

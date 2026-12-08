@@ -249,11 +249,11 @@ impl Engine {
     /// [`Self::emit_owner_probe`]): the same one-`profiles`-resolution shape, resolving the owner's
     /// state into the outgoing `ProbeRequest` rather than this response-demux route.
     pub(crate) fn profile_probe_gate(
-        &self, profile: ProfileId,
+        &self, id: ProfileId,
     ) -> Option<(ProbeCorrelation, ProfileProbeRoute)> {
-        let p = self.profiles.get(profile)?;
-        let correlation = p.state().probe_correlation()?;
-        let route = match p.state() {
+        let profile = self.profiles.get(id)?;
+        let correlation = profile.state().probe_correlation()?;
+        let route = match profile.state() {
             ProfileState::Pending(_) => Some(ProfileProbeRoute::Descent),
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
                 PreFirePhase::Verifying { reach, target, sent, .. } => {
@@ -401,7 +401,7 @@ impl Engine {
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
         // `Copy` carrier classification: which carrier, and — for a proof walk's — its root and a
         // borrow of the obligation its phase holds, all read off state. The borrow is tied to the
-        // stable `&Profile` (`p`), so it stays valid for the whole resolution.
+        // stable `&Profile` (`profile`), so it stays valid for the whole resolution.
         #[derive(Clone, Copy)]
         enum Carrier<'a> {
             /// Profile `Pending` — the `Descent` wire is the prefix path plus the awaited head
@@ -415,8 +415,8 @@ impl Engine {
             Proof { target: ResourceId, obligation: &'a ProofObligation },
         }
 
-        let p = self.profiles.get(owner)?;
-        let anchor = p.resource();
+        let profile = self.profiles.get(owner)?;
+        let anchor = profile.resource();
 
         // Read the correlation BACK off the armed slot via the *same* pub projection
         // `pending_probe_for` reads (`probe_correlation` is `pub(crate)` to `core`; the engine never
@@ -426,11 +426,11 @@ impl Engine {
         // a probe-bearing carrier (Batching / Draining / Awaiting / Idle hold no slot), so those
         // arms are structurally dead when the read-back succeeded; they fold to `None` exactly as
         // the response gate's twin arms do.
-        let correlation = p.state().probe_correlation()?;
-        let carrier = match p.state() {
+        let correlation = profile.state().probe_correlation()?;
+        let carrier = match profile.state() {
             ProfileState::Pending(d) => Carrier::Descent {
                 prefix: d.current_prefix(),
-                segment: d.remaining_components().head(),
+                segment: d.remaining_segments().head(),
             },
             ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
                 PreFirePhase::Verifying { target, obligation, .. } => {
@@ -459,7 +459,7 @@ impl Engine {
             Carrier::Descent { segment, .. } => {
                 ProbeRequest::Descent { owner, correlation, target_path, segment: segment.clone() }
             }
-            Carrier::Proof { obligation, .. } => match p.kind() {
+            Carrier::Proof { obligation, .. } => match profile.kind() {
                 Some(ResourceKind::File) => {
                     ProbeRequest::AnchorFile { owner, correlation, target_path }
                 }
@@ -467,9 +467,9 @@ impl Engine {
                 // `Vanished` on a kind mismatch and the engine recovers via descent. The proof
                 // obligation's chains are shared with the phase that holds them, not copied.
                 _ => {
-                    let scan_config = Arc::clone(p.config_shared());
-                    let captured_with = p.config_hash();
-                    let prior = p
+                    let scan_config = Arc::clone(profile.config_shared());
+                    let captured_with = profile.config_hash();
+                    let prior = profile
                         .view_dir()
                         .and_then(|root| subtree_at_dir(root, anchor, target, &self.tree));
                     // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
@@ -502,7 +502,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::{DescentOutcome, ProofOutcome, WalkerContractViolation};
-    use specter_core::testkit::{dir_snap, file_leaf};
+    use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{EntryKind, ProbeFailure, ProbeOutcome, ProofAuthority};
 
     /// The proof-route parse (`Verifying` / `Rebasing`) accepts the four quiescence shapes one-to-one
@@ -516,7 +516,7 @@ mod tests {
         ));
         assert!(matches!(
             ProofOutcome::try_from(ProbeOutcome::SubtreeProven {
-                snapshot: dir_snap(&[]),
+                snapshot: dir_snapshot(&[]),
                 authority: ProofAuthority::Authoritative,
             }),
             Ok(ProofOutcome::SubtreeProven { .. }),
@@ -559,7 +559,7 @@ mod tests {
         ));
         assert!(matches!(
             DescentOutcome::try_from(ProbeOutcome::SubtreeProven {
-                snapshot: dir_snap(&[]),
+                snapshot: dir_snapshot(&[]),
                 authority: ProofAuthority::Authoritative,
             }),
             Err(WalkerContractViolation),

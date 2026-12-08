@@ -96,10 +96,10 @@ impl ProbeSlot {
         Self { inner: None }
     }
 
-    /// An armed slot carrying correlation `c`.
+    /// An armed slot carrying `correlation`.
     #[must_use]
-    pub const fn armed(c: ProbeCorrelation) -> Self {
-        Self { inner: Some(c) }
+    pub const fn armed(correlation: ProbeCorrelation) -> Self {
+        Self { inner: Some(correlation) }
     }
 
     /// Identity of the in-flight probe, or `None` if idle.
@@ -111,13 +111,13 @@ impl ProbeSlot {
     /// Arm an idle slot. Unconditional assert on a double-arm: a re-arm without an intervening
     /// [`Self::disarm`] would orphan the prior correlation, so this is a programming error that must
     /// surface in every build, not a silent overwrite.
-    pub fn arm(&mut self, c: ProbeCorrelation) {
+    pub fn arm(&mut self, correlation: ProbeCorrelation) {
         assert!(
             self.inner.is_none(),
             "ProbeSlot armed while already armed \
              (prior correlation would be orphaned, its response stale-detected)",
         );
-        self.inner = Some(c);
+        self.inner = Some(correlation);
     }
 
     /// The single consume primitive: take the slot idle and return the prior correlation (`None` if

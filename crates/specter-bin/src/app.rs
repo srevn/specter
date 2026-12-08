@@ -20,9 +20,9 @@
 //! 3. **Sensor watcher + config watcher** — kernel fd handles that will register against the
 //!    reactor's [`mio::Poll`]; constructed before the [`Reactor`] takes ownership.
 //! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and
-//!    `sockpath::precheck_bind_parent` checks its parent dir before `sockpath::bind_socket_atomic`
-//!    writes the socket file with the correct permissions; the returned
-//!    [`UnlinkGuard`](sockpath::UnlinkGuard) cleans up on graceful shutdown or panic.
+//!    `socket::precheck_bind_parent` checks its parent dir before `socket::bind_socket_atomic` writes
+//!    the socket file with the correct permissions; the returned [`UnlinkGuard`](socket::UnlinkGuard)
+//!    cleans up on graceful shutdown or panic.
 //! 5. **Channels** — [`ActuatorIO::pair`] for the actuator seam, plus two `unbounded::<Input>()`
 //!    channels paired with the Reactor's [`WakeHandle`](crate::driver::WakeHandle) for the prober +
 //!    actuator wake'd-channels.
@@ -54,12 +54,12 @@
 
 use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, ReloadTrigger, WakingSink};
-use crate::ipc::{resolve, sockpath};
+use crate::ipc::{resolve, socket};
 use crate::loader::Loader;
 use crate::log;
 use crate::signals;
 use specter_actuator::{EffectCompleteSender, RunWiring, SubprocessActuator};
-use specter_config::{Config, DaemonArgs, FileMeta};
+use specter_config::{Config, DaemonArgs, FileMetadata};
 use specter_core::{EffectCompletion, Input, SendError};
 use specter_engine::Engine;
 use specter_sensor::{
@@ -123,18 +123,18 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let signals = signals::register_signal_handlers()
         .map_err(|error| eprintln!("specter: signal-hook init failed: {error}"))?;
 
-    // 2. Load config (fail-fast, before the log). `from_path_with_meta` captures `FileMeta`
+    // 2. Load config (fail-fast, before the log). `from_path_with_metadata` captures `FileMetadata`
     //    atomically with the bytes via a single `File` handle — closing the startup TOCTOU between
     //    the content read and a separate path-level lstat. The captured value seeds
-    //    `loader.config_meta` and is consulted by the auto-reload settle filter to decide whether a
-    //    watcher pulse reflects substantive change.
-    let (initial_config, initial_meta) = Config::from_path_with_meta(&config)
+    //    `loader.config_metadata` and is consulted by the auto-reload settle filter to decide whether
+    //    a watcher pulse reflects substantive change.
+    let (initial_config, initial_metadata) = Config::from_path_with_metadata(&config)
         .map_err(|error| eprintln!("specter: config load failed:\n{error}"))?;
 
     // 3. The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
     //    `ValidationIssue` (not wrapped in `ConfigError::Validate`): the issue's own `Display`
     //    carries the field + detail + kind, so we forward it verbatim.
-    let log_cfg = initial_config
+    let log_config = initial_config
         .log
         .clone()
         .merge_cli(log_level, log_destination, log_path.as_deref())
@@ -142,16 +142,16 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // `_log_guard` drops last, after the last line, and its drop stops the log file's writer once
     // it has written what was queued.
     let (log_handle, _log_guard) =
-        log::init(&log_cfg).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
+        log::init(&log_config).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
     // Emit the same `disabled_watches` summary as the config-loaded log so an operator booting
     // Specter with a mostly-disabled config sees *which* entries are disabled at startup, not just
     // a watch count that omits them. `discovery` counts the dynamic entries of `watches` — the
     // operator's "how many patterns" view.
     let disabled_watches = initial_config.disabled_names();
     tracing::info!(
-        level = ?log_cfg.level,
-        destination = ?log_cfg.destination,
-        path = ?log_cfg.path.as_ref().map(|p| p.display().to_string()),
+        level = ?log_config.level,
+        destination = ?log_config.destination,
+        path = ?log_config.path.as_ref().map(|p| p.display().to_string()),
         watches = initial_config.watches.len(),
         discovery = initial_config.dynamic_count(),
         ?disabled_watches,
@@ -159,10 +159,10 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         "specter starting"
     );
     // 4. Bin-side reload state — handed to the engine driver and mutated only via
-    //    `Loader::rotate_apply` / `rotate_meta_only` (the sole-writer claim on `Loader`'s module
+    //    `Loader::rotate_apply` / `rotate_metadata_only` (the sole-writer claim on `Loader`'s module
     //    rustdoc). Fields are private; `Loader::new` is the one production construction site that
     //    touches them.
-    let loader = Loader::new(initial_config, log_cfg, initial_meta);
+    let loader = Loader::new(initial_config, log_config, initial_metadata);
 
     // 5. Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
     //    registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
@@ -202,8 +202,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     } else {
         match default_config_watcher(&config) {
             Ok(w) => Some(w),
-            Err(e) => {
-                tracing::warn!(?e, "config watcher init failed; SIGHUP-only reload");
+            Err(error) => {
+                tracing::warn!(?error, "config watcher init failed; SIGHUP-only reload");
                 None
             }
         }
@@ -225,10 +225,10 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
             tracing::error!(%error, "ipc socket path unresolvable; daemon refusing to start");
         })?
         .into_commit();
-    sockpath::precheck_bind_parent(&bind).map_err(|error| {
+    socket::precheck_bind_parent(&bind).map_err(|error| {
         tracing::error!(%error, "ipc socket parent unusable; daemon refusing to start");
     })?;
-    sockpath::remove_stale_socket(&bind.path).map_err(|error| {
+    socket::remove_stale_socket(&bind.path).map_err(|error| {
         tracing::error!(
             ?error,
             source = bind.source.label(),
@@ -236,7 +236,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
             "ipc socket path unusable; daemon refusing to start",
         );
     })?;
-    let (listener, unlink_guard) = sockpath::bind_socket_atomic(&bind.path).map_err(|error| {
+    let (listener, unlink_guard) = socket::bind_socket_atomic(&bind.path).map_err(|error| {
         tracing::error!(
             ?error,
             source = bind.source.label(),
@@ -345,7 +345,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //     lives on the method, not on this caller.
     let initial_attach_break = driver.run_initial_attach().is_break();
 
-    // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_meta`
+    // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_metadata`
     //     capture (step 2) and the config-watcher's registration (the `Reactor::new` return). A
     //     single `lstat` here catches the drift; on inequality the driver runs `reload(Startup)`
     //     directly. Initial-attach has already run (#14), so the engine is in sync with the loader's
@@ -361,8 +361,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //     violate the linear-edge invariant. On a `Break` from `reload`'s own apply-branch `forward`,
     //     the inner drain runs symmetrically (see the [`EngineDriver::reload`] rustdoc).
     let drift_break = if !initial_attach_break
-        && let Ok(post_meta) = FileMeta::from_path(driver.config_path())
-        && post_meta != initial_meta
+        && let Ok(post_metadata) = FileMetadata::from_path(driver.config_path())
+        && post_metadata != initial_metadata
     {
         tracing::info!("config changed during startup; running reload now");
         driver.reload(ReloadTrigger::Startup, Instant::now()).is_ok_and(|flow| flow.is_break())
@@ -420,12 +420,12 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // immediately — clean exits return `Ok(())`; panics return `Err(payload)` so the operator log
     // carries the actual panic text rather than a Debug-formatted `Box<dyn Any>` shell.
     if let Err(payload) = actuator_handle.join() {
-        let msg = payload
+        let message = payload
             .downcast_ref::<&'static str>()
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("(non-string panic payload)");
-        tracing::error!(message = %msg, "actuator thread panicked");
+        tracing::error!(%message, "actuator thread panicked");
     }
 
     // Prober: now that the driver is dropped, only `App` holds the Arc. `try_unwrap` succeeds →
@@ -434,10 +434,10 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // safety net (boot-fail unwind, panic recovery, leaked-Arc late drop); on the happy path here
     // it fires against an already-drained pool and is a structural no-op.
     match Arc::try_unwrap(prober) {
-        Ok(mut p) => {
-            for (worker, r) in p.shutdown() {
-                if let Err(e) = r {
-                    tracing::warn!(worker, ?e, "prober worker join error");
+        Ok(mut pool) => {
+            for (worker, result) in pool.shutdown() {
+                if let Err(payload) = result {
+                    tracing::warn!(worker, ?payload, "prober worker join error");
                 }
             }
         }
@@ -523,13 +523,13 @@ fn spawn_actuator_thread(
     engine_in: Box<dyn EffectCompleteSender>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("act-pool".into()).spawn(move || {
-        let act = SubprocessActuator::new(concurrency, open_file_limit);
+        let actuator = SubprocessActuator::new(concurrency, open_file_limit);
         // No `catch_unwind` wrapper: on panic, `run` unwinds, the run's state signals every job still
         // running SIGTERM then SIGKILL as it drops, and the thread exits with the panic payload
         // intact. The caller's `actuator_handle.join()` becomes the load-bearing observation point
         // — its `Err(payload)` arm extracts the panic message for operator logs (see `run`'s
         // teardown).
-        act.run(wiring, &*engine_in);
+        actuator.run(wiring, &*engine_in);
     })
 }
 

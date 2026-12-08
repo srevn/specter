@@ -1,7 +1,7 @@
 //! The Sub an attach minted, read off a [`StepOutput`]: an [`crate::Input::AttachSub`] answers
 //! through the [`crate::Diagnostic::SubAttached`] it narrates.
 
-use crate::diag::Diagnostic;
+use crate::diagnostic::Diagnostic;
 use crate::ids::SubId;
 use crate::output::StepOutput;
 

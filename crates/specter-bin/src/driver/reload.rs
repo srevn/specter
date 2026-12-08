@@ -4,7 +4,7 @@
 
 use super::EngineDriver;
 use super::state::ReloadTrigger;
-use specter_config::{Config, ConfigError, FileMeta, LogConfig};
+use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_core::Input;
 use specter_sensor::FsWatcher;
 use std::ops::ControlFlow;
@@ -12,10 +12,10 @@ use std::time::Instant;
 
 impl<W: FsWatcher> EngineDriver<W> {
     /// The auto-reload's settled edit: once the config's pulses have been quiet past
-    /// `config_settle_until`, reload where the file's lstat moved ([`Self::config_meta_differs`]).
-    /// A sibling's write pulses the watcher on the config's directory and moves nothing, so the
-    /// filter skips its parse. A refused file is said by the log alone: nothing asked that could be
-    /// answered.
+    /// `config_settle_until`, reload where the file's lstat moved
+    /// ([`Self::config_metadata_differs`]). A sibling's write pulses the watcher on the config's
+    /// directory and moves nothing, so the filter skips its parse. A refused file is said by the
+    /// log alone: nothing asked that could be answered.
     ///
     /// `pub(super)` so the driver's tests pass a synthetic `now` across the window; `tick` passes
     /// `Instant::now()`. `Break` is [`Self::reload`]'s.
@@ -27,29 +27,30 @@ impl<W: FsWatcher> EngineDriver<W> {
             return ControlFlow::Continue(());
         }
         self.config_settle_until = None;
-        if self.config_meta_differs() {
+        if self.config_metadata_differs() {
             self.reload(ReloadTrigger::AutoReload, now).unwrap_or(ControlFlow::Continue(()))
         } else {
             ControlFlow::Continue(())
         }
     }
 
-    /// Cheap (one syscall) lstat-vs-stored-meta compare. Returns `true` if the on-disk file's
-    /// [`FileMeta`] differs from `loader.config_meta`, **or** if the lstat itself fails.
+    /// Cheap (one syscall) lstat-vs-stored-metadata compare. Returns `true` if the on-disk file's
+    /// [`FileMetadata`] differs from `loader.config_metadata`, **or** if the lstat itself fails.
     ///
     /// Treating an lstat error as "changed" is a defensive choice with two desirable properties:
     ///
     /// 1. **Recovery semantics.** An ENOENT / EACCES that recovers (operator un-deletes / chmods 644)
     ///    flips the lstat from `Err` to `Ok`, which is structurally a transition — `reload` runs on
-    ///    the next pulse and either succeeds (rotation) or fails again (parse-fail; meta NOT rotated;
-    ///    retry on next pulse).
+    ///    the next pulse and either succeeds (rotation) or fails again (parse-fail; metadata NOT
+    ///    rotated; retry on next pulse).
     /// 2. **Fail-stable.** If the file is permanently unreachable, the next pulse fires a parse
-    ///    attempt that logs and returns early. `loader.config_meta` is preserved across parse-fails,
-    ///    so the next pulse repeats — but we do not loop on our own (`config_settle_until` is
-    ///    consumed regardless), so the error is paced by external pulse rate, not internal spinning.
-    fn config_meta_differs(&self) -> bool {
-        match FileMeta::from_path(&self.config_path) {
-            Ok(m) => m != self.loader.config_meta(),
+    ///    attempt that logs and returns early. `loader.config_metadata` is preserved across
+    ///    parse-fails, so the next pulse repeats — but we do not loop on our own
+    ///    (`config_settle_until` is consumed regardless), so the error is paced by external pulse
+    ///    rate, not internal spinning.
+    fn config_metadata_differs(&self) -> bool {
+        match FileMetadata::from_path(&self.config_path) {
+            Ok(m) => m != self.loader.config_metadata(),
             Err(_) => true,
         }
     }
@@ -72,7 +73,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // First, whatever the file holds: a logrotate's reopen does not wait on a config that parses.
         self.log_handle.reopen_file();
 
-        let (new_config, new_meta) = match Config::from_path_with_meta(&self.config_path) {
+        let (new_config, new_metadata) = match Config::from_path_with_metadata(&self.config_path) {
             Ok(read) => read,
             Err(refusal) => {
                 tracing::error!(
@@ -81,10 +82,10 @@ impl<W: FsWatcher> EngineDriver<W> {
                     "config reload failed; keeping running config",
                 );
                 // The refused file's lstat, where it has one, so a fix of it reads as a change to
-                // the auto-reload (`Loader::rotate_meta_only`); where it has none, the filter takes
-                // the failed lstat itself as a change.
-                if let Ok(post_fail_meta) = FileMeta::from_path(&self.config_path) {
-                    self.loader.rotate_meta_only(post_fail_meta);
+                // the auto-reload (`Loader::rotate_metadata_only`); where it has none, the filter
+                // takes the failed lstat itself as a change.
+                if let Ok(post_fail_metadata) = FileMetadata::from_path(&self.config_path) {
+                    self.loader.rotate_metadata_only(post_fail_metadata);
                 }
                 return Err(refusal);
             }
@@ -105,18 +106,18 @@ impl<W: FsWatcher> EngineDriver<W> {
             ControlFlow::Continue(())
         } else {
             // The two modified counts apart, so triage sees at a glance whether a reload tore
-            // Profiles down (identity) or only rebound a Sub's fields in place (params).
+            // Profiles down (identity) or only rebound a Sub's fields in place (parameters).
             tracing::info!(
                 added = diff.added.len(),
                 removed = diff.removed.len(),
                 modified_identity = diff.modified_identity.len(),
-                modified_params = diff.modified_params.len(),
+                modified_params = diff.modified_parameters.len(),
                 "config reload applied",
             );
             self.step(Input::ConfigDiff(diff), now)
         };
 
-        self.loader.rotate_apply(new_config, applied_log, new_meta);
+        self.loader.rotate_apply(new_config, applied_log, new_metadata);
 
         // Prune `disabled_runtime` AFTER the loader rotation so the helper reads the freshly-applied
         // TOML. The prune runs on every successful parse (both empty-diff and apply-diff branches
@@ -174,7 +175,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             Ok(r) => r,
             Err(issue) => {
                 tracing::error!(
-                    issue = %issue,
+                    %issue,
                     "log reload failed; keeping running log config",
                 );
                 return self.loader.current_log().clone();
@@ -206,15 +207,16 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// The unfiltered diff is the raw `specter_config::diff` output; the filter is the negative side
     /// of the `disabled_runtime ↔ engine` invariant — an attach / re-attach / re-bind / detach for
     /// a runtime-disabled Sub would re-introduce or churn the engine on a Sub the operator has
-    /// disabled. The four buckets (`added`, `removed`, `modified_identity`, `modified_params`) are
-    /// name-disjoint by construction, so retaining by name on each is exhaustive. Discovery templates
-    /// are ordinary operator-named Subs here, so the runtime-disable override covers them uniformly.
+    /// disabled. The four buckets (`added`, `removed`, `modified_identity`, `modified_parameters`)
+    /// are name-disjoint by construction, so retaining by name on each is exhaustive. Discovery
+    /// templates are ordinary operator-named Subs here, so the runtime-disable override covers them
+    /// uniformly.
     pub(super) fn watch_diff(&self, new_config: &Config) -> specter_core::SubRegistryDiff {
         let mut diff = specter_config::diff(self.loader.current_config(), new_config);
         let disabled = &self.disabled_runtime;
         diff.added.retain(|r| !disabled.contains(r.name.as_str()));
         diff.modified_identity.retain(|r| !disabled.contains(r.name.as_str()));
-        diff.modified_params.retain(|r| !disabled.contains(r.name.as_str()));
+        diff.modified_parameters.retain(|r| !disabled.contains(r.name.as_str()));
         diff.removed.retain(|n| !disabled.contains(n.as_str()));
         diff
     }

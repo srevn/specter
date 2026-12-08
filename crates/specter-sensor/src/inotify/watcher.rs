@@ -116,7 +116,7 @@ impl InotifyWatcher {
             mask = format_args!("{mask:#x}"),
             "inotify add"
         );
-        let (stat, meta) = match self.watches.owner(wd) {
+        let (stat, metadata) = match self.watches.owner(wd) {
             Some(owner) if owner == resource => {
                 if let Some(entry) = self.watches.get_mut(resource) {
                     entry.held.set_events(events);
@@ -139,8 +139,10 @@ impl InotifyWatcher {
                 }
             },
         };
-        let entry =
-            InotifyEntry { wd, held: WatchedObject::new(Arc::clone(path), stat, &meta, events) };
+        let entry = InotifyEntry {
+            wd,
+            held: WatchedObject::new(Arc::clone(path), stat, &metadata, events),
+        };
         if let Some(held) = self.watches.place(resource, entry) {
             self.release(held);
         }
@@ -171,8 +173,13 @@ impl InotifyWatcher {
             );
             return;
         };
-        if let Err(e) = self.add_watch(fd, mask) {
-            tracing::warn!(%other, wd, error = ?e, "inotify mask give-back failed; it keeps the asker's");
+        if let Err(error) = self.add_watch(fd, mask) {
+            tracing::warn!(
+                %other,
+                wd,
+                ?error,
+                "inotify mask give-back failed; it keeps the asker's"
+            );
         }
     }
 
@@ -180,10 +187,14 @@ impl InotifyWatcher {
     /// had reaped it (its inode was deleted), its `IN_IGNORED` queued then; anything else is
     /// unexpected.
     fn release(&self, wd: libc::c_int) {
-        if let Err(e) = ffi::inotify_rm_watch(&self.inotify_fd, wd)
-            && e.raw_os_error() != Some(libc::EINVAL)
+        if let Err(error) = ffi::inotify_rm_watch(&self.inotify_fd, wd)
+            && error.raw_os_error() != Some(libc::EINVAL)
         {
-            tracing::warn!(wd, error = ?e, "inotify_rm_watch failed (non-EINVAL); kernel-side state may leak");
+            tracing::warn!(
+                wd,
+                ?error,
+                "inotify_rm_watch failed (non-EINVAL); kernel-side state may leak"
+            );
         }
     }
 
@@ -194,9 +205,9 @@ impl InotifyWatcher {
     /// the failure again and reports it.
     fn read_when_due(&mut self) {
         if self.read_at.elapsed() >= Self::PACE
-            && let Err(e) = self.read_queue()
+            && let Err(error) = self.read_queue()
         {
-            tracing::debug!(error = ?e, "inotify read inside a call failed; the drain reads again");
+            tracing::debug!(?error, "inotify read inside a call failed; the drain reads again");
         }
     }
 
@@ -207,16 +218,16 @@ impl InotifyWatcher {
     /// FFI helper; any other error stops the read.
     fn read_queue(&mut self) -> io::Result<()> {
         loop {
-            let n_bytes = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)?;
-            if n_bytes == 0 {
+            let filled = ffi::read_inotify(&self.inotify_fd, &mut self.read_buf)?;
+            if filled == 0 {
                 break;
             }
-            for rec in record::parse(&self.read_buf[..n_bytes]) {
+            for record in record::parse(&self.read_buf[..filled]) {
                 self.read += 1;
-                if rec.mask & IN_Q_OVERFLOW != 0 {
+                if record.mask & IN_Q_OVERFLOW != 0 {
                     self.overflowed = true;
                 } else {
-                    self.watches.gather(rec.wd, rec.mask);
+                    self.watches.gather(record.wd, record.mask);
                 }
             }
         }
@@ -280,7 +291,7 @@ impl FsWatcher for InotifyWatcher {
         self.watches.take_notes(|resource, mask, entry| {
             // Read off the mask before the slot's watch: the `IN_IGNORED` that follows a delete-self
             // or an unmount took the watch from its slot as a read took it.
-            let event = match normalize::gone(mask) {
+            let event = match normalize::departure(mask) {
                 Some(departure) => Some(FsEvent::Gone(departure)),
                 None => {
                     debug_assert!(
@@ -322,7 +333,9 @@ impl InotifyEntry {
             WatchKind::Dir => moved.then(|| self.held.named()),
         };
         let (notes, look) = match look {
-            Some(Ok(Some(meta))) => (if moved { notes | NoteSet::LINK } else { notes }, Some(meta)),
+            Some(Ok(Some(metadata))) => {
+                (if moved { notes | NoteSet::LINK } else { notes }, Some(metadata))
+            }
             Some(Ok(None)) if moved => return Some(FsEvent::Gone(Departure::Renamed)),
             Some(Ok(None)) if mask & IN_ATTRIB != 0 => {
                 return Some(FsEvent::Gone(Departure::Removed));

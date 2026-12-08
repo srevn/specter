@@ -12,7 +12,7 @@ use std::path::Path;
 /// dropped.
 fn load(name: &str) -> Result<Config, ConfigError> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/config/fixtures").join(name);
-    Config::from_path_with_meta(&path).map(|(config, _)| config)
+    Config::from_path_with_metadata(&path).map(|(config, _)| config)
 }
 
 fn validation_errors(err: ConfigError) -> Vec<ValidationIssue> {

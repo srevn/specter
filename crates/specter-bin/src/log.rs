@@ -59,35 +59,35 @@ impl Drop for LogGuard {
     }
 }
 
-/// Build the log `cfg` names and install it for every thread: once a process.
-pub(crate) fn init(cfg: &LogConfig) -> io::Result<(LogHandle, LogGuard)> {
-    let (subscriber, handle, guard) = build(cfg)?;
+/// Build the log `config` names and install it for every thread: once a process.
+pub(crate) fn init(config: &LogConfig) -> io::Result<(LogHandle, LogGuard)> {
+    let (subscriber, handle, guard) = build(config)?;
     tracing::dispatcher::set_global_default(subscriber).map_err(io::Error::other)?;
     Ok((handle, guard))
 }
 
-/// The log `cfg` names, not installed: its subscriber, the handle a reload takes, and the guard that
-/// stops a log file's writer. A log file is opened here, so a path that cannot be opened fails the
-/// start with an error that names it.
-pub(crate) fn build(cfg: &LogConfig) -> io::Result<(Dispatch, LogHandle, LogGuard)> {
-    match cfg.destination {
+/// The log `config` names, not installed: its subscriber, the handle a reload takes, and the guard
+/// that stops a log file's writer. A log file is opened here, so a path that cannot be opened fails
+/// the start with an error that names it.
+pub(crate) fn build(config: &LogConfig) -> io::Result<(Dispatch, LogHandle, LogGuard)> {
+    match config.destination {
         LogDestination::Stderr => {
             let (subscriber, level) = subscriber(
-                cfg.level,
+                config.level,
                 io::stderr(),
                 style::resolve(ColorWhen::Auto, Stream::Stderr),
             );
             Ok((subscriber, LogHandle { level, writer: None }, LogGuard { writer: None }))
         }
         LogDestination::File => {
-            let path = cfg.path.as_ref().ok_or_else(|| {
+            let path = config.path.as_ref().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "LogDestination::File requires a path; caller must validate",
                 )
             })?;
             let (writer, queue) = file::spawn_writer(path)?;
-            let (subscriber, level) = subscriber(cfg.level, queue, Styler::Plain);
+            let (subscriber, level) = subscriber(config.level, queue, Styler::Plain);
             Ok((
                 subscriber,
                 LogHandle { level, writer: Some(writer.clone()) },
@@ -97,15 +97,15 @@ pub(crate) fn build(cfg: &LogConfig) -> io::Result<(Dispatch, LogHandle, LogGuar
     }
 }
 
-/// The log's subscriber over `writer`, its lines painted by `sty`, and the level a reload stores
+/// The log's subscriber over `writer`, its lines painted by `styler`, and the level a reload stores
 /// through.
-fn subscriber<W>(level: LogLevel, writer: W, sty: Styler) -> (Dispatch, Arc<AtomicLevel>)
+fn subscriber<W>(level: LogLevel, writer: W, styler: Styler) -> (Dispatch, Arc<AtomicLevel>)
 where
     W: Send + Sync + 'static,
     for<'w> &'w W: io::Write,
 {
     let level = Arc::new(AtomicLevel::new(level));
-    (Dispatch::new(Log { level: Arc::clone(&level), writer, sty }), level)
+    (Dispatch::new(Log { level: Arc::clone(&level), writer, styler }), level)
 }
 
 /// The finest line a log takes: its subscriber loads it, and a reload stores it through the handle.
@@ -155,7 +155,7 @@ impl AtomicLevel {
 struct Log<W> {
     level: Arc<AtomicLevel>,
     writer: W,
-    sty: Styler,
+    styler: Styler,
 }
 
 thread_local! {
@@ -178,7 +178,7 @@ where
         // Taken, not borrowed: a value whose formatting logs finds an empty line of its own, and
         // its line is written before this one.
         let mut line = LINE.take();
-        line::render(&mut line, SystemTime::now(), &thread::current(), event, self.sty);
+        line::render(&mut line, SystemTime::now(), &thread::current(), event, self.styler);
         // A log that cannot write has nowhere to say so.
         let _ = (&self.writer).write_all(line.as_bytes());
         line.clear();

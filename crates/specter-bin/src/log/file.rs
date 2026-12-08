@@ -117,8 +117,8 @@ fn write_lines(orders: &Receiver<Order>, path: &Path, file: File, dropped: &Atom
                     let _ = file.flush();
                     match open_log(path) {
                         Ok(next) => file = BufWriter::new(next),
-                        Err(e) => tracing::warn!(
-                            error = %e,
+                        Err(error) => tracing::warn!(
+                            %error,
                             "log file reopen failed; keeping existing fd"
                         ),
                     }
@@ -140,8 +140,11 @@ fn write_lines(orders: &Receiver<Order>, path: &Path, file: File, dropped: &Atom
 
 /// Open the log file at `path` for appending; the error names the path, which the open's does not.
 fn open_log(path: &Path) -> io::Result<File> {
-    OpenOptions::new().create(true).append(true).open(path).map_err(|e| {
-        io::Error::new(e.kind(), format!("failed to open log file `{}`: {e}", path.display()))
+    OpenOptions::new().create(true).append(true).open(path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("failed to open log file `{}`: {error}", path.display()),
+        )
     })
 }
 

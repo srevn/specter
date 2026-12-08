@@ -6,7 +6,7 @@
 //! when no covered descendant holds it, robust under mid-burst topology moves (interpose / reap)
 //! and across a restart from what a rebase leaves.
 
-use specter_core::testkit::{dir_snap, proven};
+use specter_core::testkit::{dir_snapshot, proven};
 use specter_core::{
     ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, OverflowScope,
     PathScope, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
@@ -15,7 +15,7 @@ use specter_core::{
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_req, answer_probe, attach,
+    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe, attach,
     attach_returning, complete_effect_to_rebasing, conclude_with, drain_due, probe_requests,
     probes, seed_to_idle, settle_timer, verify,
 };
@@ -45,15 +45,17 @@ fn two_profiles_one_resource_share_watch_demand() {
 
     let req_a = SubAttachRequest {
         scan: cfg_a,
-        ..anchor_req("build", SubAttachAnchor::Resource(resource))
+        ..anchor_request("build", SubAttachAnchor::Resource(resource))
     };
     let out_a = e.step(Input::AttachSub(req_a), Instant::now());
     let watch_count_a =
         out_a.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
     assert_eq!(watch_count_a, 1, "0→1 edge emits one Watch");
 
-    let req_b =
-        SubAttachRequest { scan: cfg_b, ..anchor_req("lint", SubAttachAnchor::Resource(resource)) };
+    let req_b = SubAttachRequest {
+        scan: cfg_b,
+        ..anchor_request("lint", SubAttachAnchor::Resource(resource))
+    };
     let out_b = e.step(Input::AttachSub(req_b), Instant::now());
     let watch_count_b =
         out_b.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
@@ -88,8 +90,8 @@ fn parent_stays_gated_across_child_run_restart() {
     // The child's view of /src/foo carries `bar` so the engine covers it as a descendant — an FsEvent
     // there can then absorb. Its burst reads `baz` beside it, which the baseline lacks, and every
     // later child response reads that same tree, so the restarted burst concludes on its baseline.
-    let child_snap = dir_snap(&[("bar", EntryKind::File, 9)]);
-    let child_changed = dir_snap(&[("bar", EntryKind::File, 9), ("baz", EntryKind::File, 10)]);
+    let child_snap = dir_snapshot(&[("bar", EntryKind::File, 9)]);
+    let child_changed = dir_snapshot(&[("bar", EntryKind::File, 9), ("baz", EntryKind::File, 10)]);
 
     // Parent: recursive @ /src, `metadata` alone — its own anchor's change drives it, and the content
     // events below it do not (the test's later residual-absorb step drives only the child). No watch
@@ -105,7 +107,7 @@ fn parent_stays_gated_across_child_run_restart() {
     );
     // The parent's cold Seed pins on one Authoritative response — drive it to a settled `Idle`
     // baseline before the child attach so the child's Seed has a clean settle window.
-    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snap(&[]), now);
+    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snapshot(&[]), now);
 
     // Child: recursive @ /src/foo, CONTENT mask so a content change at /src/foo/bar reaches the
     // child's post-fire burst.
@@ -149,7 +151,7 @@ fn parent_stays_gated_across_child_run_restart() {
         e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
-    let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let parent_changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let v_p =
         conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_p.at;
@@ -307,7 +309,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
         MAX_SETTLE,
         now,
     );
-    let parent_seeded = seed_to_idle(&mut e, parent, &dir_snap(&[]), now);
+    let parent_seeded = seed_to_idle(&mut e, parent, &dir_snapshot(&[]), now);
     let (_, child) = attach(
         &mut e,
         "child",
@@ -317,7 +319,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
         MAX_SETTLE,
         now,
     );
-    let child_seeded = seed_to_idle(&mut e, child, &dir_snap(&[]), parent_seeded);
+    let child_seeded = seed_to_idle(&mut e, child, &dir_snapshot(&[]), parent_seeded);
 
     // One change at `foo` opens both bursts, each with a look at once; the parent's look shows `x`,
     // which its baseline lacks, and its closing read concludes while the child's look is in flight,
@@ -325,7 +327,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
     let opened = child_seeded + Duration::from_millis(10);
     e.step(Input::FsEvent { resource: foo, event: FsEvent::Changed(ClassSet::STRUCTURE) }, opened);
     drain_due(&mut e, opened);
-    let changed = dir_snap(&[("x", EntryKind::File, 1)]);
+    let changed = dir_snapshot(&[("x", EntryKind::File, 1)]);
     let _ = answer_probe(&mut e, parent, proven(Arc::clone(&changed)), opened);
     drain_due(&mut e, opened + SETTLE * 2);
     let _ = verify(&mut e, parent, &changed, opened + SETTLE * 2);
@@ -383,7 +385,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
     );
     // Drive the parent's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the
     // child Seed below stays untouched).
-    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snap(&[]), now);
+    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snapshot(&[]), now);
 
     let (_, child_profile) = attach(
         &mut e,
@@ -395,7 +397,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         now,
     );
     // Drive the child's Seed, rebased strictly past the parent Seed's consumed settle window.
-    let child_seed_done = seed_to_idle(&mut e, child_profile, &dir_snap(&[]), parent_seed_done);
+    let child_seed_done = seed_to_idle(&mut e, child_profile, &dir_snapshot(&[]), parent_seed_done);
 
     // Child Standard burst FIRST (so it gates the parent), then parent's. The Seed drives pushed
     // the clock past `now`; rebase the Standard timeline past them.
@@ -414,7 +416,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
-    let parent_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let parent_changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let v_parent =
         conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_changed)), t2 + SETTLE);
     let parent_parked_at = v_parent.at;
@@ -453,7 +455,7 @@ fn interposing_covering_profile_mid_burst_does_not_strand_draining_ancestor() {
         e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child still gates the Draining parent before it stabilises",
     );
-    let child_changed = dir_snap(&[("b.rs", EntryKind::File, 2)]);
+    let child_changed = dir_snapshot(&[("b.rs", EntryKind::File, 2)]);
     let v_child = conclude_with(
         &mut e,
         child_profile,
@@ -533,7 +535,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
         attach(&mut e, "a", SubAttachAnchor::Resource(src), a_cfg, DEFAULT_EVENTS, MAX_SETTLE, now);
     // Drive A's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the B and P Seeds
     // below stay untouched).
-    let a_seed_done = seed_to_idle(&mut e, profile_a, &dir_snap(&[]), now);
+    let a_seed_done = seed_to_idle(&mut e, profile_a, &dir_snapshot(&[]), now);
 
     // B @ /src/mid (recursive): covers /src/mid/foo, so it sits on P's chain (P → B → A). It never
     // bursts — the only event under it is the `foo` content change, a descendant CONTENT event its
@@ -549,7 +551,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     );
     // Drive B's Seed, rebased strictly past A's consumed settle window. B then sits pinned at `Idle`
     // — exactly the state the later immediate-reap detach requires.
-    let b_seed_done = seed_to_idle(&mut e, profile_b, &dir_snap(&[]), a_seed_done);
+    let b_seed_done = seed_to_idle(&mut e, profile_b, &dir_snapshot(&[]), a_seed_done);
 
     // P @ /src/mid/foo (recursive), on DEFAULT_EVENTS: a closing read that shows nothing new fires,
     // and the rebase concludes on its one fully read answer.
@@ -563,7 +565,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
         now,
     );
     // Drive P's Seed, rebased strictly past B's consumed settle window.
-    let p_seed_done = seed_to_idle(&mut e, profile_p, &dir_snap(&[]), b_seed_done);
+    let p_seed_done = seed_to_idle(&mut e, profile_p, &dir_snapshot(&[]), b_seed_done);
 
     // P's Standard burst from its own anchor `foo` (drives only P), then A's own Standard burst from
     // its anchor `src`. The three Seed drives pushed the clock past `now`; rebase the Standard
@@ -588,7 +590,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
         e.profiles().get(profile_p).unwrap().holds_ancestors(),
         "P gates A (via the intermediate B) before A stabilises",
     );
-    let a_changed = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let a_changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let v_a = conclude_with(&mut e, profile_a, || proven(Arc::clone(&a_changed)), t2 + SETTLE);
     let a_parked_at = v_a.at;
     assert!(
@@ -621,7 +623,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
         e.profiles().get(profile_p).unwrap().holds_ancestors(),
         "P still gates the Draining A before it stabilises",
     );
-    let p_changed = dir_snap(&[("p.rs", EntryKind::File, 3)]);
+    let p_changed = dir_snapshot(&[("p.rs", EntryKind::File, 3)]);
     let v_p =
         conclude_with(&mut e, profile_p, || proven(Arc::clone(&p_changed)), a_parked_at + SETTLE);
     let p_parked_at = v_p.at;
@@ -706,8 +708,8 @@ fn co_located_profiles_independently_record_shared_resource_obligation() {
     // Driving A by *A's own* settle id does not touch B's independent Seed (per-Profile correlation +
     // per-Profile timer id); B is then driven by its own fresh probe, rebased strictly past A's
     // consumed window — `seed_to_idle` asserts each `profile` independently reaches `Idle`.
-    let a_seed_done = seed_to_idle(&mut e, profile_a, &dir_snap(&[]), now);
-    let b_seed_done = seed_to_idle(&mut e, profile_b, &dir_snap(&[]), a_seed_done);
+    let a_seed_done = seed_to_idle(&mut e, profile_a, &dir_snapshot(&[]), now);
+    let b_seed_done = seed_to_idle(&mut e, profile_b, &dir_snapshot(&[]), a_seed_done);
 
     // One FsEvent on the shared anchor fans to both Profiles; each opens its own Standard burst
     // seeded with the resource. The Seed drives pushed the clock past `now`; rebase past them.
@@ -782,7 +784,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
     );
     // Drive the child's Seed to a pinned `Idle` baseline (per-Profile, by-id timer steps so the
     // parent Seed below stays untouched).
-    let child_seed_done = seed_to_idle(&mut e, child_profile, &dir_snap(&[]), now);
+    let child_seed_done = seed_to_idle(&mut e, child_profile, &dir_snapshot(&[]), now);
 
     // Parent `A` @ /src — recursive, so it covers /src/child.
     let (_, parent_profile) = attach(
@@ -795,7 +797,8 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
         now,
     );
     // Drive the parent's Seed, rebased strictly past the child Seed's consumed settle window.
-    let parent_seed_done = seed_to_idle(&mut e, parent_profile, &dir_snap(&[]), child_seed_done);
+    let parent_seed_done =
+        seed_to_idle(&mut e, parent_profile, &dir_snapshot(&[]), child_seed_done);
 
     // Child Standard burst from its own anchor `child_dir`; parent Standard burst from its own anchor
     // `src`. The Seed drives pushed the clock past `now`; rebase the Standard timeline past them.
@@ -815,7 +818,7 @@ fn draining_parent_gated_by_child() -> DrainingFixture {
         e.profiles().get(child_profile).unwrap().holds_ancestors(),
         "child gates the parent before the parent stabilises",
     );
-    let parent_tree = dir_snap(&[("a.rs", EntryKind::File, 1)]);
+    let parent_tree = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     let parked_at =
         conclude_with(&mut e, parent_profile, || proven(Arc::clone(&parent_tree)), t2 + SETTLE).at;
     assert!(
@@ -879,7 +882,7 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
 
     // The child's read shows its tree as it was: it concludes on its baseline and ends, and the sweep
     // releases the ancestor.
-    let _ = answer_probe(&mut e, child_profile, proven(dir_snap(&[])), parked_at);
+    let _ = answer_probe(&mut e, child_profile, proven(dir_snapshot(&[])), parked_at);
     let reconfirm = step_reconfirm(&mut e, parent_profile, parked_at);
     let parent_read = probe_requests(&reconfirm).find(|request| request.owner() == parent_profile);
     assert!(
