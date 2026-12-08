@@ -466,9 +466,10 @@ impl std::ops::Sub for ClassSet {
 /// A live Sub's reaction: the params it runs or the spec it stamps, and the state it carries at rest
 /// — a fire history on the spawn side, a [`MintState`] on the mint side.
 ///
-/// Every spawn-field consumer dispatches on this sum, so the template case cannot be forgotten — a
-/// `Mint` Sub has no `scope`, `program`, or fire history of its own (the minted Subs' reaction lives
-/// on its spec; the mint never fires an Effect).
+/// A spawn field is reached through this sum alone — matched, or through one of [`Sub`]'s
+/// projections, `None` on the other side — so the template case cannot be forgotten: a `Mint` Sub
+/// has no `scope`, `program`, or fire history of its own (the minted Subs' reaction lives on its
+/// spec; the mint never fires an Effect).
 #[derive(Debug)]
 pub enum Reaction {
     Spawn {
@@ -558,8 +559,8 @@ impl Sub {
         self.profile
     }
 
-    /// This Sub's reaction — the variant dispatch every spawn-field consumer routes through, so the
-    /// `Mint` case cannot be silently misread as a firing Sub.
+    /// This Sub's reaction, for a reader of both variants; a reader of one takes its projection
+    /// ([`Self::spawn_spec`], [`Self::mint_spec`]), `None` for the other.
     #[must_use]
     pub const fn reaction(&self) -> &Reaction {
         &self.reaction

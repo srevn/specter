@@ -8,8 +8,8 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     BurstFinish, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow,
-    ProfileId, Reaction, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId,
-    SubParams, SubRef, SubRun, Tree,
+    ProfileId, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId, SubRef,
+    SubRun, Tree,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -120,13 +120,10 @@ impl Engine {
         let ids: SmallVec<[SubId; 2]> = self.subs.at(profile).into();
         let mut sub_runs: SmallVec<[SubRun; 2]> = SmallVec::new();
         for id in ids {
-            let Some((name, spec, minted_by)) =
-                self.subs.get(id).and_then(|sub| match sub.reaction() {
-                    Reaction::Spawn { params: SubParams { spawn, .. }, minted_by, .. } => {
-                        Some((&sub.name, spawn, *minted_by))
-                    }
-                    Reaction::Mint { .. } => None,
-                })
+            let Some((name, spec, minted_by)) = self
+                .subs
+                .get(id)
+                .and_then(|sub| Some((&sub.name, sub.spawn_spec()?, sub.minted_by())))
             else {
                 // Neither a stale id nor a template reaches here: `ids` is the registry's own list,
                 // which nothing in this loop shrinks, and a template's Profile reconciles before
