@@ -842,14 +842,12 @@ impl DescentRemaining {
     /// left to descend — preserving the non-empty invariant. The one-time reverse into storage order
     /// is O(depth) on the cold descent-registration path.
     #[must_use]
-    pub fn from_vec(segments: Vec<CompactString>) -> Option<Self> {
+    pub fn from_vec(mut segments: Vec<CompactString>) -> Option<Self> {
         if segments.is_empty() {
-            None
-        } else {
-            let mut inner = segments;
-            inner.reverse();
-            Some(Self { inner })
+            return None;
         }
+        segments.reverse();
+        Some(Self { inner: segments })
     }
 
     /// First (next-to-consume) segment. Always present by invariant.
