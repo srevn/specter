@@ -1375,8 +1375,8 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
     let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let (alpha, profile) = attach_discovery(&mut engine, "alpha", "/data/*", now);
-    let listing = dir_snapshot(&[("a", EntryKind::Dir, 1)]);
-    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&listing)), now);
+    let snapshot = dir_snapshot(&[("a", EntryKind::Dir, 1)]);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&snapshot)), now);
     settle_minted_seeds(&mut engine, alpha, now);
 
     let t1 = now + Duration::from_millis(10);
@@ -1386,7 +1386,7 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
     let _ = engine.step(Input::DetachSub(alpha), t1);
     assert_eq!(engine.tree().find(Some(data), "a"), None, "premise: the reap took the slot");
 
-    let out = answer_probe(&mut engine, profile, proven(listing), t1);
+    let out = answer_probe(&mut engine, profile, proven(snapshot), t1);
     let narrated: Vec<ResourceKind> = out
         .diagnostics
         .iter()

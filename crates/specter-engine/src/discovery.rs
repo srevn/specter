@@ -381,14 +381,14 @@ mod tests {
     #[test]
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
         let (mut tree, srv) = anchored();
-        let listing = dir_snapshot(&[
+        let snapshot = dir_snapshot(&[
             ("c", EntryKind::Special, 3),
             ("a", EntryKind::Dir, 1),
             ("d", EntryKind::Symlink, 4),
             ("b.log", EntryKind::File, 2),
         ]);
 
-        let set = MatchSet::resolve(&mut tree, srv, &listing, PriorDir::Unseen, 1);
+        let set = MatchSet::resolve(&mut tree, srv, &snapshot, PriorDir::Unseen, 1);
 
         let at = |name| tree.find(Some(srv), name).expect("resolved");
         assert_eq!(
@@ -423,7 +423,7 @@ mod tests {
             tree.ensure_child(dir, name, ResourceRole::User).expect("live parent")
         });
         let prior = dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
-        let listing = dir_snapshot_nested(&[
+        let snapshot = dir_snapshot_nested(&[
             ("early.txt", leaf(EntryKind::File, 1)),
             ("sealed", uncovered(2)),
             ("locked", denied(3)),
@@ -451,8 +451,8 @@ mod tests {
         let set = MatchSet::resolve(
             &mut tree,
             srv,
-            &listing,
-            PriorDir::root(Some(&prior), listing.root_metadata().fs_id()),
+            &snapshot,
+            PriorDir::root(Some(&prior), snapshot.root_metadata().fs_id()),
             3,
         );
 

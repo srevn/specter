@@ -1013,11 +1013,11 @@ mod tests {
         (engine, profile)
     }
 
-    /// Install `listing` as the Profile's view — the read snapshot a Standard target descends. A
-    /// Standard burst opens only over a settled baseline, so a pin that computes a Standard target
-    /// gives its Profile the listing production would hold.
-    fn list(engine: &mut Engine, profile: specter_core::ProfileId, listing: Arc<DirSnapshot>) {
-        engine.profiles.get_mut(profile).expect("live Profile").install_view_dir(listing);
+    /// Install `snapshot` as the Profile's view, which a Standard target descends. A Standard burst
+    /// opens only over a settled baseline, so a pin that computes a Standard target gives its Profile
+    /// the view production would hold.
+    fn list(engine: &mut Engine, profile: specter_core::ProfileId, snapshot: Arc<DirSnapshot>) {
+        engine.profiles.get_mut(profile).expect("live Profile").install_view_dir(snapshot);
     }
 
     /// The live resource's materialised path — the chain a change at it is noted by, and what
@@ -1778,11 +1778,11 @@ mod tests {
     }
 
     /// An Engine whose Profile, of the mask that hears both classes, is anchored at `/root` under
-    /// `config` and lists `listing`, with a Tree slot at each anchor-relative path of `slots`
+    /// `config` with `snapshot` as its view, and a Tree slot at each anchor-relative path of `slots`
     /// (returned in order). The slots only name what an event can land on: the root is read off the
-    /// listing alone.
+    /// view alone.
     fn engine_listing(
-        config: SubtreeScan, listing: Arc<DirSnapshot>, slots: &[&str],
+        config: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
     ) -> (Engine, specter_core::ProfileId, ResourceId, Vec<ResourceId>) {
         let mut engine = Engine::new();
         let root = engine.tree.ensure_root("/root", ResourceRole::User);
@@ -1802,7 +1802,7 @@ mod tests {
             &mut engine,
             Profile::new(root, ProfileIdentity::new(config, MAX_SETTLE, EVENTS_COMPLETE), None),
         );
-        list(&mut engine, profile, listing);
+        list(&mut engine, profile, snapshot);
         (engine, profile, root, slots)
     }
 

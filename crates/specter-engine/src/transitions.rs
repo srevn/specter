@@ -3840,7 +3840,7 @@ mod tests {
     fn an_overflow_asks_again_for_each_bound_watch_in_its_scope() {
         let mut engine = Engine::new();
         let w = crate::testkit::pre_place_dir(&mut engine, &["w"]);
-        let listing = specter_core::testkit::dir_snapshot_nested(&[
+        let snapshot = specter_core::testkit::dir_snapshot_nested(&[
             ("viewed", specter_core::testkit::covered_at(2, &[])),
             ("departed", specter_core::testkit::covered_at(3, &[])),
             ("refused", specter_core::testkit::covered_at(4, &[])),
@@ -3852,7 +3852,7 @@ mod tests {
             SubtreeScan::builder().build(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &listing,
+            &snapshot,
             Instant::now(),
         );
         let [viewed, departed, refused] = ["viewed", "departed", "refused"]
@@ -3877,7 +3877,7 @@ mod tests {
         at_once.sort();
         assert_eq!(asked(&overflow), at_once);
 
-        let reseed = crate::testkit::verify(&mut engine, profile, &listing, at);
+        let reseed = crate::testkit::verify(&mut engine, profile, &snapshot, at);
         let view = Some(specter_core::ContribKey::Descendant(profile));
         let mut at_its_commit = vec![(viewed, view), (departed, view)];
         at_its_commit.sort();
@@ -4632,7 +4632,7 @@ mod tests {
         use specter_core::testkit::{covered_at, dir_snapshot_nested, file_leaf};
         let w = crate::testkit::pre_place_dir(engine, &["w"]);
         let f = ChildEntry::Leaf(file_leaf(EntryKind::File, 4));
-        let listing =
+        let snapshot =
             dir_snapshot_nested(&[("d", covered_at(2, &[("e", covered_at(3, &[("f", f)]))]))]);
         let (_, profile, at) = crate::testkit::attach_seeded(
             engine,
@@ -4641,7 +4641,7 @@ mod tests {
             SubtreeScan::builder().build(),
             DEFAULT_EVENTS,
             MAX_SETTLE,
-            &listing,
+            &snapshot,
             Instant::now(),
         );
         let f = ["d", "e", "f"].into_iter().fold(w, |parent, name| {
@@ -5305,8 +5305,8 @@ mod tests {
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             start,
         );
-        let answer = |engine: &mut Engine, listing: Arc<DirSnapshot>, at: Instant| {
-            answer_probe(engine, profile, proven(listing), at)
+        let answer = |engine: &mut Engine, snapshot: Arc<DirSnapshot>, at: Instant| {
+            answer_probe(engine, profile, proven(snapshot), at)
         };
         crate::testkit::drain_due(&mut engine, start);
         let _ = answer(&mut engine, dir_snapshot(&[("draft", EntryKind::File, 1)]), start);
