@@ -280,8 +280,8 @@ fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
         WireState::Batching { burst, reads_in_ms } => {
             match &burst.opened {
                 Some(opened) if opened.quiet_ms.saturating_add(*reads_in_ms) <= burst.window_ms => {
-                    let (quiet, of) = (measured(opened.quiet_ms), configured(burst.window_ms));
-                    reason(out, format_args!("quiet {quiet} of {of}"));
+                    let (quiet, window) = (measured(opened.quiet_ms), configured(burst.window_ms));
+                    reason(out, format_args!("quiet {quiet} of {window}"));
                 }
                 _ => reason(out, format_args!("reads again in {}", measured(*reads_in_ms))),
             }

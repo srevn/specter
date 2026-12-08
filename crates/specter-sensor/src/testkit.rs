@@ -212,10 +212,12 @@ impl FsWatcher for MockFsWatcher {
         // 2. Hand over what the mock owes, then drain queued events, each injection a record read.
         let owed = std::mem::take(&mut self.owed);
         out.extend(owed.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }));
-        let fs = std::mem::take(&mut self.queued_events);
+        let events = std::mem::take(&mut self.queued_events);
         let overflow = std::mem::take(&mut self.queued_overflow);
-        let read = fs.len() + overflow.len();
-        out.extend(fs.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }));
+        let read = events.len() + overflow.len();
+        out.extend(
+            events.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }),
+        );
         out.extend(overflow.into_iter().map(|scope| WatcherEvent::Overflow { scope }));
         Ok(read)
     }

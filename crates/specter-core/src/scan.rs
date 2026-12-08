@@ -59,9 +59,9 @@ impl GlobPattern {
     pub fn compile(source: impl Into<CompactString>) -> Result<Self, GlobError> {
         let source: CompactString = source.into();
         validate_source_reachability(source.as_str())?;
-        let glob = Glob::new(&source).map_err(|e| GlobError::Invalid {
+        let glob = Glob::new(&source).map_err(|error| GlobError::Invalid {
             source: source.to_string(),
-            message: e.to_string(),
+            message: error.to_string(),
         })?;
         Ok(Self { source, matcher: glob.compile_matcher() })
     }

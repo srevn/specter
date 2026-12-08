@@ -112,12 +112,12 @@ fn validate_log_path(
             IssueKind::EmptyLogPath,
             format!("log.path is required when destination = \"file\"{empty_hint}"),
         )),
-        (LogDestination::File, Some(p)) if p.is_absolute() => Ok(Some(p.to_path_buf())),
-        (LogDestination::File, Some(p)) => Err(ValidationIssue::new(
+        (LogDestination::File, Some(path)) if path.is_absolute() => Ok(Some(path.to_path_buf())),
+        (LogDestination::File, Some(path)) => Err(ValidationIssue::new(
             None,
             "log.path",
             IssueKind::NonAbsolute,
-            format!("log.path `{}` must be absolute", p.display()),
+            format!("log.path `{}` must be absolute", path.display()),
         )),
     }
 }
@@ -379,14 +379,14 @@ fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
 
     let level = match raw.level.as_deref() {
         None => LogLevel::Info,
-        Some(s) => match LogLevel::parse(s) {
+        Some(raw_level) => match LogLevel::parse(raw_level) {
             Some(parsed) => parsed,
             None => {
                 errors.push(ValidationIssue::new(
                     None,
                     "log.level",
                     IssueKind::InvalidEnum,
-                    format!("unknown log level `{s}`"),
+                    format!("unknown log level `{raw_level}`"),
                 ));
                 LogLevel::Info
             }

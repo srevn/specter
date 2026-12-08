@@ -780,9 +780,9 @@ mod tests {
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
         // worker pops it).
-        let make_request = |c: u64| ProbeRequest::AnchorFile {
+        let make_request = |correlation: u64| ProbeRequest::AnchorFile {
             owner: profile,
-            correlation: ProbeCorrelation::from(c),
+            correlation: ProbeCorrelation::from(correlation),
             target_path: Arc::from(path.as_path()),
         };
         prober.submit(make_request(1));
@@ -923,8 +923,8 @@ mod tests {
         let response = match recv_result {
             Ok(Input::ProbeResponse(r)) => r,
             Ok(other) => panic!("unexpected input: {other:?}"),
-            Err(e) => panic!(
-                "deep-tree probe did not complete ({e:?}); a worker stack overflow \
+            Err(error) => panic!(
+                "deep-tree probe did not complete ({error:?}); a worker stack overflow \
                  aborts the whole process, so reaching this means the walk is wedged \
                  rather than overflowed",
             ),

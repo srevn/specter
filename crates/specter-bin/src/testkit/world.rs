@@ -648,7 +648,7 @@ impl World {
             if tracked.gone {
                 continue;
             }
-            let was = before.get(index).copied().flatten();
+            let prior = before.get(index).copied().flatten();
             let Some(label) =
                 self.engine.profiles().get(tracked.profile).map(|p| p.state().label())
             else {
@@ -659,10 +659,10 @@ impl World {
                 }
                 continue;
             };
-            if Some(label) == was {
+            if Some(label) == prior {
                 continue;
             }
-            let from = was.map_or_else(|| "-".to_owned(), answer::state);
+            let from = prior.map_or_else(|| "-".to_owned(), answer::state);
             moves.push(format!("{} {from}->{}", tracked.name, answer::state(label)));
             if let Some(elapsed) = since_origin
                 && matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked)

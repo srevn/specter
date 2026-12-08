@@ -320,7 +320,7 @@ fn substitute_one(
     for part in arg.parts() {
         match part {
             ArgPart::Literal(s) => scratch.push_str(s),
-            ArgPart::Placeholder(p) => match p {
+            ArgPart::Placeholder(placeholder) => match placeholder {
                 Placeholder::Path => scratch.push_str(&derived.path_lossy),
                 Placeholder::Relative => scratch.push_str(effect.relative()),
                 Placeholder::Anchor => scratch.push_str(&derived.anchor_lossy),
@@ -336,7 +336,7 @@ fn substitute_one(
                     // Exact-size allocation per emitted entry. The scratch prefix is the accumulated
                     // literal+single-value content up to this point; `suffix` is the per-entry
                     // suffix. Sizing precisely here is one alloc per emitted slot, no growth.
-                    for_each_multivalue(*p, effect, |suffix| {
+                    for_each_multivalue(*placeholder, effect, |suffix| {
                         let mut slot = String::with_capacity(scratch.len() + suffix.len());
                         slot.push_str(scratch);
                         slot.push_str(suffix);

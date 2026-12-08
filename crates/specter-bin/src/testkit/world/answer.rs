@@ -120,7 +120,7 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
     let who = |name: &str| if named { format!(" {name}") } else { String::new() };
     let mut lines: Vec<String> = events
         .iter()
-        .map(|(t, event)| match event {
+        .map(|(elapsed, event)| match event {
             Event::Run { name, nth, forced, held, view, target } => {
                 let forced = if *forced { " forced" } else { "" };
                 let view = view.as_ref().map_or_default(|view| format!(" view {view}"));
@@ -128,10 +128,10 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
                     RunTarget::Subtree(diff) => format!(" diff {diff}"),
                     RunTarget::PerFile(files) => format!(" per-file[{}]", files.join(",")),
                 };
-                format!("{t}{} #{nth}{forced} held {held}{view}{target}", who(name))
+                format!("{elapsed}{} #{nth}{forced} held {held}{view}{target}", who(name))
             }
-            Event::Rest { name, label } => format!("{t}{} {}", who(name), state(*label)),
-            Event::Gone { name } => format!("{t}{} gone", who(name)),
+            Event::Rest { name, label } => format!("{elapsed}{} {}", who(name), state(*label)),
+            Event::Gone { name } => format!("{elapsed}{} gone", who(name)),
         })
         .collect();
     lines.extend(ends.iter().map(|end| {

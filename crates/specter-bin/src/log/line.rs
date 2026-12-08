@@ -97,10 +97,12 @@ struct EscapeWriter<'a>(&'a mut String);
 
 impl fmt::Write for EscapeWriter<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.chars().try_for_each(|c| match c {
-            '\x1b' | '\x07' | '\x08' | '\x0c' | '\x7f' => write!(self.0, "\\x{:02x}", u32::from(c)),
-            '\u{80}'..='\u{9f}' => write!(self.0, "\\u{{{:x}}}", u32::from(c)),
-            c => self.0.write_char(c),
+        s.chars().try_for_each(|character| match character {
+            '\x1b' | '\x07' | '\x08' | '\x0c' | '\x7f' => {
+                write!(self.0, "\\x{:02x}", u32::from(character))
+            }
+            '\u{80}'..='\u{9f}' => write!(self.0, "\\u{{{:x}}}", u32::from(character)),
+            _ => self.0.write_char(character),
         })
     }
 }

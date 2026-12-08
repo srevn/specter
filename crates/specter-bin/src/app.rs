@@ -445,16 +445,16 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
                 }
             }
         }
-        Err(arc) => {
+        Err(prober) => {
             // Refcount leak: a clone outlives `drop(driver)` above. Drop our clone;
             // `WorkerProber::drop` runs when the leaked clone eventually drops, joining workers and
             // warn-logging any join failures from there. The kernel is no longer the workers' only
             // reaper.
             tracing::error!(
-                refcount = Arc::strong_count(&arc),
+                refcount = Arc::strong_count(&prober),
                 "prober Arc leaked; workers join via WorkerProber::drop on leaked clone teardown",
             );
-            drop(arc);
+            drop(prober);
         }
     }
 

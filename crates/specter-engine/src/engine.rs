@@ -809,9 +809,9 @@ pub(crate) fn is_timer_referenced(
 fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
     match Tree::parse_attach_path(path) {
         Ok(parsed) => Some(AttachSite::Path(parsed)),
-        Err(err) => {
+        Err(error) => {
             out.diagnostics
-                .push(Diagnostic::AttachPathInvalid { path: Arc::from(path), hint: err.hint() });
+                .push(Diagnostic::AttachPathInvalid { path: Arc::from(path), hint: error.hint() });
             None
         }
     }

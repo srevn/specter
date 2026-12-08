@@ -428,9 +428,9 @@ impl Engine {
         // the response gate's twin arms do.
         let correlation = profile.state().probe_correlation()?;
         let carrier = match profile.state() {
-            ProfileState::Pending(d) => Carrier::Descent {
-                prefix: d.current_prefix(),
-                segment: d.remaining_segments().head(),
+            ProfileState::Pending(descent) => Carrier::Descent {
+                prefix: descent.current_prefix(),
+                segment: descent.remaining_segments().head(),
             },
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Verifying { target, obligation, .. } => {
