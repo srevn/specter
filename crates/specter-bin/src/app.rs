@@ -256,7 +256,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //    path nothing recovers: a dropped `ProbeResponse` would leak a probe correlation, and a
     //    dropped completion would leave its run awaited for good.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
-    let (prober_tx, prober_rx) = crossbeam::channel::unbounded::<Input>();
+    let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded::<Input>();
     let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded::<Input>();
 
     // 9. Build the Reactor first. It mints the Poll, registers every static fd source (watcher,
@@ -264,21 +264,22 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //    — downstream consumers receive clones through [`Reactor::wake_handle`]. Every static Source
     //    is registered against the Reactor's [`mio::Poll`] before this call returns — a signal
     //    arriving during the rest of init will fire the reactor's `TOKEN_SIGNAL` on the first poll.
-    let reactor = Reactor::new(watcher, config_watcher, signals, prober_rx, effect_complete_rx)
-        .map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
+    let reactor =
+        Reactor::new(watcher, config_watcher, signals, prober_response_rx, effect_complete_rx)
+            .map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
 
     // 9a. Mint the [`mio::Registry::try_clone()`] handle for the [`Hub`]. Fallible: the only failure
     // surface is kernel pressure (selector clone OOM); the call is structurally a `try_clone` syscall
     // against the Reactor's selector. Surfaced as a distinct error message (not folded under "Reactor
     // construction failed") so operators see exactly which step of startup the kernel refused.
-    let registry_for_ipc = reactor
+    let registry = reactor
         .registry_clone()
         .map_err(|error| tracing::error!(?error, "Registry clone for Hub failed"))?;
 
     // 9b. Build the Hub with the Registry clone. The listener registers against the same underlying
     // selector as the Reactor's Poll; the per-conn map starts empty and grows through
     // [`Hub::drain_accept`] as clients connect.
-    let ipc = Hub::new(listener, registry_for_ipc)
+    let ipc = Hub::new(listener, registry)
         .map_err(|error| tracing::error!(?error, "Hub construction failed"))?;
 
     // 10. Build wrapped senders sharing the Reactor's [`WakeHandle`]. mio mandates one Waker per
@@ -289,8 +290,9 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //     [`crate::driver::wake`] module's `WakeHandle::new` is the sole `mio::Waker::new` site in
     //     the bin; constructing `WakingSink` requires holding a `WakeHandle`, so a future
     //     wake-bearing sink inherits the "one Waker" invariant by typing rather than convention.
-    let prober_sink: Arc<dyn ProberResponseSender> =
-        Arc::new(WakingProberResponseSender(WakingSink::new(prober_tx, reactor.wake_handle())));
+    let prober_sink: Arc<dyn ProberResponseSender> = Arc::new(WakingProberResponseSender(
+        WakingSink::new(prober_response_tx, reactor.wake_handle()),
+    ));
     let effect_sink: Box<dyn EffectCompleteSender> = Box::new(WakingEffectCompleteSender(
         WakingSink::new(effect_complete_tx, reactor.wake_handle()),
     ));
@@ -365,7 +367,9 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         && post_metadata != initial_metadata
     {
         tracing::info!("config changed during startup; running reload now");
-        driver.reload(ReloadTrigger::Startup, Instant::now()).is_ok_and(|flow| flow.is_break())
+        driver
+            .reload(ReloadTrigger::Startup, Instant::now())
+            .is_ok_and(|outcome| outcome.is_break())
     } else {
         false
     };

@@ -87,7 +87,7 @@ impl TimerHeap {
     /// When the timer `id` falls, while the heap holds it: a scan, for a reader no hot path holds.
     #[must_use]
     pub fn due(&self, id: TimerId) -> Option<Instant> {
-        self.inner.iter().find(|entry| entry.0.id == id).map(|entry| entry.0.deadline)
+        self.inner.iter().find(|r| r.0.id == id).map(|r| r.0.deadline)
     }
 
     #[must_use]

@@ -106,9 +106,9 @@ impl FsIdentity {
 /// type (the kernel identity is the domain knowledge the primitive-only [`StableHasher`] deliberately
 /// does not carry). Byte-identical to the historical `inode` then `device` `u64` fold on every
 /// target.
-pub fn encode_into<H: Hasher>(id: FsIdentity, hasher: &mut StableHasher<H>) {
-    hasher.put_u64(id.inode);
-    hasher.put_u64(id.device);
+pub fn encode_into<H: Hasher>(fs_id: FsIdentity, hasher: &mut StableHasher<H>) {
+    hasher.put_u64(fs_id.inode);
+    hasher.put_u64(fs_id.device);
 }
 
 #[cfg(test)]

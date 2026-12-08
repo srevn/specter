@@ -241,7 +241,7 @@ impl Resolution {
     pub(crate) fn into_commit(self) -> SocketCandidate {
         match self {
             Self::Pinned(candidate) => candidate,
-            Self::Cascade(cascade) => cascade.head,
+            Self::Cascade(candidates) => candidates.head,
         }
     }
 }

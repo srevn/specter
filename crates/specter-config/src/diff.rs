@@ -47,14 +47,14 @@ pub fn diff(old: &Config, new: &Config) -> SubRegistryDiff {
     let mut modified_parameters: Vec<SubAttachRequest> = Vec::new();
     let mut removed: Vec<CompactString> = Vec::new();
 
-    for spec in new.active_watches() {
-        match old_by_name.get(&spec.name) {
-            None => added.push(spec.to_attach_request()),
-            Some(old_spec) if **old_spec == *spec => {} // unchanged
-            Some(old_spec) if old_spec.requires_new_profile(spec) => {
-                modified_identity.push(spec.to_attach_request());
+    for new_spec in new.active_watches() {
+        match old_by_name.get(&new_spec.name) {
+            None => added.push(new_spec.to_attach_request()),
+            Some(old_spec) if **old_spec == *new_spec => {} // unchanged
+            Some(old_spec) if old_spec.requires_new_profile(new_spec) => {
+                modified_identity.push(new_spec.to_attach_request());
             }
-            Some(_) => modified_parameters.push(spec.to_attach_request()),
+            Some(_) => modified_parameters.push(new_spec.to_attach_request()),
         }
     }
 

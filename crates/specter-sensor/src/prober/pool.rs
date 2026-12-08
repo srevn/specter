@@ -240,7 +240,7 @@ impl Prober for WorkerProber {
         // rather than a panic. Routes to the same log statement as the `Err(SendError)` arm so an
         // operator sees one shape for "prober queue closed; submit dropped" across both
         // pre-disconnect and post-disconnect calls.
-        let Some(tx) = self.queue_tx.as_ref() else {
+        let Some(queue_tx) = self.queue_tx.as_ref() else {
             tracing::debug!(
                 owner = %request.owner(),
                 correlation = %request.correlation(),
@@ -248,7 +248,7 @@ impl Prober for WorkerProber {
             );
             return;
         };
-        if let Err(crossbeam::channel::SendError(dropped)) = tx.send(request) {
+        if let Err(crossbeam::channel::SendError(dropped)) = queue_tx.send(request) {
             // Symmetric with the response-side `debug!` at the bottom of `run_worker`: the queue
             // closes only when every worker has exited (the receivers are dropped), which under
             // current ownership only happens via `WorkerProber::shutdown` — i.e. clean teardown.

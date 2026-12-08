@@ -119,7 +119,7 @@ pub enum Release {
 
 #[derive(Debug, Default)]
 pub struct Tree {
-    nodes: SlotMap<ResourceId, Resource>,
+    resources: SlotMap<ResourceId, Resource>,
     roots: Vec<ResourceId>,
     /// The claimed slots whose watch is not taken to be on the object under their name, by why. A
     /// claimed slot absent from it is bound; a slot no claim holds is never in it.
@@ -205,7 +205,7 @@ impl Tree {
     /// exists to keep the four-line "get + role-match + role-write" idiom from drifting across call
     /// sites.
     pub fn promote_scaffold(&mut self, id: ResourceId, new_role: ResourceRole) {
-        if let Some(resource) = self.nodes.get_mut(id)
+        if let Some(resource) = self.resources.get_mut(id)
             && matches!(resource.role, ResourceRole::DescentScaffold)
         {
             resource.role = new_role;
@@ -216,7 +216,7 @@ impl Tree {
     /// it. No-op for stale `id`. Mirrors the `Resource.kind` field's `pub(crate)` visibility (see
     /// the rustdoc on [`crate::Resource`]).
     pub fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
-        if let Some(resource) = self.nodes.get_mut(id) {
+        if let Some(resource) = self.resources.get_mut(id) {
             resource.kind = kind;
         }
     }
@@ -225,11 +225,11 @@ impl Tree {
     /// parent's is the join of its segments from the root down, so the child's is too. `parent` is
     /// live: the caller's stale check ran first.
     fn build_child_path(&self, parent: ResourceId, segment: &str) -> Arc<Path> {
-        let parent = &self.nodes[parent].path;
+        let parent_path = &self.resources[parent].path;
         // Sized once: pushed onto a copy of the parent's path, the separator grows the buffer and
         // the segment may again (std `path.rs PathBuf::_push`).
-        let mut path = PathBuf::with_capacity(parent.as_os_str().len() + 1 + segment.len());
-        path.push(parent);
+        let mut path = PathBuf::with_capacity(parent_path.as_os_str().len() + 1 + segment.len());
+        path.push(parent_path);
         path.push(segment);
         Arc::from(path.as_path())
     }
@@ -243,7 +243,8 @@ impl Tree {
         // Slot creation is the only place the segment string is materialised; the idempotent hit
         // above keys on `&str`.
         let path = Arc::from(Path::new(segment));
-        let id = self.nodes.insert(Resource::new(None, CompactString::from(segment), role, path));
+        let id =
+            self.resources.insert(Resource::new(None, CompactString::from(segment), role, path));
         self.roots.push(id);
         id
     }
@@ -259,10 +260,10 @@ impl Tree {
     pub fn ensure_child(
         &mut self, parent: ResourceId, segment: &str, role: ResourceRole,
     ) -> Result<ResourceId, StaleIdError> {
-        if self.nodes.get(parent).is_none() {
+        if self.resources.get(parent).is_none() {
             return Err(StaleIdError::StaleParent(parent));
         }
-        if let Some(child) = self.nodes[parent].children.get(segment).copied() {
+        if let Some(child) = self.resources[parent].children.get(segment).copied() {
             return Ok(child);
         }
         // Slot creation — the only place the segment string is materialised. The key cannot borrow
@@ -271,8 +272,8 @@ impl Tree {
         // name of a media library is.
         let key = CompactString::from(segment);
         let path = self.build_child_path(parent, segment);
-        let id = self.nodes.insert(Resource::new(Some(parent), key.clone(), role, path));
-        self.nodes[parent].children.insert(key, id);
+        let id = self.resources.insert(Resource::new(Some(parent), key.clone(), role, path));
+        self.resources[parent].children.insert(key, id);
         Ok(id)
     }
 
@@ -282,7 +283,7 @@ impl Tree {
     #[must_use]
     pub fn find(&self, parent: Option<ResourceId>, segment: &str) -> Option<ResourceId> {
         match parent {
-            Some(parent) => self.nodes.get(parent)?.children.get(segment).copied(),
+            Some(parent) => self.resources.get(parent)?.children.get(segment).copied(),
             None => self.find_root(segment),
         }
     }
@@ -291,10 +292,9 @@ impl Tree {
     /// production (the synthetic FS root); the scan is `&str`-vs-`&str` (`CompactString::as_str`),
     /// impl-independent and allocation-free.
     fn find_root(&self, segment: &str) -> Option<ResourceId> {
-        self.roots
-            .iter()
-            .copied()
-            .find(|&id| self.nodes.get(id).is_some_and(|n| n.segment.as_str() == segment))
+        self.roots.iter().copied().find(|&id| {
+            self.resources.get(id).is_some_and(|resource| resource.segment.as_str() == segment)
+        })
     }
 
     /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns the
@@ -305,7 +305,7 @@ impl Tree {
     /// [`Self::reask`]). A stale `id` owes nothing.
     #[must_use]
     pub fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
-        let resource = self.nodes.get_mut(id)?;
+        let resource = self.resources.get_mut(id)?;
         // The union a bound watch was registered for: none where the slot held no claim or was
         // unbound, its mark going with this claim, which then asks.
         let held = (self.unbound.remove(&id).is_none() && resource.is_claimed())
@@ -317,7 +317,7 @@ impl Tree {
 
     /// `key` lets go of `id`'s watch. A key `id` does not hold, or a stale `id`, owes nothing.
     pub fn release(&mut self, id: ResourceId, key: ContribKey) -> Release {
-        let Some(resource) = self.nodes.get_mut(id) else {
+        let Some(resource) = self.resources.get_mut(id) else {
             return Release::Unchanged;
         };
         let held = resource.events_union();
@@ -342,14 +342,14 @@ impl Tree {
     /// its kept watch reporting the old object's departure says nothing of the object the sensor
     /// would not watch.
     pub fn depart(&mut self, id: ResourceId) {
-        if self.nodes.get(id).is_some_and(Resource::is_claimed) {
+        if self.resources.get(id).is_some_and(Resource::is_claimed) {
             self.unbound.entry(id).or_insert(UnboundReason::Departed);
         }
     }
 
     /// The sensor refused `id`'s watch: the slot is unbound by it, a departed one included.
     pub fn refuse(&mut self, id: ResourceId) {
-        if self.nodes.get(id).is_some_and(Resource::is_claimed) {
+        if self.resources.get(id).is_some_and(Resource::is_claimed) {
             self.unbound.insert(id, UnboundReason::Refused);
         }
     }
@@ -362,7 +362,7 @@ impl Tree {
     #[must_use]
     pub fn reask(&mut self, id: ResourceId) -> Option<ClassSet> {
         let resource = self
-            .nodes
+            .resources
             .get(id)
             .filter(|resource| resource.is_claimed() && !self.unbound.contains_key(&id))?;
         if resource.contributions.keys().all(|key| key.reads_first()) {
@@ -386,7 +386,7 @@ impl Tree {
 
     /// The claimed slots whose watch is taken to be on the object under their name.
     pub fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.nodes.iter().filter_map(|(id, resource)| {
+        self.resources.iter().filter_map(|(id, resource)| {
             (resource.is_claimed() && !self.unbound.contains_key(&id)).then_some(id)
         })
     }
@@ -407,7 +407,7 @@ impl Tree {
     /// anchors (the normal case — a sibling child, a co-resident Profile, or another contribution
     /// keeps it alive) or reaches a root (parent = `None`).
     pub fn try_reap(&mut self, id: ResourceId) -> bool {
-        let Some(resource) = self.nodes.get(id) else {
+        let Some(resource) = self.resources.get(id) else {
             return false;
         };
         if resource.has_anchors() {
@@ -416,9 +416,9 @@ impl Tree {
 
         let mut current = id;
         loop {
-            // Invariant: `nodes[current]` is live and `has_anchors() == false`. The first iteration
-            // enters here from the gate above; subsequent iterations enter after the cascade check
-            // below.
+            // Invariant: `resources[current]` is live and `has_anchors() == false`. The first
+            // iteration enters here from the gate above; subsequent iterations enter after the
+            // cascade check below.
             //
             // Take ownership of the slot out of the slotmap. `parent` and `segment` are then read
             // off the owned `Resource` with no clone — the segment string dies *with* the slot, which
@@ -426,17 +426,17 @@ impl Tree {
             // `.expect` pins the loop invariant: a panic here would mean a non-live `current` reached
             // the body, which the gate above and the cascade re-test below structurally forbid.
             let removed = self
-                .nodes
+                .resources
                 .remove(current)
                 .expect("try_reap loop invariant: `current` names a live slot");
 
             // Unlink the removed slot from its parent's `children` map (by segment key —
             // allocation-free via `Borrow<str>`) or from the `roots` vector. Reading the key off
-            // the owned `removed` keeps it clear of the `&mut self.nodes` borrow.
+            // the owned `removed` keeps it clear of the `&mut self.resources` borrow.
             match removed.parent {
                 Some(parent) => {
-                    if let Some(parent_node) = self.nodes.get_mut(parent) {
-                        parent_node.children.remove(removed.segment.as_str());
+                    if let Some(parent_resource) = self.resources.get_mut(parent) {
+                        parent_resource.children.remove(removed.segment.as_str());
                     }
                 }
                 None => {
@@ -449,10 +449,10 @@ impl Tree {
             let Some(parent) = removed.parent else {
                 return true;
             };
-            let Some(parent_node) = self.nodes.get(parent) else {
+            let Some(parent_resource) = self.resources.get(parent) else {
                 return true;
             };
-            if parent_node.has_anchors() {
+            if parent_resource.has_anchors() {
                 return true;
             }
             current = parent;
@@ -461,7 +461,7 @@ impl Tree {
 
     #[must_use]
     pub fn parent(&self, id: ResourceId) -> Option<ResourceId> {
-        self.nodes.get(id)?.parent
+        self.resources.get(id)?.parent
     }
 
     /// Iterator over strict ancestors (excludes `id` itself). Yields parent, grandparent, ..., until
@@ -472,7 +472,10 @@ impl Tree {
 
     /// The Profiles anchored at `id`, in attach order.
     pub fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
-        self.nodes.get(id).into_iter().flat_map(|n| n.profiles.iter().map(|&(_, profile)| profile))
+        self.resources
+            .get(id)
+            .into_iter()
+            .flat_map(|resource| resource.profiles.iter().map(|&(_, profile)| profile))
     }
 
     /// The Profile anchored at `id` under `config_hash`: a Profile is one per `(resource,
@@ -480,7 +483,7 @@ impl Tree {
     #[must_use]
     pub fn find_profile(&self, id: ResourceId, config_hash: u64) -> Option<ProfileId> {
         let (_, profile) =
-            self.nodes.get(id)?.profiles.iter().find(|(hash, _)| *hash == config_hash)?;
+            self.resources.get(id)?.profiles.iter().find(|(hash, _)| *hash == config_hash)?;
         Some(*profile)
     }
 
@@ -491,7 +494,7 @@ impl Tree {
     /// name-then-mutate misuse is a compile error rather than a runtime hazard.
     #[must_use]
     pub fn name(&self, id: ResourceId) -> Option<&str> {
-        Some(self.nodes.get(id)?.segment.as_str())
+        Some(self.resources.get(id)?.segment.as_str())
     }
 
     /// The slot's materialised path (`Arc::clone` of the field set at construction). O(1): a slotmap
@@ -502,16 +505,16 @@ impl Tree {
     /// sentinel is an engine-boundary concern, not this accessor's.
     #[must_use]
     pub fn path_of(&self, id: ResourceId) -> Option<Arc<Path>> {
-        self.nodes.get(id).map(|r| Arc::clone(&r.path))
+        self.resources.get(id).map(|resource| Arc::clone(&resource.path))
     }
 
     #[must_use]
     pub fn get(&self, id: ResourceId) -> Option<&Resource> {
-        self.nodes.get(id)
+        self.resources.get(id)
     }
 
     pub fn get_mut(&mut self, id: ResourceId) -> Option<&mut Resource> {
-        self.nodes.get_mut(id)
+        self.resources.get_mut(id)
     }
 
     #[must_use]
@@ -521,12 +524,12 @@ impl Tree {
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.nodes.len()
+        self.resources.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.resources.is_empty()
     }
 }
 

@@ -603,10 +603,11 @@ impl Run {
     /// exited Ok: [`AwaitVerdict::Unawaited`] where no share holds it; otherwise its share's end
     /// where it was that share's last, and the run's where no other share is left.
     fn note(&mut self, correlation: CorrelationId, failure: Option<Termination>) -> AwaitVerdict {
-        let Some(at) = self.sub_runs.iter().position(|sub_run| sub_run.holds(correlation)) else {
+        let Some(index) = self.sub_runs.iter().position(|sub_run| sub_run.holds(correlation))
+        else {
             return AwaitVerdict::Unawaited;
         };
-        let sub_run = &mut self.sub_runs[at];
+        let sub_run = &mut self.sub_runs[index];
         if let Some(last) = failure {
             let count = sub_run.failures.map_or(NonZeroU32::MIN, |f| f.count.saturating_add(1));
             sub_run.failures = Some(Failures { count, last });
@@ -615,7 +616,7 @@ impl Run {
             sub_run.outstanding = outstanding;
             return AwaitVerdict::Decremented;
         }
-        let SubRun { sub, len, failures, .. } = self.sub_runs.remove(at);
+        let SubRun { sub, len, failures, .. } = self.sub_runs.remove(index);
         let end = RunEnd { commands: len, failures };
         if self.sub_runs.is_empty() {
             AwaitVerdict::LastReached(sub, end)
@@ -985,7 +986,7 @@ fn name(relative: &str) -> &str {
 /// Whether the leaf renamed `from` → `to` moved its size or mtime too, read in the two views.
 fn leaf_differs(prior: &TreeSnapshot, answer: &TreeSnapshot, from: &str, to: &str) -> bool {
     match (leaf_at(prior, from), leaf_at(answer, to)) {
-        (Some(before), Some(after)) => before.leaf_hash() != after.leaf_hash(),
+        (Some(old), Some(new)) => old.leaf_hash() != new.leaf_hash(),
         _ => false,
     }
 }
@@ -1367,7 +1368,7 @@ impl ActiveBurst {
     #[must_use]
     pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
-            Self::PreFire(pre) => pre.timer_token(kind),
+            Self::PreFire(burst) => burst.timer_token(kind),
             Self::PostFire(_) => None,
         }
     }
@@ -1379,7 +1380,7 @@ impl ActiveBurst {
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
-            Self::PostFire(post) => post.note_effect_completion(correlation, failure),
+            Self::PostFire(burst) => burst.note_effect_completion(correlation, failure),
             Self::PreFire(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -1399,15 +1400,15 @@ impl ActiveBurst {
     #[must_use]
     pub(crate) fn take_evidence(&mut self) -> PathScope {
         match self {
-            Self::PreFire(pre) => {
-                let mut evidence = std::mem::take(&mut pre.owed);
-                evidence.extend(std::mem::take(&mut pre.named).chains());
-                if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
+            Self::PreFire(burst) => {
+                let mut evidence = std::mem::take(&mut burst.owed);
+                evidence.extend(std::mem::take(&mut burst.named).chains());
+                if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
                     evidence.extend(std::mem::take(covers).chains());
                 }
                 evidence
             }
-            Self::PostFire(post) => std::mem::take(&mut post.absorbed),
+            Self::PostFire(burst) => std::mem::take(&mut burst.absorbed),
         }
     }
 
@@ -1420,8 +1421,8 @@ impl ActiveBurst {
     #[must_use]
     pub(crate) fn take_residual(&mut self) -> Residual {
         match self {
-            Self::PreFire(pre) => pre.take_residual(),
-            Self::PostFire(post) => std::mem::take(&mut post.residual),
+            Self::PreFire(burst) => burst.take_residual(),
+            Self::PostFire(burst) => std::mem::take(&mut burst.residual),
         }
     }
 
@@ -1432,7 +1433,7 @@ impl ActiveBurst {
     /// Wildcard-free, so a future [`Self`] variant is a compile error, not a silent miss.
     pub const fn latch_fold(&mut self) {
         match self {
-            Self::PreFire(pre) => pre.latch_fold(),
+            Self::PreFire(burst) => burst.latch_fold(),
             Self::PostFire(_) => {}
         }
     }

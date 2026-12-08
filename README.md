@@ -12,9 +12,10 @@ inverts that contract:
 - **Coarse file-tree settling** — a `git checkout`, a multi-file editor
   save or a build writing dozens of artifacts fires once, when it falls
   quiet; a tree that never falls quiet still fires, at a deadline.
-- **Cost follows the change** — with the default events, Specter reads
-  what a change touched rather than the whole tree, so a small change in
-  a large tree stays cheap.
+- **Hierarchical subtree hashing** — each directory caches a fingerprint
+  of everything beneath it, so unchanged subtrees are pruned in a single
+  comparison. Reaction cost scales with the size of the change, not the
+  size of the watched tree.
 - **Self-event absorption** — a command that writes inside its own tree
   does not fire itself: whatever changes while it runs is taken in, and a
   change made after it exits fires it once more.

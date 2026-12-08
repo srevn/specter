@@ -94,7 +94,7 @@ impl WatchedObject {
             }
             ObjectKind::Dir => ClassSet::EMPTY,
             ObjectKind::File(seen) => {
-                let moved = look().map_or(StatChange::Content, |now| seen.renew(now));
+                let moved = look().map_or(StatChange::Content, |new| seen.renew(new));
                 let mut classes = ClassSet::EMPTY;
                 if notes.intersects(NoteSet::WRITE) || moved == StatChange::Content {
                     classes |= ClassSet::CONTENT;
@@ -143,12 +143,12 @@ impl FileStat {
         }
     }
 
-    /// What moved since `self`, which becomes `now`.
-    fn renew(&mut self, now: Self) -> StatChange {
-        let was = mem::replace(self, now);
-        if was.stamp != now.stamp {
+    /// What moved since `self`, which becomes `new`.
+    fn renew(&mut self, new: Self) -> StatChange {
+        let old = mem::replace(self, new);
+        if old.stamp != new.stamp {
             StatChange::Content
-        } else if was != now {
+        } else if old != new {
             StatChange::Attributes
         } else {
             StatChange::Nothing
@@ -167,8 +167,8 @@ impl NoteSet {
     pub(crate) const ATTRIBUTE: Self = Self(1 << 1);
     pub(crate) const LINK: Self = Self(1 << 2);
 
-    const fn intersects(self, words: Self) -> bool {
-        self.0 & words.0 != 0
+    const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
     }
 }
 

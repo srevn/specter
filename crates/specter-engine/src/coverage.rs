@@ -203,12 +203,12 @@ fn classify_chain(
 pub(crate) fn nearest_covering_ancestor(
     tree: &Tree, profiles: &ProfileMap, child: ProfileId, scratch: &mut ScanPath,
 ) -> Option<ProfileId> {
-    let child_resource = profiles.get(child)?.resource();
+    let anchor = profiles.get(child)?.resource();
     // Live observation is the only kind authority on this path — the same `kind_or_file` collapse
     // `covers` applies (see `classify`'s kind-authority contract).
-    let target_kind = tree.get(child_resource).map_or(ResourceKind::File, Resource::kind_or_file);
+    let target_kind = tree.get(anchor).map_or(ResourceKind::File, Resource::kind_or_file);
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut current = child_resource;
+    let mut current = anchor;
     loop {
         let parent = tree.parent(current)?;
         // A live slot always carries its segment; `None` means `current` went stale, which a `&Tree`
@@ -233,8 +233,8 @@ pub(crate) fn nearest_covering_ancestor(
     }
 }
 
-/// Walk `resource` and its strict ancestors looking for Profiles whose [`classify`] is not `Outside`
-/// for `resource`, pairing each with its [`CoverageClass`] — the per-Profile class feeds the routing
+/// Walk `target` and its strict ancestors looking for Profiles whose [`classify`] is not `Outside`
+/// for `target`, pairing each with its [`CoverageClass`] — the per-Profile class feeds the routing
 /// guard's proof-relevance fork (the same slot can be `Interior` for one Profile and `Boundary` for
 /// a co-located other). Returns matches in encounter order. `pub(crate)` — the sole caller is
 /// `Engine::on_fs_event`; a coverage derivation co-located with [`covers`] /
@@ -252,10 +252,10 @@ pub(crate) fn nearest_covering_ancestor(
 /// dispatch (Standard burst, anchor terminal event) only sees Profiles with a materialized anchor.
 #[must_use]
 pub(crate) fn covering_profiles(
-    tree: &Tree, profiles: &ProfileMap, resource: ResourceId, scratch: &mut ScanPath,
+    tree: &Tree, profiles: &ProfileMap, target: ResourceId, scratch: &mut ScanPath,
 ) -> SmallVec<[(ProfileId, CoverageClass); 2]> {
-    let target_kind = tree.get(resource).map_or(ResourceKind::File, Resource::kind_or_file);
-    let mut out: SmallVec<[(ProfileId, CoverageClass); 2]> = SmallVec::new();
+    let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
+    let mut covering: SmallVec<[(ProfileId, CoverageClass); 2]> = SmallVec::new();
 
     // One upward pass: the ascent collects the segment chain once (target-to-root, the order
     // `classify_chain` consumes), so the candidates at a height-`h` ancestor classify against
@@ -265,7 +265,7 @@ pub(crate) fn covering_profiles(
     // exactly one Resource and the strict ascent visits each Resource once, so a ProfileId cannot
     // repeat across the walk.
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut anchor = resource;
+    let mut anchor = target;
     loop {
         for id in tree.profiles(anchor) {
             let Some(profile) = profiles.get(id) else {
@@ -282,7 +282,7 @@ pub(crate) fn covering_profiles(
                 classify_chain(profile.config(), &segments, target_kind, scratch)
             };
             if !matches!(class, CoverageClass::Outside) {
-                out.push((id, class));
+                covering.push((id, class));
             }
         }
         // A live slot always carries its segment; a miss means nothing above could classify across
@@ -293,7 +293,7 @@ pub(crate) fn covering_profiles(
         segments.push(name);
         anchor = parent;
     }
-    out
+    covering
 }
 
 /// Each **strict-descendant** Profile of `ancestor`'s subtree that holds its covering ancestors
@@ -341,7 +341,7 @@ pub(crate) fn holding_descendants<'a>(
             // starts above `descendant`'s own anchor, so `root` and its co-anchors fail it; and only
             // then `chain_reaches`, the exact filter and costliest term, gated last.
             (profile.holds_ancestors()
-                && tree.ancestors(profile.resource()).any(|resource| resource == root)
+                && tree.ancestors(profile.resource()).any(|above| above == root)
                 && chain_reaches(tree, profiles, descendant, ancestor, scratch.borrow_mut()))
             .then_some(descendant)
         })
@@ -372,11 +372,11 @@ fn chain_reaches(
     scratch: &mut ScanPath,
 ) -> bool {
     let mut current = descendant;
-    while let Some(parent) = nearest_covering_ancestor(tree, profiles, current, scratch) {
-        if parent == ancestor {
+    while let Some(nearest) = nearest_covering_ancestor(tree, profiles, current, scratch) {
+        if nearest == ancestor {
             return true;
         }
-        current = parent;
+        current = nearest;
     }
     false
 }

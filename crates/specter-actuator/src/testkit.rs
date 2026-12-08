@@ -95,8 +95,8 @@ impl MockSpawner {
     pub fn complete(&self, pid: u32, outcome: EffectOutcome) -> Result<(), &'static str> {
         // Clone the Sender so the lock is released before send (avoids holding the Mutex across the
         // channel operation).
-        let tx = self.completions.lock().unwrap().get(&pid).cloned().ok_or("unknown pid")?;
-        tx.send(outcome).map_err(|_| "the child was dropped")
+        let end = self.completions.lock().unwrap().get(&pid).cloned().ok_or("unknown pid")?;
+        end.send(outcome).map_err(|_| "the child was dropped")
     }
 
     /// Cause the spawned child with `pid` to return `outcome` from its `wait` at the next signal it

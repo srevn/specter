@@ -224,7 +224,7 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
             // remains and the consume below is unencumbered.
             let parent_lossy = path.parent().map_or_else(
                 || Cow::Owned(String::new()),
-                |q| Cow::Owned(q.to_string_lossy().into_owned()),
+                |p| Cow::Owned(p.to_string_lossy().into_owned()),
             );
             // Consume `path` for the path side. On valid UTF-8, `OsString::into_string()` reuses
             // the underlying `Vec<u8>` as the `String`'s buffer — zero additional allocation past
@@ -303,17 +303,17 @@ fn substitute_argv(
     Ok(argv)
 }
 
-/// Render one [`ArgTemplate`] into zero or more argv slots, appending to `out`. Returns `Err` on
+/// Render one [`ArgTemplate`] into zero or more argv slots, appending to `argv`. Returns `Err` on
 /// the first [`ArgPart::EnvVar`] that resolves to neither a snapshot entry nor a `:-` default literal
 /// — short-circuits to the caller, which fails the plan with `EffectOutcome::Failed`.
 ///
 /// `scratch` is a caller-owned [`String`] reused across calls. Cleared at the top; built up via
-/// `push_str`; cloned (not moved) into `out` at slot emission so the buffer's allocation survives
+/// `push_str`; cloned (not moved) into `argv` at slot emission so the buffer's allocation survives
 /// for the next call. The multi-value arm allocates a fresh slot per emitted entry — the shared
 /// scratch prefix and the per-entry suffix are sized exactly so no growth pass is needed.
 fn substitute_one(
     arg: &ArgTemplate, effect: &Effect, derived: &DerivedValues<'_>, env_snapshot: &EnvSnapshot,
-    out: &mut Vec<String>, scratch: &mut String,
+    argv: &mut Vec<String>, scratch: &mut String,
 ) -> Result<(), ResolveError> {
     scratch.clear();
     let mut emitted_any = false;
@@ -340,7 +340,7 @@ fn substitute_one(
                         let mut slot = String::with_capacity(scratch.len() + suffix.len());
                         slot.push_str(scratch);
                         slot.push_str(suffix);
-                        out.push(slot);
+                        argv.push(slot);
                         emitted_any = true;
                     });
                     scratch.clear();
@@ -367,13 +367,13 @@ fn substitute_one(
     // clone keeps scratch's capacity alive for the next ArgTemplate.
     if emitted_any {
         if !scratch.is_empty() {
-            out.push(scratch.clone());
+            argv.push(scratch.clone());
         }
     } else if has_multivalue(arg) {
         // A multi-value placeholder consumed but yielded zero entries: drop the entire ArgTemplate
         // (zero argv slots). Empty-diff / empty-exclude case.
     } else {
-        out.push(scratch.clone());
+        argv.push(scratch.clone());
     }
     Ok(())
 }

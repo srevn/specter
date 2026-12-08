@@ -131,8 +131,8 @@ enum Match {
 ///
 /// A new per-Sub diagnostic variant reaches the `Skip` arm by default; that's the right behaviour —
 /// only Fire/Detach are wait-actionable.
-const fn classify(kind: WaitKind, wire: &WireDiagnostic, target: WireId) -> Match {
-    match (kind, wire) {
+const fn classify(kind: WaitKind, diagnostic: &WireDiagnostic, target: WireId) -> Match {
+    match (kind, diagnostic) {
         (WaitKind::Fire, WireDiagnostic::SubFired { .. }) => Match::Matched,
         (WaitKind::Detach, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
             if sub.0 == target.0 =>
@@ -158,9 +158,9 @@ const fn classify(kind: WaitKind, wire: &WireDiagnostic, target: WireId) -> Matc
 /// the first hit.
 fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
     let mut stdout = io::stdout().lock();
-    let mut rendered = String::with_capacity(256);
-    diagnostic::render(&mut rendered, line, verb.stdout_styler());
-    if let Err(error) = stdout.write_all(rendered.as_bytes()).and_then(|()| stdout.flush()) {
+    let mut buf = String::with_capacity(256);
+    diagnostic::render(&mut buf, line, verb.stdout_styler());
+    if let Err(error) = stdout.write_all(buf.as_bytes()).and_then(|()| stdout.flush()) {
         // A BrokenPipe on the confirmation line still represents a matched wait — operators piping
         // `wait` into something that closes early want the same `0` they'd get from a non-piped run.
         // Everything else is a write failure.

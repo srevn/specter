@@ -43,11 +43,11 @@ pub(super) fn render(
     let level = *metadata.level();
     // A clock jiff cannot hold, past the year 9999, reads as its last instant: a line is never a
     // panic.
-    let at = Timestamp::try_from(at).unwrap_or(Timestamp::MAX);
+    let timestamp = Timestamp::try_from(at).unwrap_or(Timestamp::MAX);
     let _ = write!(
         out,
         "{} {} ",
-        styler.paint(style::SECONDARY, format_args!("{at:.6}")),
+        styler.paint(style::SECONDARY, format_args!("{timestamp:.6}")),
         styler.paint(hue(level), format_args!("{:>5}", level.as_str())),
     );
     let _ = match thread.name() {

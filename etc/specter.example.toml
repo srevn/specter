@@ -30,10 +30,10 @@ actions = [{ exec = ["logger", "-t", "specter", "${specter.watch}: ${specter.pat
 # max_depth  = 8                              # example; ≥ 1; omit for no bound; > 1 needs recursive
 
 # Placeholders inside an exec argv slot:
-#   ${specter.path}     ${specter.relative}   ${specter.anchor}
-#   ${specter.parent}   ${specter.watch}      ${specter.time}
-#   ${specter.created}  ${specter.deleted}    ${specter.modified}
+#   ${specter.path}          ${specter.relative}    ${specter.anchor}
+#   ${specter.parent}        ${specter.watch}       ${specter.time}
+#   ${specter.created}       ${specter.deleted}     ${specter.modified}
 #   ${specter.renamed_from}  ${specter.renamed_to}  ${specter.excluded}
-#   ${env.NAME}         ${env.NAME:-default}  ${env.NAME:-}
+#   ${env.NAME}              ${env.NAME:-default}   ${env.NAME:-}
 #
 # See docs/placeholders.md for the full grammar and rendering rules.

@@ -176,17 +176,17 @@ impl FsWatcher for MockFsWatcher {
     /// answer a test set for this call overrides it.
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         let stat = self.stats.get(path.as_ref()).copied().unwrap_or(UNSERVED_STAT);
-        let answer = self.answers.pop_front().unwrap_or_else(|| {
+        let outcome = self.answers.pop_front().unwrap_or_else(|| {
             if self.installed.contains_key(resource) {
                 WatchOutcome::Kept(stat)
             } else {
                 WatchOutcome::Placed(stat)
             }
         });
-        if let WatchOutcome::Kept(_) | WatchOutcome::Placed(_) = answer {
+        if let WatchOutcome::Kept(_) | WatchOutcome::Placed(_) = outcome {
             self.installed.insert(resource, MockEntry { path: path.to_path_buf(), events });
         }
-        answer
+        outcome
     }
 
     fn unwatch(&mut self, resource: ResourceId) {

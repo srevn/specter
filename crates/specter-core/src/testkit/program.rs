@@ -48,9 +48,11 @@ pub fn single_exec_program(
 /// Convenience fixture for actuator tests that exercise predicate dispatch without routing through
 /// the config layer.
 #[must_use]
-pub fn predicate_then_program(when: ExecAction, then_exec: ExecAction) -> Arc<ActionProgram> {
+pub fn predicate_then_program(
+    predicate_exec: ExecAction, then_exec: ExecAction,
+) -> Arc<ActionProgram> {
     let mut builder = ProgramBuilder::new();
-    let predicate_handle = builder.emit(SpawnBody::Exec(when));
+    let predicate_handle = builder.emit(SpawnBody::Exec(predicate_exec));
     // Use the deferred-slot promise: target == pending.len() (= 1), filled by the upcoming `then`
     // emit.
     let then_first = builder.continue_to_next();

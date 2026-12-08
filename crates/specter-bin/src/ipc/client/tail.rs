@@ -108,13 +108,13 @@ fn validate_filter(filter: &[String]) -> Result<(), &str> {
     }
 }
 
-/// Filter predicate — `true` iff `wire` should reach stdout.
+/// Filter predicate — `true` iff `diagnostic` should reach stdout.
 ///
-/// Empty filter ⇒ admit every variant. Non-empty filter ⇒ admit only when `wire.variant_name()`
+/// Empty filter ⇒ admit every variant. Non-empty filter ⇒ admit only when `diagnostic.variant_name()`
 /// matches one of the entries (OR across the list). Pure function so the filter rule pins as a unit
 /// test independent of the surrounding I/O.
-fn should_emit(wire: &WireDiagnostic, filter: &[String]) -> bool {
-    filter.is_empty() || filter.iter().any(|f| f == wire.variant_name())
+fn should_emit(diagnostic: &WireDiagnostic, filter: &[String]) -> bool {
+    filter.is_empty() || filter.iter().any(|f| f == diagnostic.variant_name())
 }
 
 /// Write one event to `out` and flush. Returns the underlying `io::Error` on any failure so the

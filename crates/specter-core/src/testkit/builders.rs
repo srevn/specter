@@ -28,7 +28,7 @@ use std::time::{Duration, UNIX_EPOCH};
 /// same discipline as the engine's own tripwires.
 #[must_use]
 pub fn dir_snapshot(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
-    let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
+    let mut entries: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
     for &(name, kind, inode) in children {
         debug_assert!(
             !name.contains('/'),
@@ -43,12 +43,12 @@ pub fn dir_snapshot(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
                 FsIdentity::synthetic(inode, 0),
             )),
         };
-        map.insert(CompactString::new(name), child);
+        entries.insert(CompactString::new(name), child);
     }
     Arc::new(DirSnapshot::new(
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
         0,
-        map,
+        entries,
     ))
 }
 
@@ -121,18 +121,18 @@ pub fn covered_at(inode: u64, children: &[(&str, ChildEntry)]) -> ChildEntry {
 /// apart by their roots.
 #[must_use]
 pub fn dir_snapshot_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
-    let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
+    let mut entries: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
     for (name, child) in children {
         debug_assert!(
             !name.contains('/'),
             "dir_snapshot_nested: '{name}' must be a single path component, not a nested path",
         );
-        map.insert(CompactString::new(name), child.clone());
+        entries.insert(CompactString::new(name), child.clone());
     }
     Arc::new(DirSnapshot::new(
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
         0,
-        map,
+        entries,
     ))
 }
 

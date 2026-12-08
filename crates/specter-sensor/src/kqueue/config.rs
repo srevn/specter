@@ -49,7 +49,7 @@
 //! Default field-order drop:
 //! - `file_fd` (`Option<OwnedFd>`) — kernel auto-removes the vnode registration when the fd closes.
 //! - `parent_fd` ([`OwnedFd`]) — same.
-//! - `name` — a heap drop, no syscall.
+//! - `config_basename` — a heap drop, no syscall.
 //! - `kqueue` ([`OwnedFd`]) closes, kernel-reaping any queued events.
 
 use crate::ConfigWatcher;
@@ -124,7 +124,7 @@ pub struct KqueueConfigWatcher {
     /// observes no further events — the documented restart-required path.
     parent_fd: OwnedFd,
     /// The config file's name in its directory.
-    name: CString,
+    config_basename: CString,
     /// The kqueue fd. Exposed through [`AsFd`] so a reactor can register it for edge-triggered
     /// readiness; drop closes the fd and kernel-reaps any queued events.
     kqueue: OwnedFd,
@@ -138,16 +138,16 @@ impl KqueueConfigWatcher {
     /// `path` resolved is no failure: the next note on the directory looks for it again.
     pub fn new(path: &Path) -> io::Result<Self> {
         let canonical = path.canonicalize()?;
-        let parent = canonical.parent().ok_or_else(|| {
+        let parent_path = canonical.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent directory")
         })?;
         let name = canonical.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "config path has no file-name component")
         })?;
-        let name = CString::new(name.as_bytes())?;
+        let config_basename = CString::new(name.as_bytes())?;
 
         let kqueue = ffi::kqueue_new()?;
-        let parent_fd = ffi::open_for_watch(parent)?;
+        let parent_fd = ffi::open_for_watch(parent_path)?;
         ffi::register_vnode(&kqueue, parent_fd.as_fd(), PARENT_UDATA, PARENT_FFLAGS)?;
 
         // The TOCTOU window here is the price of `Config::from_path_with_metadata` running before
@@ -155,12 +155,12 @@ impl KqueueConfigWatcher {
         // edit landing between the two collapses to "file vanished" → leave `file_fd = None`; the
         // bin's post-init `FileMetadata::from_path` lstat compares against the captured metadata to
         // drive an immediate `reload_signal_tx` pulse if the on-disk state diverged.
-        let mut watcher = Self { file_fd: None, parent_fd, name, kqueue };
+        let mut watcher = Self { file_fd: None, parent_fd, config_basename, kqueue };
         watcher.file_fd = watcher.open_file()?;
 
         tracing::debug!(
             path = %canonical.display(),
-            parent = %parent.display(),
+            parent = %parent_path.display(),
             file_present = watcher.file_fd.is_some(),
             "kqueue config-watcher initialised"
         );
@@ -170,7 +170,7 @@ impl KqueueConfigWatcher {
     /// The config file, opened by its name in the directory the watcher holds and registered; `None`
     /// where no entry has the name.
     fn open_file(&self) -> io::Result<Option<OwnedFd>> {
-        let fd = match ffi::open_for_watch_at(self.parent_fd.as_fd(), &self.name) {
+        let fd = match ffi::open_for_watch_at(self.parent_fd.as_fd(), &self.config_basename) {
             Ok(fd) => fd,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -189,7 +189,7 @@ impl KqueueConfigWatcher {
         match self.open_file() {
             Ok(Some(fd)) => {
                 tracing::debug!(
-                    name = %self.name.to_string_lossy(),
+                    name = %self.config_basename.to_string_lossy(),
                     "kqueue config-watcher reopened file"
                 );
                 self.file_fd = Some(fd);
@@ -200,7 +200,7 @@ impl KqueueConfigWatcher {
             Err(error) => {
                 tracing::warn!(
                     ?error,
-                    name = %self.name.to_string_lossy(),
+                    name = %self.config_basename.to_string_lossy(),
                     "kqueue config-watcher reopen failed",
                 );
             }
@@ -228,10 +228,10 @@ impl ConfigWatcher for KqueueConfigWatcher {
     /// `EINTR` is retried inside `ffi::kevent_drain`. Any other `io::Error` propagates verbatim —
     /// the caller logs at `error!` and exits the watcher loop; SIGHUP-only operation continues.
     fn drain_ready(&mut self) -> io::Result<bool> {
-        let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
+        let mut kevents = [ffi::Kevent::zeroed(); EVENT_BATCH];
         let mut real_seen = false;
-        let filled = ffi::kevent_drain(&self.kqueue, &mut events)?;
-        for kevent in &events[..filled] {
+        let filled = ffi::kevent_drain(&self.kqueue, &mut kevents)?;
+        for kevent in &kevents[..filled] {
             match kevent.udata() {
                 FILE_UDATA => {
                     let fflags = kevent.fflags();
@@ -245,9 +245,9 @@ impl ConfigWatcher for KqueueConfigWatcher {
                 PARENT_UDATA => {
                     real_seen = true;
                 }
-                other => {
+                udata => {
                     tracing::trace!(
-                        udata = format_args!("{other:#x}"),
+                        udata = format_args!("{udata:#x}"),
                         "kqueue config-watcher: unexpected udata; dropped"
                     );
                 }

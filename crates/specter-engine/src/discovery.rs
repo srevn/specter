@@ -87,28 +87,28 @@ struct MatchSet {
 }
 
 impl MatchSet {
-    /// Walk `now`, the Tree under its slot `anchor` and `before` — what the baseline holds for
-    /// `now`'s root — in lockstep, down to the terminus `terminus_depth` levels below the anchor
+    /// Walk `listing`, the Tree under its slot `anchor` and `prior` — what the baseline holds for
+    /// `listing`'s root — in lockstep, down to the terminus `terminus_depth` levels below the anchor
     /// (at least one, by the pattern's parser). Each chain directory resolves to its slot once: found
     /// where the graft made it, made where a reap took it since. The walk writes no kind; a mint
     /// kinds its own terminus.
     fn resolve(
-        tree: &mut Tree, anchor: ResourceId, now: &DirSnapshot, before: PriorDir<'_>,
+        tree: &mut Tree, anchor: ResourceId, listing: &DirSnapshot, prior: PriorDir<'_>,
         terminus_depth: u32,
     ) -> Self {
         let mut set = Self::default();
-        set.resolve_level(tree, anchor, now, before, Branch::Standing, terminus_depth);
+        set.resolve_level(tree, anchor, listing, prior, Branch::Standing, terminus_depth);
         set
     }
 
-    /// One level of [`Self::resolve`]: `dir` is listed at `resource`, the baseline holds `before`
+    /// One level of [`Self::resolve`]: `listing` is listed at `resource`, the baseline holds `prior`
     /// for it, its branch stood as `branch`, and its entries are matches at `depth` one.
     fn resolve_level(
-        &mut self, tree: &mut Tree, resource: ResourceId, dir: &DirSnapshot, before: PriorDir<'_>,
-        branch: Branch, depth: u32,
+        &mut self, tree: &mut Tree, resource: ResourceId, listing: &DirSnapshot,
+        prior: PriorDir<'_>, branch: Branch, depth: u32,
     ) {
         if depth == 1 {
-            for (name, child) in dir.entries() {
+            for (name, child) in listing.entries() {
                 match ResourceKind::try_from(child.kind()) {
                     Ok(kind) => {
                         let resource = listed_slot(tree, resource, name);
@@ -126,18 +126,18 @@ impl MatchSet {
             }
             return;
         }
-        for (name, child) in dir.entries() {
+        for (name, child) in listing.entries() {
             match child {
-                ChildEntry::Dir(DirChild::Covered(listing)) => {
+                ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
                     // `Opened` holds down the branch: below a directory the baseline could not read
-                    // it saw nothing, so `before` turns `Unseen` there while the branch stays opened.
-                    let before = before.child(name, listing.root_metadata().fs_id());
-                    let branch = match before {
+                    // it saw nothing, so `prior` turns `Unseen` there while the branch stays opened.
+                    let prior = prior.child(name, entry_listing.root_metadata().fs_id());
+                    let branch = match prior {
                         PriorDir::Denied => Branch::Opened,
                         PriorDir::Listed(_) | PriorDir::Unseen => branch,
                     };
                     let resource = listed_slot(tree, resource, name);
-                    self.resolve_level(tree, resource, listing, before, branch, depth - 1);
+                    self.resolve_level(tree, resource, entry_listing, prior, branch, depth - 1);
                 }
                 ChildEntry::Dir(DirChild::Denied(_)) => {
                     self.denied.extend(tree.find(Some(resource), name));

@@ -462,7 +462,7 @@ impl DirChild {
     pub fn fs_id(&self) -> FsIdentity {
         match self {
             Self::Covered(s) => s.root_metadata.fs_id,
-            Self::Uncovered(id) | Self::Denied(id) => *id,
+            Self::Uncovered(fs_id) | Self::Denied(fs_id) => *fs_id,
         }
     }
 }
@@ -707,7 +707,7 @@ impl TreeSnapshot {
     #[must_use]
     pub fn hash(&self) -> u128 {
         match self {
-            Self::Dir(arc) => arc.dir_hash(),
+            Self::Dir(listing) => listing.dir_hash(),
             Self::File(leaf) => leaf.leaf_hash(),
         }
     }
@@ -860,13 +860,13 @@ pub fn subtree_at_dir(
     // Descend from `root` by following segment names. `chain[0] == anchor` matches `root` already,
     // so we start at `chain[1]`. Any non-covered intermediate (Leaf, Uncovered / Denied Dir, or
     // missing entry) yields None via `find_covered_dir`'s unified gate.
-    let mut current: Arc<DirSnapshot> = Arc::clone(root);
+    let mut listing: Arc<DirSnapshot> = Arc::clone(root);
     for &id in chain.iter().skip(1) {
         let name = tree.name(id)?;
-        let next = current.find_covered_dir(name)?;
-        current = Arc::clone(next);
+        let next = listing.find_covered_dir(name)?;
+        listing = Arc::clone(next);
     }
-    Some(current)
+    Some(listing)
 }
 
 /// Walk `tree.parent` from `target` up to `anchor` and return the inclusive chain `[anchor, mid_1,
@@ -1024,10 +1024,10 @@ fn splice_dir(
     // interior segment. We don't synthesise empty intermediates — that would lie to `dir_hash`.
     // Surface as IntermediateUncovered; the engine keeps its prior view and converges on the next
     // probe.
-    let prior_child: Arc<DirSnapshot> =
+    let old_child: Arc<DirSnapshot> =
         Arc::clone(prior.find_covered_dir(name).ok_or(SpliceFailureCause::IntermediateUncovered)?);
-    let new_child = splice_dir(&prior_child, deeper, replacement, tree)?;
-    if Arc::ptr_eq(&new_child, &prior_child) {
+    let new_child = splice_dir(&old_child, deeper, replacement, tree)?;
+    if Arc::ptr_eq(&new_child, &old_child) {
         return Ok(Arc::clone(prior));
     }
 
@@ -1049,24 +1049,23 @@ fn splice_dir(
 // keeping
 // ---------------------------------------------------------------------------
 
-/// `view`, with each path of `kept` put back to what `earlier` holds there; `None` where `base`
-/// itself is kept and `earlier` holds no listing of `view`'s own directory, whose state it keeps
-/// whole.
+/// `view`, with each path of `kept` put back to what `prior` holds there; `None` where `base` itself
+/// is kept and `prior` holds no listing of `view`'s own directory, whose state it keeps whole.
 ///
-/// `earlier` is the earlier tree at `base`, or none where nothing stood there. The paths are read
-/// under `base`; one outside it, or not UTF-8, keys nothing. Along a kept path the two trees are
-/// descended together while each holds a listing of one directory, by name and identity — at `base`
-/// too, so an anchor made again is another directory; below a directory `earlier` holds no listing
-/// of, it holds nothing, and `view`'s listing is descended alone. Where `view` holds no listing on
-/// the way, the path is not in it, and its entry stands. A kept path takes `earlier`'s entry there,
-/// or none; a directory both list as one keeps `earlier`'s names and identities, each entry both
-/// hold keeping `view`'s content.
+/// `prior` is the prior tree at `base`, or none where nothing stood there. The paths are read under
+/// `base`; one outside it, or not UTF-8, keys nothing. Along a kept path the two trees are descended
+/// together while each holds a listing of one directory, by name and identity — at `base` too, so
+/// an anchor made again is another directory; below a directory `prior` holds no listing of, it holds
+/// nothing, and `view`'s listing is descended alone. Where `view` holds no listing on the way, the
+/// path is not in it, and its entry stands. A kept path takes `prior`'s entry there, or none; a
+/// directory both list as one keeps `prior`'s names and identities, each entry both hold keeping
+/// `view`'s content.
 ///
 /// A listing no kept path changes is `view`'s own `Arc`; one it changes is rebuilt and its hash
 /// folded again whole, so the cost is the fanouts the kept paths run through, never the tree's.
 #[must_use]
 pub fn keeping(
-    view: &Arc<DirSnapshot>, earlier: Option<&Arc<DirSnapshot>>, kept: &PathSet, base: &Path,
+    view: &Arc<DirSnapshot>, prior: Option<&Arc<DirSnapshot>>, kept: &PathSet, base: &Path,
 ) -> Option<Arc<DirSnapshot>> {
     // Each path by its names below `base`, in the set's component order, so `base` itself, which
     // has none, comes first.
@@ -1076,30 +1075,30 @@ pub fn keeping(
         Some((root, below)) if root.is_empty() => (true, below),
         _ => (false, kept.as_slice()),
     };
-    let earlier = earlier.filter(|earlier| earlier.root_metadata.fs_id == view.root_metadata.fs_id);
-    if members && earlier.is_none() {
+    let prior = prior.filter(|prior| prior.root_metadata.fs_id == view.root_metadata.fs_id);
+    if members && prior.is_none() {
         return None;
     }
-    Some(keep_listing(view, earlier, below, 0, members))
+    Some(keep_listing(view, prior, below, 0, members))
 }
 
-/// [`keeping`] over `view`'s listing of one directory: `earlier` is the earlier tree's listing of
-/// it, or none where that tree holds none; `kept` is the paths below it, in component order, by their
-/// names from the `depth`th on; and `members` keeps `earlier`'s names and identities.
+/// [`keeping`] over `view`'s listing of one directory: `prior` is the prior tree's listing of it,
+/// or none where that tree holds none; `kept` is the paths below it, in component order, by their
+/// names from the `depth`th on; and `members` keeps `prior`'s names and identities.
 fn keep_listing(
-    view: &Arc<DirSnapshot>, earlier: Option<&Arc<DirSnapshot>>, kept: &[Vec<&str>], depth: usize,
+    view: &Arc<DirSnapshot>, prior: Option<&Arc<DirSnapshot>>, kept: &[Vec<&str>], depth: usize,
     members: bool,
 ) -> Arc<DirSnapshot> {
     let mut entries = Cow::Borrowed(&view.entries);
-    if let Some(earlier) = earlier.filter(|_| members) {
-        keep_members(&mut entries, view, earlier);
+    if let Some(prior) = prior.filter(|_| members) {
+        keep_members(&mut entries, view, prior);
     }
     for group in kept.chunk_by(|a, b| a[depth] == b[depth]) {
         let name = group[0][depth];
         // A path that ends at `name` sorts before those below it.
         let here = group[0].len() == depth + 1;
         let below = &group[usize::from(here)..];
-        let held = earlier.and_then(|listing| listing.entries.get(name));
+        let held = prior.and_then(|listing| listing.entries.get(name));
         let entry = match (entries.get(name), held) {
             (
                 Some(ChildEntry::Dir(DirChild::Covered(dir))),
@@ -1136,19 +1135,19 @@ fn keep_listing(
     }
 }
 
-/// Give `entries`, `view`'s listing, `earlier`'s names and identities: an entry both hold as one
-/// object keeps its own, any other is `earlier`'s, or none.
+/// Give `entries`, `view`'s listing, `prior`'s names and identities: an entry both hold as one object
+/// keeps its own, any other is `prior`'s, or none.
 fn keep_members(
     entries: &mut Cow<'_, BTreeMap<CompactString, ChildEntry>>, view: &DirSnapshot,
-    earlier: &DirSnapshot,
+    prior: &DirSnapshot,
 ) {
     for (name, entry) in &view.entries {
-        match earlier.entries.get(name) {
+        match prior.entries.get(name) {
             Some(held) if held.kind() == entry.kind() && held.fs_id() == entry.fs_id() => {}
             held => put(entries, name, held.cloned()),
         }
     }
-    for (name, held) in &earlier.entries {
+    for (name, held) in &prior.entries {
         if !view.entries.contains_key(name) {
             put(entries, name, Some(held.clone()));
         }
@@ -1505,7 +1504,10 @@ impl Diff {
         for (name, child) in &snapshot.entries {
             stage("", name, child, true, &mut staged);
         }
-        Self { created: staged.into_iter().map(|staged| staged.entry).collect(), ..Self::default() }
+        Self {
+            created: staged.into_iter().map(|created| created.entry).collect(),
+            ..Self::default()
+        }
     }
 
     /// Symmetric counterpart of [`Diff::all_created`]: every entry of `snapshot` appears as a
@@ -1518,7 +1520,10 @@ impl Diff {
         for (name, child) in &snapshot.entries {
             stage("", name, child, true, &mut staged);
         }
-        Self { deleted: staged.into_iter().map(|staged| staged.entry).collect(), ..Self::default() }
+        Self {
+            deleted: staged.into_iter().map(|deleted| deleted.entry).collect(),
+            ..Self::default()
+        }
     }
 }
 

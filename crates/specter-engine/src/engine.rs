@@ -13,26 +13,14 @@ use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
 use compact_str::format_compact;
-// Identity.
-use specter_core::{ProfileId, ResourceId, SubId, TimerId};
-// Tree + path validation.
-use specter_core::{Tree, TreePath};
-// Profile state machine.
 use specter_core::{
-    AnchorClaim, BurstFinish, Deadline, DescentEntry, DescentState, DescentWitness,
-    DetachLifecycle, DetachReason, Profile, ProfileMap, ProfileState, ReapTrigger, TimerKind,
+    AnchorClaim, BurstFinish, ClassSet, CorrelationId, Deadline, DescentEntry, DescentState,
+    DescentWitness, DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, Input,
+    MintEntry, MintSpec, ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap,
+    ProfileState, ReapTrigger, ResourceId, ResourceKind, ScanPath, StepOutput, Sub,
+    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRef, SubRegistry,
+    TimerId, TimerKind, Tree, TreePath,
 };
-// Registries.
-use specter_core::{
-    ClassSet, MintEntry, MintSpec, ProfileIdentity, ScanPath, Sub, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry,
-};
-// Per-Resource bookkeeping.
-use specter_core::ResourceKind;
-// Probe + effect correlation.
-use specter_core::{CorrelationId, ProbeCorrelation};
-// Engine step I/O.
-use specter_core::{Diagnostic, EntryNote, FsEvent, Input, StepOutput, SubRef};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

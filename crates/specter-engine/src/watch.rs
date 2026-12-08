@@ -223,17 +223,17 @@ impl Engine {
         if self.profiles.nonsteady() == 0 {
             return EventCarriers::empty();
         }
-        let mut out = EventCarriers::empty();
+        let mut carriers = EventCarriers::empty();
         for (id, profile) in self.profiles.iter() {
             match profile.state() {
                 ProfileState::Pending(descent) if descent.current_prefix() == resource => {
-                    out.descents.push(id);
+                    carriers.descents.push(id);
                 }
                 ProfileState::Parked
                     if profile.watch_root_parent() == Some(resource)
                         || profile.resource() == resource =>
                 {
-                    out.recoveries.push(id);
+                    carriers.recoveries.push(id);
                 }
                 ProfileState::Pending(_)
                 | ProfileState::Parked
@@ -241,7 +241,7 @@ impl Engine {
                 | ProfileState::Active(_, _) => {}
             }
         }
-        out
+        carriers
     }
 
     /// The object at `resource` left its name, and `carriers` are the slot's, taken before any acts:
@@ -376,8 +376,8 @@ impl Engine {
                 )?;
                 Some(match listing.entries().get(self.tree.name(resource)?)? {
                     ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
-                    ChildEntry::Dir(DirChild::Covered(dir)) => {
-                        ViewVerdict::dir(dir.root_metadata(), bound)
+                    ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
+                        ViewVerdict::dir(entry_listing.root_metadata(), bound)
                     }
                     ChildEntry::Dir(DirChild::Uncovered(read) | DirChild::Denied(read)) => {
                         ViewVerdict::identity(*read, bound)

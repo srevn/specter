@@ -143,8 +143,8 @@ impl InotifyWatcher {
             wd,
             held: WatchedObject::new(Arc::clone(path), stat, &metadata, events),
         };
-        if let Some(held) = self.watches.place(resource, entry) {
-            self.release(held);
+        if let Some(displaced) = self.watches.place(resource, entry) {
+            self.release(displaced);
         }
         Ok(WatchOutcome::Placed(stat))
     }

@@ -13,8 +13,8 @@ use std::num::NonZeroUsize;
 
 /// Counting semaphore.
 ///
-/// The `n: NonZeroUsize` constructor argument encodes the "at least one permit" invariant in the
-/// type system; the public boundary ([`crate::SubprocessActuator::new`]) takes [`NonZeroUsize`]
+/// The `count: NonZeroUsize` constructor argument encodes the "at least one permit" invariant in
+/// the type system; the public boundary ([`crate::SubprocessActuator::new`]) takes [`NonZeroUsize`]
 /// directly, so the invariant flows in by typing rather than by runtime sentinel.
 #[derive(Debug)]
 pub(crate) struct Permits {

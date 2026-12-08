@@ -359,7 +359,7 @@ impl Engine {
         &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
         now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
-        let (snapshot, authority) = match proof {
+        let (answer, authority) = match proof {
             ProofOutcome::AnchorOk(leaf) => {
                 (TreeSnapshot::File(leaf), ProofAuthority::Authoritative)
             }
@@ -384,7 +384,7 @@ impl Engine {
         // A kind swap is itself evidence the anchor was replaced, so the burst re-enters descent. A
         // first classification (`prior_kind == None`) passes: the snapshot's variant is the kind
         // its commit installs.
-        let response_kind = match &snapshot {
+        let response_kind = match &answer {
             TreeSnapshot::Dir(_) => ResourceKind::Dir,
             TreeSnapshot::File(_) => ResourceKind::File,
         };
@@ -421,7 +421,7 @@ impl Engine {
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the Profile's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
-        match self.commit(profile, target, snapshot, out) {
+        match self.commit(profile, target, answer, out) {
             Some(commit) => {
                 CertifiedResponse::Read(self.window_reopening(profile, target, &commit))
             }
@@ -445,8 +445,8 @@ impl Engine {
         &self, id: ProfileId, target: ResourceId, commit: &Commit,
     ) -> Option<WindowReopening> {
         let profile = self.profiles.get(id)?;
-        let pre = profile.pre_fire_burst()?;
-        let PreFirePhase::Verifying { covers, .. } = &pre.phase else {
+        let burst = profile.pre_fire_burst()?;
+        let PreFirePhase::Verifying { covers, .. } = &burst.phase else {
             return None;
         };
         let prior = match &commit.prior {
@@ -469,8 +469,8 @@ impl Engine {
             &base,
             prior,
             &commit.answer,
-            [covers, &pre.named],
-            &pre.owed,
+            [covers, &burst.named],
+            &burst.owed,
             profile.config().proof_classes(),
         )
     }
@@ -592,22 +592,22 @@ impl Engine {
     /// a note moved it later ([`Engine::transition_to_batching`]).
     ///
     /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Profile.state ==
-    /// Active(PreFire(_))` and `pre.phase == PreFirePhase::Batching { timer == popped_id }`. The
+    /// Active(PreFire(_))` and `burst.phase == PreFirePhase::Batching { timer == popped_id }`. The
     /// defensive early returns below cover direct `step(Input::TimerExpired)` calls that bypass
     /// `pop_expired`.
     pub(crate) fn on_settle_expired(
         &mut self, profile: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        let (Some(pre), Some(settle)) = (
+        let (Some(burst), Some(settle)) = (
             self.profiles.get(profile).and_then(Profile::pre_fire_burst),
             self.settle_floor(profile),
         ) else {
             return;
         };
-        if !matches!(pre.phase, PreFirePhase::Batching { .. }) {
+        if !matches!(burst.phase, PreFirePhase::Batching { .. }) {
             return;
         }
-        match pre.rest(settle) {
+        match burst.rest(settle) {
             (_, at) if now < at => self.transition_to_batching(profile, out),
             (reach, _) => self.transition_to_verifying(profile, reach, now, out),
         }
@@ -1046,8 +1046,8 @@ impl Engine {
         &mut self, profile: ProfileId, out: &mut StepOutput,
     ) -> DriveOutcome {
         match self.profiles.get(profile).map(Profile::state) {
-            Some(ProfileState::Active(ActiveBurst::PostFire(post), _))
-                if matches!(post.phase, PostFirePhase::Awaiting(_)) =>
+            Some(ProfileState::Active(ActiveBurst::PostFire(burst), _))
+                if matches!(burst.phase, PostFirePhase::Awaiting(_)) =>
             {
                 self.owe_whole_subtree(profile);
                 DriveOutcome::Absorbed
@@ -1207,13 +1207,13 @@ impl Engine {
         &mut self, profile: ProfileId, authority: &ProofAuthority, sent: Instant, now: Instant,
         out: &mut StepOutput,
     ) {
-        let (Some(pre), Some(settle)) = (
+        let (Some(burst), Some(settle)) = (
             self.profiles.get(profile).and_then(Profile::pre_fire_burst),
             self.settle_floor(profile),
         ) else {
             return;
         };
-        match quiescence_verdict(authority, &pre.deadline, pre.window(sent, settle)) {
+        match quiescence_verdict(authority, &burst.deadline, burst.window(sent, settle)) {
             QuiescenceVerdict::Stable(reason) => self.conclude(profile, reason, now, out),
             QuiescenceVerdict::Retry => self.transition_to_batching(profile, out),
             QuiescenceVerdict::Abandon { first_unread } => {
@@ -1415,7 +1415,7 @@ impl Engine {
         self.profiles
             .get(profile)
             .and_then(Profile::pre_fire_burst)
-            .is_some_and(|pre| pre.deadline == Deadline::Reached)
+            .is_some_and(|burst| burst.deadline == Deadline::Reached)
     }
 
     /// `BurstDeadline` row — the deadline is reached ([`Engine::reach_deadline`]), so the burst's
@@ -1432,8 +1432,8 @@ impl Engine {
     ) {
         self.reach_deadline(profile);
         let holds_no_walk =
-            self.profiles.get(profile).and_then(Profile::pre_fire_burst).is_some_and(|pre| {
-                matches!(pre.phase, PreFirePhase::Batching { .. } | PreFirePhase::Draining)
+            self.profiles.get(profile).and_then(Profile::pre_fire_burst).is_some_and(|burst| {
+                matches!(burst.phase, PreFirePhase::Batching { .. } | PreFirePhase::Draining)
             });
         if holds_no_walk {
             self.transition_to_verifying(profile, Reach::Close, now, out);

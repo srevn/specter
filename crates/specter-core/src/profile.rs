@@ -176,12 +176,12 @@ impl ProfileState {
             Self::Idle => StateLabel::Idle,
             Self::Parked => StateLabel::Parked,
             Self::Pending(_) => StateLabel::Pending,
-            Self::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
+            Self::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Batching { .. } => StateLabel::Batching,
                 PreFirePhase::Verifying { .. } => StateLabel::Verifying,
                 PreFirePhase::Draining => StateLabel::Draining,
             },
-            Self::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
+            Self::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
                 PostFirePhase::Awaiting { .. } => StateLabel::Awaiting,
                 PostFirePhase::Rebasing { .. } => StateLabel::Rebasing,
             },
@@ -319,8 +319,8 @@ impl ProfileState {
     #[must_use]
     pub const fn is_draining(&self) -> bool {
         match self {
-            Self::Active(ActiveBurst::PreFire(pre), _) => {
-                matches!(pre.phase, PreFirePhase::Draining)
+            Self::Active(ActiveBurst::PreFire(burst), _) => {
+                matches!(burst.phase, PreFirePhase::Draining)
             }
             Self::Idle
             | Self::Parked
@@ -334,8 +334,8 @@ impl ProfileState {
     #[must_use]
     pub const fn has_concluded(&self) -> bool {
         match self {
-            Self::Active(ActiveBurst::PreFire(pre), _) => {
-                matches!(pre.phase, PreFirePhase::Draining)
+            Self::Active(ActiveBurst::PreFire(burst), _) => {
+                matches!(burst.phase, PreFirePhase::Draining)
             }
             Self::Active(ActiveBurst::PostFire(_), _) => true,
             Self::Idle | Self::Parked | Self::Pending(_) => false,
@@ -354,7 +354,7 @@ impl ProfileState {
     #[must_use]
     pub const fn is_fold_latched(&self) -> bool {
         match self {
-            Self::Active(ActiveBurst::PreFire(pre), _) => pre.fold_latched.is_latched(),
+            Self::Active(ActiveBurst::PreFire(burst), _) => burst.fold_latched.is_latched(),
             Self::Idle
             | Self::Parked
             | Self::Pending(_)
@@ -972,11 +972,11 @@ impl Baseline {
             TreeSnapshot::File(_) if kept.contains(base) => return,
             view @ TreeSnapshot::File(_) => view,
             TreeSnapshot::Dir(listing) => {
-                let earlier = match &*self {
-                    Self::Snapshot(TreeSnapshot::Dir(earlier)) => Some(earlier),
+                let prior = match &*self {
+                    Self::Snapshot(TreeSnapshot::Dir(prior)) => Some(prior),
                     Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
                 };
-                match crate::snapshot::keeping(&listing, earlier, kept, base) {
+                match crate::snapshot::keeping(&listing, prior, kept, base) {
                     Some(listing) => TreeSnapshot::Dir(listing),
                     None => return,
                 }
@@ -1297,7 +1297,7 @@ impl Profile {
     /// anchor's return keeps what it is measured against until a burst concludes.
     pub fn rebase_baseline(&mut self, base: &Path) {
         let kept = match &self.state {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => post.kept(),
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => burst.kept(),
             ProfileState::Active(ActiveBurst::PreFire(_), _)
             | ProfileState::Idle
             | ProfileState::Parked
@@ -1413,10 +1413,10 @@ impl Profile {
     /// Transform `state` in place: extract the prior by value, hand it to `transform`, and install
     /// the [`ProfileState`] `transform` returns (alongside its auxiliary `R`, threaded back out).
     /// The **transform** dual of [`Self::transition_state`]'s **push** — for the callers that must
-    /// *consume* the prior to compute the next: the typed fire move [`PreFireBurst::into_post_fire`],
+    /// *consume* the prior to compute the new: the typed fire move [`PreFireBurst::into_post_fire`],
     /// a restart born from what a burst left ([`crate::Residual::into_pre_fire`]) and the burst-end
     /// `finish_burst_to_idle`. `transition_state` cannot serve them — it wants `new` up front, but
-    /// `new = transform(old)` needs `old` extracted first.
+    /// `new = transform(prior)` needs `prior` extracted first.
     ///
     /// The `Idle` the `mem::replace` parks while `transform` runs is never observed: the engine step
     /// is synchronous and single-threaded, and `transform`'s returned state overwrites it before
@@ -1428,8 +1428,8 @@ impl Profile {
     /// `const`. Preconditions live at the engine boundary, not here.
     pub fn map_state<R>(&mut self, transform: impl FnOnce(ProfileState) -> (ProfileState, R)) -> R {
         let prior = std::mem::replace(&mut self.state, ProfileState::Idle);
-        let (next, auxiliary) = transform(prior);
-        self.state = next;
+        let (new, auxiliary) = transform(prior);
+        self.state = new;
         auxiliary
     }
 
@@ -1476,7 +1476,7 @@ impl Profile {
     #[must_use]
     pub const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.state {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => Some(pre),
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => Some(burst),
             _ => None,
         }
     }
@@ -1488,7 +1488,7 @@ impl Profile {
     /// [`Self::post_fire_burst_mut`].
     pub const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
         match &mut self.state {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => Some(pre),
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => Some(burst),
             _ => None,
         }
     }
@@ -1498,7 +1498,7 @@ impl Profile {
     #[must_use]
     pub const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
         match &self.state {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => Some(post),
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => Some(burst),
             _ => None,
         }
     }
@@ -1506,7 +1506,7 @@ impl Profile {
     /// Symmetric with [`Self::pre_fire_burst_mut`] for the post-fire payload.
     pub const fn post_fire_burst_mut(&mut self) -> Option<&mut PostFireBurst> {
         match &mut self.state {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => Some(post),
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => Some(burst),
             _ => None,
         }
     }
@@ -1533,9 +1533,9 @@ impl Profile {
     pub fn holds_ancestors(&self) -> bool {
         match &self.state {
             ProfileState::Active(ActiveBurst::PostFire(_), _) => true,
-            ProfileState::Active(ActiveBurst::PreFire(pre), BurstFinish::ReturnToIdle) => {
-                pre.opened.is_some()
-                    && !pre.fold_latched.is_latched()
+            ProfileState::Active(ActiveBurst::PreFire(burst), BurstFinish::ReturnToIdle) => {
+                burst.opened.is_some()
+                    && !burst.fold_latched.is_latched()
                     && self.config().match_chain().is_none()
             }
             ProfileState::Active(ActiveBurst::PreFire(_), BurstFinish::Reap { .. })
@@ -1655,7 +1655,9 @@ impl Profile {
     pub fn differs(&self) -> bool {
         match &self.baseline {
             Baseline::Absent => self.has_view(),
-            Baseline::Snapshot(tree) => self.view_hash().is_some_and(|view| view != tree.hash()),
+            Baseline::Snapshot(tree) => {
+                self.view_hash().is_some_and(|view_hash| view_hash != tree.hash())
+            }
             Baseline::Unset => false,
         }
     }
@@ -1697,7 +1699,7 @@ impl Profile {
     #[must_use]
     pub const fn view_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
         match &self.anchor {
-            AnchorClassification::Dir { view: Some(arc) } => Some(arc),
+            AnchorClassification::Dir { view: Some(listing) } => Some(listing),
             _ => None,
         }
     }
@@ -1721,7 +1723,7 @@ impl Profile {
             AnchorClassification::File { view } => {
                 view.as_ref().map(crate::snapshot::LeafEntry::leaf_hash)
             }
-            AnchorClassification::Dir { view } => view.as_ref().map(|dir| dir.dir_hash()),
+            AnchorClassification::Dir { view } => view.as_ref().map(|listing| listing.dir_hash()),
         }
     }
 
@@ -1902,7 +1904,7 @@ impl Profile {
     /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin,
     /// a reseed over an unchanged tree and a join asked nothing, and count nothing.
     pub fn note_suppressed(&mut self) {
-        if self.pre_fire_burst().is_some_and(|pre| pre.opened.is_some()) {
+        if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some()) {
             self.suppressed_count = self.suppressed_count.saturating_add(1);
         }
     }
@@ -1960,13 +1962,13 @@ impl ProfileMap {
     /// Resource before attaching a Profile to it.
     pub fn attach(&mut self, tree: &mut Tree, profile: Profile) -> ProfileId {
         let resource = profile.resource;
-        let hash = profile.config_hash();
+        let config_hash = profile.config_hash();
         // Derived from the actual birth state, not assumed: a fresh `Profile::new` is `Idle` with
         // the anchor absent (nonsteady), but reading the predicate keeps `nonsteady` exact even if
         // a future construction path births a different state.
         let born_nonsteady = profile.is_nonsteady();
         debug_assert!(
-            tree.find_profile(resource, hash).is_none(),
+            tree.find_profile(resource, config_hash).is_none(),
             "ProfileMap::attach called twice for one (resource, config_hash)",
         );
         let id = self.profiles.insert(profile);
@@ -1976,7 +1978,7 @@ impl ProfileMap {
         tree.get_mut(resource)
             .expect("ProfileMap::attach: resource has no live Tree slot")
             .profiles
-            .push((hash, id));
+            .push((config_hash, id));
         id
     }
 

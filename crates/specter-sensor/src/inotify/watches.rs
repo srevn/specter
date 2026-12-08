@@ -83,18 +83,18 @@ impl Watches {
             self.notes.forget(from);
             self.owed.push(from);
         }
-        let held = self.by_resource.insert(id, entry)?;
-        self.unroute(held.wd);
-        Some(held.wd)
+        let displaced = self.by_resource.insert(id, entry)?;
+        self.unroute(displaced.wd);
+        Some(displaced.wd)
     }
 
     /// `id` holds no watch from now. The one it held routes nowhere: its descriptor is returned,
     /// for the kernel's release.
     pub(super) fn remove(&mut self, id: ResourceId) -> Option<libc::c_int> {
         self.withdraw(id);
-        let held = self.by_resource.remove(id)?;
-        self.unroute(held.wd);
-        Some(held.wd)
+        let removed = self.by_resource.remove(id)?;
+        self.unroute(removed.wd);
+        Some(removed.wd)
     }
 
     /// Whether a slot is owed a departure.

@@ -56,7 +56,7 @@ impl fmt::Display for Answer {
 #[derive(Debug)]
 pub(super) enum Event {
     Run {
-        sub: CompactString,
+        name: CompactString,
         nth: u32,
         forced: bool,
         held: String,
@@ -64,11 +64,11 @@ pub(super) enum Event {
         target: RunTarget,
     },
     Rest {
-        who: CompactString,
+        name: CompactString,
         label: StateLabel,
     },
     Gone {
-        who: CompactString,
+        name: CompactString,
     },
 }
 
@@ -83,7 +83,7 @@ pub(super) enum RunTarget {
 /// against a fresh whole read.
 #[derive(Debug)]
 pub(super) struct End {
-    pub(super) who: CompactString,
+    pub(super) name: CompactString,
     pub(super) label: StateLabel,
     pub(super) walking: bool,
     pub(super) disk: Option<String>,
@@ -121,17 +121,17 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
     let mut lines: Vec<String> = events
         .iter()
         .map(|(t, event)| match event {
-            Event::Run { sub, nth, forced, held, view, target } => {
+            Event::Run { name, nth, forced, held, view, target } => {
                 let forced = if *forced { " forced" } else { "" };
                 let view = view.as_ref().map_or_default(|view| format!(" view {view}"));
                 let target = match target {
                     RunTarget::Subtree(diff) => format!(" diff {diff}"),
                     RunTarget::PerFile(files) => format!(" per-file[{}]", files.join(",")),
                 };
-                format!("{t}{} #{nth}{forced} held {held}{view}{target}", who(sub))
+                format!("{t}{} #{nth}{forced} held {held}{view}{target}", who(name))
             }
-            Event::Rest { who: w, label } => format!("{t}{} {}", who(w), state(*label)),
-            Event::Gone { who: w } => format!("{t}{} gone", who(w)),
+            Event::Rest { name, label } => format!("{t}{} {}", who(name), state(*label)),
+            Event::Gone { name } => format!("{t}{} gone", who(name)),
         })
         .collect();
     lines.extend(ends.iter().map(|end| {
@@ -148,7 +148,7 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
             }
             _ => String::new(),
         };
-        let at = if named { format!(" {}", end.who) } else { String::new() };
+        let at = if named { format!(" {}", end.name) } else { String::new() };
         let walking = if end.walking { ", walking" } else { "" };
         format!(
             "end{at}: {}{walking}{disk}; view {}; reference {}",

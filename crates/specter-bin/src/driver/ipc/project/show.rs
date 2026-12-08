@@ -73,7 +73,7 @@ fn project_details(
     let profile = engine.profiles().get(sub.profile());
     let state = profile.and_then(|p| project_state(engine, sub.profile(), p, now));
     let anchor =
-        profile.and_then(|p| engine.tree().path_of(p.resource())).map(|arc| WirePath::from(&arc));
+        profile.and_then(|p| engine.tree().path_of(p.resource())).map(|path| WirePath::from(&path));
     let reaction = match sub.reaction() {
         Reaction::Spawn { parameters: SubParameters { spawn, .. }, history, .. } => {
             WireReaction::Spawn {
@@ -136,24 +136,24 @@ fn project_state(
             under: path(descent.current_prefix())?,
             unwatchable: descent.unwatchable().map(WireUnwatchableKind::from),
         },
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
+        ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
             let settle = engine.settle_floor(id)?;
-            let burst = wire_burst(engine, id, pre, settle, now);
-            match &pre.phase {
+            let wire = wire_burst(engine, id, burst, settle, now);
+            match &burst.phase {
                 PreFirePhase::Batching { .. } => WireState::Batching {
-                    burst,
-                    reads_in_ms: millis(pre.rest(settle).1.saturating_duration_since(now)),
+                    burst: wire,
+                    reads_in_ms: millis(burst.rest(settle).1.saturating_duration_since(now)),
                 },
                 PreFirePhase::Verifying { sent, .. } => WireState::Verifying {
-                    burst,
+                    burst: wire,
                     read_ms: millis(now.saturating_duration_since(*sent)),
                 },
                 PreFirePhase::Draining => {
-                    WireState::Draining { burst, held_by: held_by(engine, id) }
+                    WireState::Draining { burst: wire, held_by: held_by(engine, id) }
                 }
             }
         }
-        ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
+        ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
             PostFirePhase::Awaiting(run) => WireState::Awaiting {
                 commands: run.len(),
                 ended: run.len().get().saturating_sub(run.outstanding()),
@@ -175,13 +175,13 @@ fn left_unread(owed: &PathScope) -> Option<WirePathScope> {
     }
 }
 
-/// What `pre`, `profile`'s burst before its run, holds, at `now`: its window, the `settle` it opens
+/// What `burst`, `profile`'s burst before its run, holds at `now`: its window, the `settle` it opens
 /// for, its deadline and the directories it could not read.
 fn wire_burst(
-    engine: &Engine, profile: ProfileId, pre: &PreFireBurst, settle: Duration, now: Instant,
+    engine: &Engine, profile: ProfileId, burst: &PreFireBurst, settle: Duration, now: Instant,
 ) -> WireBurst {
     WireBurst {
-        opened: pre.opened.as_ref().map(|opened| WireWindowOpening {
+        opened: burst.opened.as_ref().map(|opened| WireWindowOpening {
             quiet_ms: millis(now.saturating_duration_since(opened.at)),
             opened_by: WireWindowTrigger::from(opened.by),
             opened_path: opened.path.as_ref().map(WirePath::from),
@@ -190,7 +190,7 @@ fn wire_burst(
         deadline_in_ms: engine
             .burst_deadline(profile)
             .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
-        unread: WireSome::new(pre.unread.iter(), WirePath::from),
+        unread: WireSome::new(burst.unread.iter(), WirePath::from),
     }
 }
 
@@ -205,7 +205,7 @@ fn held_by(engine: &Engine, profile: ProfileId) -> WireSome<WireHolder> {
             .get(holder)
             .filter(|_| held.is_empty())
             .and_then(Profile::post_fire_burst)
-            .and_then(|post| match &post.phase {
+            .and_then(|burst| match &burst.phase {
                 PostFirePhase::Awaiting(run) => Some(run.subs()),
                 PostFirePhase::Rebasing { .. } => None,
             });

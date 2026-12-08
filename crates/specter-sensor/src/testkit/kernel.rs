@@ -16,9 +16,9 @@ use std::ptr;
 /// A `path` holding a NUL byte, or the `mkfifo(2)` failure.
 #[expect(unsafe_code, reason = "std's mkfifo is unstable, and the sensor may not take nix")]
 pub fn make_fifo(path: &Path) -> io::Result<()> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: `path` is a NUL-terminated string that outlives the call.
-    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } == 0 {
+    let cstr = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: `cstr` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::mkfifo(cstr.as_ptr(), 0o600) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
@@ -99,14 +99,14 @@ pub fn map_write(path: &Path) -> io::Result<()> {
 /// attributes refuses it.
 #[expect(unsafe_code, reason = "neither std nor nix sets an extended attribute")]
 pub fn set_xattr(path: &Path) -> io::Result<()> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
+    let cstr = CString::new(path.as_os_str().as_bytes())?;
     let value = b"1";
-    // SAFETY (each arm): `path` and the attribute's name are NUL-terminated strings that outlive
+    // SAFETY (each arm): `cstr` and the attribute's name are NUL-terminated strings that outlive
     // the call, and `value` is `value.len()` bytes the call only reads.
     #[cfg(target_os = "macos")]
     let failed = unsafe {
         libc::setxattr(
-            path.as_ptr(),
+            cstr.as_ptr(),
             c"user.specter".as_ptr(),
             value.as_ptr().cast(),
             value.len(),
@@ -117,7 +117,7 @@ pub fn set_xattr(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     let failed = unsafe {
         libc::lsetxattr(
-            path.as_ptr(),
+            cstr.as_ptr(),
             c"user.specter".as_ptr(),
             value.as_ptr().cast(),
             value.len(),
@@ -127,7 +127,7 @@ pub fn set_xattr(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "freebsd")]
     let failed = unsafe {
         libc::extattr_set_link(
-            path.as_ptr(),
+            cstr.as_ptr(),
             libc::EXTATTR_NAMESPACE_USER,
             c"specter".as_ptr(),
             value.as_ptr().cast(),

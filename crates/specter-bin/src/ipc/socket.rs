@@ -101,9 +101,9 @@ pub(crate) const STAGING_SUFFIX_MAX: usize = STAGING_PREFIX.len() + 10;
 /// the idempotency floor.
 fn temp_sibling(path: &Path) -> PathBuf {
     let pid = std::process::id();
-    let mut staging = path.as_os_str().to_owned();
-    staging.push(format!("{STAGING_PREFIX}{pid}"));
-    PathBuf::from(staging)
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!("{STAGING_PREFIX}{pid}"));
+    PathBuf::from(temp)
 }
 
 /// Why the daemon refused to bind because the socket's parent directory is unusable. Carries the

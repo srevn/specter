@@ -106,7 +106,7 @@ pub fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
 #[must_use]
 pub fn settle_timer(engine: &Engine, id: ProfileId) -> TimerId {
     let profile = engine.profiles().get(id).unwrap();
-    match profile.pre_fire_burst().map(|pre| &pre.phase) {
+    match profile.pre_fire_burst().map(|burst| &burst.phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
         _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", profile.state()),
     }
@@ -117,7 +117,7 @@ pub fn settle_timer(engine: &Engine, id: ProfileId) -> TimerId {
 #[must_use]
 pub fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
     let profile = engine.profiles().get(id).unwrap();
-    match profile.pre_fire_burst().map(|pre| pre.deadline) {
+    match profile.pre_fire_burst().map(|burst| burst.deadline) {
         Some(Deadline::Armed(timer)) => timer,
         _ => panic!(
             "expected {id:?} in Active(PreFire) with its deadline armed, got {:?}",
@@ -129,9 +129,9 @@ pub fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
 /// Step `request` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
 #[must_use]
 pub fn attach_request(
-    engine: &mut Engine, request: SubAttachRequest, now: Instant,
+    engine: &mut Engine, request: SubAttachRequest, at: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
-    let out = engine.step(Input::AttachSub(request), now);
+    let out = engine.step(Input::AttachSub(request), at);
     let sub = specter_core::testkit::first_attached_sub(&out).expect("the request attached");
     let profile = profile_of(engine, sub);
     (sub, profile, out)
@@ -166,10 +166,10 @@ pub fn anchor_request(name: &str, anchor: SubAttachAnchor) -> SubAttachRequest {
 #[must_use]
 pub fn attach_returning(
     engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
-    max_settle: Duration, now: Instant,
+    max_settle: Duration, at: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
     let request = SubAttachRequest { scan, max_settle, events, ..anchor_request(name, anchor) };
-    attach_request(engine, request, now)
+    attach_request(engine, request, at)
 }
 
 /// [`attach_returning`] discarding the attach `StepOutput` — the common case. Returns `(SubId,
@@ -177,9 +177,9 @@ pub fn attach_returning(
 #[must_use]
 pub fn attach(
     engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
-    max_settle: Duration, now: Instant,
+    max_settle: Duration, at: Instant,
 ) -> (SubId, ProfileId) {
-    let (sub, profile, _) = attach_returning(engine, name, anchor, scan, events, max_settle, now);
+    let (sub, profile, _) = attach_returning(engine, name, anchor, scan, events, max_settle, at);
     (sub, profile)
 }
 
@@ -206,7 +206,7 @@ pub fn attach_seeded(
 /// user-reported bug): a file written in place is announced by nothing, and found by a read.
 #[must_use]
 pub fn attach_structure_only(
-    engine: &mut Engine, anchor: ResourceId, now: Instant,
+    engine: &mut Engine, anchor: ResourceId, at: Instant,
 ) -> (SubId, ProfileId) {
     let (sub, profile) = attach(
         engine,
@@ -215,7 +215,7 @@ pub fn attach_structure_only(
         SubtreeScan::builder().build(),
         ClassSet::STRUCTURE,
         MAX_SETTLE,
-        now,
+        at,
     );
     debug_assert_eq!(
         engine.profiles().get(profile).expect("attach_structure_only just attached").unannounced(),
@@ -319,8 +319,8 @@ pub fn conclude_with(
         let out = answer_probe(engine, profile, make_outcome(), at);
         let rested = matches!(
             engine.profiles().get(profile).map(specter_core::Profile::state),
-            Some(ProfileState::Active(ActiveBurst::PreFire(pre), _))
-                if matches!(pre.phase, PreFirePhase::Batching { .. })
+            Some(ProfileState::Active(ActiveBurst::PreFire(burst), _))
+                if matches!(burst.phase, PreFirePhase::Batching { .. })
         );
         if !rested {
             return Verify { out, at };
@@ -374,10 +374,10 @@ pub fn pre_place_dir(engine: &mut Engine, segments: &[&str]) -> ResourceId {
     let path = Tree::parse_attach_path(&Path::new(FS_ROOT_SEGMENT).join(segments.join("/")))
         .expect("an absolute fixture");
     let leaf = engine.tree_mut().ensure_path(&path, ResourceRole::User);
-    let mut resource = leaf;
-    while let Some(parent) = engine.tree().parent(resource) {
-        engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-        resource = parent;
+    let mut current = leaf;
+    while let Some(parent) = engine.tree().parent(current) {
+        engine.tree_mut().set_kind(current, ResourceKind::Dir);
+        current = parent;
     }
     leaf
 }
@@ -412,17 +412,17 @@ pub fn discovery_request(name: &str, pattern: &str) -> SubAttachRequest {
 /// resolves at once, any other descends.
 #[must_use]
 pub fn attach_discovery_returning(
-    engine: &mut Engine, name: &str, pattern: &str, now: Instant,
+    engine: &mut Engine, name: &str, pattern: &str, at: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
-    attach_request(engine, discovery_request(name, pattern), now)
+    attach_request(engine, discovery_request(name, pattern), at)
 }
 
 /// [`attach_discovery_returning`] discarding the attach `StepOutput` — the common case.
 #[must_use]
 pub fn attach_discovery(
-    engine: &mut Engine, name: &str, pattern: &str, now: Instant,
+    engine: &mut Engine, name: &str, pattern: &str, at: Instant,
 ) -> (SubId, ProfileId) {
-    let (sub, profile, _) = attach_discovery_returning(engine, name, pattern, now);
+    let (sub, profile, _) = attach_discovery_returning(engine, name, pattern, at);
     (sub, profile)
 }
 
@@ -432,13 +432,13 @@ pub fn minted_subs_of(engine: &Engine, template: SubId) -> BTreeMap<ResourceId, 
     engine
         .subs()
         .minted(template)
-        .map(|minted| {
+        .map(|sub| {
             let anchor = engine
                 .profiles()
-                .get(profile_of(engine, minted))
+                .get(profile_of(engine, sub))
                 .expect("a live minted Sub's Profile is live")
                 .resource();
-            (anchor, minted)
+            (anchor, sub)
         })
         .collect()
 }

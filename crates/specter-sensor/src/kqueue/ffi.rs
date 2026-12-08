@@ -79,12 +79,12 @@ pub(super) fn kqueue_new() -> io::Result<OwnedFd> {
 /// (cancelled / dropped). `EV_ADD` on an existing `(fd, EVFILT_VNODE)` entry overwrites the prior
 /// fflags atomically.
 pub(super) fn register_vnode(
-    kqueue: &OwnedFd, target: BorrowedFd<'_>, udata: u64, fflags: u32,
+    kqueue: &OwnedFd, fd: BorrowedFd<'_>, udata: u64, fflags: u32,
 ) -> io::Result<()> {
     let mut change = Kevent::zeroed();
     // A negative descriptor is no descriptor: panic rather than register fd 0's.
     change.0.ident =
-        usize::try_from(target.as_raw_fd()).expect("BorrowedFd::as_raw_fd is non-negative");
+        usize::try_from(fd.as_raw_fd()).expect("BorrowedFd::as_raw_fd is non-negative");
     change.0.filter = libc::EVFILT_VNODE;
     change.0.flags = libc::EV_ADD | libc::EV_CLEAR;
     change.0.fflags = fflags;

@@ -128,8 +128,8 @@ fn watched_as(profile: &Profile, listing: &DirSnapshot, entry: &ChildEntry) -> O
             (regular && profile.has_per_file_fds()).then_some(profile.events())
         }
         ChildEntry::Dir(DirChild::Covered(_)) => Some(profile.events()),
-        ChildEntry::Dir(DirChild::Uncovered(read)) => {
-            let mount = read.device() != listing.root_metadata().fs_id().device();
+        ChildEntry::Dir(DirChild::Uncovered(fs_id)) => {
+            let mount = fs_id.device() != listing.root_metadata().fs_id().device();
             (mount && profile.events().contains(ClassSet::STRUCTURE)).then_some(ClassSet::EMPTY)
         }
         ChildEntry::Dir(DirChild::Denied(_)) => None,

@@ -53,8 +53,8 @@ impl Engine {
             return;
         };
         profile.install_anchor_claim_held();
-        let (resource, events) = (profile.resource(), profile.events());
-        claim_watch(&mut self.tree, resource, ContribKey::Anchor(id), events, out);
+        let (anchor, events) = (profile.resource(), profile.events());
+        claim_watch(&mut self.tree, anchor, ContribKey::Anchor(id), events, out);
     }
 
     /// Release the Profile's anchor claim if held. Idempotent (flag already `None` ⇒ no-op).
@@ -66,8 +66,8 @@ impl Engine {
             return;
         };
         profile.release_anchor_claim_now();
-        let resource = profile.resource();
-        release_watch(&mut self.tree, resource, ContribKey::Anchor(id), out);
+        let anchor = profile.resource();
+        release_watch(&mut self.tree, anchor, ContribKey::Anchor(id), out);
     }
 
     /// Install the Profile's watch-root parent claim: a [`ContribKey::WatchRootParent`] contribution

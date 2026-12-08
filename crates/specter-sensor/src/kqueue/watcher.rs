@@ -202,21 +202,21 @@ impl FsWatcher for KqueueWatcher {
     /// `EINTR` retry lives inside `ffi::kevent_drain`. Any other syscall error terminates the drain
     /// before it makes an event.
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
-        let mut events = [ffi::Kevent::zeroed(); EVENT_BATCH];
+        let mut kevents = [ffi::Kevent::zeroed(); EVENT_BATCH];
         let mut read = 0;
         loop {
-            let filled = ffi::kevent_drain(&self.kqueue, &mut events)?;
+            let filled = ffi::kevent_drain(&self.kqueue, &mut kevents)?;
             read += filled;
-            for kevent in &events[..filled] {
+            for kevent in &kevents[..filled] {
                 match kevent.udata() {
                     0 => tracing::trace!(?kevent, "kevent with zero udata; dropped"),
-                    raw => {
+                    udata => {
                         self.notes
-                            .gather(ResourceId::from(KeyData::from_ffi(raw)), kevent.fflags());
+                            .gather(ResourceId::from(KeyData::from_ffi(udata)), kevent.fflags());
                     }
                 }
             }
-            if filled < events.len() {
+            if filled < kevents.len() {
                 break;
             }
         }

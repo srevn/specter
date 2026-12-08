@@ -302,19 +302,19 @@ impl<'a> Verb<'a> {
     pub(crate) fn try_render_response<T: Serialize>(
         self, output: OutputFormat, value: &T, render: impl FnOnce(&mut String, &T, Styler),
     ) -> Result<(), ExitCode> {
-        let mut out = io::stdout().lock();
+        let mut stdout = io::stdout().lock();
         let written = match output {
             OutputFormat::Human => {
                 let mut buf = String::new();
                 render(&mut buf, value, self.stdout_styler());
-                out.write_all(buf.as_bytes())
+                stdout.write_all(buf.as_bytes())
             }
             OutputFormat::Json => {
                 let json = serde_json::to_string(value).expect("response always serializes");
-                out.write_all(json.as_bytes()).and_then(|()| out.write_all(b"\n"))
+                stdout.write_all(json.as_bytes()).and_then(|()| stdout.write_all(b"\n"))
             }
         };
-        match written.and_then(|()| out.flush()) {
+        match written.and_then(|()| stdout.flush()) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
             Err(error) => Err(self.fail(format_args!("write failed: {error}"))),

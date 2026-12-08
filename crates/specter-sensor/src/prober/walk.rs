@@ -87,7 +87,7 @@ struct Subdir<'p> {
 #[derive(Clone, Copy)]
 struct WalkContext<'a> {
     anchor_path: &'a Path,
-    config: &'a ScanConfig,
+    scan_config: &'a ScanConfig,
     /// Stamped on every listing, so that two Profiles sharing a directory under different shapes
     /// never share a `dir_hash`.
     captured_with: u64,
@@ -100,7 +100,7 @@ impl WalkContext<'_> {
     /// Whether the walk enters a child directory at `depth` on device `dev`: the shape's recursion
     /// edge, told what core cannot see — whether `dev` is the walk root's.
     fn should_recurse(&self, depth: u32, dev: u64) -> bool {
-        self.config.descends_into(depth, dev == self.root_dev)
+        self.scan_config.descends_into(depth, dev == self.root_dev)
     }
 
     /// True iff an obligation chain runs at-or-through `path`.
@@ -233,10 +233,10 @@ pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
     ProbeOutcome::AnchorOk(LeafEntry::from_metadata(&metadata))
 }
 
-/// The walk of the directory at `target_path` under `config`, measured from `anchor_path`, over
+/// The walk of the directory at `target_path` under `scan_config`, measured from `anchor_path`, over
 /// `prior`, the Profile's earlier listing of it.
 pub(super) fn probe_subtree(
-    target_path: &Path, anchor_path: &Path, config: &ScanConfig, captured_with: u64,
+    target_path: &Path, anchor_path: &Path, scan_config: &ScanConfig, captured_with: u64,
     prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
 ) -> ProbeOutcome {
     let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
@@ -250,7 +250,7 @@ pub(super) fn probe_subtree(
     };
     let context = WalkContext {
         anchor_path,
-        config,
+        scan_config,
         captured_with,
         obligation,
         root_dev: root_metadata.fs_id().device(),
@@ -309,14 +309,14 @@ fn read_dir(
         // longer deny the level, and everything `denied` names is an entry of the snapshot.
         ReachedDir::Listed(level) => {
             let mut entries = Vec::with_capacity(level.len());
-            for (name, entry) in level {
-                match entry {
+            for (name, level_entry) in level {
+                match level_entry {
                     LevelEntry::Child(child) => entries.push((name, child)),
                     LevelEntry::Subdir(subdir) => {
-                        if let Some(child) =
+                        if let Some(dir_child) =
                             enter(context, &mut frame.child(&name), &subdir, denied)?
                         {
-                            entries.push((name, ChildEntry::Dir(child)));
+                            entries.push((name, ChildEntry::Dir(dir_child)));
                         }
                     }
                 }
@@ -402,7 +402,7 @@ fn read_level<'p>(
     let mut level = Vec::with_capacity(names.len());
     for name in names {
         let entry = frame.child(&name);
-        if !context.config.accepts_structural(&entry.relative) {
+        if !context.scan_config.accepts_structural(&entry.relative) {
             // The engine chains only a path `covers` admits, by this gate from this basis.
             if context.chain_through(&entry.path) {
                 return Err(walker_fault(
@@ -424,13 +424,13 @@ fn read_level<'p>(
         };
         // A chained name's kind can flip under an atomic replace: the entry left scope, and its
         // absence differs from the prior that held it.
-        if !context.config.accepts_kinded(&entry.relative, metadata.is_dir()) {
+        if !context.scan_config.accepts_kinded(&entry.relative, metadata.is_dir()) {
             tracing::trace!(path = ?entry.path, "probe_subtree: its kind is out of scope");
             continue;
         }
         while earlier.next_if(|(listed, _)| **listed < name).is_some() {}
         let held = earlier.next_if(|(listed, _)| **listed == name).map(|(_, held)| held);
-        let read = if !metadata.is_dir() {
+        let level_entry = if !metadata.is_dir() {
             LevelEntry::Child(ChildEntry::Leaf(LeafEntry::from_metadata_or_inherit(
                 &metadata, held,
             )))
@@ -450,7 +450,7 @@ fn read_level<'p>(
                 None => LevelEntry::Subdir(Subdir { metadata, held }),
             }
         };
-        level.push((name, read));
+        level.push((name, level_entry));
     }
     Ok(ReachedDir::Listed(level))
 }
@@ -512,7 +512,13 @@ mod tests {
         root: &'a Path, config: &'a ScanConfig, obligation: &'a ProofObligation,
     ) -> (WalkContext<'a>, Frame) {
         let root_dev = std::fs::symlink_metadata(root).expect("the root").dev();
-        let ctx = WalkContext { anchor_path: root, config, captured_with: 0, obligation, root_dev };
+        let ctx = WalkContext {
+            anchor_path: root,
+            scan_config: config,
+            captured_with: 0,
+            obligation,
+            root_dev,
+        };
         (ctx, Frame::new(root, root).expect("a root is under itself"))
     }
 
@@ -653,7 +659,7 @@ mod tests {
         ));
         let chain = WalkContext {
             anchor_path: Path::new("/srv"),
-            config: &chain_cfg,
+            scan_config: &chain_cfg,
             captured_with: 0,
             obligation: &obligation,
             root_dev: 1,
@@ -662,7 +668,7 @@ mod tests {
         assert!(!chain.should_recurse(4, 2), "the terminus depth never descends");
 
         let subtree_cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let subtree = WalkContext { config: &subtree_cfg, ..chain };
+        let subtree = WalkContext { scan_config: &subtree_cfg, ..chain };
         assert!(
             !subtree.should_recurse(1, 2),
             "an unbounded recursive walk refuses a cross-device child",

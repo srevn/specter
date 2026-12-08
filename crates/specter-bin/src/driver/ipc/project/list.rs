@@ -67,7 +67,7 @@ fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &Driver
     let profile = engine.profiles().get(sub.profile());
     let state = profile.map(|p| WireStateLabel::from(p.state().label()));
     let anchor =
-        profile.and_then(|p| engine.tree().path_of(p.resource())).map(|arc| WirePath::from(&arc));
+        profile.and_then(|p| engine.tree().path_of(p.resource())).map(|path| WirePath::from(&path));
     // Honest render across the reaction sum: a template has no fire history — its stat columns stay
     // `None`, attributed by the `reaction` discriminator.
     let history = sub.fire_history();

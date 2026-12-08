@@ -77,8 +77,8 @@ pub struct RunWiring {
 /// (`state::wait_step`), and the step's plan holds one of the cap's permits until the controller
 /// takes that report: no more reports wait than the channel holds, so a wait thread's send never
 /// waits on the controller.
-fn reap_channel(resolved: NonZeroUsize) -> (Sender<ReapedStep>, Receiver<ReapedStep>) {
-    crossbeam::channel::bounded::<ReapedStep>(resolved.get())
+fn reap_channel(concurrency: NonZeroUsize) -> (Sender<ReapedStep>, Receiver<ReapedStep>) {
+    crossbeam::channel::bounded::<ReapedStep>(concurrency.get())
 }
 
 /// The actuator's controller, one per process, blocking in [`Self::run`] for the bin's lifetime.

@@ -108,10 +108,10 @@ impl Scenario {
         self
     }
 
-    /// How the commands of the `nth` run of the Sub shown as `sub` run.
+    /// How the commands of the `nth` run of the Sub shown as `name` run.
     #[must_use]
-    pub fn command_of(mut self, sub: &str, nth: u32, command: Command) -> Self {
-        self.commands.push((Some(sub.into()), nth, command));
+    pub fn command_of(mut self, name: &str, nth: u32, command: Command) -> Self {
+        self.commands.push((Some(name.into()), nth, command));
         self
     }
 
@@ -242,14 +242,14 @@ impl Watch {
 pub enum At {
     /// Milliseconds after the origin.
     Origin(u64),
-    /// `after` ms past the instant the `nth` run (1-based) of `sub` was fired; the first watch's
-    /// where `sub` is `None`.
-    Fire { sub: Option<CompactString>, nth: u32, after: u64 },
+    /// `after` ms past the instant the `nth` run (1-based) of `name` was fired; the first watch's
+    /// where `name` is `None`.
+    Fire { name: Option<CompactString>, nth: u32, after: u64 },
     /// `after` ms past the instant that run's last completion was stepped.
-    Exit { sub: Option<CompactString>, nth: u32, after: u64 },
-    /// `after` ms past the instant the first walk to list `path` read it: of any watch where `sub`
-    /// is `None`, else of the Profile the Sub named `sub` stands on.
-    Read { sub: Option<CompactString>, path: CompactString, after: u64 },
+    Exit { name: Option<CompactString>, nth: u32, after: u64 },
+    /// `after` ms past the instant the first walk to list `path` read it: of any watch where `name`
+    /// is `None`, else of the Profile the Sub named `name` stands on.
+    Read { name: Option<CompactString>, path: CompactString, after: u64 },
 }
 
 impl From<u64> for At {
@@ -261,27 +261,27 @@ impl From<u64> for At {
 impl At {
     #[must_use]
     pub const fn fire(nth: u32, after: u64) -> Self {
-        Self::Fire { sub: None, nth, after }
+        Self::Fire { name: None, nth, after }
     }
 
     #[must_use]
-    pub fn fire_of(sub: &str, nth: u32, after: u64) -> Self {
-        Self::Fire { sub: Some(sub.into()), nth, after }
+    pub fn fire_of(name: &str, nth: u32, after: u64) -> Self {
+        Self::Fire { name: Some(name.into()), nth, after }
     }
 
     #[must_use]
     pub const fn exit(nth: u32, after: u64) -> Self {
-        Self::Exit { sub: None, nth, after }
+        Self::Exit { name: None, nth, after }
     }
 
     #[must_use]
     pub fn read(path: &str, after: u64) -> Self {
-        Self::Read { sub: None, path: path.into(), after }
+        Self::Read { name: None, path: path.into(), after }
     }
 
     #[must_use]
-    pub fn read_by(sub: &str, path: &str, after: u64) -> Self {
-        Self::Read { sub: Some(sub.into()), path: path.into(), after }
+    pub fn read_by(name: &str, path: &str, after: u64) -> Self {
+        Self::Read { name: Some(name.into()), path: path.into(), after }
     }
 }
 
@@ -459,9 +459,9 @@ impl Op {
             Self::Link { from, to } => fs::hard_link(rooted(from), rooted(to)),
             Self::Fifo { path } => kernel::make_fifo(&rooted(path)),
             Self::Traffic { fifo, bytes } => {
-                OpenOptions::new().read(true).write(true).open(rooted(fifo)).and_then(|mut fifo| {
-                    fifo.write_all(&vec![b't'; *bytes])?;
-                    fifo.read_exact(&mut vec![0; *bytes])
+                OpenOptions::new().read(true).write(true).open(rooted(fifo)).and_then(|mut file| {
+                    file.write_all(&vec![b't'; *bytes])?;
+                    file.read_exact(&mut vec![0; *bytes])
                 })
             }
             Self::MapRead { path } => kernel::map_read(&rooted(path)),

@@ -243,19 +243,19 @@ impl Engine {
         if !self.require(profile, BurstHelper::Note, out) {
             return DriveOutcome::Dropped;
         }
-        if let Some(post) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut) {
-            return match (origin, &post.phase) {
+        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut) {
+            return match (origin, &burst.phase) {
                 (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
-                    post.absorb(note);
+                    burst.absorb(note);
                     DriveOutcome::Absorbed
                 }
                 (NoteOrigin::Own, _) => {
-                    post.residual.named.note(note.clone());
+                    burst.residual.named.note(note.clone());
                     DriveOutcome::Joined
                 }
                 (NoteOrigin::Event, PostFirePhase::Rebasing { .. }) => {
-                    post.residual.named.note(note.clone());
-                    post.residual.opened = Some(WindowOpening {
+                    burst.residual.named.note(note.clone());
+                    burst.residual.opened = Some(WindowOpening {
                         at: now,
                         by: WindowTrigger::Event,
                         path: Some(Arc::clone(note.path())),
@@ -267,17 +267,20 @@ impl Engine {
         let Some(settle) = self.settle_floor(profile) else {
             return DriveOutcome::Dropped;
         };
-        let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
+        else {
             unreachable!("note: Profile {profile:?} not Active after require proved it");
         };
-        pre.named.note(note.clone());
-        pre.opened = Some(WindowOpening {
+        burst.named.note(note.clone());
+        burst.opened = Some(WindowOpening {
             at: now,
             by: WindowTrigger::Event,
             path: Some(Arc::clone(note.path())),
         });
-        let rests_again = match pre.phase {
-            PreFirePhase::Batching { reach: Reach::Close, .. } => pre.rest(settle).0 == Reach::Look,
+        let rests_again = match burst.phase {
+            PreFirePhase::Batching { reach: Reach::Close, .. } => {
+                burst.rest(settle).0 == Reach::Look
+            }
             PreFirePhase::Draining => true,
             PreFirePhase::Batching { reach: Reach::Look, .. } | PreFirePhase::Verifying { .. } => {
                 false
@@ -309,12 +312,13 @@ impl Engine {
         let Some(settle) = self.settle_floor(profile) else {
             return;
         };
-        let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
+        else {
             return;
         };
-        let (reach, at) = pre.rest(settle);
+        let (reach, at) = burst.rest(settle);
         let timer = self.timers.schedule(at, profile, TimerKind::Settle);
-        pre.phase = PreFirePhase::Batching { reach, timer };
+        burst.phase = PreFirePhase::Batching { reach, timer };
     }
 
     /// The walk in flight read: its answer is the view, or its root is gone. What it covered is owed
@@ -325,26 +329,27 @@ impl Engine {
     pub(crate) fn note_walk_read(
         &mut self, profile: ProfileId, reopening: Option<WindowReopening>, now: Instant,
     ) {
-        let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
+        else {
             return;
         };
-        if let PreFirePhase::Verifying { reach, covers, sent, .. } = &mut pre.phase {
-            pre.owed.extend(std::mem::take(covers).chains());
+        if let PreFirePhase::Verifying { reach, covers, sent, .. } = &mut burst.phase {
+            burst.owed.extend(std::mem::take(covers).chains());
             match reach {
                 // The engine's own measure of what the look cost, emission to answer: under a busy
                 // pool it counts the wait for a worker too.
                 Reach::Look => {
-                    pre.next_read =
+                    burst.next_read =
                         now + now.saturating_duration_since(*sent).saturating_mul(LOOK_REST);
                 }
                 // A closing read was sent for every directory the burst could not read: they are
                 // its own chains, which an unread walk gave back to `named`.
-                Reach::Close => pre.unread = PathSet::new(),
+                Reach::Close => burst.unread = PathSet::new(),
             }
         }
         if let Some(WindowReopening { by, owed, path }) = reopening {
-            pre.owed.extend(owed);
-            pre.opened = Some(WindowOpening { at: now, by, path });
+            burst.owed.extend(owed);
+            burst.opened = Some(WindowOpening { at: now, by, path });
         }
     }
 
@@ -359,26 +364,27 @@ impl Engine {
         let Some(settle) = self.settle_floor(profile) else {
             return;
         };
-        let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
+        else {
             return;
         };
-        if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
-            pre.named.union(std::mem::take(covers));
+        if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
+            burst.named.union(std::mem::take(covers));
         }
         for dir in unread {
-            if pre.unread.insert(Arc::clone(dir)) {
+            if burst.unread.insert(Arc::clone(dir)) {
                 out.diagnostics
                     .push(Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(dir) });
             }
         }
-        pre.next_read = now + settle;
+        burst.next_read = now + settle;
     }
 
     /// The burst's deadline is reached: its next closing read's answer that read is its last. Field
     /// write only — the caller decides whether to read now.
     pub(crate) fn reach_deadline(&mut self, profile: ProfileId) {
-        if let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
-            pre.deadline = Deadline::Reached;
+        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+            burst.deadline = Deadline::Reached;
         }
     }
 
@@ -391,12 +397,12 @@ impl Engine {
         let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        if let Some(pre) = profile.pre_fire_burst_mut() {
-            pre.owed = PathScope::Whole;
-        } else if let Some(post) = profile.post_fire_burst_mut() {
-            match post.phase {
-                PostFirePhase::Awaiting(_) => post.absorbed = PathScope::Whole,
-                PostFirePhase::Rebasing { .. } => post.residual.owed = PathScope::Whole,
+        if let Some(burst) = profile.pre_fire_burst_mut() {
+            burst.owed = PathScope::Whole;
+        } else if let Some(burst) = profile.post_fire_burst_mut() {
+            match burst.phase {
+                PostFirePhase::Awaiting(_) => burst.absorbed = PathScope::Whole,
+                PostFirePhase::Rebasing { .. } => burst.residual.owed = PathScope::Whole,
             }
         }
     }
@@ -412,11 +418,11 @@ impl Engine {
             return;
         }
         let _ = self.take_owner_probe(profile);
-        if let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
-            if let PreFirePhase::Verifying { covers, .. } = &mut pre.phase {
-                pre.named.union(std::mem::take(covers));
+        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+            if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
+                burst.named.union(std::mem::take(covers));
             }
-            pre.owed = PathScope::Whole;
+            burst.owed = PathScope::Whole;
         }
         self.transition_to_verifying(profile, Reach::Close, now, out);
     }
@@ -425,8 +431,8 @@ impl Engine {
     /// ([`specter_core::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
     /// burst, either of which carries what is left.
     pub(crate) fn discharge(&mut self, profile: ProfileId, reason: StableReason) {
-        if let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
-            pre.discharge(reason);
+        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+            burst.discharge(reason);
         }
     }
 
@@ -466,10 +472,10 @@ impl Engine {
         // wedge.
         let tree = &self.tree;
         let Some((target, obligation)) = self.profiles.get(id).and_then(|profile| {
-            let pre = profile.pre_fire_burst()?;
+            let burst = profile.pre_fire_burst()?;
             let read = match reach {
-                Reach::Look => pre.look(),
-                Reach::Close => pre.closing_read(|| self.unwatched_entries(id).into_scope()),
+                Reach::Look => burst.look(),
+                Reach::Close => burst.closing_read(|| self.unwatched_entries(id).into_scope()),
             };
             // A burst names something at its birth or owes the whole subtree, and what it owes only
             // grows: a read of nothing is a should-never, which degrades to the whole subtree.
@@ -492,7 +498,7 @@ impl Engine {
         // `transition_to_rebasing`'s single arm. Both loud resolutions and the choke's correlation
         // read-back are co-required: read-back stops an orphaned wire, the loud resolutions stop a
         // silent no-probe wedge — neither subsumes the others.
-        let Some(pre) = self.profiles.get_mut(id).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(burst) = self.profiles.get_mut(id).and_then(Profile::pre_fire_burst_mut) else {
             unreachable!(
                 "transition_to_verifying: Profile {id:?} not \
                  Active(PreFire) after require proved it"
@@ -500,11 +506,11 @@ impl Engine {
         };
         // One write: the read it is, the armed slot, what the walk covers and reads, and its send
         // instant ship as a single variant payload, so a half-written `Verifying` is unconstructable.
-        pre.phase = PreFirePhase::Verifying {
+        burst.phase = PreFirePhase::Verifying {
             reach,
             slot: ProbeSlot::armed(self.correlations.next()),
             target,
-            covers: pre.named.take(reach),
+            covers: burst.named.take(reach),
             obligation,
             sent: now,
         };
@@ -537,14 +543,14 @@ impl Engine {
     /// its fire: a miss there is a broken state machine, never a run that left nothing to read.
     #[must_use]
     pub(crate) fn rebase_walk(&self, id: ProfileId) -> Option<(ResourceId, ProofObligation)> {
-        let Some((profile, post)) =
+        let Some((profile, burst)) =
             self.profiles.get(id).and_then(|p| Some((p, p.post_fire_burst()?)))
         else {
             unreachable!(
                 "rebase_walk: Profile {id:?} not Active(PostFire) at its run's last completion"
             );
         };
-        walk(profile, post.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
+        walk(profile, burst.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
@@ -564,12 +570,12 @@ impl Engine {
         if !self.require(profile, BurstHelper::TransitionToDraining, out) {
             return;
         }
-        if let Some(pre) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
             debug_assert!(
-                matches!(pre.phase, PreFirePhase::Verifying { .. }),
+                matches!(burst.phase, PreFirePhase::Verifying { .. }),
                 "transition_to_draining off a non-Verifying phase (profile = {profile:?})",
             );
-            pre.phase = PreFirePhase::Draining;
+            burst.phase = PreFirePhase::Draining;
         }
     }
 
@@ -598,9 +604,9 @@ impl Engine {
         // `debug_assert`s loudly and degrades by reinstalling the prior unchanged, never panicking
         // a release daemon — the same should-never discipline as the timer handlers.
         self.profiles.map_state(profile, |prior| match prior {
-            ProfileState::Active(ActiveBurst::PreFire(pre), finish) => (
+            ProfileState::Active(ActiveBurst::PreFire(burst), finish) => (
                 ProfileState::Active(
-                    ActiveBurst::PostFire(Box::new(pre.into_post_fire(run))),
+                    ActiveBurst::PostFire(Box::new(burst.into_post_fire(run))),
                     finish,
                 ),
                 (),
@@ -646,7 +652,7 @@ impl Engine {
         // Loud arm. `require` proved `Active(PostFire)`, so `post_fire_burst_mut` resolving `None`
         // means the state machine broke between the gate and the arm — loud crash, not a silent
         // no-probe wedge (co-required with the choke's read-back).
-        let Some(post) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut)
+        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut)
         else {
             unreachable!(
                 "transition_to_rebasing: Profile {profile:?} not \
@@ -655,7 +661,7 @@ impl Engine {
         };
         // One write: the armed slot, the walk's root, what it reads and when it was sent ship as a
         // single variant payload, as `Verifying`'s do.
-        post.phase = PostFirePhase::Rebasing {
+        burst.phase = PostFirePhase::Rebasing {
             slot: ProbeSlot::armed(self.correlations.next()),
             target,
             obligation,

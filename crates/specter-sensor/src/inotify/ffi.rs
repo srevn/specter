@@ -60,19 +60,19 @@ pub(super) fn inotify_init() -> io::Result<OwnedFd> {
 ///   updated (and `IN_MASK_CREATE` is not used)."
 /// - The returned `wd` is non-negative on success; on update of an existing path the kernel returns
 ///   the same `wd`, on a path resolving to a different inode it returns a fresh `wd`.
-pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Result<c_int> {
+pub(super) fn inotify_add_watch(inotify_fd: &OwnedFd, path: &Path, mask: u32) -> io::Result<c_int> {
     let cstr = path_to_cstring(path)?;
     uninterrupted(|| {
         // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call (lifetime
-        // extends to the `?`-returning paths above); `mask` is a valid `IN_*` bit set; `fd` is a
-        // valid open inotify_fd.
-        let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), cstr.as_ptr(), mask) };
+        // extends to the `?`-returning paths above); `mask` is a valid `IN_*` bit set; `inotify_fd`
+        // is a valid open inotify_fd.
+        let wd = unsafe { libc::inotify_add_watch(inotify_fd.as_raw_fd(), cstr.as_ptr(), mask) };
         if wd < 0 { Err(Error::last_os_error()) } else { Ok(wd) }
     })
 }
 
-/// Add or replace a watch on the inode referred to by `watched_fd`, via the kernel's
-/// `/proc/self/fd/N` magic-symlink resolution.
+/// Add or replace a watch on the inode referred to by `fd`, via the kernel's `/proc/self/fd/N`
+/// magic-symlink resolution.
 ///
 /// Fused variant of [`inotify_add_watch`] that closes the TOCTOU window between [`open_o_path`] and
 /// the watch install: the caller's `O_PATH` fd binds to a specific inode at open time, and
@@ -89,10 +89,10 @@ pub(super) fn inotify_add_watch(fd: &OwnedFd, path: &Path, mask: u32) -> io::Res
 /// inode), `ENOSPC` (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`; and `ENOENT` where
 /// `/proc` is not mounted, which says nothing of the watched name.
 pub(super) fn inotify_add_watch_fd(
-    inotify_fd: &OwnedFd, watched_fd: BorrowedFd<'_>, mask: u32,
+    inotify_fd: &OwnedFd, fd: BorrowedFd<'_>, mask: u32,
 ) -> io::Result<c_int> {
     let mut buf = [0u8; PROC_FD_PATH_BUF];
-    let cstr = format_proc_fd_path(&mut buf, watched_fd.as_raw_fd());
+    let cstr = format_proc_fd_path(&mut buf, fd.as_raw_fd());
     uninterrupted(|| {
         // SAFETY: `cstr.as_ptr()` is a valid `*const c_char` for the duration of the syscall (`buf`
         // lives on the stack across this call); `mask` is a valid `IN_*` bit set; `inotify_fd` is a
@@ -127,10 +127,10 @@ fn format_proc_fd_path(buf: &mut [u8; PROC_FD_PATH_BUF], fd: RawFd) -> &CStr {
 ///
 /// `EINVAL` from a stale wd (the inode was already deleted, kernel already reaped) is not an error:
 /// caller treats as "already gone."
-pub(super) fn inotify_rm_watch(fd: &OwnedFd, wd: c_int) -> io::Result<()> {
-    // SAFETY: `fd` is a valid open inotify_fd; `wd` is a `c_int` payload the kernel either accepts
-    // (returns 0) or rejects with `EINVAL`.
-    let answered = unsafe { libc::inotify_rm_watch(fd.as_raw_fd(), wd) };
+pub(super) fn inotify_rm_watch(inotify_fd: &OwnedFd, wd: c_int) -> io::Result<()> {
+    // SAFETY: `inotify_fd` is a valid open inotify_fd; `wd` is a `c_int` payload the kernel either
+    // accepts (returns 0) or rejects with `EINVAL`.
+    let answered = unsafe { libc::inotify_rm_watch(inotify_fd.as_raw_fd(), wd) };
     if answered < 0 {
         return Err(Error::last_os_error());
     }
@@ -145,13 +145,14 @@ pub(super) fn inotify_rm_watch(fd: &OwnedFd, wd: c_int) -> io::Result<()> {
 /// Truncated records are impossible on this code path: the kernel returns `EINVAL` if `buf.len()`
 /// is below the per-event floor (`sizeof(struct inotify_event) + NAME_MAX + 1`, ~273 bytes), and
 /// the watcher sizes its buffer well above that.
-pub(super) fn read_inotify(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
+pub(super) fn read_inotify(inotify_fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
     match uninterrupted(|| {
-        // SAFETY: `buf` is a `&mut [u8]` with valid length; `fd` is a valid open inotify_fd. The
-        // kernel writes whole records into the prefix; the trailing tail is undefined but the caller
-        // consumes only the returned `count` bytes.
-        let count =
-            unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
+        // SAFETY: `buf` is a `&mut [u8]` with valid length; `inotify_fd` is a valid open inotify_fd.
+        // The kernel writes whole records into the prefix; the trailing tail is undefined but the
+        // caller consumes only the returned `count` bytes.
+        let count = unsafe {
+            libc::read(inotify_fd.as_raw_fd(), buf.as_mut_ptr().cast::<c_void>(), buf.len())
+        };
         // A negative count is the call failing, as `errno` says.
         usize::try_from(count).map_err(|_| Error::last_os_error())
     }) {

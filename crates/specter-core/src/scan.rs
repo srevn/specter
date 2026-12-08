@@ -158,8 +158,8 @@ impl SubtreeScanBuilder {
     }
 
     #[must_use]
-    pub const fn max_depth(mut self, bound: Option<NonZeroU32>) -> Self {
-        self.max_depth = bound;
+    pub const fn max_depth(mut self, max_depth: Option<NonZeroU32>) -> Self {
+        self.max_depth = max_depth;
         self
     }
 
@@ -503,10 +503,10 @@ fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
 /// collide byte-for-byte. `events` folds too, so two Subs differing only on their event-class mask
 /// fork separate Profiles ("Profile-union infection" defence).
 #[must_use]
-pub(crate) fn hash_config(scan: &ScanConfig, max_settle: Duration, events: ClassSet) -> u64 {
+pub(crate) fn hash_config(config: &ScanConfig, max_settle: Duration, events: ClassSet) -> u64 {
     let mut hasher = hasher();
 
-    match scan {
+    match config {
         // Fold-completeness ratchet: this exhaustive destructure makes a new `SubtreeScan` field a
         // compile error (E0027) until it is folded into the digest below — promoting
         // Profile-partition completeness from a hand-maintained test convention to a compiler

@@ -104,7 +104,7 @@ impl Engine {
             StableReason::Natural => None,
             StableReason::Forced(by) => {
                 let path =
-                    profile.pre_fire_burst().and_then(|pre| pre.opened.as_ref()?.path.clone());
+                    profile.pre_fire_burst().and_then(|burst| burst.opened.as_ref()?.path.clone());
                 Some(ForcedWindow { by, path })
             }
         };

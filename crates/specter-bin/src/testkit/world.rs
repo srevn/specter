@@ -174,11 +174,11 @@ struct Read {
     response: ProbeResponse,
 }
 
-/// The command of `effect`, the `k`-th run's of the Sub shown as `sub`, ending at `at` with
+/// The command of `effect`, the `nth` run's of the Sub shown as `name`, ending at `at` with
 /// `outcome`.
 struct Completion {
     at: u64,
-    sub: CompactString,
+    name: CompactString,
     nth: u32,
     effect: Effect,
     outcome: EffectOutcome,
@@ -216,7 +216,7 @@ impl World {
         let first = watches.first().expect("a scenario holds a watch").name.clone();
         let commands = commands
             .into_iter()
-            .map(|(sub, k, command)| ((sub.unwrap_or_else(|| first.clone()), k), command))
+            .map(|(name, k, command)| ((name.unwrap_or_else(|| first.clone()), k), command))
             .collect();
         let mut world = Self::new(under.as_deref(), first, commands);
         for op in &tree {
@@ -226,10 +226,10 @@ impl World {
             .iter()
             .filter_map(|watch| Some((watch.name.clone(), watch.detached.clone()?)))
             .collect();
-        let (attaches, now): (Vec<Watch>, Vec<Watch>) =
+        let (attaches, initial): (Vec<Watch>, Vec<Watch>) =
             watches.into_iter().partition(|watch| watch.attached.is_some());
-        assert!(!now.is_empty(), "a watch attaches before the origin");
-        for watch in &now {
+        assert!(!initial.is_empty(), "a watch attaches before the origin");
+        for watch in &initial {
             world.attach(watch);
         }
         let mut ahead = Schedule { changes, attaches, detaches, overflows };
@@ -273,7 +273,7 @@ impl World {
 
     /// The next instant something is due at, while it is within the scenario.
     fn next(&mut self, ahead: &Schedule, until: u64) -> Option<u64> {
-        let after = self.clock.now + 1;
+        let earliest = self.clock.now + 1;
         let deadline = self.engine.next_deadline();
         let placed = ahead
             .changes
@@ -283,13 +283,13 @@ impl World {
             .chain(ahead.detaches.iter().map(|(_, at)| at))
             .chain(&ahead.overflows)
             .filter_map(|at| self.resolve(at))
-            .inspect(|&t| assert!(t >= after, "something came due at {t}, an instant stepped"));
+            .inspect(|&t| assert!(t >= earliest, "something came due at {t}, an instant stepped"));
         let due = (!self.queued.is_empty())
-            .then_some(after)
+            .then_some(earliest)
             .into_iter()
             .chain(self.unread.iter().map(|walk| walk.emitted + 1))
             .chain(self.unanswered.iter().map(|read| read.emitted + 2))
-            .chain(deadline.map(|deadline| self.clock.millis(deadline).max(after)))
+            .chain(deadline.map(|deadline| self.clock.millis(deadline).max(earliest)))
             .chain(self.completions.iter().map(|completion| completion.at))
             .chain(placed)
             .min()?;
@@ -355,11 +355,11 @@ impl World {
             .collect();
         for change in due {
             self.make(&change.op);
-            let after = match placed {
+            let suffix = match placed {
                 Placed::BeforeDrain => "",
                 Placed::AfterDrain => ", after the drain",
             };
-            self.note(&format!("change {:?}{after}", change.op));
+            self.note(&format!("change {:?}{suffix}", change.op));
         }
     }
 
@@ -370,19 +370,19 @@ impl World {
         let now = self.clock.now;
         let overflowed =
             ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0;
-        let mut notes = std::mem::take(&mut self.queued);
-        self.watcher.drain_ready(&mut notes).expect("the watcher drains");
+        let mut watcher_events = std::mem::take(&mut self.queued);
+        self.watcher.drain_ready(&mut watcher_events).expect("the watcher drains");
         let mut overflows = Vec::new();
-        for note in notes {
-            match note {
+        for watcher_event in watcher_events {
+            match watcher_event {
                 WatcherEvent::Fs { resource, event } if overflowed => {
-                    let at = self.slot(resource);
-                    self.note(&format!("lost to an overflow: {event:?} @ {at}"));
+                    let slot = self.slot(resource);
+                    self.note(&format!("lost to an overflow: {event:?} @ {slot}"));
                 }
                 WatcherEvent::Fs { resource, event } => {
-                    let at = self.slot(resource);
+                    let slot = self.slot(resource);
                     self.step(
-                        &format!("event {event:?} @ {at}"),
+                        &format!("event {event:?} @ {slot}"),
                         Input::FsEvent { resource, event },
                     );
                 }
@@ -415,9 +415,9 @@ impl World {
         &mut self, ahead: &Schedule, owner: ProfileId, target: &Path, read: &DirSnapshot,
     ) {
         for change in &ahead.changes {
-            let At::Read { sub, path, .. } = &change.at else { continue };
-            let key = (sub.clone(), path.clone());
-            let by = sub.as_deref().is_none_or(|sub| self.profile_of(sub) == Some(owner));
+            let At::Read { name, path, .. } = &change.at else { continue };
+            let key = (name.clone(), path.clone());
+            let by = name.as_deref().is_none_or(|name| self.profile_of(name) == Some(owner));
             let path = self.root.0.join(path.as_str());
             let listed = path.strip_prefix(target).is_ok_and(|relative| lists(read, relative));
             if by && listed && !self.marks.reads.contains_key(&key) {
@@ -442,18 +442,21 @@ impl World {
         self.step(&what, Input::ProbeResponse(response));
     }
 
-    fn complete(&mut self, Completion { sub, nth, effect, outcome, .. }: Completion) {
+    fn complete(&mut self, Completion { name, nth, effect, outcome, .. }: Completion) {
         // A run exits with its last command.
-        if !self.completions.iter().any(|completion| completion.sub == sub && completion.nth == nth)
+        if !self
+            .completions
+            .iter()
+            .any(|completion| completion.name == name && completion.nth == nth)
         {
-            self.marks.exits.insert((sub.clone(), nth), self.clock.now);
+            self.marks.exits.insert((name.clone(), nth), self.clock.now);
         }
         let file = effect.file().map_or_else(String::new, |file| format!(" for {file}"));
         let stopped = match &outcome {
             EffectOutcome::Failed(Termination::Stopped) => ", stopped",
             EffectOutcome::Ok | EffectOutcome::Failed(_) => "",
         };
-        let what = format!("{sub} #{nth} exits {}{file}{stopped}", variant(&outcome));
+        let what = format!("{name} #{nth} exits {}{file}{stopped}", variant(&outcome));
         self.step(&what, Input::EffectComplete(EffectCompletion::new(&effect, outcome)));
     }
 
@@ -569,9 +572,9 @@ impl World {
     /// ends, its deadline from its own start.
     fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
         let lead = &run[0];
-        let sub = self.root.shorten(&lead.sub_name);
+        let name = self.root.shorten(&lead.sub_name);
         let nth =
-            u32::try_from(1 + self.marks.fires.keys().filter(|(fired, _)| *fired == sub).count())
+            u32::try_from(1 + self.marks.fires.keys().filter(|(fired, _)| *fired == name).count())
                 .expect("a world fires fewer than 2^32 times");
         let held = answer::disk(&lead.anchor_path);
         let view = self
@@ -588,15 +591,15 @@ impl World {
                 RunTarget::PerFile(run.iter().filter_map(|effect| effect.file().cloned()).collect())
             }
         };
-        let command = self.commands.get(&(sub.clone(), nth)).copied().unwrap_or_default();
-        notes.push(format!("{sub} #{nth} fires, {command}"));
-        self.marks.fires.insert((sub.clone(), nth), self.clock.now);
+        let command = self.commands.get(&(name.clone(), nth)).copied().unwrap_or_default();
+        notes.push(format!("{name} #{nth} fires, {command}"));
+        self.marks.fires.insert((name.clone(), nth), self.clock.now);
         let elapsed = self.clock.since_origin().expect("a run comes after the origin");
         self.events
-            .push((elapsed, Event::Run { sub: sub.clone(), nth, forced, held, view, target }));
+            .push((elapsed, Event::Run { name: name.clone(), nth, forced, held, view, target }));
         assert!(
             !self.completions.iter().any(|completion| completion.effect.sub == lead.sub),
-            "{sub} fires while its last command runs, as only a park mid-run lets it",
+            "{name} fires while its last command runs, as only a park mid-run lets it",
         );
         // The world's program is one exec, whose deadline counts from each command's own start.
         let deadline =
@@ -606,17 +609,17 @@ impl World {
         for effect in run {
             let Exit { after, outcome } = command.exit(&effect, deadline);
             at += after;
-            self.completions.push(Completion { at, sub: sub.clone(), nth, effect, outcome });
+            self.completions.push(Completion { at, name: name.clone(), nth, effect, outcome });
         }
     }
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
         match diagnostic {
             Diagnostic::SubAttached { sub, profile } => {
-                let shown = self.root.shorten(&sub.name);
-                self.subs.insert(shown.clone(), sub.id);
+                let name = self.root.shorten(&sub.name);
+                self.subs.insert(name.clone(), sub.id);
                 if !self.tracked.iter().any(|tracked| tracked.profile == *profile) {
-                    self.tracked.push(Tracked { profile: *profile, name: shown, gone: false });
+                    self.tracked.push(Tracked { profile: *profile, name, gone: false });
                 }
             }
             Diagnostic::WatchOpRejected { resource, failure } => {
@@ -652,7 +655,7 @@ impl World {
                 tracked.gone = true;
                 moves.push(format!("{} gone", tracked.name));
                 if let Some(elapsed) = since_origin {
-                    self.events.push((elapsed, Event::Gone { who: tracked.name.clone() }));
+                    self.events.push((elapsed, Event::Gone { name: tracked.name.clone() }));
                 }
                 continue;
             };
@@ -664,7 +667,7 @@ impl World {
             if let Some(elapsed) = since_origin
                 && matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked)
             {
-                self.events.push((elapsed, Event::Rest { who: tracked.name.clone(), label }));
+                self.events.push((elapsed, Event::Rest { name: tracked.name.clone(), label }));
             }
         }
         moves
@@ -724,7 +727,7 @@ impl World {
             }
         });
         End {
-            who: tracked.name.clone(),
+            name: tracked.name.clone(),
             label: profile.state().label(),
             walking,
             view: Side::new(view.as_ref(), disk.as_ref()),
@@ -751,24 +754,24 @@ impl World {
 
     fn resolve(&self, at: &At) -> Option<u64> {
         let key =
-            |sub: Option<&CompactString>, k: u32| (sub.unwrap_or(&self.marks.first).clone(), k);
+            |name: Option<&CompactString>, k: u32| (name.unwrap_or(&self.marks.first).clone(), k);
         match at {
             At::Origin(millis) => self.clock.origin.map(|origin| origin + millis),
-            At::Fire { sub, nth, after } => {
-                self.marks.fires.get(&key(sub.as_ref(), *nth)).map(|t| t + after)
+            At::Fire { name, nth, after } => {
+                self.marks.fires.get(&key(name.as_ref(), *nth)).map(|t| t + after)
             }
-            At::Exit { sub, nth, after } => {
-                self.marks.exits.get(&key(sub.as_ref(), *nth)).map(|t| t + after)
+            At::Exit { name, nth, after } => {
+                self.marks.exits.get(&key(name.as_ref(), *nth)).map(|t| t + after)
             }
-            At::Read { sub, path, after } => {
-                self.marks.reads.get(&(sub.clone(), path.clone())).map(|t| t + after)
+            At::Read { name, path, after } => {
+                self.marks.reads.get(&(name.clone(), path.clone())).map(|t| t + after)
             }
         }
     }
 
-    /// The Profile the Sub shown as `sub` stands on.
-    fn profile_of(&self, sub: &str) -> Option<ProfileId> {
-        self.engine.subs().get(*self.subs.get(sub)?).map(Sub::profile)
+    /// The Profile the Sub shown as `name` stands on.
+    fn profile_of(&self, name: &str) -> Option<ProfileId> {
+        self.engine.subs().get(*self.subs.get(name)?).map(Sub::profile)
     }
 
     fn label(&self, profile: ProfileId) -> Option<StateLabel> {

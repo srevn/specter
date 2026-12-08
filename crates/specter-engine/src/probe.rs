@@ -255,7 +255,7 @@ impl Engine {
         let correlation = profile.state().probe_correlation()?;
         let route = match profile.state() {
             ProfileState::Pending(_) => Some(ProfileProbeRoute::Descent),
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Verifying { reach, target, sent, .. } => {
                     Some(ProfileProbeRoute::Verifying {
                         reach: *reach,
@@ -265,7 +265,7 @@ impl Engine {
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
                 PostFirePhase::Rebasing { target, .. } => {
                     Some(ProfileProbeRoute::Rebasing { target: *target })
                 }
@@ -432,13 +432,13 @@ impl Engine {
                 prefix: d.current_prefix(),
                 segment: d.remaining_segments().head(),
             },
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Verifying { target, obligation, .. } => {
                     Carrier::Proof { target: *target, obligation }
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => match &post.phase {
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
                 PostFirePhase::Rebasing { target, obligation, .. } => {
                     Carrier::Proof { target: *target, obligation }
                 }

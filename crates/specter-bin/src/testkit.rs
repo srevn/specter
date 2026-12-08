@@ -101,8 +101,8 @@ pub fn woken_over_its_baseline() -> (Engine, Config) {
     let profile = engine.subs().get(sub).expect("a live Sub").profile();
     let tree = dir_snapshot(&[]);
     let seeded = seed_to_idle(&mut engine, profile, &tree, now);
-    let woken = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
-    let _ = engine.step(woken, seeded);
+    let input = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+    let _ = engine.step(input, seeded);
     let _ = conclude_with(&mut engine, profile, || proven(Arc::clone(&tree)), seeded);
     (engine, config)
 }
@@ -121,8 +121,8 @@ pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant) {
     let sub = engine.subs().find_by_name("w").expect("the watch attaches");
     let profile = engine.subs().get(sub).expect("a live Sub").profile();
     let seeded = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-    let made = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
-    let _ = engine.step(made, seeded);
+    let input = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
+    let _ = engine.step(input, seeded);
     let grown = dir_snapshot(&[("a", EntryKind::File, 1)]);
     let Verify { out, at } =
         conclude_with(&mut engine, profile, || proven(Arc::clone(&grown)), seeded);

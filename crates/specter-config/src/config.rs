@@ -567,9 +567,16 @@ fn validate_one_action(
             ),
         )]);
     }
-    if let Some(argv) = raw.exec.as_deref() {
-        return validate_exec_argv(watch_index, path, "exec", argv, raw.timeout, default_timeout)
-            .map(Action::Exec);
+    if let Some(raw_argv) = raw.exec.as_deref() {
+        return validate_exec_argv(
+            watch_index,
+            path,
+            "exec",
+            raw_argv,
+            raw.timeout,
+            default_timeout,
+        )
+        .map(Action::Exec);
     }
     if let Some(stages) = raw.pipe.as_deref() {
         return validate_pipe(watch_index, path, stages, default_timeout);

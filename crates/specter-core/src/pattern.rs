@@ -169,8 +169,8 @@ impl PatternSpec {
         let mut components = Vec::with_capacity(canonical_prefix.components().count() + tail_len);
         let mut source = String::new();
 
-        for component in canonical_prefix.components() {
-            match component {
+        for prefix_component in canonical_prefix.components() {
+            match prefix_component {
                 Component::RootDir => {
                     components.push(PatternComponent::Literal(CompactString::from("/")));
                     source.push('/');

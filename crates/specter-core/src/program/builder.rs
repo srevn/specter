@@ -141,10 +141,10 @@ impl ProgramBuilder {
         }
         self.patch_target_check(handle.0, target)?;
         // Origin range-checked above; this slice index is in bounds.
-        let slot = &mut self.pending[handle.0 as usize];
+        let pending_op = &mut self.pending[handle.0 as usize];
         match edge {
-            Edge::OnOk => slot.on_ok = Some(target),
-            Edge::OnFailed => slot.on_failed = Some(target),
+            Edge::OnOk => pending_op.on_ok = Some(target),
+            Edge::OnFailed => pending_op.on_failed = Some(target),
         }
         Ok(())
     }
@@ -204,14 +204,10 @@ impl ProgramBuilder {
         }
         // `pending.len()` is the loose bound — equal-to is the deferred future slot; greater-than
         // is unambiguously out of range.
-        let pending_len = u32::try_from(self.pending.len())
+        let len = u32::try_from(self.pending.len())
             .expect("program length cannot exceed u32::MAX; emit() enforces this");
-        if target_index > pending_len {
-            return Err(ProgramError::OutOfBoundsEdge {
-                origin,
-                target: target_index,
-                len: pending_len,
-            });
+        if target_index > len {
+            return Err(ProgramError::OutOfBoundsEdge { origin, target: target_index, len });
         }
         Ok(())
     }
