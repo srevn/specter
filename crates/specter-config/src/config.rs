@@ -651,11 +651,7 @@ fn validate_pipe(
 fn validate_conditional(
     watch_index: usize, path: &str, raw: &RawAction, depth: u8, default_timeout: Duration,
 ) -> Result<Action, Vec<ValidationIssue>> {
-    let when_raw = raw.when.as_ref();
-    let then_raw = raw.then.as_deref();
-    let otherwise_raw = raw.otherwise.as_deref();
-
-    if when_raw.is_none() || then_raw.is_none() {
+    let (Some(when_raw), Some(then_raw)) = (raw.when.as_ref(), raw.then.as_deref()) else {
         return Err(vec![ValidationIssue::new(
             Some(watch_index),
             "actions",
@@ -663,14 +659,13 @@ fn validate_conditional(
             format!(
                 "{path}: conditional requires both `when` and `then` \
                  (got when={}, then={}{})",
-                when_raw.is_some(),
-                then_raw.is_some(),
-                if otherwise_raw.is_some() { ", else=true" } else { "" },
+                raw.when.is_some(),
+                raw.then.is_some(),
+                if raw.otherwise.is_some() { ", else=true" } else { "" },
             ),
         )]);
-    }
-    let when_raw = when_raw.expect("checked Some directly above");
-    let then_raw = then_raw.expect("checked Some directly above");
+    };
+    let otherwise_raw = raw.otherwise.as_deref();
 
     // Empty-conditional check fires *before* per-branch validation so operators see one structural
     // error rather than a flood of per-empty-branch issues (which is exactly nothing in that case).
