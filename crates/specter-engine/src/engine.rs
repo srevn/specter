@@ -509,18 +509,13 @@ impl Engine {
         // cannot perturb the Sub count read below.
         self.reap_orphans(removed.orphans, out);
 
-        // A live Sub's Profile is live by the attach invariant; the guard is defence in depth.
-        if self.profiles.get(profile).is_none() {
-            return;
-        }
         // The Subs that remain hold the Profile as it stands: they share its identity, mask included,
         // and a window reads its floor from them where it is armed.
         if !self.subs.at(profile).is_empty() {
             return;
         }
 
-        let lifecycle = self.profiles.get(profile).map(|p| p.state().detach_lifecycle());
-        match lifecycle {
+        match self.profiles.get(profile).map(|p| p.state().detach_lifecycle()) {
             Some(DetachLifecycle::ReapNow) => {
                 self.reap_profile(profile, ReapTrigger::Immediate, out);
             }
@@ -536,6 +531,7 @@ impl Engine {
                      ProfileState::Active(_, _) (profile = {profile:?})",
                 );
             }
+            // A live Sub's Profile is live by the attach invariant.
             None => {}
         }
     }
