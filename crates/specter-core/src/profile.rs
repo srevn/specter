@@ -807,8 +807,8 @@ impl DescentState {
 
 /// Path-component chain from a descent's `current_prefix` down to the anchor.
 ///
-/// Non-emptiness is a type-level invariant: the sole constructor [`DescentRemaining::from_vec`]
-/// rejects empty inputs, and the two mutators ([`advance`](Self::advance) and
+/// Non-emptiness is a type-level invariant: [`DescentRemaining::from_vec`] rejects empty inputs, a
+/// lone segment converts by [`From`], and the two mutators ([`advance`](Self::advance) and
 /// [`prepend`](Self::prepend)) preserve non-emptiness by construction. `CompactString` keeps
 /// typical-length names (≤24 bytes) inline, so the per-element advance / rewind avoids the heap for
 /// the common path.
@@ -898,6 +898,13 @@ impl DescentRemaining {
     /// — production code uses [`head`](Self::head) / [`is_terminal`](Self::is_terminal).
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
         self.inner.iter().rev()
+    }
+}
+
+impl From<CompactString> for DescentRemaining {
+    /// The chain of one segment, the anchor's own.
+    fn from(segment: CompactString) -> Self {
+        Self { inner: vec![segment] }
     }
 }
 
@@ -2411,7 +2418,7 @@ mod tests {
 
         let pending = ProfileState::Pending(DescentState::new(
             resource,
-            DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
+            DescentRemaining::from(CompactString::from("a")),
             ProbeSlot::empty(),
             DescentEntry::Attach,
         ));
@@ -2760,7 +2767,7 @@ mod tests {
     fn profile_state_timer_token_pending_returns_none_for_every_kind() {
         let state = ProfileState::Pending(DescentState::new(
             ResourceId::default(),
-            DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
+            DescentRemaining::from(CompactString::from("a")),
             ProbeSlot::empty(),
             DescentEntry::Attach,
         ));
@@ -2805,7 +2812,7 @@ mod tests {
             ProfileState::Idle,
             ProfileState::Pending(DescentState::new(
                 resource,
-                DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
+                DescentRemaining::from(CompactString::from("a")),
                 ProbeSlot::empty(),
                 DescentEntry::Attach,
             )),
@@ -2907,7 +2914,7 @@ mod tests {
         let resource = tree.ensure_root("anchor", ResourceRole::User);
         let descent = DescentState::new(
             resource,
-            DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
+            DescentRemaining::from(CompactString::from("a")),
             ProbeSlot::empty(),
             DescentEntry::Attach,
         );
@@ -2962,7 +2969,7 @@ mod tests {
         let armed = || {
             ProfileState::Pending(DescentState::new(
                 resource,
-                DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
+                DescentRemaining::from(CompactString::from("a")),
                 ProbeSlot::armed(correlation),
                 DescentEntry::Attach,
             ))
@@ -2980,7 +2987,7 @@ mod tests {
         // Pending + empty ⇒ no correlation, no consume.
         let mut idle_pending = ProfileState::Pending(DescentState::new(
             resource,
-            DescentRemaining::from_vec(vec![CompactString::from("a")]).expect("non-empty"),
+            DescentRemaining::from(CompactString::from("a")),
             ProbeSlot::empty(),
             DescentEntry::Attach,
         ));
@@ -3009,7 +3016,7 @@ mod tests {
     fn pending(resource: ResourceId) -> ProfileState {
         ProfileState::Pending(DescentState::new(
             resource,
-            DescentRemaining::from_vec(vec![CompactString::from("seg")]).expect("non-empty"),
+            DescentRemaining::from(CompactString::from("seg")),
             ProbeSlot::empty(),
             DescentEntry::Attach,
         ))

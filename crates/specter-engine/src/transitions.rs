@@ -222,11 +222,7 @@ impl Engine {
         let Some(anchor_name) = self.tree.name(anchor).map(CompactString::from) else {
             return;
         };
-        // `vec![anchor_name]` is non-empty by construction, so the `from_vec` discriminant is
-        // structurally `Some`. `expect` documents the contract.
-        let remaining = DescentRemaining::from_vec(vec![anchor_name])
-            .expect("anchor recovery descent: single-segment remaining is non-empty");
-        self.enter_descent(profile, parent, remaining, entry, out);
+        self.enter_descent(profile, parent, DescentRemaining::from(anchor_name), entry, out);
     }
 
     /// Dispatch a [`ProbeResponse`]. Every probe — `Pending` descent, `Active(PreFire(Verifying))`,
