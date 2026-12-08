@@ -243,41 +243,46 @@ mod tests {
     /// Empty builder → `EmptyProgram` on build.
     #[test]
     fn build_empty_returns_empty_program() {
-        let b = ProgramBuilder::new();
-        assert!(matches!(b.build(), Err(ProgramError::EmptyProgram)));
+        let builder = ProgramBuilder::new();
+        assert!(matches!(builder.build(), Err(ProgramError::EmptyProgram)));
     }
 
     /// `continue_to_next` returns `Continue(pending.len())` — the slot the next `emit` will fill.
     /// After one emit, the next slot is 1.
     #[test]
     fn continue_to_next_returns_pending_emission_position() {
-        let mut b = ProgramBuilder::new();
-        assert_eq!(b.continue_to_next(), BranchTarget::Continue(BranchIndex::new(0)));
-        let _h = b.emit(exec_body());
-        assert_eq!(b.continue_to_next(), BranchTarget::Continue(BranchIndex::new(1)));
-        let _h2 = b.emit(exec_body());
-        assert_eq!(b.continue_to_next(), BranchTarget::Continue(BranchIndex::new(2)));
+        let mut builder = ProgramBuilder::new();
+        assert_eq!(builder.continue_to_next(), BranchTarget::Continue(BranchIndex::new(0)));
+        let _handle = builder.emit(exec_body());
+        assert_eq!(builder.continue_to_next(), BranchTarget::Continue(BranchIndex::new(1)));
+        let _handle2 = builder.emit(exec_body());
+        assert_eq!(builder.continue_to_next(), BranchTarget::Continue(BranchIndex::new(2)));
     }
 
     /// Forward-only-in-bounds patches succeed and build produces a program of matching length with
     /// edges that match the patches.
     #[test]
     fn forward_in_bounds_patches_succeed() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        let h1 = b.emit(exec_body());
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        let handle1 = builder.emit(exec_body());
 
-        // h0.on_ok → h1 (forward, in-bounds).
-        b.patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(1)))
+        // handle0.on_ok → handle1 (forward, in-bounds).
+        builder
+            .patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(1)))
             .expect("forward in-bounds Continue should patch");
-        b.patch_on_failed(h0, BranchTarget::Terminate)
+        builder
+            .patch_on_failed(handle0, BranchTarget::Terminate)
             .expect("Terminate target needs no bounds check");
 
-        b.patch_on_ok(h1, BranchTarget::Escape).expect("Escape target needs no bounds check");
-        b.patch_on_failed(h1, BranchTarget::Terminate)
+        builder
+            .patch_on_ok(handle1, BranchTarget::Escape)
+            .expect("Escape target needs no bounds check");
+        builder
+            .patch_on_failed(handle1, BranchTarget::Terminate)
             .expect("Terminate target needs no bounds check");
 
-        let program = b.build().expect("all edges patched, all targets in bounds");
+        let program = builder.build().expect("all edges patched, all targets in bounds");
         assert_eq!(program.ops.len(), 2);
         assert_eq!(program.ops[0].on_ok(), BranchTarget::Continue(BranchIndex::new(1)));
         assert_eq!(program.ops[0].on_failed(), BranchTarget::Terminate);
@@ -289,49 +294,49 @@ mod tests {
     /// backward (self-loop is not forward).
     #[test]
     fn patch_on_ok_backward_target_returns_backward_edge() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        let _h1 = b.emit(exec_body());
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        let _handle1 = builder.emit(exec_body());
 
         // target == origin: self-loop, classified as backward.
-        let err = b
-            .patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(0)))
+        let error = builder
+            .patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(0)))
             .expect_err("self-loop must be rejected");
-        assert_eq!(err, ProgramError::BackwardEdge { origin: 0, target: 0 });
+        assert_eq!(error, ProgramError::BackwardEdge { origin: 0, target: 0 });
 
         // target < origin: strictly backward.
-        let h2 = b.emit(exec_body());
-        let err = b
-            .patch_on_ok(h2, BranchTarget::Continue(BranchIndex::new(1)))
+        let handle2 = builder.emit(exec_body());
+        let error = builder
+            .patch_on_ok(handle2, BranchTarget::Continue(BranchIndex::new(1)))
             .expect_err("backward edge must be rejected");
-        assert_eq!(err, ProgramError::BackwardEdge { origin: 2, target: 1 });
+        assert_eq!(error, ProgramError::BackwardEdge { origin: 2, target: 1 });
     }
 
     /// `patch_on_failed` validates the same way as `patch_on_ok` — both route through
     /// `patch_target_check`. Pinning this ensures drift between the two paths is caught.
     #[test]
     fn patch_on_failed_backward_target_returns_backward_edge() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
 
-        let err = b
-            .patch_on_failed(h0, BranchTarget::Continue(BranchIndex::new(0)))
+        let error = builder
+            .patch_on_failed(handle0, BranchTarget::Continue(BranchIndex::new(0)))
             .expect_err("on_failed self-loop must be rejected");
-        assert_eq!(err, ProgramError::BackwardEdge { origin: 0, target: 0 });
+        assert_eq!(error, ProgramError::BackwardEdge { origin: 0, target: 0 });
     }
 
     /// `patch_on_ok` with a target past `pending.len() + 0` (the loose patch-time bound — `==` is
     /// the deferred slot) → `OutOfBoundsEdge`.
     #[test]
     fn patch_on_ok_target_past_pending_returns_out_of_bounds() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body()); // pending.len() == 1
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body()); // pending.len() == 1
 
         // target == 2, pending.len() == 1 → beyond the deferred slot.
-        let err = b
-            .patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(2)))
+        let error = builder
+            .patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(2)))
             .expect_err("target beyond pending.len() must be rejected");
-        assert_eq!(err, ProgramError::OutOfBoundsEdge { origin: 0, target: 2, len: 1 });
+        assert_eq!(error, ProgramError::OutOfBoundsEdge { origin: 0, target: 2, len: 1 });
     }
 
     /// At patch time, `target == pending.len()` is the *deferred future slot* — accepted by the
@@ -339,34 +344,39 @@ mod tests {
     /// `OutOfBoundsEdge`. This test pins both sides of the contract.
     #[test]
     fn patch_to_pending_len_accepted_then_caught_at_build_if_unfilled() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body()); // pending.len() == 1
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body()); // pending.len() == 1
 
         // Patch to the deferred slot (target == 1, pending.len() == 1).
-        b.patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(1)))
+        builder
+            .patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(1)))
             .expect("deferred future-slot is accepted at patch time");
-        b.patch_on_failed(h0, BranchTarget::Terminate).expect("Terminate target is unconditional");
+        builder
+            .patch_on_failed(handle0, BranchTarget::Terminate)
+            .expect("Terminate target is unconditional");
 
         // No follow-up emit. Build catches the unfilled promise.
-        let err = b.build().expect_err("unfilled deferred slot must be caught at build");
-        assert_eq!(err, ProgramError::OutOfBoundsEdge { origin: 0, target: 1, len: 1 });
+        let error = builder.build().expect_err("unfilled deferred slot must be caught at build");
+        assert_eq!(error, ProgramError::OutOfBoundsEdge { origin: 0, target: 1, len: 1 });
     }
 
     /// When the deferred slot IS filled by a follow-up emit, the program builds successfully.
     #[test]
     fn deferred_slot_filled_builds_successfully() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        // Defer h0.on_ok to the next slot.
-        let after = b.continue_to_next();
-        b.patch_on_ok(h0, after).expect("deferred slot accepted at patch time");
-        b.patch_on_failed(h0, BranchTarget::Terminate).expect("Terminate is unconditional");
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        // Defer handle0.on_ok to the next slot.
+        let after = builder.continue_to_next();
+        builder.patch_on_ok(handle0, after).expect("deferred slot accepted at patch time");
+        builder
+            .patch_on_failed(handle0, BranchTarget::Terminate)
+            .expect("Terminate is unconditional");
 
-        let h1 = b.emit(exec_body());
-        b.patch_on_ok(h1, BranchTarget::Escape).expect("Escape ok");
-        b.patch_on_failed(h1, BranchTarget::Terminate).expect("Terminate ok");
+        let handle1 = builder.emit(exec_body());
+        builder.patch_on_ok(handle1, BranchTarget::Escape).expect("Escape ok");
+        builder.patch_on_failed(handle1, BranchTarget::Terminate).expect("Terminate ok");
 
-        let program = b.build().expect("deferred slot filled by follow-up emit");
+        let program = builder.build().expect("deferred slot filled by follow-up emit");
         assert_eq!(program.ops.len(), 2);
         assert_eq!(program.ops[0].on_ok(), BranchTarget::Continue(BranchIndex::new(1)));
     }
@@ -375,57 +385,57 @@ mod tests {
     /// identity in the error.
     #[test]
     fn unpatched_on_ok_at_build_reports_edge_identity() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        b.patch_on_failed(h0, BranchTarget::Terminate).expect("Terminate ok");
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        builder.patch_on_failed(handle0, BranchTarget::Terminate).expect("Terminate ok");
         // on_ok is unpatched.
-        let err = b.build().expect_err("unpatched on_ok must be caught");
-        assert_eq!(err, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnOk });
+        let error = builder.build().expect_err("unpatched on_ok must be caught");
+        assert_eq!(error, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnOk });
     }
 
     #[test]
     fn unpatched_on_failed_at_build_reports_edge_identity() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        b.patch_on_ok(h0, BranchTarget::Escape).expect("Escape ok");
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        builder.patch_on_ok(handle0, BranchTarget::Escape).expect("Escape ok");
         // on_failed is unpatched.
-        let err = b.build().expect_err("unpatched on_failed must be caught");
-        assert_eq!(err, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnFailed });
+        let error = builder.build().expect_err("unpatched on_failed must be caught");
+        assert_eq!(error, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnFailed });
     }
 
     /// When both edges are unpatched, `on_ok` is reported first (deterministic — `UnpatchedEdge`
     /// enumeration order is by edge then op).
     #[test]
     fn build_reports_first_unpatched_edge_deterministically() {
-        let mut b = ProgramBuilder::new();
-        let _h = b.emit(exec_body());
-        let err = b.build().expect_err("both edges unpatched");
+        let mut builder = ProgramBuilder::new();
+        let _handle = builder.emit(exec_body());
+        let error = builder.build().expect_err("both edges unpatched");
         // The implementation checks on_ok first within each op.
-        assert_eq!(err, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnOk });
+        assert_eq!(error, ProgramError::UnpatchedEdge { op_index: 0, edge: Edge::OnOk });
     }
 
     /// The earliest-op rule: with two unpatched ops, op 0 surfaces first.
     #[test]
     fn build_reports_earliest_unpatched_op_first() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        let _h1 = b.emit(exec_body());
-        // Patch h0 fully, leave h1 unpatched.
-        b.patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
-        b.patch_on_failed(h0, BranchTarget::Terminate).unwrap();
-        let err = b.build().expect_err("h1 unpatched");
-        assert_eq!(err, ProgramError::UnpatchedEdge { op_index: 1, edge: Edge::OnOk });
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        let _handle1 = builder.emit(exec_body());
+        // Patch handle0 fully, leave handle1 unpatched.
+        builder.patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
+        builder.patch_on_failed(handle0, BranchTarget::Terminate).unwrap();
+        let error = builder.build().expect_err("handle1 unpatched");
+        assert_eq!(error, ProgramError::UnpatchedEdge { op_index: 1, edge: Edge::OnOk });
     }
 
     /// `Terminate` and `Escape` skip every bounds check — they carry no payload that needs
     /// validation.
     #[test]
     fn terminate_and_escape_targets_unconditionally_accepted() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        b.patch_on_ok(h0, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h0, BranchTarget::Terminate).unwrap();
-        let program = b.build().expect("Terminate/Escape never bounds-check");
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        builder.patch_on_ok(handle0, BranchTarget::Escape).unwrap();
+        builder.patch_on_failed(handle0, BranchTarget::Terminate).unwrap();
+        let program = builder.build().expect("Terminate/Escape never bounds-check");
         assert_eq!(program.ops.len(), 1);
         assert_eq!(program.ops[0].on_ok(), BranchTarget::Escape);
         assert_eq!(program.ops[0].on_failed(), BranchTarget::Terminate);
@@ -435,20 +445,20 @@ mod tests {
     /// each patch exactly once by construction, but the API itself is permissive.
     #[test]
     fn re_patching_overwrites_previous_value() {
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(exec_body());
-        let h1 = b.emit(exec_body());
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(exec_body());
+        let handle1 = builder.emit(exec_body());
 
-        b.patch_on_ok(h0, BranchTarget::Terminate).unwrap();
+        builder.patch_on_ok(handle0, BranchTarget::Terminate).unwrap();
         // Overwrite with a Continue target.
-        b.patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
-        b.patch_on_failed(h0, BranchTarget::Terminate).unwrap();
+        builder.patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
+        builder.patch_on_failed(handle0, BranchTarget::Terminate).unwrap();
 
-        // Finish h1 so build succeeds.
-        b.patch_on_ok(h1, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h1, BranchTarget::Terminate).unwrap();
+        // Finish handle1 so build succeeds.
+        builder.patch_on_ok(handle1, BranchTarget::Escape).unwrap();
+        builder.patch_on_failed(handle1, BranchTarget::Terminate).unwrap();
 
-        let program = b.build().expect("re-patch resolves to final value");
+        let program = builder.build().expect("re-patch resolves to final value");
         assert_eq!(program.ops[0].on_ok(), BranchTarget::Continue(BranchIndex::new(1)));
     }
 
@@ -467,17 +477,17 @@ mod tests {
         let mut larger = ProgramBuilder::new();
         let _ = larger.emit(exec_body());
         let _ = larger.emit(exec_body());
-        let h_into_larger = larger.emit(exec_body()); // OpHandle(2)
+        let larger_handle = larger.emit(exec_body()); // OpHandle(2)
 
         let mut smaller = ProgramBuilder::new();
         let _ = smaller.emit(exec_body()); // pending.len() == 1
 
-        // h_into_larger has index 2; smaller holds 1 op. The origin check fires first and rejects
+        // larger_handle has index 2; smaller holds 1 op. The origin check fires first and rejects
         // the handle as stale — the forward `Continue(5)` target is never reached.
-        let err = smaller
-            .patch_on_ok(h_into_larger, BranchTarget::Continue(BranchIndex::new(5)))
+        let error = smaller
+            .patch_on_ok(larger_handle, BranchTarget::Continue(BranchIndex::new(5)))
             .expect_err("cross-builder handle must be rejected as stale");
-        assert_eq!(err, ProgramError::StaleHandle { handle: 2, len: 1 });
+        assert_eq!(error, ProgramError::StaleHandle { handle: 2, len: 1 });
     }
 
     /// A handle that does not index this builder's pending ops is the caller's hygiene bug (only
@@ -498,27 +508,27 @@ mod tests {
 
         // Terminate: `patch_target_check` is a no-op for it, so the origin range-check is the only
         // thing between this and a panic-index of `pending[2]`.
-        let err = smaller
+        let error = smaller
             .patch_on_failed(stale, BranchTarget::Terminate)
             .expect_err("stale handle on Terminate must be reported, not panic");
-        assert_eq!(err, ProgramError::StaleHandle { handle: 2, len: 1 });
+        assert_eq!(error, ProgramError::StaleHandle { handle: 2, len: 1 });
 
         // Escape: the other no-op terminal target, same path.
-        let err = smaller
+        let error = smaller
             .patch_on_ok(stale, BranchTarget::Escape)
             .expect_err("stale handle on Escape must be reported, not panic");
-        assert_eq!(err, ProgramError::StaleHandle { handle: 2, len: 1 });
+        assert_eq!(error, ProgramError::StaleHandle { handle: 2, len: 1 });
     }
 
     /// `OpHandle` is `Copy` — the same handle can be used for both patches without re-emitting.
     #[test]
     fn op_handle_is_copy() {
-        let mut b = ProgramBuilder::new();
-        let h: OpHandle = b.emit(exec_body());
-        let h_copy: OpHandle = h;
-        b.patch_on_ok(h, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h_copy, BranchTarget::Terminate).unwrap();
-        let program = b.build().unwrap();
+        let mut builder = ProgramBuilder::new();
+        let handle: OpHandle = builder.emit(exec_body());
+        let handle_copy: OpHandle = handle;
+        builder.patch_on_ok(handle, BranchTarget::Escape).unwrap();
+        builder.patch_on_failed(handle_copy, BranchTarget::Terminate).unwrap();
+        let program = builder.build().unwrap();
         assert_eq!(program.ops.len(), 1);
     }
 

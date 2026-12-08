@@ -381,14 +381,14 @@ mod tests {
     #[test]
     fn depth_one_resolves_matches_in_path_order_and_keeps_the_first_unsupported() {
         let (mut tree, srv) = anchored();
-        let now = dir_snapshot(&[
+        let listing = dir_snapshot(&[
             ("c", EntryKind::Special, 3),
             ("a", EntryKind::Dir, 1),
             ("d", EntryKind::Symlink, 4),
             ("b.log", EntryKind::File, 2),
         ]);
 
-        let set = MatchSet::resolve(&mut tree, srv, &now, PriorDir::Unseen, 1);
+        let set = MatchSet::resolve(&mut tree, srv, &listing, PriorDir::Unseen, 1);
 
         let at = |name| tree.find(Some(srv), name).expect("resolved");
         assert_eq!(
@@ -422,8 +422,8 @@ mod tests {
         let kept = ["locked", "q", "m"].iter().fold(srv, |dir, name| {
             tree.ensure_child(dir, name, ResourceRole::User).expect("live parent")
         });
-        let before = dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
-        let now = dir_snapshot_nested(&[
+        let prior = dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
+        let listing = dir_snapshot_nested(&[
             ("early.txt", leaf(EntryKind::File, 1)),
             ("sealed", uncovered(2)),
             ("locked", denied(3)),
@@ -451,8 +451,8 @@ mod tests {
         let set = MatchSet::resolve(
             &mut tree,
             srv,
-            &now,
-            PriorDir::root(Some(&before), now.root_metadata().fs_id()),
+            &listing,
+            PriorDir::root(Some(&prior), listing.root_metadata().fs_id()),
             3,
         );
 
@@ -490,24 +490,24 @@ mod tests {
     /// mints enumerations, not a storm of appearances.
     #[test]
     fn reconcile_without_dir_view_mints_nothing() {
-        let mut e = Engine::new();
-        pre_place_dir(&mut e, &["srv"]);
+        let mut engine = Engine::new();
+        pre_place_dir(&mut engine, &["srv"]);
         let now = Instant::now();
-        let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*", now);
+        let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*", now);
 
         let mut out = StepOutput::default();
-        e.reconcile_matches(profile, now, &mut out);
+        engine.reconcile_matches(profile, now, &mut out);
         assert!(
             out.diagnostics.is_empty(),
             "no termini ⇒ no mints, no narration; got {:?}",
             out.diagnostics,
         );
-        assert!(minted_subs_of(&e, sub).is_empty(), "nothing minted");
+        assert!(minted_subs_of(&engine, sub).is_empty(), "nothing minted");
         assert_eq!(
-            e.subs().get(sub).unwrap().mint_state().unwrap().miss(),
+            engine.subs().get(sub).unwrap().mint_state().unwrap().miss(),
             MintEntry::Enumerated,
             "an early-returned pass walked nothing — the enumeration stays open",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 }

@@ -7,22 +7,22 @@ use specter_bin::testkit::world::Op;
 /// its name, so that no file system hands the old one's number to the name — then a file made in
 /// it; under an outer watch at `w` or alone. Every watch settles in 500 ms.
 fn rebuilt(watches: impl IntoIterator<Item = Watch>) -> Answer {
-    let d = watches
+    let daemon = watches
         .into_iter()
-        .fold(Sandbox::new().with(&Op::mkdir("w")).with(&Op::mkdir("w/build")), |s, w| {
-            s.watch(w.settle(500))
+        .fold(Sandbox::new().with(&Op::mkdir("w")).with(&Op::mkdir("w/build")), |sandbox, watch| {
+            sandbox.watch(watch.settle(500))
         })
         .start();
-    d.settles();
-    d.make(&Op::write("w/build/first", 0));
-    d.settles();
-    d.make(&Op::mkdir("w/build.new"));
-    d.make(&Op::remove_all("w/build"));
-    d.make(&Op::rename("w/build.new", "w/build"));
-    d.settles();
-    d.make(&Op::write("w/build/second", 0));
-    d.settles();
-    d.stop()
+    daemon.settles();
+    daemon.make(&Op::write("w/build/first", 0));
+    daemon.settles();
+    daemon.make(&Op::mkdir("w/build.new"));
+    daemon.make(&Op::remove_all("w/build"));
+    daemon.make(&Op::rename("w/build.new", "w/build"));
+    daemon.settles();
+    daemon.make(&Op::write("w/build/second", 0));
+    daemon.settles();
+    daemon.stop()
 }
 
 /// `a_watched_directory_rebuilt_under_an_outer_watch`'s control: the rebuilt directory under its
@@ -59,22 +59,22 @@ fn a_watched_directory_rebuilt_under_an_outer_watch() {
 /// removed, then the path made again by `remake`, then `second` made in it. The watch settles in
 /// 500 ms.
 fn made_again(remake: impl FnOnce(&Daemon)) -> Answer {
-    let d = Sandbox::new()
+    let daemon = Sandbox::new()
         .with(&Op::mkdir("x"))
         .with(&Op::mkdir("x/build"))
         .with(&Op::mkdir("x/build/out"))
         .watch(Watch::at("x/build/out").named("out").settle(500))
         .start();
-    d.settles();
-    d.make(&Op::write("x/build/out/first", 0));
-    d.settles();
-    d.make(&Op::remove_all("x/build"));
-    d.settles();
-    remake(&d);
-    d.settles();
-    d.make(&Op::write("x/build/out/second", 0));
-    d.settles();
-    d.stop()
+    daemon.settles();
+    daemon.make(&Op::write("x/build/out/first", 0));
+    daemon.settles();
+    daemon.make(&Op::remove_all("x/build"));
+    daemon.settles();
+    remake(&daemon);
+    daemon.settles();
+    daemon.make(&Op::write("x/build/out/second", 0));
+    daemon.settles();
+    daemon.stop()
 }
 
 /// `a_watched_path_made_again_under_its_parent_claim`'s control: the path made again at once, under
@@ -82,10 +82,10 @@ fn made_again(remake: impl FnOnce(&Daemon)) -> Answer {
 /// descent's look can fall between the parent and the anchor.
 #[test]
 fn a_watched_path_made_again_at_once_under_its_parent_claim() {
-    made_again(|d| {
-        d.make(&Op::mkdir("x/build.new"));
-        d.make(&Op::mkdir("x/build.new/out"));
-        d.make(&Op::rename("x/build.new", "x/build"));
+    made_again(|daemon| {
+        daemon.make(&Op::mkdir("x/build.new"));
+        daemon.make(&Op::mkdir("x/build.new/out"));
+        daemon.make(&Op::rename("x/build.new", "x/build"));
     })
     .pins(
         "
@@ -100,10 +100,10 @@ fn a_watched_path_made_again_at_once_under_its_parent_claim() {
 /// The parent made again, and the anchor once that has settled.
 #[test]
 fn a_watched_path_made_again_under_its_parent_claim() {
-    made_again(|d| {
-        d.make(&Op::mkdir("x/build"));
-        d.settles();
-        d.make(&Op::mkdir("x/build/out"));
+    made_again(|daemon| {
+        daemon.make(&Op::mkdir("x/build"));
+        daemon.settles();
+        daemon.make(&Op::mkdir("x/build/out"));
     })
     .pins(
         "

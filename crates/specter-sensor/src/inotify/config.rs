@@ -420,10 +420,10 @@ mod tests {
     /// How long a test waits for a pulse it caused.
     const PATIENCE: Duration = Duration::from_secs(5);
 
-    /// Whether `w` holds a record, waiting `within` at most.
-    fn queued(w: &impl AsFd, within: Duration) -> bool {
+    /// Whether `watcher` holds a record, waiting `within` at most.
+    fn queued(watcher: &impl AsFd, within: Duration) -> bool {
         let mut poll = Poll::new().expect("mio Poll");
-        let raw = w.as_fd().as_raw_fd();
+        let raw = watcher.as_fd().as_raw_fd();
         poll.registry()
             .register(&mut SourceFd(&raw), Token(0), Interest::READABLE)
             .expect("register the watcher's descriptor");
@@ -432,20 +432,20 @@ mod tests {
         !ready.is_empty()
     }
 
-    /// Whether `w` pulses within `within`: its drain's answer once it holds a record, `Ok(false)`
-    /// if it holds none by then.
-    fn fire_drain<W: ConfigWatcher>(w: &mut W, within: Duration) -> io::Result<bool> {
-        if !queued(w, within) {
+    /// Whether `watcher` pulses within `within`: its drain's answer once it holds a record,
+    /// `Ok(false)` if it holds none by then.
+    fn fire_drain<W: ConfigWatcher>(watcher: &mut W, within: Duration) -> io::Result<bool> {
+        if !queued(watcher, within) {
             return Ok(false);
         }
-        w.drain_ready()
+        watcher.drain_ready()
     }
 
-    /// Drain `w` until a short window passes with no pulse, so a test's next act starts on an empty
-    /// queue.
-    fn drain_quiet<W: ConfigWatcher>(w: &mut W) {
+    /// Drain `watcher` until a short window passes with no pulse, so a test's next act starts on an
+    /// empty queue.
+    fn drain_quiet<W: ConfigWatcher>(watcher: &mut W) {
         for _ in 0..16 {
-            if !matches!(fire_drain(w, Duration::from_millis(20)), Ok(true)) {
+            if !matches!(fire_drain(watcher, Duration::from_millis(20)), Ok(true)) {
                 return;
             }
         }
@@ -454,41 +454,41 @@ mod tests {
     #[test]
     fn wakes_on_in_place_edit() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = dir.path().join("specter.toml");
-        fs::write(&cfg, b"a").expect("write seed");
+        let config = dir.path().join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
 
-        let mut w = InotifyConfigWatcher::new(&cfg).expect("watcher init");
-        drain_quiet(&mut w);
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
 
-        fs::write(&cfg, b"b").expect("in-place edit");
+        fs::write(&config, b"b").expect("in-place edit");
 
-        let r = fire_drain(&mut w, PATIENCE).expect("drain ok");
-        assert!(r, "in-place edit must wake the watcher (Ok(true))");
+        let pulsed = fire_drain(&mut watcher, PATIENCE).expect("drain ok");
+        assert!(pulsed, "in-place edit must wake the watcher (Ok(true))");
     }
 
     #[test]
     fn wakes_on_atomic_save() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = dir.path().join("specter.toml");
-        fs::write(&cfg, b"a").expect("write seed");
+        let config = dir.path().join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
 
-        let mut w = InotifyConfigWatcher::new(&cfg).expect("watcher init");
-        drain_quiet(&mut w);
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
 
         // Write tempfile, then rename — the canonical editor save shape.
-        let tmp = dir.path().join("specter.toml.tmp");
-        fs::write(&tmp, b"b").expect("write tmp");
-        fs::rename(&tmp, &cfg).expect("atomic rename");
+        let staging = dir.path().join("specter.toml.tmp");
+        fs::write(&staging, b"b").expect("write staging");
+        fs::rename(&staging, &config).expect("atomic rename");
 
-        let r = fire_drain(&mut w, PATIENCE).expect("drain ok");
-        assert!(r, "atomic save must wake the watcher (Ok(true))");
+        let pulsed = fire_drain(&mut watcher, PATIENCE).expect("drain ok");
+        assert!(pulsed, "atomic save must wake the watcher (Ok(true))");
 
         // Post-loop recovery against the invocation's final state: a coalesced drain containing the
         // parent's basename-matched `IN_MOVED_TO` plus the file wd's `IN_IGNORED` restores `file_wd`
         // in this same drain regardless of intra-batch ordering. A kernel-split fragment can leave
         // `file_wd` holding a stale (but `Some`) wd; the end-to-end `atomic_save_then_in_place_edit`
         // test catches that mode.
-        assert!(w.file_wd.is_some(), "atomic save must leave a live file wd");
+        assert!(watcher.file_wd.is_some(), "atomic save must leave a live file wd");
     }
 
     /// End-to-end check that an atomic save followed by an in-place edit on the recreated file
@@ -499,72 +499,75 @@ mod tests {
     #[test]
     fn atomic_save_then_in_place_edit() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = dir.path().join("specter.toml");
-        fs::write(&cfg, b"a").expect("write seed");
+        let config = dir.path().join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
 
-        let mut w = InotifyConfigWatcher::new(&cfg).expect("watcher init");
-        drain_quiet(&mut w);
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
 
         // Atomic save: write staging, rename over. The kernel emits `IN_MOVED_FROM`(staging) +
         // `IN_MOVED_TO`(basename) on the parent and `IN_MOVE_SELF` + `IN_IGNORED` on the file's wd,
         // possibly across multiple batches.
-        let tmp = dir.path().join("specter.toml.tmp");
-        fs::write(&tmp, b"b").expect("write tmp");
-        fs::rename(&tmp, &cfg).expect("atomic rename");
+        let staging = dir.path().join("specter.toml.tmp");
+        fs::write(&staging, b"b").expect("write staging");
+        fs::rename(&staging, &config).expect("atomic rename");
 
         assert!(
-            fire_drain(&mut w, PATIENCE).expect("drain ok"),
+            fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
             "atomic save must wake the watcher (Ok(true))"
         );
         // Drain any trailing fragments so subsequent state reflects the watcher's settled post-save
         // view.
-        drain_quiet(&mut w);
-        assert!(w.file_wd.is_some(), "post-loop reopen must restore the file wd on the new inode");
+        drain_quiet(&mut watcher);
+        assert!(
+            watcher.file_wd.is_some(),
+            "post-loop reopen must restore the file wd on the new inode"
+        );
 
         // In-place edit on the recreated file pulses iff the file wd points at the new inode (rather
         // than the unlinked old one or being null).
-        fs::write(&cfg, b"c").expect("in-place edit on recreated file");
-        let r = fire_drain(&mut w, PATIENCE).expect("drain ok");
-        assert!(r, "in-place edit on recreated file must wake the watcher (Ok(true))");
+        fs::write(&config, b"c").expect("in-place edit on recreated file");
+        let pulsed = fire_drain(&mut watcher, PATIENCE).expect("drain ok");
+        assert!(pulsed, "in-place edit on recreated file must wake the watcher (Ok(true))");
     }
 
     #[test]
     fn wakes_on_delete_recreate() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = dir.path().join("specter.toml");
-        fs::write(&cfg, b"a").expect("write seed");
+        let config = dir.path().join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
 
-        let mut w = InotifyConfigWatcher::new(&cfg).expect("watcher init");
-        drain_quiet(&mut w);
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
 
         // Phase 1: delete. file_wd's IN_DELETE_SELF + IN_IGNORED; parent's IN_DELETE(specter.toml).
         // Either or both events satisfy Ok(true). Multiple drain calls may be needed if events split
         // across kernel batches.
-        fs::remove_file(&cfg).expect("unlink");
+        fs::remove_file(&config).expect("unlink");
         assert!(
-            fire_drain(&mut w, PATIENCE).expect("drain ok"),
+            fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
             "delete must wake the watcher (Ok(true))"
         );
         // Drain any trailing events (notably IN_IGNORED on file_wd if not in the prior batch) so
         // the post-condition is observable.
-        drain_quiet(&mut w);
-        assert!(w.file_wd.is_none(), "file_wd dropped after kernel IN_IGNORED");
+        drain_quiet(&mut watcher);
+        assert!(watcher.file_wd.is_none(), "file_wd dropped after kernel IN_IGNORED");
 
         // Phase 2: recreate. Parent IN_CREATE(specter.toml) pulses; basename match → try_reopen runs
         // after the drain loop.
-        fs::write(&cfg, b"c").expect("recreate");
+        fs::write(&config, b"c").expect("recreate");
         assert!(
-            fire_drain(&mut w, PATIENCE).expect("drain ok"),
+            fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
             "recreate must wake the watcher (Ok(true))"
         );
-        assert!(w.file_wd.is_some(), "file_wd reattached by try_reopen on parent event");
+        assert!(watcher.file_wd.is_some(), "file_wd reattached by try_reopen on parent event");
 
         // Phase 3: post-reopen edit pulses through the new file_wd — proves the re-add actually
         // rebound the inotify watch.
-        drain_quiet(&mut w);
-        fs::write(&cfg, b"d").expect("post-recreate edit");
+        drain_quiet(&mut watcher);
+        fs::write(&config, b"d").expect("post-recreate edit");
         assert!(
-            fire_drain(&mut w, PATIENCE).expect("drain ok"),
+            fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
             "post-reopen edit must wake the watcher (Ok(true))"
         );
     }
@@ -572,11 +575,11 @@ mod tests {
     #[test]
     fn basename_filter_rejects_sibling_writes() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = dir.path().join("specter.toml");
-        fs::write(&cfg, b"a").expect("write seed");
+        let config = dir.path().join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
 
-        let mut w = InotifyConfigWatcher::new(&cfg).expect("watcher init");
-        drain_quiet(&mut w);
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
 
         // Create a sibling: parent_wd sees IN_CREATE(sibling.toml). The fd becomes readable, but
         // the basename filter inside drain_ready drops the record; the drain returns `Ok(false)`.
@@ -585,35 +588,38 @@ mod tests {
 
         // Short window — anything that would have fired has landed by now; the basename filter
         // dropped it.
-        let r = fire_drain(&mut w, Duration::from_millis(200)).expect("drain ok");
-        assert!(!r, "sibling write must NOT wake the watcher (basename filter)");
+        let pulsed = fire_drain(&mut watcher, Duration::from_millis(200)).expect("drain ok");
+        assert!(!pulsed, "sibling write must NOT wake the watcher (basename filter)");
     }
 
     #[test]
     fn parent_wd_lost_returns_err() {
         let dir = tempfile::tempdir().expect("tempdir");
         let parent = dir.path().to_path_buf();
-        let cfg = parent.join("specter.toml");
-        fs::write(&cfg, b"a").expect("write seed");
+        let config = parent.join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
 
-        let mut w = InotifyConfigWatcher::new(&cfg).expect("watcher init");
-        drain_quiet(&mut w);
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
 
         // Trigger parent-wd loss: rmfile (so the dir is empty), then rmdir. The kernel emits
         // IN_DELETE_SELF + IN_IGNORED on the parent's wd; `drain_ready` propagates `Err` on the
         // IN_IGNORED.
-        fs::remove_file(&cfg).expect("rm file");
+        fs::remove_file(&config).expect("rm file");
         fs::remove_dir(&parent).expect("rm parent dir");
 
         // Drain until Err. Earlier batches may surface `Ok(true)` for the file events / parent
         // IN_DELETE; the parent IN_IGNORED is the test's terminal observation.
         loop {
-            match fire_drain(&mut w, PATIENCE) {
+            match fire_drain(&mut watcher, PATIENCE) {
                 Ok(true) => {}
                 Ok(false) => panic!("drain returned Ok(false) before parent IN_IGNORED"),
-                Err(e) => {
-                    let msg = format!("{e}");
-                    assert!(msg.contains("parent dir watch lost"), "unexpected error: {msg}");
+                Err(error) => {
+                    let message = format!("{error}");
+                    assert!(
+                        message.contains("parent dir watch lost"),
+                        "unexpected error: {message}"
+                    );
                     return;
                 }
             }

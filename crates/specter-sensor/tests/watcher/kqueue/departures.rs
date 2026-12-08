@@ -60,19 +60,19 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
         (Case::RemovedAndMadeAgain, removed),
         (Case::DirectoryRenamed, None),
     ];
-    let tmp = tempfile::tempdir().unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let watched: Vec<_> = (0..)
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
+    let staged: Vec<_> = (0..)
         .zip(&cases)
-        .map(|(i, &(case, expected))| {
-            let dir = tmp.path().join(format!("d{i}"));
+        .map(|(index, &(case, expected))| {
+            let dir = temp_dir.path().join(format!("d{index}"));
             fs::create_dir(&dir).unwrap();
             fs::write(dir.join("f"), "x").unwrap();
             if matches!(case, Case::SecondNameRenamed) {
                 fs::hard_link(dir.join("f"), dir.join("g")).unwrap();
             }
-            let resource = key(i + 1);
-            let placed = w.watch(
+            let resource = key(index + 1);
+            let placed = watcher.watch(
                 resource,
                 &Arc::from(dir.join("f")),
                 ClassSet::CONTENT | ClassSet::METADATA,
@@ -81,14 +81,14 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
             (case, dir, resource, expected)
         })
         .collect();
-    let quiet = drain_for(&mut w, Duration::from_millis(100));
+    let quiet = drain_for(&mut watcher, Duration::from_millis(100));
     assert!(quiet.is_empty(), "the watches alone raised {quiet:?}");
 
-    for (case, dir, ..) in &watched {
+    for (case, dir, ..) in &staged {
         case.apply(dir).unwrap_or_else(|e| panic!("{case:?}: {e}"));
     }
-    let drawn = drain_for(&mut w, Duration::from_millis(300));
-    let wrong: Vec<_> = watched
+    let drawn = drain_for(&mut watcher, Duration::from_millis(300));
+    let wrong: Vec<_> = staged
         .iter()
         .filter_map(|&(case, _, resource, expected)| {
             let got: Vec<FsEvent> =
@@ -103,19 +103,20 @@ fn a_delete_or_rename_is_a_departure_only_where_the_name_no_longer_holds_the_fil
 /// the file is removed, the look cannot tell where the file is, and the removal is its departure.
 #[test]
 fn a_delete_whose_look_fails_is_a_departure() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("d");
+    let temp_dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir.path().join("d");
     fs::create_dir(&dir).unwrap();
     let f = dir.join("f");
     fs::write(&f, "x").unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let resource = key(1);
-    let placed = w.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT | ClassSet::METADATA);
+    let placed =
+        watcher.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT | ClassSet::METADATA);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{placed:?}");
 
     fs::remove_file(&f).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-    let drawn = drain_for(&mut w, Duration::from_millis(300));
+    let drawn = drain_for(&mut watcher, Duration::from_millis(300));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(drawn, [(resource, FsEvent::Gone(Departure::Removed))]);
 }

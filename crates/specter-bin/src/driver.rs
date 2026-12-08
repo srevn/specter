@@ -520,7 +520,7 @@ mod tests {
     /// capture, so tests that *do* exercise the meta-rotation path can assert "rotated to a real
     /// value" by comparing against a fresh [`FileMetadata::from_path`] (which differs from this
     /// sentinel in every field).
-    fn dummy_meta() -> FileMetadata {
+    fn dummy_metadata() -> FileMetadata {
         FileMetadata {
             inode: 0,
             device: 0,
@@ -536,8 +536,8 @@ mod tests {
     /// Bundle of handles a test holds to drive [`EngineDriver`] without the [`crate::app`]
     /// orchestration layer.
     ///
-    /// Field order is the drop order — the driver (owning the Hub and Reactor) drops before `_tmp`,
-    /// so the listener fd closes before the tempdir reaps the socket file.
+    /// Field order is the drop order — the driver (owning the Hub and Reactor) drops before
+    /// `_temp_dir`, so the listener fd closes before the tempdir reaps the socket file.
     struct TestRig<W: FsWatcher = MockFsWatcher> {
         driver: EngineDriver<W>,
         /// Held so the actuator-thread side of the bundle survives — `ActuatorIO::pair` returns the
@@ -567,11 +567,11 @@ mod tests {
         /// semantics.
         waker: WakeHandle,
         /// Bound socket path. Tests may [`UnixStream::connect`] here to drive IPC clients. Lives
-        /// through the rig's lifetime so the socket file survives until `_tmp` drops.
+        /// through the rig's lifetime so the socket file survives until `_temp_dir` drops.
         socket_path: PathBuf,
         /// Tempdir guard — last field so the driver (and its Hub's listener fd) drops before the
         /// tempdir reaps the socket file.
-        _tmp: tempfile::TempDir,
+        _temp_dir: tempfile::TempDir,
     }
 
     /// [`rig_with`] a fresh `MockFsWatcher`, with its socketpair-backed readiness substrate.
@@ -585,8 +585,8 @@ mod tests {
     /// [`Reactor::registry_clone`]), a [`WakeHandle`] clone (via [`Reactor::wake_handle`]), a fresh
     /// `Signals` iterator, and two unbounded crossbeam channels for the wake'd Input streams.
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let socket_path = tmp.path().join("specter-test.sock");
+        let temp_dir = tempfile::TempDir::new().expect("tempdir");
+        let socket_path = temp_dir.path().join("specter-test.sock");
         let listener =
             std::os::unix::net::UnixListener::bind(&socket_path).expect("bind tmp ipc socket");
         let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
@@ -602,13 +602,13 @@ mod tests {
         let prober: Arc<MockProber> = Arc::new(MockProber::new());
         let (actuator_io, actuator_side) = ActuatorIO::pair();
 
-        let log_cfg = config.log.clone();
+        let log_config = config.log.clone();
         // Stderr's log whatever the config names: a file's would open the path and start a writer
         // each reload reopens through. Its subscriber is dropped, installed nowhere: no rig races
         // another for the global subscriber, and a reload's level is stored where nothing loads it.
         let (_, log_handle, _) =
             crate::log::build(&LogConfig::default()).expect("stderr's log builds");
-        let loader = Loader::new(config, log_cfg, dummy_meta());
+        let loader = Loader::new(config, log_config, dummy_metadata());
 
         let driver = EngineDriver::new(
             Engine::new(),
@@ -631,7 +631,7 @@ mod tests {
             effect_complete_tx: Some(effect_complete_tx),
             waker,
             socket_path,
-            _tmp: tmp,
+            _temp_dir: temp_dir,
         }
     }
 
@@ -725,18 +725,18 @@ settle    = "50ms"
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
                 Ok(0) => return None,
-                Ok(n) => {
-                    buf.extend_from_slice(&chunk[..n]);
-                    if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
-                        let line = &buf[..nl];
+                Ok(count) => {
+                    buf.extend_from_slice(&chunk[..count]);
+                    if let Some(newline) = buf.iter().position(|&b| b == b'\n') {
+                        let line = &buf[..newline];
                         return Some(
                             serde_json::from_slice(line).expect("response payload parses as JSON"),
                         );
                     }
                 }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => return None,
             }
         }
@@ -744,8 +744,8 @@ settle    = "50ms"
     }
 
     /// Write a [`WireRequest`] LF-delimited to a client stream.
-    fn write_request(client: &mut UnixStream, req: &WireRequest) {
-        let mut bytes = serde_json::to_vec(req).expect("serialize wire request");
+    fn write_request(client: &mut UnixStream, request: &WireRequest) {
+        let mut bytes = serde_json::to_vec(request).expect("serialize wire request");
         bytes.push(b'\n');
         client.write_all(&bytes).expect("write request");
     }
@@ -753,9 +753,9 @@ settle    = "50ms"
     /// Round-trip a single request → response over `client`, driving the rig's tick loop until the
     /// response surfaces. Panics on timeout (every covered verb completes within milliseconds).
     fn ipc_round_trip(
-        rig: &mut TestRig, client: &mut UnixStream, req: &WireRequest,
+        rig: &mut TestRig, client: &mut UnixStream, request: &WireRequest,
     ) -> ResponsePayload {
-        write_request(client, req);
+        write_request(client, request);
         run_until_response(rig, client).expect("IPC response within test deadline")
     }
 
@@ -772,11 +772,11 @@ settle    = "50ms"
     /// The pure dispatch-classification path is also pinned by `resolve_signal` below; this test
     /// covers the method-level wrapper from the rig's surface.
     #[test]
-    fn dispatch_signal_first_sigterm_continues_loop_and_arms_first_term() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+    fn dispatch_signal_first_sigterm_continues_loop_and_arms_first_termination() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let outcome = rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
         assert_eq!(outcome, ControlFlow::Continue(()));
@@ -802,10 +802,10 @@ settle    = "50ms"
     /// [`effect_complete_disconnect_with_wake_surfaces_tick_outcome_shutdown`].
     #[test]
     fn first_sigint_does_not_close_tick_loop() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let outcome = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert_eq!(outcome, ControlFlow::Continue(()));
@@ -831,10 +831,10 @@ settle    = "50ms"
     /// structured `ShuttingDown` reply.
     #[test]
     fn ipc_reload_refused_mid_shutdown_with_shutting_down_code() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
@@ -864,10 +864,10 @@ settle    = "50ms"
     /// refactors that might invert the order).
     #[test]
     fn ipc_disable_and_enable_refused_mid_shutdown_with_shutting_down_code() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().find_by_name("build").is_some());
 
@@ -927,10 +927,10 @@ settle    = "50ms"
     /// terminates — the structural foundation of the driver-owns-shutdown-lifecycle refactor.
     #[test]
     fn effect_complete_disconnect_with_wake_surfaces_tick_outcome_shutdown() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         rig.drop_effect_complete_tx();
         rig.waker.wake().expect("fire wake edge");
@@ -958,10 +958,10 @@ settle    = "50ms"
         // drains the remaining 8 (all Busy).
         const N_CLIENTS: usize = 24;
 
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let mut clients: Vec<_> = (0..N_CLIENTS).map(|_| ipc_connect(&rig)).collect();
 
@@ -1021,10 +1021,10 @@ settle    = "50ms"
     /// lives to answer the next.
     #[test]
     fn a_client_with_no_descriptor_free_is_refused_busy_and_the_next_answered() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let mut refused = ipc_connect(&rig);
         set_open_file_limit(256);
@@ -1062,10 +1062,10 @@ settle    = "50ms"
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn an_accept_error_that_stands_is_waited_out_a_pause_at_a_time() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let mut queued = ipc_connect(&rig);
         let (soft, _) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE)
@@ -1101,10 +1101,10 @@ settle    = "50ms"
         // Structural contract: the type system enforces that per-conn rearm failures CANNOT propagate
         // as daemon shutdown. A regression that restored `-> io::Result<()>` would fail to type-check
         // at the assignment below.
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let _: () = rig.driver.ipc.arm_writable_interests();
 
@@ -1119,10 +1119,10 @@ settle    = "50ms"
         // `EV_ADD` registers it again, so on macOS only mio's debug-build association check would
         // fail it. The cross-platform contract is the signature pinned by
         // `arm_writable_interests_signature_returns_unit_not_io_result`.
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let _client_a = ipc_connect(&rig);
         let _client_b = ipc_connect(&rig);
@@ -1156,10 +1156,10 @@ settle    = "50ms"
     /// wind-down to observe the actuator's grace + reap-drain diagnostics.
     #[test]
     fn ipc_subscribe_allowed_mid_shutdown() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
 
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
@@ -1181,10 +1181,10 @@ settle    = "50ms"
 
     #[test]
     fn run_initial_attach_attaches_static_sub_and_submits_its_descent_walk() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.run_initial_attach();
 
@@ -1205,10 +1205,10 @@ settle    = "50ms"
     /// Static-only config attaches one Sub per `[[watch]]` into the engine's `by_name` index.
     #[test]
     fn run_initial_attach_attaches_static_only_config() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.run_initial_attach();
 
@@ -1222,10 +1222,10 @@ settle    = "50ms"
     /// A config with a dynamic `[[watch]]` lowers to a template in the one registry.
     #[test]
     fn run_initial_attach_registers_discovery_sub_for_dynamic_watch() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_discovery(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_discovery(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.run_initial_attach();
 
@@ -1240,8 +1240,8 @@ settle    = "50ms"
     /// both kinds as Subs in one run.
     #[test]
     fn run_initial_attach_handles_mixed_static_and_dynamic() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_text = format!(
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_text = format!(
             r#"
 [log]
 level = "warn"
@@ -1258,11 +1258,11 @@ path      = "{0}/{{a,b}}/access.log"
 actions   = [{{ exec = ["true"] }}]
 settle    = "50ms"
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = Config::from_str(&cfg_text).expect("mixed config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = Config::from_str(&config_text).expect("mixed config parses");
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.run_initial_attach();
 
@@ -1276,8 +1276,8 @@ settle    = "50ms"
     /// sees the disabled rows.
     #[test]
     fn run_initial_attach_skips_disabled_entries() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_text = format!(
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_text = format!(
             r#"
 [log]
 level = "warn"
@@ -1308,11 +1308,11 @@ actions   = [{{ exec = ["true"] }}]
 settle    = "50ms"
 enabled   = false
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = Config::from_str(&cfg_text).expect("disabled mix parses");
-        let mut rig = rig_for(config, cfg_path);
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = Config::from_str(&config_text).expect("disabled mix parses");
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.run_initial_attach();
 
@@ -1336,9 +1336,9 @@ enabled   = false
     fn reload_with_invalid_path_logs_and_keeps_config() {
         // `/dev/null/no/such` returns ENOTDIR on lstat; the parse never sees the bytes; the
         // early-return preserves running state.
-        let cfg_path = PathBuf::from("/dev/null/no/such/file.toml");
+        let config_path = PathBuf::from("/dev/null/no/such/file.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), cfg_path);
+        let mut rig = rig_for(config.clone(), config_path);
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
@@ -1349,21 +1349,21 @@ enabled   = false
     /// pipeline but the engine's `by_name` resolves to the same `SubId` across the rotation.
     #[test]
     fn reload_with_no_changes_rotates_config_silently() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_text = format!(
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_text = format!(
             r#"
 [[watch]]
 name      = "build"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &cfg_text).unwrap();
-        let initial = Config::from_str(&cfg_text).expect("test config");
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &config_text).unwrap();
+        let initial = Config::from_str(&config_text).expect("test config");
 
-        let mut rig = rig_for(initial.clone(), cfg_path);
+        let mut rig = rig_for(initial.clone(), config_path);
         let _ = rig.driver.run_initial_attach();
         let sub_before =
             rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
@@ -1380,7 +1380,7 @@ actions   = [{{ exec = ["true"] }}]
     /// Reload that adds a Sub attaches it through the diff-driven `Input::ConfigDiff` step.
     #[test]
     fn reload_added_watch_attaches_in_engine() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let initial_text = format!(
             r#"
 [[watch]]
@@ -1388,7 +1388,7 @@ name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         let new_text = format!(
             r#"
@@ -1403,18 +1403,18 @@ path      = "{0}"
 actions   = [{{ exec = ["true"] }}]
 settle    = "100ms"
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
         assert!(rig.driver.engine.subs().find_by_name("b").is_none());
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
@@ -1425,7 +1425,7 @@ settle    = "100ms"
 
     #[test]
     fn reload_removed_watch_detaches_in_engine() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let initial_text = format!(
             r#"
 [[watch]]
@@ -1438,7 +1438,7 @@ name      = "b"
 path      = "{0}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         let new_text = format!(
             r#"
@@ -1447,18 +1447,18 @@ name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
         assert!(rig.driver.engine.subs().find_by_name("b").is_some());
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
@@ -1470,7 +1470,7 @@ actions   = [{{ exec = ["true"] }}]
     /// Reload that adds a dynamic [[watch]] attaches its template.
     #[test]
     fn reload_added_dynamic_watch_attaches_its_template() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let initial_text = String::new();
         let new_text = format!(
             r#"
@@ -1479,17 +1479,17 @@ name      = "logs"
 path      = "{}/{{a,b}}/access.log"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().is_empty());
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let id = rig
@@ -1507,7 +1507,7 @@ actions   = [{{ exec = ["true"] }}]
     /// Reload that removes a dynamic [[watch]] detaches its template.
     #[test]
     fn reload_removed_dynamic_watch_detaches_its_template() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let initial_text = format!(
             r#"
 [[watch]]
@@ -1515,18 +1515,18 @@ name      = "logs"
 path      = "{}/{{a,b}}/access.log"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         let new_text = String::new();
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().find_by_name("logs").is_some());
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.engine.subs().find_by_name("logs").is_none());
@@ -1539,8 +1539,8 @@ actions   = [{{ exec = ["true"] }}]
     /// — or stamps — the new program.
     #[test]
     fn reload_modified_dynamic_watch_rebinds_in_place() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let root = std::fs::canonicalize(temp_dir.path()).unwrap();
         let block = |exec: &str| {
             format!(
                 r#"
@@ -1553,11 +1553,11 @@ actions   = [{{ exec = ["{exec}"] }}]
             )
         };
         let (initial_text, new_text) = (block("true"), block("echo"));
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         // The pattern's prefix stands in the Tree, so the template attaches at once and its cold
         // Seed walks both matches.
         let segments: Vec<&str> = root.iter().skip(1).filter_map(|s| s.to_str()).collect();
@@ -1572,7 +1572,7 @@ actions   = [{{ exec = ["{exec}"] }}]
         let minted: Vec<SubId> = rig.driver.engine.subs().minted(template).collect();
         assert_eq!(minted.len(), 2, "premise: the walk mints both matches");
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let subs = rig.driver.engine.subs();
@@ -1601,7 +1601,7 @@ actions   = [{{ exec = ["{exec}"] }}]
     /// name.
     #[test]
     fn reload_static_to_dynamic_migration_swaps_sub_kind() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let initial_text = format!(
             r#"
 [[watch]]
@@ -1609,7 +1609,7 @@ name      = "foo"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         let new_text = format!(
             r#"
@@ -1618,29 +1618,29 @@ name      = "foo"
 path      = "{}/*"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
         let static_sub =
             rig.driver.engine.subs().find_by_name("foo").expect("static Sub 'foo' attached");
         assert!(!rig.driver.engine.subs().get(static_sub).expect("live Sub").is_template());
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let dyn_sub = rig
+        let dynamic_sub = rig
             .driver
             .engine
             .subs()
             .find_by_name("foo")
             .expect("template 'foo' attached post-migration");
-        assert_ne!(dyn_sub, static_sub, "wholesale replace, not a rebind");
-        assert!(rig.driver.engine.subs().get(dyn_sub).expect("live Sub").is_template());
+        assert_ne!(dynamic_sub, static_sub, "wholesale replace, not a rebind");
+        assert!(rig.driver.engine.subs().get(dynamic_sub).expect("live Sub").is_template());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1648,7 +1648,7 @@ actions   = [{{ exec = ["true"] }}]
     /// Dynamic→static migration via path edit — the reverse swap under the same name.
     #[test]
     fn reload_dynamic_to_static_migration_swaps_sub_kind() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let initial_text = format!(
             r#"
 [[watch]]
@@ -1656,7 +1656,7 @@ name      = "foo"
 path      = "{}/*"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         let new_text = format!(
             r#"
@@ -1665,19 +1665,19 @@ name      = "foo"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, &initial_text).unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let dyn_sub =
+        let dynamic_sub =
             rig.driver.engine.subs().find_by_name("foo").expect("template 'foo' attached");
-        assert!(rig.driver.engine.subs().get(dyn_sub).expect("live Sub").is_template());
+        assert!(rig.driver.engine.subs().get(dynamic_sub).expect("live Sub").is_template());
 
-        std::fs::write(&cfg_path, &new_text).unwrap();
+        std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         let static_sub = rig
@@ -1686,7 +1686,7 @@ actions   = [{{ exec = ["true"] }}]
             .subs()
             .find_by_name("foo")
             .expect("static Sub 'foo' attached post-migration");
-        assert_ne!(static_sub, dyn_sub, "wholesale replace, not a rebind");
+        assert_ne!(static_sub, dynamic_sub, "wholesale replace, not a rebind");
         assert!(!rig.driver.engine.subs().get(static_sub).expect("live Sub").is_template());
 
         let _ = rig.driver.begin_shutdown();
@@ -1699,19 +1699,19 @@ actions   = [{{ exec = ["true"] }}]
     /// Apply-branch reload rotates `loader.config_metadata` to the post-edit lstat AND attaches the
     /// added Sub.
     #[test]
-    fn reload_rotates_config_meta_on_apply_branch() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let v1_text = format!(
+    fn reload_rotates_config_metadata_on_apply_branch() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let text_v1 = format!(
             r#"
 [[watch]]
 name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let v2_text = format!(
+        let text_v2 = format!(
             r#"
 [[watch]]
 name      = "a"
@@ -1724,21 +1724,21 @@ path      = "{0}"
 actions   = [{{ exec = ["true"] }}]
 settle    = "100ms"
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &v1_text).unwrap();
-        let initial = Config::from_str(&v1_text).expect("v1 parses");
+        std::fs::write(&config_path, &text_v1).unwrap();
+        let initial = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        assert_eq!(rig.driver.loader.config_metadata(), dummy_meta());
+        assert_eq!(rig.driver.loader.config_metadata(), dummy_metadata());
 
-        std::fs::write(&cfg_path, &v2_text).unwrap();
-        let expected_meta = FileMetadata::from_path(&cfg_path).expect("lstat ok");
+        std::fs::write(&config_path, &text_v2).unwrap();
+        let expected_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        assert_eq!(rig.driver.loader.config_metadata(), expected_meta);
+        assert_eq!(rig.driver.loader.config_metadata(), expected_metadata);
         assert!(rig.driver.engine.subs().find_by_name("b").is_some());
 
         let _ = rig.driver.begin_shutdown();
@@ -1747,32 +1747,32 @@ settle    = "100ms"
     /// Empty-diff reload must still rotate `loader.config_metadata` — otherwise the auto-reload
     /// settle filter would loop against an already-applied edit.
     #[test]
-    fn reload_rotates_config_meta_on_empty_diff_branch() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let cfg_text = format!(
+    fn reload_rotates_config_metadata_on_empty_diff_branch() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config_text = format!(
             r#"
 [[watch]]
 name      = "build"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &cfg_text).unwrap();
-        let initial = Config::from_str(&cfg_text).expect("v1 parses");
+        std::fs::write(&config_path, &config_text).unwrap();
+        let initial = Config::from_str(&config_text).expect("v1 parses");
 
-        let mut rig = rig_for(initial.clone(), cfg_path.clone());
+        let mut rig = rig_for(initial.clone(), config_path.clone());
         let _ = rig.driver.run_initial_attach();
         let sub_before = rig.driver.engine.subs().find_by_name("build").expect("attached");
 
-        std::fs::write(&cfg_path, &cfg_text).unwrap();
-        let expected_meta = FileMetadata::from_path(&cfg_path).expect("lstat ok");
-        assert_ne!(expected_meta, dummy_meta());
+        std::fs::write(&config_path, &config_text).unwrap();
+        let expected_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
+        assert_ne!(expected_metadata, dummy_metadata());
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        assert_eq!(rig.driver.loader.config_metadata(), expected_meta);
+        assert_eq!(rig.driver.loader.config_metadata(), expected_metadata);
         assert_eq!(rig.driver.loader.current_config(), &initial);
         let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
         assert_eq!(sub_before, sub_after);
@@ -1783,47 +1783,47 @@ actions   = [{{ exec = ["true"] }}]
     /// Parse-fail with a successful post-fail lstat rotates `loader.config_metadata` (closes the
     /// chmod-EACCES recovery loop).
     #[test]
-    fn reload_parse_failure_rotates_meta_when_post_fail_lstat_succeeds() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let v1_text = format!(
+    fn reload_parse_failure_rotates_metadata_when_post_fail_lstat_succeeds() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let text_v1 = format!(
             r#"
 [[watch]]
 name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &v1_text).unwrap();
-        let v1_meta = FileMetadata::from_path(&cfg_path).expect("v1 lstat ok");
-        let v1_config = Config::from_str(&v1_text).expect("v1 parses");
+        std::fs::write(&config_path, &text_v1).unwrap();
+        let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
+        let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(v1_config.clone(), cfg_path.clone());
-        rig.driver.loader.rotate_metadata_only(v1_meta);
+        let mut rig = rig_for(config_v1.clone(), config_path.clone());
+        rig.driver.loader.rotate_metadata_only(metadata_v1);
 
-        // Sleep so mtime advances at least one nanosecond past `v1_meta` on coarse-resolution
+        // Sleep so mtime advances at least one nanosecond past `metadata_v1` on coarse-resolution
         // filesystems.
         std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&cfg_path, "not valid toml [[[").unwrap();
-        let v2_lstat = FileMetadata::from_path(&cfg_path).expect("v2 lstat ok");
-        assert_ne!(v1_meta, v2_lstat);
+        std::fs::write(&config_path, "not valid toml [[[").unwrap();
+        let lstat_v2 = FileMetadata::from_path(&config_path).expect("v2 lstat ok");
+        assert_ne!(metadata_v1, lstat_v2);
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        assert_eq!(rig.driver.loader.config_metadata(), v2_lstat);
-        assert_eq!(rig.driver.loader.current_config(), &v1_config);
+        assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
+        assert_eq!(rig.driver.loader.current_config(), &config_v1);
     }
 
     /// Destination mismatch on reload preserves the running log shape in `loader.current_log` — the
     /// log does not move, so the rotation must reflect what is applied.
     #[test]
     fn reload_with_destination_mismatch_preserves_running_log() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let log_path = tmp.path().join("specter.log");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let log_path = temp_dir.path().join("specter.log");
 
-        let v_file = format!(
+        let file_text = format!(
             r#"
 [log]
 destination = "file"
@@ -1832,20 +1832,20 @@ level       = "info"
 "#,
             log_path.display(),
         );
-        let v_stderr = r#"
+        let stderr_text = r#"
 [log]
 destination = "stderr"
 level       = "info"
 "#;
 
-        std::fs::write(&cfg_path, &v_file).unwrap();
-        let initial = Config::from_str(&v_file).expect("initial parses");
+        std::fs::write(&config_path, &file_text).unwrap();
+        let initial = Config::from_str(&file_text).expect("initial parses");
         let initial_log = initial.log.clone();
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         rig.driver
             .loader
-            .rotate_metadata_only(FileMetadata::from_path(&cfg_path).expect("v1 lstat ok"));
+            .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("v1 lstat ok"));
 
         assert_eq!(
             rig.driver.loader.current_log().destination,
@@ -1853,7 +1853,7 @@ level       = "info"
         );
 
         std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&cfg_path, v_stderr).unwrap();
+        std::fs::write(&config_path, stderr_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(
@@ -1870,25 +1870,25 @@ level       = "info"
     /// Helper short-circuits when no pulse has armed the deadline.
     #[test]
     fn apply_config_settle_expiry_no_op_when_unarmed() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), cfg_path);
+        let mut rig = rig_for(config.clone(), config_path);
 
-        let snapshot_meta = rig.driver.loader.config_metadata();
+        let snapshot_metadata = rig.driver.loader.config_metadata();
         let _ = rig.driver.apply_config_settle_expiry(Instant::now());
         assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), snapshot_meta);
+        assert_eq!(rig.driver.loader.config_metadata(), snapshot_metadata);
         assert_eq!(rig.driver.loader.current_config(), &config);
     }
 
     /// Helper short-circuits when `now < deadline`. Deadline stays armed.
     #[test]
     fn apply_config_settle_expiry_no_op_within_window() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let now = Instant::now();
         let deadline = now + Duration::from_millis(50);
@@ -1903,14 +1903,14 @@ level       = "info"
     /// runs.
     #[test]
     fn apply_config_settle_expiry_fires_at_exact_deadline() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, "").unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, "").unwrap();
         let config = Config::from_str("").expect("empty config parses");
-        let real_meta = FileMetadata::from_path(&cfg_path).expect("lstat ok");
+        let real_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
 
-        let mut rig = rig_for(config, cfg_path);
-        rig.driver.loader.rotate_metadata_only(real_meta);
+        let mut rig = rig_for(config, config_path);
+        rig.driver.loader.rotate_metadata_only(real_metadata);
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
@@ -1918,30 +1918,30 @@ level       = "info"
         let _ = rig.driver.apply_config_settle_expiry(deadline);
 
         assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), real_meta);
+        assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
     }
 
     /// Settle expiry whose lstat agrees with `loader.config_metadata` silently drops the pulse —
     /// the kqueue-parent-spillover case.
     #[test]
-    fn apply_config_settle_expiry_skips_reload_on_unchanged_meta() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let cfg_text = format!(
+    fn apply_config_settle_expiry_skips_reload_on_unchanged_metadata() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config_text = format!(
             r#"
 [[watch]]
 name      = "build"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &cfg_text).unwrap();
-        let real_meta = FileMetadata::from_path(&cfg_path).expect("lstat ok");
-        let initial = Config::from_str(&cfg_text).expect("v1 parses");
+        std::fs::write(&config_path, &config_text).unwrap();
+        let real_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
+        let initial = Config::from_str(&config_text).expect("v1 parses");
 
-        let mut rig = rig_for(initial.clone(), cfg_path);
-        rig.driver.loader.rotate_metadata_only(real_meta);
+        let mut rig = rig_for(initial.clone(), config_path);
+        rig.driver.loader.rotate_metadata_only(real_metadata);
         let _ = rig.driver.run_initial_attach();
         let sub_snapshot = rig.driver.engine.subs().find_by_name("build").expect("attached");
 
@@ -1950,7 +1950,7 @@ actions   = [{{ exec = ["true"] }}]
         let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), real_meta);
+        assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
         assert_eq!(rig.driver.loader.current_config(), &initial);
         let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
         assert_eq!(sub_snapshot, sub_after);
@@ -1960,29 +1960,29 @@ actions   = [{{ exec = ["true"] }}]
 
     /// Settle expiry whose lstat detects drift triggers `reload`, rotating config and meta.
     #[test]
-    fn apply_config_settle_expiry_triggers_reload_on_meta_drift() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let v1_text = format!(
+    fn apply_config_settle_expiry_triggers_reload_on_metadata_drift() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let text_v1 = format!(
             r#"
 [[watch]]
 name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &v1_text).unwrap();
-        let v1_meta = FileMetadata::from_path(&cfg_path).expect("v1 lstat ok");
-        let v1_config = Config::from_str(&v1_text).expect("v1 parses");
+        std::fs::write(&config_path, &text_v1).unwrap();
+        let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
+        let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(v1_config, cfg_path.clone());
-        rig.driver.loader.rotate_metadata_only(v1_meta);
+        let mut rig = rig_for(config_v1, config_path.clone());
+        rig.driver.loader.rotate_metadata_only(metadata_v1);
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
         assert!(rig.driver.engine.subs().find_by_name("b").is_none());
 
-        let v2_text = format!(
+        let text_v2 = format!(
             r#"
 [[watch]]
 name      = "a"
@@ -1994,19 +1994,19 @@ name      = "b"
 path      = "{0}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&cfg_path, &v2_text).unwrap();
-        let v2_lstat = FileMetadata::from_path(&cfg_path).expect("v2 lstat ok");
-        assert_ne!(v1_meta, v2_lstat);
+        std::fs::write(&config_path, &text_v2).unwrap();
+        let lstat_v2 = FileMetadata::from_path(&config_path).expect("v2 lstat ok");
+        assert_ne!(metadata_v1, lstat_v2);
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
         let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), v2_lstat);
+        assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
         assert!(rig.driver.engine.subs().find_by_name("a").is_some());
         assert!(rig.driver.engine.subs().find_by_name("b").is_some());
         assert_eq!(rig.driver.loader.current_config().watches.len(), 2);
@@ -2018,17 +2018,17 @@ actions   = [{{ exec = ["true"] }}]
     /// loader state preserved. Settle slot consumed regardless.
     #[test]
     fn apply_config_settle_expiry_treats_missing_path_as_changed() {
-        let cfg_path = PathBuf::from("/dev/null/no/such/file.toml");
+        let config_path = PathBuf::from("/dev/null/no/such/file.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), cfg_path);
-        let pre_meta = rig.driver.loader.config_metadata();
+        let mut rig = rig_for(config.clone(), config_path);
+        let pre_metadata = rig.driver.loader.config_metadata();
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
         let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), pre_meta);
+        assert_eq!(rig.driver.loader.config_metadata(), pre_metadata);
         assert_eq!(rig.driver.loader.current_config(), &config);
     }
 
@@ -2039,18 +2039,18 @@ actions   = [{{ exec = ["true"] }}]
     /// SIGHUP-driven reload bumps with `trigger = Sighup`.
     #[test]
     fn reload_via_sighup_bumps_counters_with_sighup_trigger() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let v1_text = format!(
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let text_v1 = format!(
             r#"
 [[watch]]
 name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        let v2_text = format!(
+        let text_v2 = format!(
             r#"
 [[watch]]
 name      = "a"
@@ -2062,23 +2062,24 @@ name      = "b"
 path      = "{0}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &v1_text).unwrap();
-        let initial = Config::from_str(&v1_text).expect("v1 parses");
+        std::fs::write(&config_path, &text_v1).unwrap();
+        let initial = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
 
         assert_eq!(rig.driver.driver_state.reload_count, 0);
         assert!(rig.driver.driver_state.last_reload.is_none());
 
-        std::fs::write(&cfg_path, &v2_text).unwrap();
+        std::fs::write(&config_path, &text_v2).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.driver_state.reload_count, 1);
-        let lr = rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
-        assert_eq!(lr.via, ReloadTrigger::Sighup);
+        let last_reload =
+            rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
+        assert_eq!(last_reload.via, ReloadTrigger::Sighup);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -2086,29 +2087,29 @@ actions   = [{{ exec = ["true"] }}]
     /// Auto-reload settle expiry threads `AutoReload` into `reload`.
     #[test]
     fn reload_via_auto_reload_bumps_counters_with_auto_reload_trigger() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let v1_text = format!(
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let text_v1 = format!(
             r#"
 [[watch]]
 name      = "a"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
-        std::fs::write(&cfg_path, &v1_text).unwrap();
-        let v1_meta = FileMetadata::from_path(&cfg_path).expect("v1 lstat ok");
-        let v1_config = Config::from_str(&v1_text).expect("v1 parses");
+        std::fs::write(&config_path, &text_v1).unwrap();
+        let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
+        let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(v1_config, cfg_path.clone());
-        rig.driver.loader.rotate_metadata_only(v1_meta);
+        let mut rig = rig_for(config_v1, config_path.clone());
+        rig.driver.loader.rotate_metadata_only(metadata_v1);
         let _ = rig.driver.run_initial_attach();
 
         assert_eq!(rig.driver.driver_state.reload_count, 0);
         assert!(rig.driver.driver_state.last_reload.is_none());
 
-        let v2_text = format!(
+        let text_v2 = format!(
             r#"
 [[watch]]
 name      = "a"
@@ -2120,18 +2121,19 @@ name      = "b"
 path      = "{0}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&cfg_path, &v2_text).unwrap();
+        std::fs::write(&config_path, &text_v2).unwrap();
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
         let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.driver_state.reload_count, 1);
-        let lr = rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
-        assert_eq!(lr.via, ReloadTrigger::AutoReload);
+        let last_reload =
+            rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
+        assert_eq!(last_reload.via, ReloadTrigger::AutoReload);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -2140,11 +2142,11 @@ actions   = [{{ exec = ["true"] }}]
     /// `record_reload`.
     #[test]
     fn reload_does_not_bump_counters_on_parse_fail() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, "not valid toml [[[").unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, "not valid toml [[[").unwrap();
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
@@ -2173,9 +2175,9 @@ actions   = [{{ exec = ["true"] }}]
     /// attribution.
     #[test]
     fn startup_drift_after_initial_attach_does_not_double_attach() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let anchor = tmp.path().display();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let anchor = temp_dir.path().display();
 
         // Loader's initial config (pre-TOCTOU read).
         let boot_text = format!(
@@ -2209,9 +2211,9 @@ path      = "{anchor}/{{a,b}}/access.log"
 actions   = [{{ exec = ["true"] }}]
 "#,
         );
-        std::fs::write(&cfg_path, &drift_text).unwrap();
+        std::fs::write(&config_path, &drift_text).unwrap();
 
-        let mut rig = rig_for(boot_config, cfg_path);
+        let mut rig = rig_for(boot_config, config_path);
 
         // Step 1 — initial-attach against the loader's boot config. Engine ends with just `foo`
         // attached.
@@ -2242,8 +2244,9 @@ actions   = [{{ exec = ["true"] }}]
 
         // The trigger surfaces as `Startup` on the next `status` query — operators distinguish
         // boot-time drift apply from a later SIGHUP / IPC reload.
-        let lr = rig.driver.driver_state.last_reload.expect("Startup reload populated the pair");
-        assert_eq!(lr.via, ReloadTrigger::Startup);
+        let last_reload =
+            rig.driver.driver_state.last_reload.expect("Startup reload populated the pair");
+        assert_eq!(last_reload.via, ReloadTrigger::Startup);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -2307,9 +2310,9 @@ actions   = [{{ exec = ["true"] }}]
     /// over a checkout of three thousand files hands the actuator three thousand Effects.
     #[test]
     fn every_effect_of_a_step_reaches_the_wire() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
         let effect = effect();
@@ -2336,10 +2339,10 @@ actions   = [{{ exec = ["true"] }}]
     /// the Profile started its life with a Seed-Verifying burst.
     #[test]
     fn drop_after_begin_shutdown_is_silent_with_armed_probe() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
 
         let _ = rig.driver.run_initial_attach();
         // The Seed burst left a probe armed on the attached Profile.
@@ -2375,9 +2378,9 @@ actions   = [{{ exec = ["true"] }}]
     /// is stepped in that forward, parks the watch and cancels the walk in its place.
     #[test]
     fn a_refused_anchors_walk_is_never_submitted() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
         let engine = &mut rig.driver.engine;
         let _ = pre_place_dir(engine, &["w"]);
@@ -2428,9 +2431,9 @@ actions   = [{{ exec = ["true"] }}]
     /// so the walk the prober is handed is the parent's.
     #[test]
     fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
         let engine = &mut rig.driver.engine;
         let _ = pre_place_dir(engine, &["w"]);
@@ -2467,9 +2470,9 @@ actions   = [{{ exec = ["true"] }}]
     #[test]
     fn an_answers_release_lands_after_the_op_of_its_batch_it_narrows() {
         let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
         let engine = &mut rig.driver.engine;
         let w = pre_place_dir(engine, &["p", "w"]);
@@ -2520,9 +2523,9 @@ actions   = [{{ exec = ["true"] }}]
 
     #[test]
     fn watch_diff_filters_disabled_runtime_from_all_four_buckets() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let anchor = tmp.path().display();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let anchor = temp_dir.path().display();
 
         let old_text = format!(
             r#"
@@ -2576,7 +2579,7 @@ max_settle = "500ms"
         );
         let new = Config::from_str(&new_text).expect("new config parses");
 
-        let mut rig = rig_for(old, cfg_path);
+        let mut rig = rig_for(old, config_path);
 
         let unfiltered = specter_config::diff(rig.driver.loader.current_config(), &new);
         assert_eq!(unfiltered.added.len(), 1);
@@ -2599,8 +2602,8 @@ max_settle = "500ms"
 
     #[test]
     fn watch_diff_with_empty_disabled_runtime_passes_diff_through() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let initial = Config::from_str("").expect("empty config parses");
         let new_text = format!(
             r#"
@@ -2609,11 +2612,11 @@ name      = "added"
 path      = "{}"
 actions   = [{{ exec = ["true"] }}]
 "#,
-            tmp.path().display(),
+            temp_dir.path().display(),
         );
         let new = Config::from_str(&new_text).expect("new config parses");
 
-        let rig = rig_for(initial, cfg_path);
+        let rig = rig_for(initial, config_path);
         let diff = rig.driver.watch_diff(&new);
         assert_eq!(diff.added.len(), 1);
         assert_eq!(diff.added[0].name, "added");
@@ -2621,9 +2624,9 @@ actions   = [{{ exec = ["true"] }}]
 
     #[test]
     fn prune_disabled_runtime_retains_toml_entries_drops_removed_names() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let anchor = tmp.path().display();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let anchor = temp_dir.path().display();
         let initial_text = format!(
             r#"
 [[watch]]
@@ -2640,7 +2643,7 @@ enabled   = false
         );
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, cfg_path);
+        let mut rig = rig_for(initial, config_path);
 
         for name in ["kept_active", "kept_toml_disabled", "gone_from_toml"] {
             rig.driver.disabled_runtime.insert(CompactString::const_new(name));
@@ -2659,10 +2662,10 @@ enabled   = false
     /// `reload` runs the prune AFTER `rotate_apply`.
     #[test]
     fn reload_runs_prune_against_post_rotation_config() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let anchor = tmp.path().display();
-        let v1_text = format!(
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let anchor = temp_dir.path().display();
+        let text_v1 = format!(
             r#"
 [[watch]]
 name      = "doomed"
@@ -2670,13 +2673,13 @@ path      = "{anchor}"
 actions   = [{{ exec = ["true"] }}]
 "#,
         );
-        std::fs::write(&cfg_path, &v1_text).unwrap();
-        let initial = Config::from_str(&v1_text).expect("v1 parses");
+        std::fs::write(&config_path, &text_v1).unwrap();
+        let initial = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(initial, cfg_path.clone());
+        let mut rig = rig_for(initial, config_path.clone());
         rig.driver.disabled_runtime.insert(CompactString::const_new("doomed"));
 
-        std::fs::write(&cfg_path, "").unwrap();
+        std::fs::write(&config_path, "").unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert!(rig.driver.disabled_runtime.is_empty());
@@ -2691,12 +2694,12 @@ actions   = [{{ exec = ["true"] }}]
     /// socket path.
     #[test]
     fn ipc_status_replies_with_projection() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let expected_socket = rig.socket_path.clone();
-        let watched: Arc<Path> = Arc::from(tmp.path());
+        let watched: Arc<Path> = Arc::from(temp_dir.path());
         let resource = key(1);
         let placed =
             rig.driver.reactor.watcher_mut().watch(resource, &watched, ClassSet::STRUCTURE);
@@ -2721,10 +2724,10 @@ actions   = [{{ exec = ["true"] }}]
     /// Subscribe { name: None } enqueues an unfiltered-tail ack and flips the conn role to `Sub`.
     #[test]
     fn ipc_subscribe_unfiltered_acks_and_registers_subscriber() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
@@ -2741,10 +2744,10 @@ actions   = [{{ exec = ["true"] }}]
     /// WireErrorCode::UnknownSub }` and DOES NOT flip the conn role.
     #[test]
     fn ipc_subscribe_unknown_name_errors_without_registering() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(
@@ -2762,7 +2765,7 @@ actions   = [{{ exec = ["true"] }}]
             }
             other => panic!("expected Err(WireErrorCode::UnknownSub), got {other:?}"),
         }
-        // The conn stays alive as a Reqs conn: no role flip happened.
+        // The conn stays alive as a Requests conn: no role flip happened.
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");
         assert!(matches!(conn.role, ConnRole::Requests));
     }
@@ -2771,10 +2774,10 @@ actions   = [{{ exec = ["true"] }}]
     /// the name to a `SubId` and acks carrying the resolved `WireId`.
     #[test]
     fn ipc_subscribe_known_name_resolves_and_acks() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
 
         let expected_sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
@@ -2808,10 +2811,10 @@ actions   = [{{ exec = ["true"] }}]
     /// the conn's role inspection shows the first subscription's state intact.
     #[test]
     fn subscribe_twice_returns_err_already_subscribed() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
 
         let mut client = ipc_connect(&rig);
@@ -2871,10 +2874,10 @@ actions   = [{{ exec = ["true"] }}]
     /// accounting carries through unchanged.
     #[test]
     fn subscribe_after_err_does_not_overwrite_prior_subscription() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
 
         let mut client = ipc_connect(&rig);
@@ -2946,10 +2949,10 @@ actions   = [{{ exec = ["true"] }}]
     /// `WireErrorCode::ResponseTooBig` line, asserted at the wire below.
     #[test]
     fn oversize_response_emits_response_too_big_then_flushes_then_terminates() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let mut client = ipc_connect(&rig);
         // The client is in blocking mode by default (50ms read timeout). Tests below want to read
@@ -3030,10 +3033,10 @@ actions   = [{{ exec = ["true"] }}]
     /// both shapes converge on the same flush-then-terminate teardown.
     #[test]
     fn oversize_response_arms_close_then_flushes_then_terminates() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         let _client = ipc_connect(&rig);
         arm_zero_timeout(&mut rig);
@@ -3086,10 +3089,10 @@ actions   = [{{ exec = ["true"] }}]
     /// wire `at` is `at_drop`.
     #[test]
     fn missed_marker_carries_the_first_dropped_lines_time() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
 
@@ -3112,11 +3115,11 @@ actions   = [{{ exec = ["true"] }}]
 
         // Dispatch a line said at at_drop — drops (combined would overflow).
         let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
-        let diag = Diagnostic::SubAttached {
+        let diagnostic = Diagnostic::SubAttached {
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         };
-        let line = |at: &WireTime| WireLine::new(at.clone(), WireDiagnostic::from(&diag));
+        let line = |at: &WireTime| WireLine::new(at.clone(), WireDiagnostic::from(&diagnostic));
         rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop), None);
         {
             let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
@@ -3128,7 +3131,8 @@ actions   = [{{ exec = ["true"] }}]
             }
         }
 
-        // Simulate the wire draining — clear the queue so the next dispatch fits the marker + diag.
+        // Simulate the wire draining — clear the queue so the next dispatch fits the marker +
+        // diagnostic.
         {
             let conn = rig.driver.ipc.conn_mut(token).expect("conn lives");
             conn.write_queue.clear();
@@ -3152,21 +3156,21 @@ actions   = [{{ exec = ["true"] }}]
 
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let lines: Vec<&[u8]> = queued.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines.len(), 2, "marker + diag");
+        assert_eq!(lines.len(), 2, "marker + diagnostic");
 
-        let marker_v: serde_json::Value =
+        let marker: serde_json::Value =
             serde_json::from_slice(lines[0]).expect("marker is valid JSON");
-        assert_eq!(marker_v["diag"], "_missed");
-        assert_eq!(marker_v["count"], 1);
+        assert_eq!(marker["diag"], "_missed");
+        assert_eq!(marker["count"], 1);
         let expected_at_drop = at_drop.to_string();
         let expected_at_flush = at_flush.to_string();
         assert_eq!(
-            marker_v["at"].as_str().expect("at is a string"),
+            marker["at"].as_str().expect("at is a string"),
             expected_at_drop,
             "marker carries first-drop time",
         );
         assert_ne!(
-            marker_v["at"].as_str().unwrap(),
+            marker["at"].as_str().unwrap(),
             expected_at_flush,
             "marker MUST NOT carry flush-time",
         );
@@ -3180,36 +3184,37 @@ actions   = [{{ exec = ["true"] }}]
     /// Seeds `loader.config_metadata` with the on-disk lstat so the per-tick
     /// `apply_config_settle_expiry` (driven by the test rig's zero-timeout arming) is a silent drop.
     /// Without this seed the settle-expiry's lstat filter would observe drift against the rig's
-    /// `dummy_meta()` placeholder and fire an extra reload via `AutoReload`, inflating
+    /// `dummy_metadata()` placeholder and fire an extra reload via `AutoReload`, inflating
     /// `reload_count`.
     #[test]
     fn ipc_reload_via_pipeline_records_ipc_trigger() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        std::fs::write(&cfg_path, "").expect("write empty config");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        std::fs::write(&config_path, "").expect("write empty config");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path.clone());
+        let mut rig = rig_for(config, config_path.clone());
         rig.driver
             .loader
-            .rotate_metadata_only(FileMetadata::from_path(&cfg_path).expect("lstat ok"));
+            .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("lstat ok"));
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
 
         assert_eq!(rig.driver.driver_state.reload_count, 1);
-        let lr = rig.driver.driver_state.last_reload.expect("IPC reload populated the pair");
-        assert_eq!(lr.via, ReloadTrigger::Ipc);
+        let last_reload =
+            rig.driver.driver_state.last_reload.expect("IPC reload populated the pair");
+        assert_eq!(last_reload.via, ReloadTrigger::Ipc);
     }
 
     /// IPC `Reload` of a config the loader refuses answers why, as the loader says it, and leaves
     /// the running config in place and uncounted.
     #[test]
     fn ipc_reload_of_a_refused_config_answers_why_and_keeps_the_running_one() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         std::fs::write(
-            &cfg_path,
+            &config_path,
             format!(
                 r#"
 [[watch]]
@@ -3219,16 +3224,17 @@ settle     = "500ms"
 max_settle = "1s"
 actions    = [{{ exec = ["true"] }}]
 "#,
-                tmp.path().display(),
+                temp_dir.path().display(),
             ),
         )
         .expect("write a config under the max_settle floor");
-        let refusal = Config::from_path_with_metadata(&cfg_path).expect_err("the floor refuses it");
+        let refusal =
+            Config::from_path_with_metadata(&config_path).expect_err("the floor refuses it");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), cfg_path.clone());
+        let mut rig = rig_for(config.clone(), config_path.clone());
         rig.driver
             .loader
-            .rotate_metadata_only(FileMetadata::from_path(&cfg_path).expect("lstat ok"));
+            .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("lstat ok"));
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
@@ -3246,10 +3252,10 @@ actions    = [{{ exec = ["true"] }}]
     /// Disable happy path over IPC: removes the Sub from the engine and records the runtime override.
     #[test]
     fn ipc_disable_static_sub_detaches_and_records_override() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.subs().find_by_name("build").is_some());
 
@@ -3269,10 +3275,10 @@ actions    = [{{ exec = ["true"] }}]
 
     #[test]
     fn ipc_disable_unknown_name_returns_err() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(
@@ -3292,10 +3298,10 @@ actions    = [{{ exec = ["true"] }}]
 
     #[test]
     fn ipc_disable_unknown_dynamic_shape_name_returns_unknown_sub() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(
@@ -3317,10 +3323,10 @@ actions    = [{{ exec = ["true"] }}]
     /// watch it is a match of.
     #[test]
     fn ipc_disable_minted_sub_returns_minted_sub_no_op() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let [minted] = mint(&mut rig.driver.engine, ["a"]);
         let name = rig.driver.engine.subs().get(minted).expect("live").name.clone();
 
@@ -3349,10 +3355,10 @@ actions    = [{{ exec = ["true"] }}]
     /// template through the same lowering the initial attach used.
     #[test]
     fn ipc_disable_and_enable_discovery_template_round_trip() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_discovery(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_discovery(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         let id = rig.driver.engine.subs().find_by_name("logs").expect("template attached");
         let sub = rig.driver.engine.subs().get(id).expect("live sub");
@@ -3390,10 +3396,10 @@ actions    = [{{ exec = ["true"] }}]
     /// and the engine no longer holds its name.
     #[test]
     fn ipc_disable_already_disabled_returns_err() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         let disable = WireRequest::Disable { name: CompactString::const_new("build") };
 
@@ -3413,10 +3419,10 @@ actions    = [{{ exec = ["true"] }}]
     /// Enable happy path: clears the override AND re-attaches via `Input::AttachSub`.
     #[test]
     fn ipc_enable_clears_override_and_reattaches() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
 
         // Drive a real disable round-trip first so the override is recorded by the production path,
@@ -3445,10 +3451,10 @@ actions    = [{{ exec = ["true"] }}]
 
     #[test]
     fn ipc_enable_not_disabled_returns_err() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(
@@ -3466,10 +3472,10 @@ actions    = [{{ exec = ["true"] }}]
     /// AND returns [`WireErrorCode::TomlDisabled`].
     #[test]
     fn ipc_enable_toml_disabled_clears_override_returns_err() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         rig.driver.disabled_runtime.insert(CompactString::const_new("orphan"));
 
         let mut client = ipc_connect(&rig);
@@ -3490,10 +3496,10 @@ actions    = [{{ exec = ["true"] }}]
     /// `disabled_runtime` interaction.
     #[test]
     fn ipc_absorb_unknown_name_returns_unknown_sub() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(
@@ -3514,10 +3520,10 @@ actions    = [{{ exec = ["true"] }}]
     /// vanish and re-mint with the match set, the same reason `disable` refuses them.
     #[test]
     fn ipc_absorb_minted_sub_returns_minted_sub_no_op() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
         let [minted] = mint(&mut rig.driver.engine, ["a"]);
         let name = rig.driver.engine.subs().get(minted).expect("live").name.clone();
 
@@ -3536,10 +3542,10 @@ actions    = [{{ exec = ["true"] }}]
     /// engine step lands an `AbsorbWindow` the `show` projection can later surface.
     #[test]
     fn ipc_absorb_static_sub_acks_ok_and_arms_window() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
         let profile = rig.driver.engine.subs().get(sub).expect("live sub").profile();
@@ -3583,10 +3589,10 @@ actions    = [{{ exec = ["true"] }}]
     /// gate `Reload` / `Disable` / `Enable` sit behind.
     #[test]
     fn ipc_absorb_refused_mid_shutdown_with_shutting_down_code() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
         let profile = rig.driver.engine.subs().get(sub).expect("live sub").profile();
@@ -3625,25 +3631,25 @@ actions    = [{{ exec = ["true"] }}]
     // Subscribe ack-ordering on the wire
     // ============================================================
 
-    /// Subscribe → diag emission → ack-before-diag on the wire. The handler enqueues ack bytes BEFORE
-    /// flipping the conn role, so a same-tick diag pushed via `forward` AFTER the role flip lands
-    /// AFTER the ack on the wire.
+    /// Subscribe → diagnostic emission → ack-before-diagnostic on the wire. The handler enqueues
+    /// ack bytes BEFORE flipping the conn role, so a same-tick diagnostic pushed via `forward` AFTER
+    /// the role flip lands AFTER the ack on the wire.
     ///
     /// Sequencing:
     /// 1. Client writes Subscribe.
     /// 2. Drive ticks until the client's `read` returns the ack bytes: the handler enqueues them
     ///    before it flips the role to Sub, so their arrival proves the flip.
-    /// 3. Once the ack is on the wire (so the role HAS flipped), `forward` the diagnostic. The diag's
-    ///    bytes land after the ack bytes that were just consumed; they enter the conn's empty
-    ///    `write_queue`.
-    /// 4. Drive ticks to flush the diag.
-    /// 5. Assert both lines parsed, ack first, diag second.
+    /// 3. Once the ack is on the wire (so the role HAS flipped), `forward` the diagnostic. The
+    ///    diagnostic's bytes land after the ack bytes that were just consumed; they enter the conn's
+    ///    empty `write_queue`.
+    /// 4. Drive ticks to flush the diagnostic.
+    /// 5. Assert both lines parsed, ack first, diagnostic second.
     #[test]
-    fn subscribe_ack_precedes_diag_on_wire() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
-        let config = config_with_one_watch(tmp.path());
-        let mut rig = rig_for(config, cfg_path);
+    fn subscribe_ack_precedes_diagnostic_on_wire() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = config_with_one_watch(temp_dir.path());
+        let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
         let sub = rig.driver.engine.subs().find_by_name("build").expect("attached");
 
@@ -3652,7 +3658,7 @@ actions    = [{{ exec = ["true"] }}]
         write_request(&mut client, &WireRequest::Subscribe { name: None });
 
         // Drive ticks until the ack lands on the wire. The presence of the ack proves the role
-        // flipped to Sub — only then can the diag enqueue against this conn.
+        // flipped to Sub — only then can the diagnostic enqueue against this conn.
         let mut ack_bytes: Vec<u8> = Vec::new();
         let deadline_ack = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline_ack {
@@ -3661,15 +3667,15 @@ actions    = [{{ exec = ["true"] }}]
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => {
-                    ack_bytes.extend_from_slice(&chunk[..n]);
+                Ok(count) => {
+                    ack_bytes.extend_from_slice(&chunk[..count]);
                     if ack_bytes.contains(&b'\n') {
                         break;
                     }
                 }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
         }
@@ -3678,17 +3684,17 @@ actions    = [{{ exec = ["true"] }}]
             "ack must arrive within deadline; got {:?}",
             String::from_utf8_lossy(&ack_bytes),
         );
-        let resp0: ResponsePayload =
+        let reply: ResponsePayload =
             serde_json::from_slice(ack_bytes.split(|&b| b == b'\n').next().unwrap())
                 .expect("ack line parses as ResponsePayload");
         assert!(
-            matches!(resp0, ResponsePayload::SubscribeAck { .. }),
-            "first wire line is the SubscribeAck; got {resp0:?}",
+            matches!(reply, ResponsePayload::SubscribeAck { .. }),
+            "first wire line is the SubscribeAck; got {reply:?}",
         );
 
-        // Role has flipped to Sub by now (ack proved it). Synthesize a diag and route it through
-        // `forward` — production fan-out path sees role=Sub and pushes the diag bytes into
-        // write_queue.
+        // Role has flipped to Sub by now (ack proved it). Synthesize a diagnostic and route it
+        // through `forward` — production fan-out path sees role=Sub and pushes the diagnostic bytes
+        // into write_queue.
         let mut out = StepOutput::default();
         out.diagnostics.push(specter_core::Diagnostic::SubAttached {
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
@@ -3696,39 +3702,39 @@ actions    = [{{ exec = ["true"] }}]
         });
         let _ = rig.driver.forward(out, Instant::now());
 
-        // Drive ticks to flush the diag.
-        let deadline_diag = Instant::now() + Duration::from_secs(2);
-        let mut diag_bytes: Vec<u8> = Vec::new();
-        while Instant::now() < deadline_diag {
+        // Drive ticks to flush the diagnostic.
+        let deadline_diagnostic = Instant::now() + Duration::from_secs(2);
+        let mut diagnostic_bytes: Vec<u8> = Vec::new();
+        while Instant::now() < deadline_diagnostic {
             arm_zero_timeout(&mut rig);
             let _ = rig.driver.tick();
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => {
-                    diag_bytes.extend_from_slice(&chunk[..n]);
-                    if diag_bytes.contains(&b'\n') {
+                Ok(count) => {
+                    diagnostic_bytes.extend_from_slice(&chunk[..count]);
+                    if diagnostic_bytes.contains(&b'\n') {
                         break;
                     }
                 }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
         }
         assert!(
-            diag_bytes.contains(&b'\n'),
-            "diag must arrive within deadline; got {:?}",
-            String::from_utf8_lossy(&diag_bytes),
+            diagnostic_bytes.contains(&b'\n'),
+            "diagnostic must arrive within deadline; got {:?}",
+            String::from_utf8_lossy(&diagnostic_bytes),
         );
-        let diag_v: serde_json::Value =
-            serde_json::from_slice(diag_bytes.split(|&b| b == b'\n').next().unwrap())
-                .expect("diag line parses as JSON");
+        let diagnostic: serde_json::Value =
+            serde_json::from_slice(diagnostic_bytes.split(|&b| b == b'\n').next().unwrap())
+                .expect("diagnostic line parses as JSON");
         assert_eq!(
-            diag_v.get("diag").and_then(|v| v.as_str()),
+            diagnostic.get("diag").and_then(|v| v.as_str()),
             Some("sub_attached"),
-            "second wire line is the diag; got {diag_v:?}",
+            "second wire line is the diagnostic; got {diagnostic:?}",
         );
 
         let _ = rig.driver.begin_shutdown();
@@ -3743,10 +3749,10 @@ actions    = [{{ exec = ["true"] }}]
     /// and the next `next_inputs` call drains the message.
     #[test]
     fn prober_response_send_then_wake_drains_through_token_waker() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         rig.prober_response_tx
             .send(Input::TimerExpired {
@@ -3773,10 +3779,10 @@ actions    = [{{ exec = ["true"] }}]
     /// send-then-wake delivers an `Input::EffectComplete` through the Reactor's `TOKEN_WAKER` arm.
     #[test]
     fn effect_complete_send_then_wake_drains_through_token_waker() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         rig.effect_complete_tx()
             .send(Input::EffectComplete(specter_core::EffectCompletion {
@@ -3814,10 +3820,10 @@ actions    = [{{ exec = ["true"] }}]
     /// both inputs.
     #[test]
     fn fs_event_and_effect_complete_both_drain_in_one_tick() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let cfg_path = tmp.path().join("specter.toml");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, cfg_path);
+        let mut rig = rig_for(config, config_path);
 
         // Inject an FsEvent via the MockFsWatcher (sets a readable edge on the watcher fd;
         // drain_watcher reads it on the next poll).
@@ -3848,9 +3854,9 @@ actions    = [{{ exec = ["true"] }}]
     /// puts in doubt reads its tree again.
     #[test]
     fn an_overflow_the_watcher_reads_reseeds_the_watch_it_puts_in_doubt() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let engine = &mut rig.driver.engine;
         let anchor = pre_place_dir(engine, &["w"]);
         // Seeded in the past, so the tick steps the overflow after the Seed's answer.
@@ -3886,10 +3892,10 @@ actions    = [{{ exec = ["true"] }}]
     /// pace, though nothing else is due: the tick reads it at the bound.
     #[test]
     fn a_busy_watcher_bounds_the_drivers_poll_by_its_pace() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let config = Config::from_str("").expect("empty config parses");
         let mut rig =
-            rig_with(PacedMockFsWatcher::default(), config, tmp.path().join("specter.toml"));
+            rig_with(PacedMockFsWatcher::default(), config, temp_dir.path().join("specter.toml"));
         assert_eq!(rig.driver.block_timeout(Instant::now()), None, "nothing is due");
         for _ in 0..2 {
             let content = FsEvent::Changed(ClassSet::CONTENT);
@@ -3904,9 +3910,9 @@ actions    = [{{ exec = ["true"] }}]
     /// up to the fire, which no burst holds after it, is no reason to wake.
     #[test]
     fn a_timer_no_burst_holds_bounds_no_poll() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), tmp.path().join("c.toml"));
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let (_, out, fired_at) = fired(&mut rig);
         assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
@@ -3916,9 +3922,9 @@ actions    = [{{ exec = ["true"] }}]
     /// the driver's poll does not wait, and the tick's drain hands the event over.
     #[test]
     fn a_watcher_that_owes_an_event_bounds_the_drivers_poll_at_once() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, tmp.path().join("specter.toml"));
+        let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
         let now = Instant::now();
         assert_eq!(rig.driver.block_timeout(now), None, "nothing is due");
         let departure = FsEvent::Gone(Departure::Renamed);
@@ -3997,13 +4003,18 @@ actions    = [{{ exec = ["true"] }}]
         fn sighup_returns_reload_without_pulsing_actuator() {
             let fixture = fixture();
             let recorder = ExitRecorder::new();
-            let mut first_term: Option<Instant> = None;
-            let action =
-                resolve_signal(SIGHUP, Instant::now(), &mut first_term, &fixture.io, |c| {
-                    recorder.record(c);
-                });
+            let mut first_termination: Option<Instant> = None;
+            let action = resolve_signal(
+                SIGHUP,
+                Instant::now(),
+                &mut first_termination,
+                &fixture.io,
+                |code| {
+                    recorder.record(code);
+                },
+            );
             assert_eq!(action, SignalAction::Reload);
-            assert!(first_term.is_none(), "SIGHUP must not arm first_term");
+            assert!(first_termination.is_none(), "SIGHUP must not arm first_termination");
             assert!(fixture.shutdown_actuator_rx.is_empty());
             assert!(fixture.hard_shutdown_actuator_rx.is_empty());
             assert_eq!(recorder.taken(), None, "exit_fn not invoked on SIGHUP");
@@ -4012,16 +4023,17 @@ actions    = [{{ exec = ["true"] }}]
         /// First SIGTERM: arms `first_termination`, pulses `shutdown_actuator_tx`, returns
         /// `Shutdown`. Does NOT pulse `hard_shutdown_actuator_tx` or invoke `exit_fn`.
         #[test]
-        fn first_sigterm_arms_first_term_and_pulses_shutdown() {
+        fn first_sigterm_arms_first_termination_and_pulses_shutdown() {
             let fixture = fixture();
             let recorder = ExitRecorder::new();
-            let mut first_term: Option<Instant> = None;
+            let mut first_termination: Option<Instant> = None;
             let now = Instant::now();
-            let action = resolve_signal(SIGTERM, now, &mut first_term, &fixture.io, |c| {
-                recorder.record(c);
-            });
+            let action =
+                resolve_signal(SIGTERM, now, &mut first_termination, &fixture.io, |code| {
+                    recorder.record(code);
+                });
             assert_eq!(action, SignalAction::Shutdown);
-            assert_eq!(first_term, Some(now));
+            assert_eq!(first_termination, Some(now));
             assert!(!fixture.shutdown_actuator_rx.is_empty(), "shutdown pulse queued");
             assert!(
                 fixture.hard_shutdown_actuator_rx.is_empty(),
@@ -4034,16 +4046,21 @@ actions    = [{{ exec = ["true"] }}]
         /// both signums identically; a future refactor that accidentally limited the arm to SIGTERM
         /// would fail this test.
         #[test]
-        fn first_sigint_arms_first_term_and_pulses_shutdown() {
+        fn first_sigint_arms_first_termination_and_pulses_shutdown() {
             let fixture = fixture();
             let recorder = ExitRecorder::new();
-            let mut first_term: Option<Instant> = None;
-            let action =
-                resolve_signal(SIGINT, Instant::now(), &mut first_term, &fixture.io, |c| {
-                    recorder.record(c);
-                });
+            let mut first_termination: Option<Instant> = None;
+            let action = resolve_signal(
+                SIGINT,
+                Instant::now(),
+                &mut first_termination,
+                &fixture.io,
+                |code| {
+                    recorder.record(code);
+                },
+            );
             assert_eq!(action, SignalAction::Shutdown);
-            assert!(first_term.is_some());
+            assert!(first_termination.is_some());
             assert!(!fixture.shutdown_actuator_rx.is_empty());
         }
 
@@ -4057,17 +4074,17 @@ actions    = [{{ exec = ["true"] }}]
             // returns `Ok(())` immediately rather than waiting the full
             // HARD_SHUTDOWN_CONFIRM_TIMEOUT.
             fixture.hard_shutdown_done_tx.try_send(()).expect("plant confirm pulse");
-            let mut first_term: Option<Instant> = None;
+            let mut first_termination: Option<Instant> = None;
 
             let t0 = Instant::now();
-            let _ = resolve_signal(SIGINT, t0, &mut first_term, &fixture.io, |c| {
-                recorder.record(c);
+            let _ = resolve_signal(SIGINT, t0, &mut first_termination, &fixture.io, |code| {
+                recorder.record(code);
             });
             assert_eq!(recorder.taken(), None, "first SIGINT does not escalate");
 
             let t1 = t0 + Duration::from_millis(100);
-            let action = resolve_signal(SIGINT, t1, &mut first_term, &fixture.io, |c| {
-                recorder.record(c);
+            let action = resolve_signal(SIGINT, t1, &mut first_termination, &fixture.io, |code| {
+                recorder.record(code);
             });
             assert_eq!(action, SignalAction::HardExit);
             assert_eq!(recorder.taken(), Some(crate::signals::HARD_EXIT_CODE));
@@ -4084,22 +4101,22 @@ actions    = [{{ exec = ["true"] }}]
         fn second_sigterm_outside_window_does_not_escalate() {
             let fixture = fixture();
             let recorder = ExitRecorder::new();
-            let mut first_term: Option<Instant> = None;
+            let mut first_termination: Option<Instant> = None;
 
             let t0 = Instant::now();
-            let _ = resolve_signal(SIGTERM, t0, &mut first_term, &fixture.io, |c| {
-                recorder.record(c);
+            let _ = resolve_signal(SIGTERM, t0, &mut first_termination, &fixture.io, |code| {
+                recorder.record(code);
             });
             // Drain the first shutdown pulse so the channel has room for the second (bounded(1)).
             let _ = fixture.shutdown_actuator_rx.try_recv();
 
             // 3s later — outside the 2s HARD_EXIT_WINDOW.
             let t1 = t0 + Duration::from_secs(3);
-            let action = resolve_signal(SIGTERM, t1, &mut first_term, &fixture.io, |c| {
-                recorder.record(c);
+            let action = resolve_signal(SIGTERM, t1, &mut first_termination, &fixture.io, |code| {
+                recorder.record(code);
             });
             assert_eq!(action, SignalAction::Shutdown);
-            assert_eq!(first_term, Some(t1), "first_term re-armed to t1");
+            assert_eq!(first_termination, Some(t1), "first_termination re-armed to t1");
             assert!(!fixture.shutdown_actuator_rx.is_empty());
             assert!(fixture.hard_shutdown_actuator_rx.is_empty());
             assert_eq!(recorder.taken(), None);
@@ -4112,13 +4129,18 @@ actions    = [{{ exec = ["true"] }}]
         fn unknown_signum_returns_none() {
             let fixture = fixture();
             let recorder = ExitRecorder::new();
-            let mut first_term: Option<Instant> = None;
-            let action =
-                resolve_signal(SIGUSR1, Instant::now(), &mut first_term, &fixture.io, |c| {
-                    recorder.record(c);
-                });
+            let mut first_termination: Option<Instant> = None;
+            let action = resolve_signal(
+                SIGUSR1,
+                Instant::now(),
+                &mut first_termination,
+                &fixture.io,
+                |code| {
+                    recorder.record(code);
+                },
+            );
             assert_eq!(action, SignalAction::None);
-            assert!(first_term.is_none());
+            assert!(first_termination.is_none());
             assert!(fixture.shutdown_actuator_rx.is_empty());
             assert!(fixture.hard_shutdown_actuator_rx.is_empty());
             assert_eq!(recorder.taken(), None);

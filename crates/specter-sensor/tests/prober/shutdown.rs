@@ -17,15 +17,15 @@ fn shutdown_with_no_pending_probes_returns_ok_per_worker() {
     let mut prober = WorkerProber::new(sink(tx), non_zero(4)).unwrap();
     let results = prober.shutdown();
     assert_eq!(results.len(), 4);
-    for (i, r) in results {
-        r.unwrap_or_else(|_| panic!("worker {i} exited unclean"));
+    for (index, result) in results {
+        result.unwrap_or_else(|_| panic!("worker {index} exited unclean"));
     }
 }
 
 #[test]
 fn shutdown_after_completed_probe_returns_ok() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
@@ -35,15 +35,15 @@ fn shutdown_after_completed_probe_returns_ok() {
     let _ = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     let results = prober.shutdown();
     assert_eq!(results.len(), 2);
-    for (i, r) in results {
-        r.unwrap_or_else(|_| panic!("worker {i} exited unclean"));
+    for (index, result) in results {
+        result.unwrap_or_else(|_| panic!("worker {index} exited unclean"));
     }
 }
 
 #[test]
 fn drop_without_shutdown_terminates_workers_via_channel_disconnect() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();

@@ -373,7 +373,7 @@ mod tests {
     /// with the template that minted it, a reap with both the match and its template, and a pass's
     /// line to its template. A regression here is a `wait <name>` bug.
     #[test]
-    fn diag_sub_pairs_each_line_with_its_template() {
+    fn diagnostic_sub_pairs_each_line_with_its_template() {
         let (sub, template, profile) = (key(1), key(2), key(0xAA));
         let about = |sub, minted_by| Some(DiagnosticSub { sub, minted_by });
         let held = SubRef {
@@ -441,7 +441,7 @@ mod tests {
     /// subscribers, never filtered ones. Catches a future variant that carries a [`SubId`] but lands
     /// in the wrong arm.
     #[test]
-    fn diag_sub_profile_keyed_returns_none() {
+    fn diagnostic_sub_profile_keyed_returns_none() {
         let profile = key(0xAA);
         assert_eq!(
             diagnostic_sub(&Diagnostic::ProfileReaped {

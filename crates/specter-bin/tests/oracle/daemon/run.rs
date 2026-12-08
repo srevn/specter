@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// rests once it is dead.
 #[test]
 fn the_command_never_reports() {
-    let d = Sandbox::new()
+    let daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/a", 1))
         .watch(Watch::at("w").settle(100).max_settle(500).then(
@@ -24,20 +24,20 @@ trap 'echo term >> "$RUNS.term"' TERM
 i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         ))
         .start();
-    d.settles();
-    d.make(&Op::write("w/trig", 1));
-    let _ = d.until("w", |shown| shown.state == "awaiting");
-    let term = d.kept("w", "term");
+    daemon.settles();
+    daemon.make(&Op::write("w/trig", 1));
+    let _ = daemon.until("w", |shown| shown.state == "awaiting");
+    let term = daemon.kept("w", "term");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !term.exists() {
         assert!(Instant::now() < deadline, "the command is stopped at its deadline");
         thread::sleep(POLL);
     }
     // Between its stop and its kill, the command lives, and the watch awaits it.
-    let pid = fs::read_to_string(d.kept("w", "pid")).expect("the command's pid");
+    let pid = fs::read_to_string(daemon.kept("w", "pid")).expect("the command's pid");
     let pid = Pid::from_raw(pid.trim().parse().expect("a pid"));
     assert_eq!(kill(pid, None), Ok(()), "the command lives on past its stop");
-    assert_eq!(d.show("w").map(|shown| shown.state).as_deref(), Some("awaiting"));
+    assert_eq!(daemon.show("w").map(|shown| shown.state).as_deref(), Some("awaiting"));
 
     // A process its stop killed still answers `kill` until it is reaped. The wait ends long before
     // the command's own twenty seconds, so a stop that missed fails the test instead of ending.
@@ -46,14 +46,14 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
         assert!(Instant::now() < deadline, "the command dies of its SIGKILL");
         thread::sleep(POLL);
     }
-    let _ = d.until("w", Shown::rests);
+    let _ = daemon.until("w", Shown::rests);
     assert_eq!(fs::read_to_string(&term).ok().as_deref(), Some("term\n"), "one SIGTERM");
     stamped_after(
-        &d.runs_file("w"),
+        &daemon.runs_file("w"),
         &term,
         Duration::from_millis(1800)..Duration::from_millis(2600),
     );
-    d.stop().pins(
+    daemon.stop().pins(
         "
         #1 held {a=1 trig=1}
         end: idle; fired 1
@@ -66,16 +66,16 @@ i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"#,
 /// shared the daemon's would stop the daemon, and not the test.
 #[test]
 fn a_command_that_signals_its_own_group() {
-    let mut d = Sandbox::new()
+    let mut daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
         .watch(Watch::at("w").then("kill 0"))
         .own_group()
         .start();
-    d.settles();
-    d.make(&Op::write("w/trig", 1));
-    let _ = d.until("w", |shown| shown.state != "idle");
-    assert_eq!(d.idles_or_exits(), "idle", "the command's signal reaches the command alone");
-    d.stop().pins(
+    daemon.settles();
+    daemon.make(&Op::write("w/trig", 1));
+    let _ = daemon.until("w", |shown| shown.state != "idle");
+    assert_eq!(daemon.idles_or_exits(), "idle", "the command's signal reaches the command alone");
+    daemon.stop().pins(
         "
         #1 held {trig=1}
         end: idle; fired 1

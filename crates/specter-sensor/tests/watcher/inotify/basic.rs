@@ -24,116 +24,116 @@ use tempfile::TempDir;
 
 #[test]
 fn watch_dir_observes_structure_changed_on_create() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let dir_resource = key(1);
 
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
-    std::fs::write(tmp.path().join("foo.c"), "x").unwrap();
+    std::fs::write(temp_dir.path().join("foo.c"), "x").unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == dir_resource && changed_in(*e, ClassSet::STRUCTURE)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == dir_resource && changed_in(*event, ClassSet::STRUCTURE)
     })
     .expect("expected a structure change on dir");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_content_changed_on_write() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let file_resource = key(1);
-    let outcome = w.watch(file_resource, &path, ClassSet::CONTENT);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::write(&path, "updated more bytes here").unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && changed_in(*e, ClassSet::CONTENT)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && changed_in(*event, ClassSet::CONTENT)
     })
     .expect("expected a content change on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_removed_on_unlink() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("doomed.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("doomed.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let file_resource = key(1);
     // EMPTY events suffice: IN_DELETE_SELF is in the identity floor.
-    let outcome = w.watch(file_resource, &path, ClassSet::EMPTY);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::remove_file(&path).unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && *e == FsEvent::Gone(Departure::Removed)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && *event == FsEvent::Gone(Departure::Removed)
     })
     .expect("expected Removed on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_renamed_on_rename() {
-    let tmp = TempDir::new().unwrap();
-    let src: Arc<Path> = Arc::from(tmp.path().join("src.txt"));
-    let dst = tmp.path().join("dst.txt");
+    let temp_dir = TempDir::new().unwrap();
+    let src: Arc<Path> = Arc::from(temp_dir.path().join("src.txt"));
+    let dst = temp_dir.path().join("dst.txt");
     std::fs::write(&src, "x").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let file_resource = key(1);
     // EMPTY events suffice: IN_MOVE_SELF is in the identity floor.
-    let outcome = w.watch(file_resource, &src, ClassSet::EMPTY);
+    let outcome = watcher.watch(file_resource, &src, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::rename(&src, &dst).unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && *e == FsEvent::Gone(Departure::Renamed)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && *event == FsEvent::Gone(Departure::Renamed)
     })
     .expect("expected Renamed on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_metadata_changed_on_chmod() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("perm.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("perm.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let file_resource = key(1);
-    let outcome = w.watch(file_resource, &path, ClassSet::METADATA);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::METADATA);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(0o600);
-    std::fs::set_permissions(&path, perms).unwrap();
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o600);
+    std::fs::set_permissions(&path, permissions).unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && changed_in(*e, ClassSet::METADATA)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && changed_in(*event, ClassSet::METADATA)
     })
     .expect("expected a metadata change on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_path_with_nul_byte_returns_error() {
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
@@ -141,42 +141,42 @@ fn watch_path_with_nul_byte_returns_error() {
 
     // Path with embedded NUL → `CString::new` rejects → `Error::other` which carries no
     // `raw_os_error`, so the trait wrapper hits the `_ → Invariant { errno: 0 }` arm.
-    let res = w.watch(resource, &bad_path, ClassSet::EMPTY);
+    let outcome = watcher.watch(resource, &bad_path, ClassSet::EMPTY);
     assert_eq!(
-        res,
+        outcome,
         WatchOutcome::Failed(WatchFailure::Invariant { errno: 0 }),
-        "expected Invariant on NUL byte; got {res:?}"
+        "expected Invariant on NUL byte; got {outcome:?}"
     );
 }
 
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
 
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
-    let res = w.watch(resource, &missing, ClassSet::EMPTY);
-    assert_eq!(res, WatchOutcome::Vanished);
+    let outcome = watcher.watch(resource, &missing, ClassSet::EMPTY);
+    assert_eq!(outcome, WatchOutcome::Vanished);
 }
 
 #[test]
 fn unwatch_after_event_does_not_panic_on_subsequent_poll() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let file_resource = key(1);
     // CONTENT so the kernel actually queues an event for the write below — exercising the
     // late-event-drain path the test's contract covers.
-    let outcome = w.watch(file_resource, &path, ClassSet::CONTENT);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::write(&path, "changed").unwrap();
-    w.unwatch(file_resource);
+    watcher.unwatch(file_resource);
 
     // Late event drain — the kernel may still deliver an event of the released wd, which routes to
     // no slot and is dropped. Test contract is "no panic / no error".
-    let _ = drain_for(&mut w, Duration::from_millis(200));
-    drop(w);
+    let _ = drain_for(&mut watcher, Duration::from_millis(200));
+    drop(watcher);
 }

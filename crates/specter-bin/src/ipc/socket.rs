@@ -335,14 +335,14 @@ mod tests {
     /// test surface narrow.
     #[test]
     fn bind_socket_atomic_sets_0600_and_unlink_guard_cleans_up() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("specter.sock");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let path = temp_dir.path().join("specter.sock");
 
         let (_listener, guard) =
             bind_socket_atomic(&path).expect("bind_socket_atomic on a fresh path");
-        let perms = fs::metadata(&path).expect("bound socket exists").permissions();
+        let permissions = fs::metadata(&path).expect("bound socket exists").permissions();
         assert_eq!(
-            perms.mode() & 0o777,
+            permissions.mode() & 0o777,
             SOCKET_MODE,
             "bound socket must carry the configured mode",
         );
@@ -356,8 +356,8 @@ mod tests {
     /// (now-missing) entry. After `unlink_now`, the path is gone.
     #[test]
     fn unlink_guard_unlink_now_removes_socket() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("specter.sock");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let path = temp_dir.path().join("specter.sock");
 
         let (_listener, guard) = bind_socket_atomic(&path).expect("bind on fresh path");
         guard.unlink_now();
@@ -371,8 +371,8 @@ mod tests {
     /// just because the recovery worked.
     #[test]
     fn remove_stale_socket_unlinks_orphan_file() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("specter.sock");
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let path = temp_dir.path().join("specter.sock");
         fs::write(&path, b"stale daemon footprint").unwrap();
         assert!(path.exists());
 
@@ -388,9 +388,9 @@ mod tests {
     #[test]
     fn temp_sibling_appends_pid_suffix_to_full_basename() {
         let path = PathBuf::from("/run/user/1000/specter.sock");
-        let tmp = temp_sibling(&path);
+        let temp = temp_sibling(&path);
         let basename =
-            tmp.file_name().and_then(|s| s.to_str()).expect("staging path has a UTF-8 basename");
+            temp.file_name().and_then(|s| s.to_str()).expect("staging path has a UTF-8 basename");
         assert!(basename.starts_with("specter.sock.tmp."), "got {basename:?}");
     }
 
@@ -400,10 +400,10 @@ mod tests {
     /// keep the test surface narrow.
     #[test]
     fn precheck_bind_parent_classifies_parent_directory() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
 
         // Existing directory parent ⇒ Ok.
-        let ok = cli_candidate(tmp.path().join("specter.sock"));
+        let ok = cli_candidate(temp_dir.path().join("specter.sock"));
         assert!(
             precheck_bind_parent(&ok).is_ok(),
             "an extant directory parent must pass the pre-check",
@@ -411,24 +411,24 @@ mod tests {
 
         // Missing parent ⇒ BindFailure whose Display names the source, the missing-parent reason,
         // and the (Cli-source) creation hint.
-        let missing = cli_candidate(tmp.path().join("absent").join("specter.sock"));
-        let err = precheck_bind_parent(&missing).expect_err("missing parent must fail");
-        let msg = err.to_string();
+        let missing = cli_candidate(temp_dir.path().join("absent").join("specter.sock"));
+        let error = precheck_bind_parent(&missing).expect_err("missing parent must fail");
+        let message = error.to_string();
         assert!(
-            msg.contains("from --socket")
-                && msg.contains("does not exist")
-                && msg.contains("create the parent directory"),
-            "missing-parent failure must be source-tagged and actionable: {msg}",
+            message.contains("from --socket")
+                && message.contains("does not exist")
+                && message.contains("create the parent directory"),
+            "missing-parent failure must be source-tagged and actionable: {message}",
         );
 
         // Parent path that is a file, not a directory ⇒ BindFailure.
-        let file = tmp.path().join("not-a-dir");
+        let file = temp_dir.path().join("not-a-dir");
         fs::write(&file, b"").unwrap();
         let not_dir = cli_candidate(file.join("specter.sock"));
-        let err = precheck_bind_parent(&not_dir).expect_err("file parent must fail");
+        let error = precheck_bind_parent(&not_dir).expect_err("file parent must fail");
         assert!(
-            err.to_string().contains("is not a directory"),
-            "a non-directory parent must report its kind: {err}",
+            error.to_string().contains("is not a directory"),
+            "a non-directory parent must report its kind: {error}",
         );
     }
 

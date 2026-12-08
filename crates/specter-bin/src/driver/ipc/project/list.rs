@@ -137,30 +137,30 @@ mod tests {
         let mut disabled = BTreeSet::new();
         disabled.insert(CompactString::const_new("runtime_off"));
 
-        let resp = list(guard.engine(), &fresh_state(), &disabled, &config);
+        let response = list(guard.engine(), &fresh_state(), &disabled, &config);
 
         assert_eq!(
-            resp.rows.len(),
+            response.rows.len(),
             3,
             "one attached, one runtime-disabled, one toml-disabled — got {}",
-            resp.rows.len(),
+            response.rows.len(),
         );
         // Alphabetic order is structural via BTreeMap.
-        let names: Vec<_> = resp.rows.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["attached_a", "runtime_off", "toml_off"]);
 
         // Field discrimination by source.
-        let attached = &resp.rows[0];
+        let attached = &response.rows[0];
         assert!(attached.disabled.is_none(), "engine row carries no disabled");
         assert!(attached.state.is_some(), "engine row carries state");
         assert!(attached.sub.is_some(), "engine row carries SubId");
 
-        let runtime = &resp.rows[1];
+        let runtime = &response.rows[1];
         assert_eq!(runtime.disabled, Some(DisabledSource::Runtime));
         assert!(runtime.state.is_none());
         assert!(runtime.sub.is_none());
 
-        let toml = &resp.rows[2];
+        let toml = &response.rows[2];
         assert_eq!(toml.disabled, Some(DisabledSource::Toml));
         assert!(toml.state.is_none());
         assert!(toml.sub.is_none());
@@ -177,10 +177,10 @@ mod tests {
         // Same name in the runtime-disabled set — should NOT shadow the engine row.
         disabled.insert(CompactString::const_new("alpha"));
 
-        let resp = list(guard.engine(), &fresh_state(), &disabled, &config);
+        let response = list(guard.engine(), &fresh_state(), &disabled, &config);
 
-        assert_eq!(resp.rows.len(), 1, "engine row absorbs the conflict");
-        let row = &resp.rows[0];
+        assert_eq!(response.rows.len(), 1, "engine row absorbs the conflict");
+        let row = &response.rows[0];
         assert_eq!(row.name, "alpha");
         assert!(row.disabled.is_none(), "engine row wins; disabled stays None");
         assert!(row.sub.is_some(), "engine row carries SubId");
@@ -199,8 +199,8 @@ mod tests {
         let mut disabled = BTreeSet::new();
         disabled.insert(CompactString::const_new("middle_runtime"));
 
-        let resp = list(guard.engine(), &fresh_state(), &disabled, &config);
-        let names: Vec<_> = resp.rows.iter().map(|r| r.name.as_str()).collect();
+        let response = list(guard.engine(), &fresh_state(), &disabled, &config);
+        let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
             vec!["alpha_attached", "middle_runtime", "zebra_toml"],
@@ -214,8 +214,8 @@ mod tests {
     fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
         let (engine, config) = woken_over_its_baseline();
         let guard = EngineGuard::wrap(engine);
-        let resp = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
-        let row = &resp.rows[0];
+        let response = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let row = &response.rows[0];
         assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
     }
 
@@ -224,11 +224,11 @@ mod tests {
     fn list_row_says_how_the_last_run_ended() {
         let (engine, config, at) = ran(EffectOutcome::Ok);
         let guard = EngineGuard::wrap(engine);
-        let ds = fresh_state();
-        let resp = list(guard.engine(), &ds, &BTreeSet::new(), &config);
-        let at = project_wall(&ds, at);
+        let driver_state = fresh_state();
+        let response = list(guard.engine(), &driver_state, &BTreeSet::new(), &config);
+        let at = project_wall(&driver_state, at);
         let ended = WireLastRun { at, commands: NonZeroU32::MIN, failures: None };
-        assert_eq!(resp.rows[0].last_run, Some(ended));
+        assert_eq!(response.rows[0].last_run, Some(ended));
     }
 
     /// Attached row carries every engine-derived field: state, sub id, profile id, fire counters
@@ -237,8 +237,8 @@ mod tests {
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
-        let resp = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
-        let row = &resp.rows[0];
+        let response = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let row = &response.rows[0];
 
         assert_eq!(row.name, "only");
         assert!(row.state.is_some(), "attached row carries state");
@@ -261,14 +261,14 @@ mod tests {
     /// attributes the n/a (distinguishing it from a non-attached row's `None`s).
     #[test]
     fn list_template_row_discriminates_mint_with_no_fire_stats() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let pattern = format!("{}/{{a,b}}/access.log", tmp.path().display());
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let pattern = format!("{}/{{a,b}}/access.log", temp_dir.path().display());
         let config = config_from_watches(&[("disc", &pattern, true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
 
-        let resp = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
-        assert_eq!(resp.rows.len(), 1);
-        let row = &resp.rows[0];
+        let response = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        assert_eq!(response.rows.len(), 1);
+        let row = &response.rows[0];
         assert_eq!(row.name, "disc");
         assert_eq!(row.reaction, Some(WireReactionKind::Mint));
         assert_eq!(row.fire_count, None, "a template has no fire count");
@@ -286,13 +286,13 @@ mod tests {
         let template = engine.subs().find_by_name("disc").expect("template attached");
         let guard = EngineGuard::wrap(engine);
 
-        let resp = list(
+        let response = list(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
             &Config::from_str("").expect("empty config"),
         );
-        let row = resp
+        let row = response
             .rows
             .iter()
             .find(|row| row.sub == Some(WireId::from(minted)))

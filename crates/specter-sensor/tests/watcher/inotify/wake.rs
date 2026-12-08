@@ -24,15 +24,15 @@ use tempfile::TempDir;
 /// not inside the watcher.
 #[test]
 fn drain_ready_returns_promptly_on_empty_queue() {
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let mut buf: Vec<WatcherEvent> = Vec::new();
     let start = Instant::now();
-    let n = w.drain_ready(&mut buf).expect("drain ok");
+    let read = watcher.drain_ready(&mut buf).expect("drain ok");
     let elapsed = start.elapsed();
-    assert_eq!(n, 0, "an empty queue holds no record");
+    assert_eq!(read, 0, "an empty queue holds no record");
     assert!(buf.is_empty());
     assert!(elapsed < Duration::from_millis(50), "drain_ready must not block; took {elapsed:?}");
-    drop(w);
+    drop(watcher);
 }
 
 /// A `mio::Poll` registered on the watcher's `AsFd::as_fd()` observes the canonical "register → poll
@@ -40,19 +40,19 @@ fn drain_ready_returns_promptly_on_empty_queue() {
 /// of `kqueue::wake::poll_then_drain_returns_kernel_events`.
 #[test]
 fn poll_then_drain_returns_kernel_events() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
     let mut poll = Poll::new().unwrap();
-    let raw = w.as_fd().as_raw_fd();
+    let raw = watcher.as_fd().as_raw_fd();
     poll.registry().register(&mut SourceFd(&raw), Token(0), Interest::READABLE).expect("register");
 
     // Trigger a kernel event.
-    std::fs::write(tmp.path().join("a"), "x").unwrap();
+    std::fs::write(temp_dir.path().join("a"), "x").unwrap();
 
     // Block on the reactor; drain on every readable edge until the expected event lands or the
     // deadline elapses.
@@ -64,36 +64,36 @@ fn poll_then_drain_returns_kernel_events() {
         let timeout = (deadline - Instant::now()).min(Duration::from_millis(100));
         poll.poll(&mut events, Some(timeout)).expect("poll");
         buf.clear();
-        w.drain_ready(&mut buf).expect("drain");
-        for ev in &buf {
-            if let WatcherEvent::Fs { resource: r, event: FsEvent::Changed(c) } = ev
+        watcher.drain_ready(&mut buf).expect("drain");
+        for event in &buf {
+            if let WatcherEvent::Fs { resource: r, event: FsEvent::Changed(classes) } = event
                 && *r == resource
-                && c.contains(ClassSet::STRUCTURE)
+                && classes.contains(ClassSet::STRUCTURE)
             {
                 saw_event = true;
             }
         }
     }
     assert!(saw_event, "registered reactor must observe a structure change");
-    drop(w);
+    drop(watcher);
 }
 
 /// A drain answers the records it read, though none made an event: a chmod raises a record on a file
 /// watched for its content, which the watcher judges to say nothing of its bytes.
 #[test]
 fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
-    let tmp = TempDir::new().unwrap();
-    let f = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let f = temp_dir.path().join("f");
     fs::write(&f, "x").unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
-    let outcome = w.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT);
+    let outcome = watcher.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
     fs::set_permissions(&f, Permissions::from_mode(0o600)).unwrap();
-    assert!(queued(&w, Duration::from_secs(2)), "a record is queued within two seconds");
+    assert!(queued(&watcher, Duration::from_secs(2)), "a record is queued within two seconds");
     let mut buf: Vec<WatcherEvent> = Vec::new();
-    assert_eq!(w.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
+    assert_eq!(watcher.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
 }
 
@@ -104,31 +104,34 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
 #[test]
 fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
     for let_go in [false, true] {
-        let tmp = TempDir::new().unwrap();
-        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
-        let mut w = InotifyWatcher::new().unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        let (a, b) = (temp_dir.path().join("a"), temp_dir.path().join("b"));
+        let mut watcher = InotifyWatcher::new().unwrap();
         let (resource_a, resource_b) = (key(1), key(2));
-        for (r, path) in [(resource_a, &a), (resource_b, &b)] {
+        for (resource, path) in [(resource_a, &a), (resource_b, &b)] {
             fs::write(path, "x").unwrap();
-            let outcome = w.watch(r, &Arc::from(path.as_path()), ClassSet::CONTENT);
+            let outcome = watcher.watch(resource, &Arc::from(path.as_path()), ClassSet::CONTENT);
             assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch ok: {outcome:?}");
         }
 
         OpenOptions::new().append(true).open(&a).unwrap().write_all(b"y").unwrap();
-        assert!(queued(&w, Duration::from_secs(2)), "a record is queued within two seconds");
-        assert!(!w.owes(), "a record no read took is the kernel's");
+        assert!(queued(&watcher, Duration::from_secs(2)), "a record is queued within two seconds");
+        assert!(!watcher.owes(), "a record no read took is the kernel's");
         std::thread::sleep(InotifyWatcher::PACE);
         if let_go {
-            w.unwatch(resource_b);
+            watcher.unwatch(resource_b);
         } else {
-            let outcome = w.watch(resource_b, &Arc::from(b.as_path()), ClassSet::CONTENT);
+            let outcome = watcher.watch(resource_b, &Arc::from(b.as_path()), ClassSet::CONTENT);
             assert!(matches!(outcome, WatchOutcome::Kept(_)), "b kept: {outcome:?}");
-            assert!(!queued(&w, Duration::ZERO), "the ask a pace after it read the record");
+            assert!(!queued(&watcher, Duration::ZERO), "the ask a pace after it read the record");
         }
-        assert!(w.owes(), "the call a pace after it read the record; let go: {let_go}");
+        assert!(watcher.owes(), "the call a pace after it read the record; let go: {let_go}");
 
         let mut buf: Vec<WatcherEvent> = Vec::new();
-        assert!(w.drain_ready(&mut buf).expect("drain") > 0, "the drain counts what the call read");
+        assert!(
+            watcher.drain_ready(&mut buf).expect("drain") > 0,
+            "the drain counts what the call read"
+        );
         assert!(
             matches!(
                 buf.as_slice(),
@@ -137,6 +140,6 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
             ),
             "a's write, handed over: {buf:?}"
         );
-        assert!(!w.owes(), "handed over once");
+        assert!(!watcher.owes(), "handed over once");
     }
 }

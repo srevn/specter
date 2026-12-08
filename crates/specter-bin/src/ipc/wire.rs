@@ -2490,8 +2490,8 @@ mod tests {
     /// clock skew); a value past the timestamp ceiling serializes as the ceiling.
     #[test]
     fn wire_time_clamps_to_renderable_range() {
-        let pre = UNIX_EPOCH - Duration::from_secs(1);
-        let wire = WireTime::from(pre);
+        let pre_epoch = UNIX_EPOCH - Duration::from_secs(1);
+        let wire = WireTime::from(pre_epoch);
         let json = serde_json::to_string(&wire).unwrap();
         assert_eq!(json, r#""1970-01-01T00:00:00Z""#);
 
@@ -2499,8 +2499,8 @@ mod tests {
         assert_eq!(serde_json::to_string(&epoch).unwrap(), r#""1970-01-01T00:00:00Z""#);
 
         // 10000-01-01T00:00:00Z — past jiff's `Timestamp::MAX`, which is the rendered ceiling.
-        let post = WireTime::from(UNIX_EPOCH + Duration::from_hours(70_389_528));
-        assert_eq!(serde_json::to_string(&post).unwrap(), r#""9999-12-30T22:00:00Z""#);
+        let past_ceiling = WireTime::from(UNIX_EPOCH + Duration::from_hours(70_389_528));
+        assert_eq!(serde_json::to_string(&past_ceiling).unwrap(), r#""9999-12-30T22:00:00Z""#);
     }
 
     /// `Deserialize` for [`WireTime`] is the symmetric gate — a token that is not a timestamp, or a
@@ -2515,13 +2515,13 @@ mod tests {
             // The same instant as the canonical `…Z` form, spelled with a numeric offset.
             (r#""2026-05-23T15:30:00+00:00""#, "non-canonical RFC 3339"),
         ] {
-            let Err(err) = serde_json::from_str::<WireTime>(token) else {
+            let Err(error) = serde_json::from_str::<WireTime>(token) else {
                 panic!("{token} must be rejected by WireTime::deserialize");
             };
-            let msg = err.to_string();
+            let message = error.to_string();
             assert!(
-                msg.contains(branch),
-                "{token} should be rejected by the {branch:?} branch; got {msg:?}",
+                message.contains(branch),
+                "{token} should be rejected by the {branch:?} branch; got {message:?}",
             );
         }
     }
@@ -2694,7 +2694,7 @@ mod tests {
             sub: WireSubRef { sub: WireId(1), name: "watch".into(), minted_by },
             profile: WireId(2),
         };
-        for (diag, level) in [
+        for (diagnostic, level) in [
             (refused(WireWatchFailure::Pressure { errno: 24 }), WireLevel::Debug),
             (refused(WireWatchFailure::Unwatchable { errno: 13 }), WireLevel::Warn),
             (refused(WireWatchFailure::Invariant { errno: 9 }), WireLevel::Error),
@@ -2705,7 +2705,7 @@ mod tests {
             (found(WireDescentEntry::Loss, WireDescentWitness::Appeared), WireLevel::Info),
             (found(WireDescentEntry::Park, WireDescentWitness::Unobserved), WireLevel::Info),
         ] {
-            assert_eq!(diag.level(), level, "{diag:?}");
+            assert_eq!(diagnostic.level(), level, "{diagnostic:?}");
         }
     }
 
@@ -2723,16 +2723,24 @@ mod tests {
             + serde::Serialize
             + serde::de::DeserializeOwned,
     {
-        for &v in variants {
-            let json = serde_json::to_string(&v).expect("serialize");
+        for &variant in variants {
+            let json = serde_json::to_string(&variant).expect("serialize");
             let stripped = json
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
                 .expect("JSON form is a bare quoted token");
-            assert_eq!(stripped, as_str(v), "JSON form ({json}) must equal as_str() for {v:?}");
-            assert_eq!(v.to_string(), as_str(v), "Display must write as_str() for {v:?}");
+            assert_eq!(
+                stripped,
+                as_str(variant),
+                "JSON form ({json}) must equal as_str() for {variant:?}"
+            );
+            assert_eq!(
+                variant.to_string(),
+                as_str(variant),
+                "Display must write as_str() for {variant:?}"
+            );
             let back: E = serde_json::from_str(&json).expect("deserialize wire form");
-            assert_eq!(back, v);
+            assert_eq!(back, variant);
         }
     }
 
@@ -2833,8 +2841,8 @@ mod tests {
             C: Copy + std::fmt::Debug,
             W: From<C> + Copy + std::fmt::Debug + Eq,
         {
-            for (c, w) in core.into_iter().zip(wire) {
-                assert_eq!(W::from(c), w, "{c:?}");
+            for (twin, word) in core.into_iter().zip(wire) {
+                assert_eq!(W::from(twin), word, "{twin:?}");
             }
         }
         onto([ReapTrigger::Immediate, ReapTrigger::DeferredFromBurst], WireReapTrigger::ALL);

@@ -10,7 +10,7 @@
 //! At the actuator's boundary, "hot reload" manifests as a fresh submit for the same Sub carrying
 //! the new plan. This test drives it end-to-end through real subprocesses.
 
-use super::{Harness, next_corr};
+use super::{Harness, next_correlation};
 use specter_actuator::testkit::{per_file_effect, steps_program};
 use specter_core::testkit::non_zero;
 use specter_core::{EffectOutcome, Input};
@@ -34,7 +34,7 @@ use std::time::Duration;
 ///    outstanding accounting.
 #[test]
 fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
-    let mut h = Harness::new(non_zero(4));
+    let mut harness = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
     // `/bin/sleep` accepts decimal-seconds on BSD, GNU coreutils, and macOS — we hand it the literal
     // seconds string so we don't need a `u64 → f64` cast.
@@ -53,11 +53,11 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     // Effect 1 (plan_a) and Effect 2 (plan_b) share a Sub, so submit-2 hits the same slot. Distinct
     // correlations preserve engine-side identity.
     let key_seeds = (7, 7, 7);
-    h.submit(per_file_effect(
+    harness.submit(per_file_effect(
         key_seeds.0,
         key_seeds.1,
         key_seeds.2,
-        next_corr(),
+        next_correlation(),
         plan_a,
         dir.path(),
     ));
@@ -65,25 +65,29 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
     // have spawned plan_b first). 60ms is comfortably less than step 0's 200ms sleep, so step 0 is
     // still in flight when we submit.
     std::thread::sleep(Duration::from_millis(60));
-    h.submit(per_file_effect(
+    harness.submit(per_file_effect(
         key_seeds.0,
         key_seeds.1,
         key_seeds.2,
-        next_corr(),
+        next_correlation(),
         plan_b,
         dir.path(),
     ));
 
-    let completions = h.wait_for_effect_completes(2, Duration::from_secs(10));
+    let completions = harness.wait_for_effect_completes(2, Duration::from_secs(10));
     for completion in &completions {
         match completion {
-            Input::EffectComplete(c) => {
-                assert_eq!(c.outcome, EffectOutcome::Ok, "every plan terminus is Ok");
+            Input::EffectComplete(effect_completion) => {
+                assert_eq!(
+                    effect_completion.outcome,
+                    EffectOutcome::Ok,
+                    "every plan terminus is Ok"
+                );
             }
             other => panic!("expected EffectComplete; got {other:?}"),
         }
     }
-    h.shutdown();
+    harness.shutdown();
 
     // All three markers landed.
     let a0 = dir.path().join("a0");
@@ -95,8 +99,8 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
 
     // Order: a0 < a1 < b0. mtime granularity is finite (HFS+/APFS ~1ns, ext4 ~1ns with `noatime`;
     // tmpfs ~1ns), so the ~50ms gaps we built in are safely above the floor.
-    let mtime = |p: &std::path::Path| {
-        std::fs::metadata(p).expect("marker stat").modified().expect("modified")
+    let mtime = |path: &std::path::Path| {
+        std::fs::metadata(path).expect("marker stat").modified().expect("modified")
     };
     let running_step0 = mtime(&a0);
     let running_step1 = mtime(&a1);

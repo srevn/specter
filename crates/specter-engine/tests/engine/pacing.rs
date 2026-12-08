@@ -19,13 +19,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[test]
 fn dense_event_storm_converges_naturally_below_burst_deadline() {
-    let mut e = Engine::new();
-    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(resource, ResourceKind::Dir);
+    let mut engine = Engine::new();
+    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
+    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
 
     let now = Instant::now();
     let (_, profile, attach_out) = attach_returning(
-        &mut e,
+        &mut engine,
         "build",
         SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().build(),
@@ -34,21 +34,23 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
         now,
     );
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+    let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut e, profile, &snap, now);
-    let file = e.tree().find(Some(resource), "a.rs").expect("the Seed's commit watches a.rs");
+    let seed_settled = seed_to_idle(&mut engine, profile, &snapshot, now);
+    let file = engine.tree().find(Some(resource), "a.rs").expect("the Seed's commit watches a.rs");
 
     // Storm: 8 modify events on `a.rs` at 100 ms intervals, rebased past the Seed-establishment
     // window so the Profile is Idle when it begins.
     let storm_start = seed_settled + Duration::from_millis(10);
     let storm_step = Duration::from_millis(100);
     let storm_count = 8;
-    for k in 0..storm_count {
-        let t = storm_start + storm_step * k;
-        let _ = e
-            .step(Input::FsEvent { resource: file, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
+    for index in 0..storm_count {
+        let at = storm_start + storm_step * index;
+        let _ = engine.step(
+            Input::FsEvent { resource: file, event: FsEvent::Changed(ClassSet::CONTENT) },
+            at,
+        );
     }
     let last_event = storm_start + storm_step * (storm_count - 1);
 
@@ -57,18 +59,18 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     // (well below `burst_deadline = now + MAX_SETTLE`).
     let probe_emit = last_event + SETTLE;
     let probe_correlation = loop {
-        let Some(entry) = e.pop_expired(probe_emit) else {
+        let Some(entry) = engine.pop_expired(probe_emit) else {
             panic!(
                 "settle timer did not fire within `last_event + settle`; \
                  the conflation regressed: events should re-arm the debounce."
             )
         };
-        let out = e.step(
+        let out = engine.step(
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
             probe_emit,
         );
-        if let Some(c) = first_probe_correlation(&out) {
-            break c;
+        if let Some(correlation) = first_probe_correlation(&out) {
+            break correlation;
         }
     };
 
@@ -84,8 +86,8 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
             FsIdentity::synthetic(1, 0),
         )),
     )]);
-    let resp_t = probe_emit + Duration::from_millis(1);
-    let stable_out = e.step(
+    let response_at = probe_emit + Duration::from_millis(1);
+    let stable_out = engine.step(
         Input::ProbeResponse(ProbeResponse {
             owner: profile,
             correlation: probe_correlation,
@@ -94,7 +96,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
                 authority: ProofAuthority::Authoritative,
             },
         }),
-        resp_t,
+        response_at,
     );
     assert_eq!(stable_out.effects().len(), 1, "Authoritative stable verdict fires one Effect");
     assert!(
@@ -111,11 +113,11 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let burst_deadline = storm_start + MAX_SETTLE;
     let upper_bound = last_event + SETTLE + SETTLE / 2 + Duration::from_millis(2);
     assert!(
-        resp_t < upper_bound,
+        response_at < upper_bound,
         "Effect fired at {:?} relative to the Standard burst start; \
          expected near `last_event + settle` ({:?}), well below \
          `burst_deadline` ({:?})",
-        resp_t.duration_since(storm_start),
+        response_at.duration_since(storm_start),
         (last_event + SETTLE).duration_since(storm_start),
         burst_deadline.duration_since(storm_start),
     );
@@ -128,13 +130,13 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     // reproduce a sustained-undischarged burst: every probe response refuses the obligation; no
     // events arrive in between. Each cycle's next-probe deadline must equal `last_response + settle`,
     // regardless of how many cycles preceded.
-    let mut e = Engine::new();
-    let resource = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(resource, ResourceKind::Dir);
+    let mut engine = Engine::new();
+    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
+    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
 
     let now = Instant::now();
     let (_, profile, attach_out) = attach_returning(
-        &mut e,
+        &mut engine,
         "build",
         SubAttachAnchor::Resource(resource),
         SubtreeScan::builder().build(),
@@ -145,12 +147,12 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
     // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
     // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
+    let seed_settled = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
 
     // Kick off a Standard burst with one event, rebased past the Seed-establishment window.
     let t_event = seed_settled + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
+    let _ = engine
+        .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
 
     // Three consecutive `ProofAuthority::Undischarged` probe responses (each folding to
     // `QuiescenceVerdict::Retry`). After each, the next probe should fire at `last_response +
@@ -161,13 +163,13 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     for cycle in 0u32..3 {
         // Drain settle timer → Verifying.
         let probe_correlation = loop {
-            let entry = e.pop_expired(response_at).expect("settle timer pending");
-            let out = e.step(
+            let entry = engine.pop_expired(response_at).expect("settle timer pending");
+            let out = engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 response_at,
             );
-            if let Some(c) = first_probe_correlation(&out) {
-                break c;
+            if let Some(correlation) = first_probe_correlation(&out) {
+                break correlation;
             }
         };
 
@@ -183,17 +185,17 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
                 FsIdentity::synthetic(u64::from(cycle) + 1, 0),
             )),
         );
-        let degraded_snap = Arc::new(DirSnapshot::new(
+        let degraded_snapshot = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
             0,
             entries,
         ));
-        let _ = e.step(
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation: probe_correlation,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: degraded_snap,
+                    snapshot: degraded_snapshot,
                     authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
                 },
             }),
@@ -202,7 +204,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
 
         let probe_due = response_at + SETTLE;
         assert!(
-            e.next_deadline().is_some_and(|d| d <= probe_due),
+            engine.next_deadline().is_some_and(|d| d <= probe_due),
             "after undischarged response cycle {cycle}, next deadline must be at most \
              last_response + settle (no exponential amplification)",
         );

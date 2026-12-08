@@ -112,18 +112,18 @@ mod tests {
         use std::os::unix::ffi::OsStringExt as _;
 
         let invalid_key = OsString::from_vec(vec![0xff, 0xfe]);
-        let invalid_val = OsString::from_vec(vec![0xff, 0xfe]);
-        let snap = EnvSnapshot::from_vars_os([
+        let invalid_value = OsString::from_vec(vec![0xff, 0xfe]);
+        let snapshot = EnvSnapshot::from_vars_os([
             (OsString::from("HOME"), OsString::from("/home/op")),
             (OsString::from("USER"), OsString::from("op")),
             // Non-UTF-8 key — filtered.
             (invalid_key, OsString::from("filtered-by-key")),
             // Non-UTF-8 value — filtered.
-            (OsString::from("BAD_VALUE"), invalid_val),
+            (OsString::from("BAD_VALUE"), invalid_value),
         ]);
-        assert_eq!(snap.get("HOME"), Some("/home/op"));
-        assert_eq!(snap.get("USER"), Some("op"));
-        assert_eq!(snap.get("BAD_VALUE"), None, "non-UTF-8 value filtered");
-        assert_eq!(snap.map.len(), 2, "only the two UTF-8 entries survive");
+        assert_eq!(snapshot.get("HOME"), Some("/home/op"));
+        assert_eq!(snapshot.get("USER"), Some("op"));
+        assert_eq!(snapshot.get("BAD_VALUE"), None, "non-UTF-8 value filtered");
+        assert_eq!(snapshot.map.len(), 2, "only the two UTF-8 entries survive");
     }
 }

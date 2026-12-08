@@ -393,8 +393,8 @@ mod tests {
         Arc::new(Mutex::new(BTreeMap::new()))
     }
 
-    fn seed(map: &ExpectedMap, profile: ProfileId, c: u64) {
-        map.lock().unwrap().insert(profile, ProbeCorrelation::from(c));
+    fn seed(map: &ExpectedMap, profile: ProfileId, correlation: u64) {
+        map.lock().unwrap().insert(profile, ProbeCorrelation::from(correlation));
     }
 
     /// Test-side [`ProberResponseSender`] — wraps a single `Sender<Input>` clone and forwards each
@@ -413,7 +413,7 @@ mod tests {
 
     // ---------------------------------------------------------------- helpers
 
-    fn req_anchor(profile: ProfileId, correlation: u64) -> ProbeRequest {
+    fn anchor_request(profile: ProfileId, correlation: u64) -> ProbeRequest {
         ProbeRequest::AnchorFile {
             owner: profile,
             correlation: ProbeCorrelation::from(correlation),
@@ -429,41 +429,41 @@ mod tests {
     #[test]
     fn run_probe_dispatches_anchor_file_to_probe_anchor_file() {
         let profile = key(1);
-        let tmp = TempDir::new().unwrap();
-        let file_path = tmp.path().join("foo.c");
+        let temp_dir = TempDir::new().unwrap();
+        let file_path = temp_dir.path().join("foo.c");
         std::fs::write(&file_path, b"hi").unwrap();
 
-        let leaf_req = ProbeRequest::AnchorFile {
+        let leaf_request = ProbeRequest::AnchorFile {
             owner: profile,
             correlation: ProbeCorrelation::from(1),
             target_path: Arc::from(file_path.as_path()),
         };
-        assert!(matches!(run_probe(&leaf_req), ProbeOutcome::AnchorOk(_)));
+        assert!(matches!(run_probe(&leaf_request), ProbeOutcome::AnchorOk(_)));
 
         // AnchorFile against a directory: kind mismatch ⇒ Vanished.
-        let dir_req = ProbeRequest::AnchorFile {
+        let dir_request = ProbeRequest::AnchorFile {
             owner: profile,
             correlation: ProbeCorrelation::from(2),
-            target_path: Arc::from(tmp.path()),
+            target_path: Arc::from(temp_dir.path()),
         };
-        assert!(matches!(run_probe(&dir_req), ProbeOutcome::Vanished));
+        assert!(matches!(run_probe(&dir_request), ProbeOutcome::Vanished));
     }
 
     #[test]
     fn run_probe_dispatches_descent_to_probe_descent() {
         let profile = key(1);
-        let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("alpha"), b"x").unwrap();
+        let temp_dir = TempDir::new().unwrap();
+        std::fs::write(temp_dir.path().join("alpha"), b"x").unwrap();
 
-        let req = ProbeRequest::Descent {
+        let request = ProbeRequest::Descent {
             owner: profile,
             correlation: ProbeCorrelation::from(1),
-            target_path: Arc::from(tmp.path()),
+            target_path: Arc::from(temp_dir.path()),
             segment: CompactString::new("alpha"),
         };
         assert!(
             matches!(
-                run_probe(&req),
+                run_probe(&request),
                 ProbeOutcome::SegmentObserved { kind: Some(EntryKind::File) }
             ),
             "the wire's named segment reaches probe_descent and is observed present",
@@ -488,8 +488,8 @@ mod tests {
         drop(sink);
         let mut responses = Vec::new();
         while let Ok(input) = out_rx.recv() {
-            if let Input::ProbeResponse(r) = input {
-                responses.push(r);
+            if let Input::ProbeResponse(response) = input {
+                responses.push(response);
             }
         }
         responses
@@ -507,12 +507,12 @@ mod tests {
         // ran between submit and dequeue".
         seed(&expected, profile, 99);
 
-        in_tx.send(req_anchor(profile, 1)).unwrap();
+        in_tx.send(anchor_request(profile, 1)).unwrap();
         drop(in_tx);
 
         let probe_calls = Arc::new(AtomicUsize::new(0));
         let probe_calls_clone = Arc::clone(&probe_calls);
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_req| {
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_request| {
             probe_calls_clone.fetch_add(1, Ordering::SeqCst);
             ProbeOutcome::Vanished
         });
@@ -530,7 +530,7 @@ mod tests {
         let expected = fresh_expected();
 
         seed(&expected, profile, 7);
-        in_tx.send(req_anchor(profile, 7)).unwrap();
+        in_tx.send(anchor_request(profile, 7)).unwrap();
         drop(in_tx);
 
         let responses =
@@ -550,7 +550,7 @@ mod tests {
         let expected = fresh_expected();
         seed(&expected, profile, 1);
 
-        in_tx.send(req_anchor(profile, 1)).unwrap();
+        in_tx.send(anchor_request(profile, 1)).unwrap();
         drop(in_tx);
 
         let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| {
@@ -573,13 +573,13 @@ mod tests {
         seed(&expected, profiles[0], 1);
         seed(&expected, profiles[1], 2);
 
-        in_tx.send(req_anchor(profiles[0], 1)).unwrap();
-        in_tx.send(req_anchor(profiles[1], 2)).unwrap();
+        in_tx.send(anchor_request(profiles[0], 1)).unwrap();
+        in_tx.send(anchor_request(profiles[1], 2)).unwrap();
         drop(in_tx);
 
         let panic_for = profiles[0];
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |req| {
-            assert!(req.owner() != panic_for, "simulated panic on first request");
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |request| {
+            assert!(request.owner() != panic_for, "simulated panic on first request");
             ProbeOutcome::Vanished
         });
         // First panicked → Failed(Denied{EIO}); second succeeded → Vanished. Both arrive — the worker
@@ -601,7 +601,7 @@ mod tests {
         let expected = fresh_expected();
         seed(&expected, profile, 5);
 
-        in_tx.send(req_anchor(profile, 5)).unwrap();
+        in_tx.send(anchor_request(profile, 5)).unwrap();
         drop(in_tx);
 
         let inner = Arc::clone(&expected);
@@ -621,14 +621,14 @@ mod tests {
         let expected = fresh_expected();
         seed(&expected, profile, 1);
 
-        in_tx.send(req_anchor(profile, 1)).unwrap();
+        in_tx.send(anchor_request(profile, 1)).unwrap();
         drop(in_tx);
 
         let inner = Arc::clone(&expected);
         let inner_for_probe = Arc::clone(&inner);
         // Inside the probe, simulate a fresh `submit(c2)` that overwrites the expectation. Post-run
         // cleanup must NOT clobber c2.
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_req| {
+        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_request| {
             inner_for_probe.lock().unwrap().insert(profile, ProbeCorrelation::from(2));
             ProbeOutcome::Vanished
         });
@@ -651,7 +651,7 @@ mod tests {
         let expected = fresh_expected();
         seed(&expected, profile, 1);
 
-        in_tx.send(req_anchor(profile, 1)).unwrap();
+        in_tx.send(anchor_request(profile, 1)).unwrap();
         drop(in_tx);
         // Close the receiver before the worker tries to ship its response.
         drop(out_rx);
@@ -707,8 +707,8 @@ mod tests {
     #[test]
     fn worker_prober_submit_records_expectation_and_runs_probe() {
         let profile = key(1);
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("file.c");
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -721,14 +721,14 @@ mod tests {
         };
         prober.submit(request);
 
-        let resp =
+        let response =
             match out_rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout") {
                 Input::ProbeResponse(r) => r,
                 other => panic!("unexpected: {other:?}"),
             };
-        assert_eq!(resp.owner, profile);
-        assert_eq!(resp.correlation, ProbeCorrelation::from(42));
-        assert!(matches!(resp.outcome, ProbeOutcome::AnchorOk(_)));
+        assert_eq!(response.owner, profile);
+        assert_eq!(response.correlation, ProbeCorrelation::from(42));
+        assert!(matches!(response.outcome, ProbeOutcome::AnchorOk(_)));
 
         // Cleanup ran.
         assert_eq!(lock_expected(&prober.expected).len(), 0);
@@ -762,16 +762,16 @@ mod tests {
             "shutdown must hand back workers in spawn order so each index \
              lines up with its `sp-prober-N` thread name",
         );
-        for (i, r) in results {
-            r.unwrap_or_else(|_| panic!("worker {i} panicked during clean shutdown"));
+        for (index, result) in results {
+            result.unwrap_or_else(|_| panic!("worker {index} panicked during clean shutdown"));
         }
     }
 
     #[test]
     fn worker_prober_resubmit_after_cancel_runs() {
         let profile = key(1);
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("file.c");
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
 
         let (out_tx, out_rx) = unbounded::<Input>();
@@ -780,22 +780,24 @@ mod tests {
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
         // worker pops it).
-        let mk_req = |c: u64| ProbeRequest::AnchorFile {
+        let make_request = |c: u64| ProbeRequest::AnchorFile {
             owner: profile,
             correlation: ProbeCorrelation::from(c),
             target_path: Arc::from(path.as_path()),
         };
-        prober.submit(mk_req(1));
+        prober.submit(make_request(1));
         prober.cancel(profile);
-        prober.submit(mk_req(2));
+        prober.submit(make_request(2));
 
         let mut got_c2 = false;
         let mut total = 0;
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < deadline && !got_c2 {
-            if let Ok(Input::ProbeResponse(r)) = out_rx.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(Input::ProbeResponse(response)) =
+                out_rx.recv_timeout(Duration::from_millis(200))
+            {
                 total += 1;
-                if r.correlation == ProbeCorrelation::from(2) {
+                if response.correlation == ProbeCorrelation::from(2) {
                     got_c2 = true;
                 }
             }
@@ -809,8 +811,8 @@ mod tests {
     fn worker_prober_concurrent_submit_is_safe() {
         let (out_tx, out_rx) = unbounded::<Input>();
         let prober = Arc::new(WorkerProber::new(sink(out_tx), non_zero(2)).unwrap());
-        let tmp = Arc::new(TempDir::new().unwrap());
-        let path = tmp.path().join("f.c");
+        let temp_dir = Arc::new(TempDir::new().unwrap());
+        let path = temp_dir.path().join("f.c");
         std::fs::write(&path, b"x").unwrap();
 
         // Three sender threads × 5 submits each = 15 total, each for a Profile of its own, so each
@@ -827,21 +829,21 @@ mod tests {
             let counter = Arc::clone(&counter);
             senders.push(std::thread::spawn(move || {
                 for profile in chunk {
-                    let c = {
-                        let mut g = counter.lock().unwrap();
-                        *g += 1;
-                        *g
+                    let correlation = {
+                        let mut guard = counter.lock().unwrap();
+                        *guard += 1;
+                        *guard
                     };
                     prober.submit(ProbeRequest::AnchorFile {
                         owner: profile,
-                        correlation: ProbeCorrelation::from(c),
+                        correlation: ProbeCorrelation::from(correlation),
                         target_path: Arc::from(path.as_path()),
                     });
                 }
             }));
         }
-        for t in senders {
-            t.join().unwrap();
+        for handle in senders {
+            handle.join().unwrap();
         }
 
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -871,8 +873,8 @@ mod tests {
         // on the worker (not this test thread) for the stack under test to be exercised. Meaningful
         // on Linux (PATH_MAX ~4096 ⇒ ~2000 levels, ~2.6 MiB of stack unoptimized); a shallower smoke
         // test on macOS (PATH_MAX 1024, ~500 levels).
-        let tmp = TempDir::new().unwrap();
-        let mut path = tmp.path().to_path_buf();
+        let temp_dir = TempDir::new().unwrap();
+        let mut path = temp_dir.path().to_path_buf();
         let mut depth = 0u32;
         // Nest single-char dirs until the path outgrows PATH_MAX. The 6000 cap is a runaway backstop
         // well above any real PATH_MAX.
@@ -895,7 +897,7 @@ mod tests {
         let (out_tx, out_rx) = unbounded::<Input>();
         let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
         let profile = key(1);
-        let root: Arc<Path> = Arc::from(tmp.path());
+        let root: Arc<Path> = Arc::from(temp_dir.path());
         prober.submit(ProbeRequest::Subtree {
             owner: profile,
             correlation: ProbeCorrelation::from(1),
@@ -911,14 +913,14 @@ mod tests {
         let _ = prober.shutdown();
         // Tear the deep chain down bottom-up (iteratively) so neither TempDir's drop nor std's
         // recursive remove_dir_all recurses PATH_MAX levels on this modest test-thread stack.
-        while path.as_path() != tmp.path() {
+        while path.as_path() != temp_dir.path() {
             let _ = std::fs::remove_dir(&path);
             if !path.pop() {
                 break;
             }
         }
 
-        let resp = match recv_result {
+        let response = match recv_result {
             Ok(Input::ProbeResponse(r)) => r,
             Ok(other) => panic!("unexpected input: {other:?}"),
             Err(e) => panic!(
@@ -928,9 +930,9 @@ mod tests {
             ),
         };
         assert!(
-            matches!(resp.outcome, ProbeOutcome::SubtreeProven { .. }),
+            matches!(response.outcome, ProbeOutcome::SubtreeProven { .. }),
             "deep recursive walk completes on the 32 MiB worker stack; got {:?}",
-            resp.outcome,
+            response.outcome,
         );
     }
 }

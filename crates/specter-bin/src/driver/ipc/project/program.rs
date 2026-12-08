@@ -141,11 +141,11 @@ mod tests {
     fn single_op_program(
         body: SpawnBody, on_ok: BranchTarget, on_failed: BranchTarget,
     ) -> ActionProgram {
-        let mut b = ProgramBuilder::new();
-        let h = b.emit(body);
-        b.patch_on_ok(h, on_ok).unwrap();
-        b.patch_on_failed(h, on_failed).unwrap();
-        b.build().unwrap()
+        let mut builder = ProgramBuilder::new();
+        let handle = builder.emit(body);
+        builder.patch_on_ok(handle, on_ok).unwrap();
+        builder.patch_on_failed(handle, on_failed).unwrap();
+        builder.build().unwrap()
     }
 
     /// `${specter.<name>}` projects back from [`Placeholder`] using the same vocabulary the TOML
@@ -232,15 +232,15 @@ mod tests {
     #[test]
     fn render_branch_targets_continue_terminate_escape() {
         // Two-op program so `Continue` points at the next emit.
-        let mut b = ProgramBuilder::new();
-        let h0 = b.emit(SpawnBody::Exec(exec_with([ArgPart::literal("/bin/a")])));
-        let next = b.continue_to_next();
-        let h1 = b.emit(SpawnBody::Exec(exec_with([ArgPart::literal("/bin/b")])));
-        b.patch_on_ok(h0, next).unwrap();
-        b.patch_on_failed(h0, BranchTarget::Terminate).unwrap();
-        b.patch_on_ok(h1, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h1, BranchTarget::Terminate).unwrap();
-        let prog = b.build().unwrap();
+        let mut builder = ProgramBuilder::new();
+        let handle0 = builder.emit(SpawnBody::Exec(exec_with([ArgPart::literal("/bin/a")])));
+        let next = builder.continue_to_next();
+        let handle1 = builder.emit(SpawnBody::Exec(exec_with([ArgPart::literal("/bin/b")])));
+        builder.patch_on_ok(handle0, next).unwrap();
+        builder.patch_on_failed(handle0, BranchTarget::Terminate).unwrap();
+        builder.patch_on_ok(handle1, BranchTarget::Escape).unwrap();
+        builder.patch_on_failed(handle1, BranchTarget::Terminate).unwrap();
+        let prog = builder.build().unwrap();
         let lines = render(&prog);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "[0] exec /bin/a (timeout 4h)  ok→#1 fail→terminate");

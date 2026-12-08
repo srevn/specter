@@ -256,13 +256,13 @@ mod tests {
 
     #[test]
     fn kevent_zeroed_is_default_state() {
-        let ev = Kevent::zeroed();
+        let kevent = Kevent::zeroed();
         // `EVFILT_*` constants are negative on macOS / FreeBSD; zero is a valid (and unused) bit
         // pattern that we never treat as a real filter, confirming the zero-init is "untriggered".
         // `udata` of zero is the "no payload" sentinel — consumers skip the event on a zero
         // round-trip.
-        assert_eq!(ev.fflags(), 0);
-        assert_eq!(ev.udata(), 0, "zero-init udata round-trips to zero");
+        assert_eq!(kevent.fflags(), 0);
+        assert_eq!(kevent.udata(), 0, "zero-init udata round-trips to zero");
     }
 
     /// `kevent_drain` on an empty queue must return promptly: the zero `timespec` armed inside makes
@@ -272,12 +272,12 @@ mod tests {
     /// sleep.
     #[test]
     fn kevent_drain_empty_queue_returns_promptly() {
-        let kq = kqueue_new().expect("kqueue");
+        let kqueue = kqueue_new().expect("kqueue");
         let mut out = [Kevent::zeroed(); 4];
         let start = Instant::now();
-        let n = kevent_drain(&kq, &mut out).expect("drain ok");
+        let filled = kevent_drain(&kqueue, &mut out).expect("drain ok");
         let elapsed = start.elapsed();
-        assert_eq!(n, 0, "no events were registered");
+        assert_eq!(filled, 0, "no events were registered");
         assert!(
             elapsed < Duration::from_millis(100),
             "non-blocking drain must return promptly; took {elapsed:?}"

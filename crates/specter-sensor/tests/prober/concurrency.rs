@@ -12,23 +12,23 @@ use tempfile::TempDir;
 
 #[test]
 fn single_worker_drains_more_than_concurrency_serially() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
 
-    for n in 1..=5 {
-        prober.submit(anchor_request(key(n), path.clone(), n));
+    for number in 1..=5 {
+        prober.submit(anchor_request(key(number), path.clone(), number));
     }
 
     // Single worker → responses arrive in submit order (FIFO).
     let mut order = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline && order.len() < 5 {
-        if let Ok(Input::ProbeResponse(r)) = rx.recv_timeout(Duration::from_millis(300)) {
-            order.push(r.correlation);
+        if let Ok(Input::ProbeResponse(response)) = rx.recv_timeout(Duration::from_millis(300)) {
+            order.push(response.correlation);
         }
     }
     assert_eq!(order.len(), 5);
@@ -48,15 +48,15 @@ fn single_worker_drains_more_than_concurrency_serially() {
 
 #[test]
 fn pool_with_four_workers_handles_burst() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(4)).unwrap();
 
-    for n in 1..=20 {
-        prober.submit(anchor_request(key(n), path.clone(), n));
+    for number in 1..=20 {
+        prober.submit(anchor_request(key(number), path.clone(), number));
     }
 
     let mut received = 0;

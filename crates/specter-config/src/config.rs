@@ -1275,32 +1275,32 @@ mod tests {
         )
     }
 
-    fn validation_errors(err: ConfigError) -> Vec<crate::error::ValidationIssue> {
-        match err {
+    fn validation_errors(error: ConfigError) -> Vec<crate::error::ValidationIssue> {
+        match error {
             ConfigError::Validate { errors, .. } => errors,
             other => panic!("expected Validate, got {other:?}"),
         }
     }
 
     fn assert_only_kind(toml: &str, kind: IssueKind) {
-        let err = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1, "expected exactly one issue, got {errors:?}");
         assert_eq!(errors[0].kind, kind);
     }
 
     #[test]
     fn empty_input_yields_default_log_config_and_no_watches() {
-        let cfg = Config::from_str("").unwrap();
-        assert_eq!(cfg.log.level, LogLevel::Info);
-        assert_eq!(cfg.log.destination, LogDestination::Stderr);
-        assert!(cfg.log.path.is_none());
-        assert_eq!(cfg.watches, [] as [SubSpec; 0]);
+        let config = Config::from_str("").unwrap();
+        assert_eq!(config.log.level, LogLevel::Info);
+        assert_eq!(config.log.destination, LogDestination::Stderr);
+        assert!(config.log.path.is_none());
+        assert_eq!(config.watches, [] as [SubSpec; 0]);
     }
 
     #[test]
     fn log_level_block_parses_each_variant() {
-        for (s, expected) in [
+        for (input, expected) in [
             ("trace", LogLevel::Trace),
             ("debug", LogLevel::Debug),
             ("info", LogLevel::Info),
@@ -1308,15 +1308,15 @@ mod tests {
             ("warning", LogLevel::Warn),
             ("error", LogLevel::Error),
         ] {
-            let cfg = Config::from_str(&format!("[log]\nlevel = \"{s}\"")).unwrap();
-            assert_eq!(cfg.log.level, expected, "input `{s}`");
+            let config = Config::from_str(&format!("[log]\nlevel = \"{input}\"")).unwrap();
+            assert_eq!(config.log.level, expected, "input `{input}`");
         }
     }
 
     #[test]
     fn unknown_log_level_rejected() {
-        let err = Config::from_str("[log]\nlevel = \"verbose\"").unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str("[log]\nlevel = \"verbose\"").unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
         assert_eq!(errors[0].field, "log.level");
@@ -1327,14 +1327,14 @@ mod tests {
     fn legacy_top_level_log_level_is_rejected_as_unknown_field() {
         // A top-level `log_level` field is not part of the schema. RawConfig has
         // `deny_unknown_fields`, so the parse fails fast rather than silently dropping the value.
-        let err = Config::from_str("log_level = \"debug\"").unwrap_err();
-        assert!(matches!(err, ConfigError::Parse { .. }));
+        let error = Config::from_str("log_level = \"debug\"").unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }));
     }
 
     #[test]
     fn log_destination_file_requires_path() {
-        let err = Config::from_str("[log]\ndestination = \"file\"").unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str("[log]\ndestination = \"file\"").unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::EmptyLogPath);
         assert_eq!(errors[0].field, "log.path");
@@ -1342,9 +1342,9 @@ mod tests {
 
     #[test]
     fn log_destination_file_with_relative_path_rejected() {
-        let err =
+        let error =
             Config::from_str("[log]\ndestination = \"file\"\npath = \"specter.log\"").unwrap_err();
-        let errors = validation_errors(err);
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::NonAbsolute);
         assert_eq!(errors[0].field, "log.path");
@@ -1352,17 +1352,17 @@ mod tests {
 
     #[test]
     fn log_destination_file_with_absolute_path_round_trips() {
-        let cfg =
+        let config =
             Config::from_str("[log]\ndestination = \"file\"\npath = \"/var/log/specter.log\"")
                 .unwrap();
-        assert_eq!(cfg.log.destination, LogDestination::File);
-        assert_eq!(cfg.log.path.as_deref(), Some(std::path::Path::new("/var/log/specter.log")));
+        assert_eq!(config.log.destination, LogDestination::File);
+        assert_eq!(config.log.path.as_deref(), Some(std::path::Path::new("/var/log/specter.log")));
     }
 
     #[test]
     fn log_destination_unknown_value_rejected() {
-        let err = Config::from_str("[log]\ndestination = \"syslog\"").unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str("[log]\ndestination = \"syslog\"").unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
         assert_eq!(errors[0].field, "log.destination");
@@ -1373,11 +1373,11 @@ mod tests {
         // Stderr path is dropped (set to None) — an operator may set `path = ...` alongside a stderr
         // destination; we drop it rather than fail validation, because the field carries no meaning
         // when destination = stderr.
-        let cfg =
+        let config =
             Config::from_str("[log]\ndestination = \"stderr\"\npath = \"/var/log/ignored.log\"")
                 .unwrap();
-        assert_eq!(cfg.log.destination, LogDestination::Stderr);
-        assert!(cfg.log.path.is_none(), "path is dropped for stderr destination");
+        assert_eq!(config.log.destination, LogDestination::Stderr);
+        assert!(config.log.path.is_none(), "path is dropped for stderr destination");
     }
 
     /// A relative `--log-path` overrides into a `LogDestination::File` fixture; `merge_cli` returns
@@ -1388,9 +1388,10 @@ mod tests {
     /// entirely.
     #[test]
     fn merge_cli_relative_log_path_yields_non_absolute_issue() {
-        let cfg =
+        let log_config =
             LogConfig { level: LogLevel::Info, destination: LogDestination::File, path: None };
-        let issue = cfg.merge_cli(None, None, Some(Path::new("relative-log.txt"))).unwrap_err();
+        let issue =
+            log_config.merge_cli(None, None, Some(Path::new("relative-log.txt"))).unwrap_err();
         assert!(issue.watch_index.is_none());
         assert_eq!(issue.field, "log.path");
         assert_eq!(issue.kind, IssueKind::NonAbsolute);
@@ -1398,28 +1399,28 @@ mod tests {
 
     #[test]
     fn minimal_valid_watch_round_trips_with_defaults() {
-        let cfg = Config::from_str(&minimal_toml("")).unwrap();
-        assert_eq!(cfg.watches.len(), 1);
-        let w: &SubSpec = &cfg.watches[0];
-        assert_eq!(w.name, "build");
-        assert_eq!(w.scope, EffectScope::SubtreeRoot);
-        assert_eq!(w.settle, Duration::from_millis(200));
-        assert_eq!(w.max_settle, Duration::from_hours(1));
-        assert_eq!(w.scan, SubtreeScan::builder().build());
-        let SpawnBody::Exec(exec) = w.program.ops()[0].body() else {
+        let config = Config::from_str(&minimal_toml("")).unwrap();
+        assert_eq!(config.watches.len(), 1);
+        let watch: &SubSpec = &config.watches[0];
+        assert_eq!(watch.name, "build");
+        assert_eq!(watch.scope, EffectScope::SubtreeRoot);
+        assert_eq!(watch.settle, Duration::from_millis(200));
+        assert_eq!(watch.max_settle, Duration::from_hours(1));
+        assert_eq!(watch.scan, SubtreeScan::builder().build());
+        let SpawnBody::Exec(exec) = watch.program.ops()[0].body() else {
             panic!("expected SpawnBody::Exec");
         };
         assert_eq!(exec.argv().len(), 1);
-        assert!(w.enabled, "enabled defaults to true (field omitted)");
+        assert!(watch.enabled, "enabled defaults to true (field omitted)");
     }
 
     #[test]
     fn enabled_false_round_trips() {
         // Disabled entries still land in `Config.watches` — the filter is applied at the runtime
         // view (`active_watches`), not at parse time.
-        let cfg = Config::from_str(&minimal_toml("enabled = false\n")).unwrap();
-        assert!(!cfg.watches[0].enabled);
-        assert_eq!(cfg.watches.len(), 1, "disabled entry kept in raw Vec");
+        let config = Config::from_str(&minimal_toml("enabled = false\n")).unwrap();
+        assert!(!config.watches[0].enabled);
+        assert_eq!(config.watches.len(), 1, "disabled entry kept in raw Vec");
     }
 
     #[test]
@@ -1428,10 +1429,10 @@ mod tests {
         // routes to the discovery validator).
         let toml = "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\n\
                     actions = [{ exec = [\"echo\"] }]\nenabled = false\n";
-        let cfg = Config::from_str(toml).unwrap();
-        assert_eq!(cfg.watches.len(), 1);
-        assert!(!cfg.watches[0].enabled);
-        assert!(matches!(cfg.watches[0].target, WatchTarget::Dynamic(_)));
+        let config = Config::from_str(toml).unwrap();
+        assert_eq!(config.watches.len(), 1);
+        assert!(!config.watches[0].enabled);
+        assert!(matches!(config.watches[0].target, WatchTarget::Dynamic(_)));
     }
 
     /// `disabled_names` is the structural complement of `active_watches` — each name appears in
@@ -1448,9 +1449,9 @@ mod tests {
              [[watch]]\nname = \"e\"\npath = \"/srv/*\"\nactions = [{{ exec = [\"echo\"] }}]\nenabled = false\n\
              [[watch]]\nname = \"f\"\npath = \"/srv/*\"\nactions = [{{ exec = [\"echo\"] }}]\n",
         );
-        let cfg = Config::from_str(&toml).unwrap();
-        assert_eq!(cfg.disabled_names(), vec!["b", "d", "e"]);
-        let active: Vec<&str> = cfg.active_watches().map(|s| s.name.as_str()).collect();
+        let config = Config::from_str(&toml).unwrap();
+        assert_eq!(config.disabled_names(), vec!["b", "d", "e"]);
+        let active: Vec<&str> = config.active_watches().map(|s| s.name.as_str()).collect();
         assert_eq!(active, vec!["a", "c", "f"]);
     }
 
@@ -1463,10 +1464,10 @@ mod tests {
             "[[watch]]\nname = \"on\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n\
              [[watch]]\nname = \"off\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\nenabled = false\n",
         );
-        let cfg = Config::from_str(&toml).unwrap();
-        assert_eq!(cfg.find_active_watch("on").map(|s| s.name.as_str()), Some("on"));
-        assert!(cfg.find_active_watch("off").is_none(), "disabled entry hidden");
-        assert!(cfg.find_active_watch("ghost").is_none(), "absent name hidden");
+        let config = Config::from_str(&toml).unwrap();
+        assert_eq!(config.find_active_watch("on").map(|s| s.name.as_str()), Some("on"));
+        assert!(config.find_active_watch("off").is_none(), "disabled entry hidden");
+        assert!(config.find_active_watch("ghost").is_none(), "absent name hidden");
     }
 
     #[test]
@@ -1513,16 +1514,17 @@ mod tests {
     fn uppercase_env_var_passes_through_for_shell_expansion() {
         // Env vars (`$SPECTER_PATH`) and conventional shell vars (`$HOME`, `$USER`) must reach the
         // spawned shell unchanged.
-        for cmd in [
+        for command in [
             "[\"sh\", \"-c\", \"echo $SPECTER_PATH\"]",
             "[\"sh\", \"-c\", \"cd $HOME\"]",
             "[\"sh\", \"-c\", \"echo hi $User\"]",
         ] {
             let toml = format!(
-                "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = {cmd} }}]"
+                "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = {command} }}]"
             );
-            let cfg = Config::from_str(&toml).expect("config should accept uppercase shell vars");
-            assert_eq!(cfg.watches.len(), 1);
+            let config =
+                Config::from_str(&toml).expect("config should accept uppercase shell vars");
+            assert_eq!(config.watches.len(), 1);
         }
     }
 
@@ -1535,8 +1537,8 @@ mod tests {
     #[test]
     fn invalid_exclude_glob_rejected_one_per_bad_entry() {
         let toml = minimal_toml("exclude = [\"[bad\", \"good/**\"]\n");
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::InvalidGlob);
         assert!(errors[0].detail.contains("[bad"));
@@ -1552,8 +1554,8 @@ mod tests {
             "pattern = \"/foo\"\n\
              exclude = [\"target/\", \".\", \"\", \"good/**\", \"*.rs\", \"**\"]\n",
         );
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         // pattern + 3 exclude (target/, ., empty) = 4 issues.
         assert_eq!(errors.len(), 4, "got {errors:#?}");
         assert!(
@@ -1592,21 +1594,25 @@ mod tests {
     fn max_settle_at_floor_accepted() {
         // Boundary: exactly 4 × settle passes. Catches off-by-one in the floor comparison.
         let toml = minimal_toml("settle = \"100ms\"\nmax_settle = \"400ms\"\n");
-        let cfg = Config::from_str(&toml).unwrap();
-        assert_eq!(cfg.watches[0].max_settle, Duration::from_millis(400));
+        let config = Config::from_str(&toml).unwrap();
+        assert_eq!(config.watches[0].max_settle, Duration::from_millis(400));
     }
 
     #[test]
     fn an_omitted_max_settle_is_an_hour_or_four_settle_whichever_is_longer() {
         for settle in ["1ms", "200ms", "5s", "1m", "15m"] {
             let toml = minimal_toml(&format!("settle = \"{settle}\"\n"));
-            let cfg = Config::from_str(&toml).unwrap();
-            assert_eq!(cfg.watches[0].max_settle, Duration::from_hours(1), "settle = {settle:?}");
+            let config = Config::from_str(&toml).unwrap();
+            assert_eq!(
+                config.watches[0].max_settle,
+                Duration::from_hours(1),
+                "settle = {settle:?}"
+            );
         }
         // Past a quarter of the hour the floor raises it, and an exec that sets no timeout follows.
-        let cfg = Config::from_str(&minimal_toml("settle = \"2h\"\n")).unwrap();
-        assert_eq!(cfg.watches[0].max_settle, Duration::from_hours(8));
-        let SpawnBody::Exec(exec) = cfg.watches[0].program.ops()[0].body() else {
+        let config = Config::from_str(&minimal_toml("settle = \"2h\"\n")).unwrap();
+        assert_eq!(config.watches[0].max_settle, Duration::from_hours(8));
+        let SpawnBody::Exec(exec) = config.watches[0].program.ops()[0].body() else {
             panic!("minimal_toml's one action is an exec");
         };
         assert_eq!(exec.timeout(), Duration::from_hours(32));
@@ -1616,8 +1622,8 @@ mod tests {
     fn max_settle_above_one_hour_accepted() {
         // No upper bound — operator may opt into multi-hour windows.
         let toml = minimal_toml("settle = \"200ms\"\nmax_settle = \"6h\"\n");
-        let cfg = Config::from_str(&toml).unwrap();
-        assert_eq!(cfg.watches[0].max_settle, Duration::from_hours(6));
+        let config = Config::from_str(&toml).unwrap();
+        assert_eq!(config.watches[0].max_settle, Duration::from_hours(6));
     }
 
     #[test]
@@ -1625,9 +1631,9 @@ mod tests {
         // The duration grammar accepts compound forms (`"1m 30s"`); pin the semantics so a parser
         // swap doesn't regress silently.
         let toml = minimal_toml("settle = \"1m 30s\"\nmax_settle = \"10m\"\n");
-        let cfg = Config::from_str(&toml).unwrap();
-        assert_eq!(cfg.watches[0].settle, Duration::from_secs(90));
-        assert_eq!(cfg.watches[0].max_settle, Duration::from_mins(10));
+        let config = Config::from_str(&toml).unwrap();
+        assert_eq!(config.watches[0].settle, Duration::from_secs(90));
+        assert_eq!(config.watches[0].max_settle, Duration::from_mins(10));
     }
 
     #[test]
@@ -1667,8 +1673,8 @@ mod tests {
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n\
              [[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n",
         );
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::DuplicateName);
         assert_eq!(errors[0].watch_index, Some(1));
@@ -1681,8 +1687,8 @@ mod tests {
              [[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n\
              [[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\n",
         );
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(|e| e.kind == IssueKind::DuplicateName));
         assert_eq!(errors[0].watch_index, Some(1));
@@ -1691,8 +1697,8 @@ mod tests {
 
     #[test]
     fn unknown_top_level_field_yields_parse_error() {
-        let err = Config::from_str("foo = \"bar\"").unwrap_err();
-        assert!(matches!(err, ConfigError::Parse { .. }));
+        let error = Config::from_str("foo = \"bar\"").unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }));
     }
 
     #[test]
@@ -1700,23 +1706,23 @@ mod tests {
         let toml = format!(
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = [{{ exec = [\"echo\"] }}]\nfoo = \"bar\""
         );
-        let err = Config::from_str(&toml).unwrap_err();
-        assert!(matches!(err, ConfigError::Parse { .. }));
+        let error = Config::from_str(&toml).unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }));
     }
 
     #[test]
     fn brace_expansion_pattern_compiles() {
         let toml = minimal_toml("pattern = \"**/*.{c,h,rs}\"\n");
-        let cfg = Config::from_str(&toml).unwrap();
+        let config = Config::from_str(&toml).unwrap();
         let pattern = GlobPattern::compile("**/*.{c,h,rs}").expect("valid glob");
-        assert_eq!(cfg.watches[0].scan, SubtreeScan::builder().pattern(pattern).build());
+        assert_eq!(config.watches[0].scan, SubtreeScan::builder().pattern(pattern).build());
     }
 
     #[test]
     fn excludes_sorted_by_source_after_validate() {
         let toml = minimal_toml("exclude = [\"z/**\", \"a/**\", \"m/**\"]\n");
-        let cfg = Config::from_str(&toml).unwrap();
-        let scan = ScanConfig::from(cfg.watches[0].scan.clone());
+        let config = Config::from_str(&toml).unwrap();
+        let scan = ScanConfig::from(config.watches[0].scan.clone());
         let sources: Vec<&str> = scan.exclude_globs().iter().map(GlobPattern::source).collect();
         assert_eq!(sources, vec!["a/**", "m/**", "z/**"]);
     }
@@ -1727,8 +1733,8 @@ mod tests {
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\n\
              actions = [{{ exec = [\"fmt\", \"--input=${{specter.path}}\", \"${{specter.created}}\"] }}]"
         );
-        let cfg = Config::from_str(&toml).unwrap();
-        let SpawnBody::Exec(exec) = cfg.watches[0].program.ops()[0].body() else {
+        let config = Config::from_str(&toml).unwrap();
+        let SpawnBody::Exec(exec) = config.watches[0].program.ops()[0].body() else {
             panic!("expected SpawnBody::Exec");
         };
         let argv = exec.argv();
@@ -1742,8 +1748,8 @@ mod tests {
     #[test]
     fn multiple_errors_in_one_watch_collected() {
         let toml = "[[watch]]\nname = \"\"\npath = \"src\"\nactions = [{ exec = [] }]\nsettle = \"0ms\"\nmax_depth = 0";
-        let err = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(toml).unwrap_err();
+        let errors = validation_errors(error);
         let kinds: Vec<IssueKind> = errors.iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&IssueKind::EmptyName));
         assert!(kinds.contains(&IssueKind::NonAbsolute));
@@ -1757,8 +1763,8 @@ mod tests {
     fn errors_across_multiple_watches_preserve_source_order() {
         let toml = "[[watch]]\nname = \"a\"\npath = \"src1\"\nactions = [{ exec = [\"echo\"] }]\n\
                     [[watch]]\nname = \"b\"\npath = \"src2\"\nactions = [{ exec = [\"echo\"] }]\n";
-        let err = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 2);
         assert_eq!(errors[0].watch_index, Some(0));
         assert_eq!(errors[1].watch_index, Some(1));
@@ -1766,19 +1772,19 @@ mod tests {
 
     #[test]
     fn to_attach_request_uses_path_anchor_with_canonicalized_path() {
-        let cfg = Config::from_str(&minimal_toml("")).unwrap();
-        let req = cfg.watches[0].to_attach_request();
-        assert_eq!(req.name, "build");
-        let SubAttachTarget::At(SubAttachAnchor::Path(p)) = &req.target else {
+        let config = Config::from_str(&minimal_toml("")).unwrap();
+        let request = config.watches[0].to_attach_request();
+        assert_eq!(request.name, "build");
+        let SubAttachTarget::At(SubAttachAnchor::Path(path)) = &request.target else {
             panic!("a static watch's request is addressed to its path")
         };
         assert_eq!(
-            cfg.watches[0].target,
-            WatchTarget::Static(p.clone()),
+            config.watches[0].target,
+            WatchTarget::Static(path.clone()),
             "request carries the same path stored in SubSpec"
         );
         assert_eq!(
-            req.events,
+            request.events,
             ClassSet::DEFAULT_SUBTREE_ROOT,
             "to_attach_request threads the parsed events ClassSet through \
              into the engine surface",
@@ -1787,48 +1793,48 @@ mod tests {
 
     #[test]
     fn events_default_for_subtree_root_scope_is_structure_plus_content() {
-        let cfg = Config::from_str(&minimal_toml("scope = \"subtree-root\"\n")).unwrap();
-        assert_eq!(cfg.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
+        let config = Config::from_str(&minimal_toml("scope = \"subtree-root\"\n")).unwrap();
+        assert_eq!(config.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
     }
 
     #[test]
     fn events_default_for_subtree_root_when_scope_omitted() {
-        let cfg = Config::from_str(&minimal_toml("")).unwrap();
-        assert_eq!(cfg.watches[0].scope, EffectScope::SubtreeRoot);
-        assert_eq!(cfg.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
+        let config = Config::from_str(&minimal_toml("")).unwrap();
+        assert_eq!(config.watches[0].scope, EffectScope::SubtreeRoot);
+        assert_eq!(config.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
     }
 
     #[test]
     fn events_default_for_per_stable_file_scope_is_structure_plus_content_plus_metadata() {
-        let cfg = Config::from_str(&minimal_toml("scope = \"per-stable-file\"\n")).unwrap();
-        assert_eq!(cfg.watches[0].events, ClassSet::DEFAULT_PER_FILE);
+        let config = Config::from_str(&minimal_toml("scope = \"per-stable-file\"\n")).unwrap();
+        assert_eq!(config.watches[0].events, ClassSet::DEFAULT_PER_FILE);
     }
 
     #[test]
     fn explicit_events_overrides_default() {
-        let cfg = Config::from_str(&minimal_toml("events = [\"structure\"]\n")).unwrap();
-        assert_eq!(cfg.watches[0].events, ClassSet::STRUCTURE);
+        let config = Config::from_str(&minimal_toml("events = [\"structure\"]\n")).unwrap();
+        assert_eq!(config.watches[0].events, ClassSet::STRUCTURE);
     }
 
     #[test]
     fn explicit_events_accepts_all_three_classes() {
-        let cfg = Config::from_str(&minimal_toml(
+        let config = Config::from_str(&minimal_toml(
             "events = [\"structure\", \"content\", \"metadata\"]\n",
         ))
         .unwrap();
         assert_eq!(
-            cfg.watches[0].events,
+            config.watches[0].events,
             ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
         );
     }
 
     #[test]
     fn events_explicit_overrides_per_stable_file_default() {
-        let cfg = Config::from_str(&minimal_toml(
+        let config = Config::from_str(&minimal_toml(
             "scope = \"per-stable-file\"\nevents = [\"metadata\"]\n",
         ))
         .unwrap();
-        assert_eq!(cfg.watches[0].events, ClassSet::METADATA);
+        assert_eq!(config.watches[0].events, ClassSet::METADATA);
     }
 
     #[test]
@@ -1856,8 +1862,8 @@ mod tests {
         // Unknown values report individually — they don't poison the rest of the array. The watch
         // still fails validation overall, but each issue is collected.
         let toml = minimal_toml("events = [\"strucutre\", \"content\"]\n");
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
         assert!(errors[0].detail.contains("strucutre"));
@@ -1866,8 +1872,8 @@ mod tests {
     #[test]
     fn duplicate_event_class_emits_one_issue_per_extra_occurrence() {
         let toml = minimal_toml("events = [\"content\", \"content\", \"content\"]\n");
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(|e| e.kind == IssueKind::DuplicateEventClass));
     }
@@ -1877,8 +1883,8 @@ mod tests {
         // When scope fails, events falls back to the SubtreeRoot default so we don't double-report
         // a phantom events failure caused by the scope failure.
         let toml = minimal_toml("scope = \"weekly\"\n");
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1, "got {errors:?}");
         assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
         assert_eq!(errors[0].field, "scope");
@@ -1901,8 +1907,8 @@ mod tests {
         // operators don't re-read the TOML spec to find the bug.
         for padded in [" structure", "structure ", " structure ", "\tcontent"] {
             let toml = minimal_toml(&format!("events = [\"{padded}\"]\n"));
-            let err = Config::from_str(&toml).unwrap_err();
-            let errors = validation_errors(err);
+            let error = Config::from_str(&toml).unwrap_err();
+            let errors = validation_errors(error);
             assert_eq!(errors.len(), 1, "got {errors:?}");
             assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
             assert!(
@@ -1923,8 +1929,8 @@ mod tests {
         // Non-whitespace typos (`strucutre`) get the standard error, not the whitespace-specific
         // hint — keeps the message tight for the common typo case.
         let toml = minimal_toml("events = [\"strucutre\"]\n");
-        let err = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(&toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1, "got {errors:?}");
         assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
         assert!(
@@ -1936,25 +1942,25 @@ mod tests {
 
     #[test]
     fn explicit_events_does_not_alter_other_defaults() {
-        let cfg = Config::from_str(&minimal_toml("events = [\"structure\"]\n")).unwrap();
-        let w = &cfg.watches[0];
-        assert_eq!(w.scope, EffectScope::SubtreeRoot);
-        assert_eq!(w.settle, Duration::from_millis(200));
-        assert_eq!(w.max_settle, Duration::from_hours(1));
-        assert_eq!(w.scan, SubtreeScan::builder().build());
+        let config = Config::from_str(&minimal_toml("events = [\"structure\"]\n")).unwrap();
+        let watch = &config.watches[0];
+        assert_eq!(watch.scope, EffectScope::SubtreeRoot);
+        assert_eq!(watch.settle, Duration::from_millis(200));
+        assert_eq!(watch.max_settle, Duration::from_hours(1));
+        assert_eq!(watch.scan, SubtreeScan::builder().build());
     }
 
     #[test]
     fn pending_path_validates_via_lenient_canonicalize() {
-        let td = tempfile::tempdir().unwrap();
-        let pending = td.path().join("does-not-exist").join("leaf");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let pending = temp_dir.path().join("does-not-exist").join("leaf");
         let toml = format!(
             "[[watch]]\nname = \"p\"\npath = \"{}\"\nactions = [{{ exec = [\"echo\"] }}]",
             pending.display(),
         );
-        let cfg = Config::from_str(&toml).unwrap();
-        let WatchTarget::Static(path) = &cfg.watches[0].target else {
-            panic!("a literal path is a static target, got {:?}", cfg.watches[0].target);
+        let config = Config::from_str(&toml).unwrap();
+        let WatchTarget::Static(path) = &config.watches[0].target else {
+            panic!("a literal path is a static target, got {:?}", config.watches[0].target);
         };
         assert!(
             path.ends_with(std::path::Path::new("does-not-exist/leaf")),
@@ -1970,22 +1976,22 @@ mod tests {
     /// pipeline never feeds `source` back through `parse`.
     #[test]
     fn dynamic_prefix_canonical_glob_metachar_segment_stays_literal() {
-        let td = tempfile::tempdir().unwrap();
-        let canon = td.path().canonicalize().unwrap();
-        let weird = canon.join("weird[x]");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = temp_dir.path().canonicalize().unwrap();
+        let weird = canonical.join("weird[x]");
         std::fs::create_dir(&weird).unwrap();
-        let link = canon.join("link");
+        let link = canonical.join("link");
         std::os::unix::fs::symlink(&weird, &link).unwrap();
 
         let toml = format!(
             "[[watch]]\nname = \"d\"\npath = \"{}/*.log\"\nactions = [{{ exec = [\"echo\"] }}]",
             link.display(),
         );
-        let cfg = Config::from_str(&toml).unwrap();
-        let w = &cfg.watches[0];
+        let config = Config::from_str(&toml).unwrap();
+        let watch = &config.watches[0];
 
-        let WatchTarget::Dynamic(spec) = &w.target else {
-            panic!("a glob path is a dynamic target, got {:?}", w.target);
+        let WatchTarget::Dynamic(spec) = &watch.target else {
+            panic!("a glob path is a dynamic target, got {:?}", watch.target);
         };
         // Anchor resolved onto the real `weird[x]` directory — the `[x]` did not split the prefix:
         // the segment is part of the literal-prefix anchor, and only `*.log` is below it.
@@ -2040,10 +2046,10 @@ mod tests {
     #[test]
     fn pure_literal_path_dispatches_to_static() {
         let toml = "[[watch]]\nname = \"static\"\npath = \"/var/log/myapp\"\nactions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        assert_eq!(cfg.watches.len(), 1);
-        assert_eq!(cfg.watches[0].name, "static");
-        assert!(matches!(cfg.watches[0].target, WatchTarget::Static(_)));
+        let config = Config::from_str(toml).unwrap();
+        assert_eq!(config.watches.len(), 1);
+        assert_eq!(config.watches[0].name, "static");
+        assert!(matches!(config.watches[0].target, WatchTarget::Static(_)));
     }
 
     /// Path with `*` discriminator → dynamic dispatch → a target that carries the pattern.
@@ -2051,12 +2057,12 @@ mod tests {
     fn glob_star_path_dispatches_to_dynamic() {
         let toml =
             "[[watch]]\nname = \"dyn\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        assert_eq!(cfg.watches.len(), 1);
-        let w = &cfg.watches[0];
-        assert_eq!(w.name, "dyn");
-        let WatchTarget::Dynamic(spec) = &w.target else {
-            panic!("a glob path is a dynamic target, got {:?}", w.target);
+        let config = Config::from_str(toml).unwrap();
+        assert_eq!(config.watches.len(), 1);
+        let watch = &config.watches[0];
+        assert_eq!(watch.name, "dyn");
+        let WatchTarget::Dynamic(spec) = &watch.target else {
+            panic!("a glob path is a dynamic target, got {:?}", watch.target);
         };
         assert_eq!(spec.source(), "/srv/log/*");
     }
@@ -2066,16 +2072,16 @@ mod tests {
     fn question_mark_path_dispatches_to_dynamic() {
         let toml =
             "[[watch]]\nname = \"dyn\"\npath = \"/srv/?/data\"\nactions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        assert!(matches!(cfg.watches[0].target, WatchTarget::Dynamic(_)));
+        let config = Config::from_str(toml).unwrap();
+        assert!(matches!(config.watches[0].target, WatchTarget::Dynamic(_)));
     }
 
     /// Path with `[…]` → dynamic.
     #[test]
     fn bracket_path_dispatches_to_dynamic() {
         let toml = "[[watch]]\nname = \"dyn\"\npath = \"/srv/[a-z]/data\"\nactions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        assert!(matches!(cfg.watches[0].target, WatchTarget::Dynamic(_)));
+        let config = Config::from_str(toml).unwrap();
+        assert!(matches!(config.watches[0].target, WatchTarget::Dynamic(_)));
     }
 
     /// Path with `{a,b}` (brace expansion) → dynamic; the brace stays one glob component, so the
@@ -2084,9 +2090,9 @@ mod tests {
     fn brace_path_dispatches_to_dynamic() {
         let toml = "[[watch]]\nname = \"dyn\"\npath = \"/srv/log/{app,system}/access.log\"\n\
                     actions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        let WatchTarget::Dynamic(spec) = &cfg.watches[0].target else {
-            panic!("a glob path is a dynamic target, got {:?}", cfg.watches[0].target);
+        let config = Config::from_str(toml).unwrap();
+        let WatchTarget::Dynamic(spec) = &config.watches[0].target else {
+            panic!("a glob path is a dynamic target, got {:?}", config.watches[0].target);
         };
         assert_eq!(spec.literal_prefix_path(), Path::new("/srv/log"));
     }
@@ -2101,8 +2107,8 @@ mod tests {
             [[watch]]\nname = \"c\"\npath = \"/baz\"\nactions = [{ exec = [\"echo\"] }]\n\
             [[watch]]\nname = \"d\"\npath = \"/qux/{a,b}\"\nactions = [{ exec = [\"echo\"] }]\n\
         ";
-        let cfg = Config::from_str(toml).unwrap();
-        let kinds: Vec<(&str, bool)> = cfg
+        let config = Config::from_str(toml).unwrap();
+        let kinds: Vec<(&str, bool)> = config
             .watches
             .iter()
             .map(|w| (w.name.as_str(), matches!(w.target, WatchTarget::Dynamic(_))))
@@ -2118,8 +2124,8 @@ mod tests {
             [[watch]]\nname = \"foo\"\npath = \"/foo\"\nactions = [{ exec = [\"echo\"] }]\n\
             [[watch]]\nname = \"foo\"\npath = \"/foo/*\"\nactions = [{ exec = [\"echo\"] }]\n\
         ";
-        let err = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::DuplicateName);
         assert_eq!(errors[0].watch_index, Some(1));
@@ -2140,8 +2146,8 @@ mod tests {
     fn relative_dynamic_path_rejected_as_invalid_pattern() {
         let toml =
             "[[watch]]\nname = \"d\"\npath = \"var/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        let err = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(toml).unwrap_err();
+        let errors = validation_errors(error);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, IssueKind::InvalidPattern);
         assert!(errors[0].detail.contains("var/log/*"), "got {}", errors[0].detail);
@@ -2177,15 +2183,15 @@ mod tests {
     fn minimal_dynamic_watch_round_trips_with_defaults() {
         let toml =
             "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        let w = &cfg.watches[0];
-        assert_eq!(w.name, "logs");
-        assert!(matches!(w.target, WatchTarget::Dynamic(_)));
-        assert_eq!(w.scope, EffectScope::SubtreeRoot);
-        assert_eq!(w.settle, Duration::from_millis(200));
-        assert_eq!(w.max_settle, Duration::from_hours(1));
-        assert_eq!(w.events, ClassSet::DEFAULT_SUBTREE_ROOT);
-        assert_eq!(w.scan, SubtreeScan::builder().build());
+        let config = Config::from_str(toml).unwrap();
+        let watch = &config.watches[0];
+        assert_eq!(watch.name, "logs");
+        assert!(matches!(watch.target, WatchTarget::Dynamic(_)));
+        assert_eq!(watch.scope, EffectScope::SubtreeRoot);
+        assert_eq!(watch.settle, Duration::from_millis(200));
+        assert_eq!(watch.max_settle, Duration::from_hours(1));
+        assert_eq!(watch.events, ClassSet::DEFAULT_SUBTREE_ROOT);
+        assert_eq!(watch.scan, SubtreeScan::builder().build());
     }
 
     /// The full lowering grid: a dynamic block's knobs stay on its spec, as a static block's do,
@@ -2201,19 +2207,19 @@ mod tests {
                     events = [\"content\"]\n\
                     pattern = \"*.log\"\n\
                     recursive = false\nhidden = true\n";
-        let cfg = Config::from_str(toml).unwrap();
-        let w = &cfg.watches[0];
+        let config = Config::from_str(toml).unwrap();
+        let watch = &config.watches[0];
 
-        let WatchTarget::Dynamic(spec) = &w.target else {
-            panic!("a glob path is a dynamic target, got {:?}", w.target);
+        let WatchTarget::Dynamic(spec) = &watch.target else {
+            panic!("a glob path is a dynamic target, got {:?}", watch.target);
         };
         assert_eq!(spec.source(), "/srv/log/*");
-        assert_eq!(w.scope, EffectScope::PerStableFile);
-        assert_eq!(w.settle, Duration::from_millis(300));
-        assert_eq!(w.max_settle, Duration::from_millis(1200));
-        assert_eq!(w.events, ClassSet::CONTENT);
+        assert_eq!(watch.scope, EffectScope::PerStableFile);
+        assert_eq!(watch.settle, Duration::from_millis(300));
+        assert_eq!(watch.max_settle, Duration::from_millis(1200));
+        assert_eq!(watch.events, ClassSet::CONTENT);
         assert_eq!(
-            w.scan,
+            watch.scan,
             SubtreeScan::builder()
                 .hidden(true)
                 .pattern(GlobPattern::compile("*.log").expect("valid glob"))
@@ -2221,14 +2227,17 @@ mod tests {
                 .build()
         );
 
-        let req = w.to_attach_request();
-        let SubAttachTarget::Pattern(pattern) = &req.target else {
+        let request = watch.to_attach_request();
+        let SubAttachTarget::Pattern(pattern) = &request.target else {
             panic!("a dynamic watch's request is addressed to its pattern");
         };
         assert!(Arc::ptr_eq(pattern, spec), "one parsed pattern, shared");
-        assert_eq!((&req.scan, req.max_settle, req.events), (&w.scan, w.max_settle, w.events));
-        assert_eq!(req.parameters.settle, w.settle);
-        assert_eq!(req.parameters.spawn.scope(), w.scope);
+        assert_eq!(
+            (&request.scan, request.max_settle, request.events),
+            (&watch.scan, watch.max_settle, watch.events)
+        );
+        assert_eq!(request.parameters.settle, watch.settle);
+        assert_eq!(request.parameters.spawn.scope(), watch.scope);
     }
 
     /// Dynamic watches accept `pattern` (per-Sub include filter) and `exclude` (per-Sub exclude list)
@@ -2240,10 +2249,10 @@ mod tests {
                     actions = [{ exec = [\"echo\"] }]\n\
                     pattern = \"*.log\"\n\
                     exclude = [\"*.gz\"]\n";
-        let cfg = Config::from_str(toml).unwrap();
+        let config = Config::from_str(toml).unwrap();
         let glob = |source| GlobPattern::compile(source).expect("valid glob");
         assert_eq!(
-            cfg.watches[0].scan,
+            config.watches[0].scan,
             SubtreeScan::builder().pattern(glob("*.log")).exclude(glob("*.gz")).build()
         );
     }
@@ -2254,8 +2263,8 @@ mod tests {
     fn multiple_errors_in_one_dynamic_watch_accumulate() {
         let toml = "[[watch]]\nname = \"\"\npath = \"/foo/**/x\"\nactions = [{ exec = [] }]\n\
                     settle = \"0ms\"\nmax_depth = 0";
-        let err = Config::from_str(toml).unwrap_err();
-        let errors = validation_errors(err);
+        let error = Config::from_str(toml).unwrap_err();
+        let errors = validation_errors(error);
         let kinds: Vec<IssueKind> = errors.iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&IssueKind::EmptyName));
         assert!(kinds.contains(&IssueKind::InvalidPattern));
@@ -2270,14 +2279,14 @@ mod tests {
     #[test]
     fn fs_root_glob_pattern_accepted() {
         let toml = "[[watch]]\nname = \"root\"\npath = \"/*\"\nactions = [{ exec = [\"echo\"] }]";
-        let cfg = Config::from_str(toml).unwrap();
-        let WatchTarget::Dynamic(spec) = &cfg.watches[0].target else {
-            panic!("a glob path is a dynamic target, got {:?}", cfg.watches[0].target);
+        let config = Config::from_str(toml).unwrap();
+        let WatchTarget::Dynamic(spec) = &config.watches[0].target else {
+            panic!("a glob path is a dynamic target, got {:?}", config.watches[0].target);
         };
         assert_eq!(spec.literal_prefix_path(), Path::new("/"));
     }
 
-    mod from_path_with_meta {
+    mod from_path_with_metadata {
         use super::super::Config;
         use crate::FileMetadata;
         use std::path::Path;
@@ -2291,67 +2300,67 @@ mod tests {
         }
 
         #[test]
-        fn from_path_with_meta_returns_consistent_config_and_meta() {
+        fn returns_consistent_config_and_metadata() {
             let dir = TempDir::new().unwrap();
-            let p = dir.path().join("specter.toml");
-            write(&p, MINIMAL.as_bytes());
+            let path = dir.path().join("specter.toml");
+            write(&path, MINIMAL.as_bytes());
 
-            let (cfg, meta) = Config::from_path_with_metadata(&p).unwrap();
+            let (config, metadata) = Config::from_path_with_metadata(&path).unwrap();
 
-            assert_eq!(cfg.watches.len(), 1);
-            assert_eq!(cfg.watches[0].name, "x");
+            assert_eq!(config.watches.len(), 1);
+            assert_eq!(config.watches[0].name, "x");
 
             // Without intervening mutation, the lstat-equivalent re-capture compares bit-equal to
             // the atomically-captured meta — this is the steady-state invariant the driver's
             // settle-expiry filter relies on for "no change ⇒ no reload".
-            let lstat_meta = FileMetadata::from_path(&p).unwrap();
-            assert_eq!(meta, lstat_meta);
+            let lstat_metadata = FileMetadata::from_path(&path).unwrap();
+            assert_eq!(metadata, lstat_metadata);
 
-            assert_eq!(meta.size, MINIMAL.len() as u64);
+            assert_eq!(metadata.size, MINIMAL.len() as u64);
         }
 
         #[test]
-        fn from_path_with_meta_propagates_io_errors() {
+        fn propagates_io_errors() {
             let dir = TempDir::new().unwrap();
             let missing = dir.path().join("never-existed.toml");
 
-            let err = Config::from_path_with_metadata(&missing).unwrap_err();
-            assert!(matches!(err, super::super::ConfigError::Io { .. }));
+            let error = Config::from_path_with_metadata(&missing).unwrap_err();
+            assert!(matches!(error, super::super::ConfigError::Io { .. }));
         }
 
         #[test]
-        fn from_path_with_meta_propagates_parse_errors() {
+        fn propagates_parse_errors() {
             let dir = TempDir::new().unwrap();
-            let p = dir.path().join("broken.toml");
-            write(&p, b"this-is-not = = valid toml\n");
+            let path = dir.path().join("broken.toml");
+            write(&path, b"this-is-not = = valid toml\n");
 
-            let err = Config::from_path_with_metadata(&p).unwrap_err();
-            assert!(matches!(err, super::super::ConfigError::Parse { .. }));
+            let error = Config::from_path_with_metadata(&path).unwrap_err();
+            assert!(matches!(error, super::super::ConfigError::Parse { .. }));
         }
 
         #[test]
-        fn captured_meta_inode_pinned_against_atomic_save_during_read() {
+        fn captured_metadata_inode_pinned_against_atomic_save_during_read() {
             // The full atomic-capture invariant: `from_path_with_metadata`'s returned meta belongs
             // to the inode opened, even when the path is renamed out from under us between
             // `File::open` and any subsequent path-level stat. Simulates the atomic-save race by
-            // performing the rename after the call returns and confirming `meta` still reflects the
-            // original (now orphan) inode while a fresh path-level `from_path` reflects the
+            // performing the rename after the call returns and confirming `metadata` still reflects
+            // the original (now orphan) inode while a fresh path-level `from_path` reflects the
             // replacement.
             let dir = TempDir::new().unwrap();
-            let p = dir.path().join("specter.toml");
-            write(&p, MINIMAL.as_bytes());
+            let path = dir.path().join("specter.toml");
+            write(&path, MINIMAL.as_bytes());
 
-            let (cfg, meta) = Config::from_path_with_metadata(&p).unwrap();
-            assert_eq!(cfg.watches.len(), 1);
+            let (config, metadata) = Config::from_path_with_metadata(&path).unwrap();
+            assert_eq!(config.watches.len(), 1);
 
             // Atomic-save shape: replace path with a new inode.
             let staging = dir.path().join("specter.toml.new");
             write(&staging, MINIMAL.as_bytes());
-            std::fs::rename(&staging, &p).unwrap();
+            std::fs::rename(&staging, &path).unwrap();
 
-            let lstat_after_save = FileMetadata::from_path(&p).unwrap();
+            let lstat_after_save = FileMetadata::from_path(&path).unwrap();
             assert_ne!(
-                meta.inode, lstat_after_save.inode,
+                metadata.inode, lstat_after_save.inode,
                 "rename must produce a fresh inode at the path",
             );
             // The driver's lstat filter would detect this as `stored != current` and fire a reload;

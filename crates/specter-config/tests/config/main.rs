@@ -15,8 +15,8 @@ fn load(name: &str) -> Result<Config, ConfigError> {
     Config::from_path_with_metadata(&path).map(|(config, _)| config)
 }
 
-fn validation_errors(err: ConfigError) -> Vec<ValidationIssue> {
-    match err {
+fn validation_errors(error: ConfigError) -> Vec<ValidationIssue> {
+    match error {
         ConfigError::Validate { errors, .. } => errors,
         other => panic!("expected Validate, got {other:?}"),
     }

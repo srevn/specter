@@ -187,9 +187,9 @@ mod tests {
 
     /// The watch `wd`, on `/`: the table reads nothing of what a watch holds.
     fn entry(wd: libc::c_int) -> InotifyEntry {
-        let meta = std::fs::symlink_metadata("/").expect("a look at /");
-        let stat = EntryStat::from_metadata(&meta).expect("/ is a directory");
-        let held = WatchedObject::new(Arc::from(Path::new("/")), stat, &meta, ClassSet::EMPTY);
+        let metadata = std::fs::symlink_metadata("/").expect("a look at /");
+        let stat = EntryStat::from_metadata(&metadata).expect("/ is a directory");
+        let held = WatchedObject::new(Arc::from(Path::new("/")), stat, &metadata, ClassSet::EMPTY);
         InotifyEntry { wd, held }
     }
 

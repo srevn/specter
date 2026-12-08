@@ -11,7 +11,7 @@ fn first_line(env: &[(&str, &str)]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_specter"))
         .arg("run")
         .arg("--config")
-        .arg(&sb.cfg)
+        .arg(&sb.config)
         .arg("--socket")
         .arg(&sb.socket)
         .args(["--log-destination", "stderr", "--log-level", "info"])

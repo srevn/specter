@@ -364,20 +364,21 @@ mod tests {
 
     #[test]
     fn run_missing_config_fails() {
-        let err = parse(&["specter", "run"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        let error = parse(&["specter", "run"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
     fn run_concurrency_zero_rejected() {
-        let err = parse(&["specter", "run", "--config", "/foo", "--concurrency", "0"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        let error =
+            parse(&["specter", "run", "--config", "/foo", "--concurrency", "0"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]
     fn no_subcommand_shows_help() {
-        let err = parse(&["specter"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
+        let error = parse(&["specter"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
     }
 
     #[test]
@@ -416,8 +417,8 @@ mod tests {
 
     #[test]
     fn show_requires_name() {
-        let err = parse(&["specter", "show"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        let error = parse(&["specter", "show"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
@@ -437,9 +438,9 @@ mod tests {
 
     #[test]
     fn wait_rejects_invalid_timeout() {
-        let err =
+        let error =
             parse(&["specter", "wait", "my-watch", "--timeout", "not-a-duration"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]
@@ -468,8 +469,9 @@ mod tests {
 
     #[test]
     fn absorb_rejects_invalid_for_duration() {
-        let err = parse(&["specter", "absorb", "my-watch", "--for", "not-a-duration"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        let error =
+            parse(&["specter", "absorb", "my-watch", "--for", "not-a-duration"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]
@@ -507,9 +509,9 @@ mod tests {
 
     #[test]
     fn top_level_help_lists_every_subcommand() {
-        let mut cmd = Cli::command();
+        let mut command = Cli::command();
         let mut buf: Vec<u8> = Vec::new();
-        cmd.write_long_help(&mut buf).unwrap();
+        command.write_long_help(&mut buf).unwrap();
         let help = String::from_utf8(buf).unwrap();
         for verb in [
             "run", "status", "list", "show", "disable", "enable", "absorb", "reload", "tail",
@@ -521,8 +523,8 @@ mod tests {
 
     #[test]
     fn version_flag_recognised_at_top_level() {
-        let err = parse(&["specter", "--version"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+        let error = parse(&["specter", "--version"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
     }
 
     /// `--color` rides on every client verb via the flattened [`ClientArgs`], defaults to

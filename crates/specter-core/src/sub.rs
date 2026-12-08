@@ -203,8 +203,13 @@ impl MintState {
 /// config/mask — demonstrated unrepresentable:
 ///
 /// ```compile_fail
-/// use specter_core::SubParams;
-/// let _ = |p: SubParams| p.events;
+/// use specter_core::SubParameters;
+/// let _ = |p: SubParameters| p.events;
+/// ```
+///
+/// ```
+/// use specter_core::SubParameters;
+/// let _ = |p: SubParameters| p.settle;
 /// ```
 #[derive(Clone, Debug)]
 pub struct SubParameters {
@@ -954,8 +959,8 @@ mod tests {
         )
     }
 
-    fn program_with(p: Placeholder) -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::Placeholder(p)])], Duration::MAX)
+    fn program_with(placeholder: Placeholder) -> Arc<ActionProgram> {
+        single_exec_program([ArgTemplate::new([ArgPart::Placeholder(placeholder)])], Duration::MAX)
     }
 
     /// What a fixture Sub runs: `program` at `scope`, debounced at `SETTLE`.
@@ -970,7 +975,7 @@ mod tests {
 
     #[test]
     fn references_diff_derived_for_each_diff_placeholder() {
-        for p in [
+        for placeholder in [
             Placeholder::Created,
             Placeholder::Deleted,
             Placeholder::Modified,
@@ -978,8 +983,8 @@ mod tests {
             Placeholder::RenamedTo,
         ] {
             assert!(
-                program_with(p).references_diff_derived(),
-                "references_diff_derived must be true for {p:?}"
+                program_with(placeholder).references_diff_derived(),
+                "references_diff_derived must be true for {placeholder:?}"
             );
         }
     }
@@ -991,7 +996,7 @@ mod tests {
         // but not diff-derived). Including `Excluded` here is the load-bearing assertion of the
         // `is_multivalue` / `is_diff_derived` split — using the `Excluded` variant in a template
         // must NOT ratchet `Sub.needs_diff` true.
-        for p in [
+        for placeholder in [
             Placeholder::Path,
             Placeholder::Relative,
             Placeholder::Anchor,
@@ -1001,8 +1006,8 @@ mod tests {
             Placeholder::Excluded,
         ] {
             assert!(
-                !program_with(p).references_diff_derived(),
-                "references_diff_derived must be false for non-diff-derived {p:?}"
+                !program_with(placeholder).references_diff_derived(),
+                "references_diff_derived must be false for non-diff-derived {placeholder:?}"
             );
         }
     }
@@ -1030,9 +1035,9 @@ mod tests {
     #[test]
     fn fresh_sub_starts_unfired() {
         let sub = declared(ProfileId::default(), "build");
-        let h = sub.fire_history().expect("spawn reaction carries history");
-        assert!(h.last_fired_at.is_none(), "no fire timestamp");
-        assert_eq!(h.fire_count, 0, "no cumulative fires");
+        let history = sub.fire_history().expect("spawn reaction carries history");
+        assert!(history.last_fired_at.is_none(), "no fire timestamp");
+        assert_eq!(history.fire_count, 0, "no cumulative fires");
     }
 
     /// `record_fired` accumulates per-pass counts into `fire_count` and stamps `last_fired_at` with
@@ -1044,16 +1049,16 @@ mod tests {
         let sub = reg.insert(declared(profile, "build"));
         let t0 = Instant::now();
         reg.record_fired(sub, NonZeroU32::MIN, t0);
-        let h = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
-        assert_eq!(h.fire_count, 1, "first fire bumps count by 1");
-        assert_eq!(h.last_fired_at, Some(t0), "first fire stamps timestamp");
+        let first_history = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
+        assert_eq!(first_history.fire_count, 1, "first fire bumps count by 1");
+        assert_eq!(first_history.last_fired_at, Some(t0), "first fire stamps timestamp");
 
         // A PerStableFile-style aggregation: count=3 adds to the running total, timestamp advances.
         let t1 = t0 + Duration::from_millis(10);
         reg.record_fired(sub, NonZeroU32::new(3).expect("three"), t1);
-        let h = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
-        assert_eq!(h.fire_count, 4, "second fire aggregates: 1 + 3 = 4");
-        assert_eq!(h.last_fired_at, Some(t1), "timestamp advances");
+        let second_history = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
+        assert_eq!(second_history.fire_count, 4, "second fire aggregates: 1 + 3 = 4");
+        assert_eq!(second_history.last_fired_at, Some(t1), "timestamp advances");
 
         // Stale id is a silent no-op.
         let _ = reg.remove(sub).expect("removed");
@@ -1088,10 +1093,10 @@ mod tests {
     fn registry_iter_keys_round_trip_through_get() {
         let mut reg = SubRegistry::new();
         let profile = ProfileId::default();
-        let mk = |name: &str| declared(profile, name);
-        let a = reg.insert(mk("a"));
-        let b = reg.insert(mk("b"));
-        let c = reg.insert(mk("c"));
+        let declared_sub = |name: &str| declared(profile, name);
+        let a = reg.insert(declared_sub("a"));
+        let b = reg.insert(declared_sub("b"));
+        let c = reg.insert(declared_sub("c"));
         let _ = reg.remove(b);
 
         let mut iter_keys: Vec<SubId> = reg
@@ -1284,7 +1289,7 @@ mod tests {
     fn sub_registry_diff_is_empty_per_bucket() {
         assert!(SubRegistryDiff::default().is_empty(), "default is empty");
 
-        let req = || SubAttachRequest {
+        let request = || SubAttachRequest {
             name: "a".into(),
             target: SubAttachTarget::At(SubAttachAnchor::Path("/a".into())),
             scan: SubtreeScan::builder().build(),
@@ -1293,22 +1298,22 @@ mod tests {
             parameters: params(anchor_only_program(), EffectScope::SubtreeRoot),
         };
 
-        for (label, d) in [
-            ("added", SubRegistryDiff { added: vec![req()], ..Default::default() }),
+        for (label, diff) in [
+            ("added", SubRegistryDiff { added: vec![request()], ..Default::default() }),
             (
                 "removed",
                 SubRegistryDiff { removed: vec![CompactString::from("a")], ..Default::default() },
             ),
             (
                 "modified_identity",
-                SubRegistryDiff { modified_identity: vec![req()], ..Default::default() },
+                SubRegistryDiff { modified_identity: vec![request()], ..Default::default() },
             ),
             (
                 "modified_parameters",
-                SubRegistryDiff { modified_parameters: vec![req()], ..Default::default() },
+                SubRegistryDiff { modified_parameters: vec![request()], ..Default::default() },
             ),
         ] {
-            assert!(!d.is_empty(), "populating `{label}` must flip is_empty to false");
+            assert!(!diff.is_empty(), "populating `{label}` must flip is_empty to false");
         }
     }
 
@@ -1324,7 +1329,7 @@ mod tests {
 
         let new_program = program_with(Placeholder::Created);
         let new_settle = SETTLE + SETTLE;
-        let s = reg
+        let rebound = reg
             .rebind(
                 sub,
                 SubParameters {
@@ -1334,19 +1339,19 @@ mod tests {
             )
             .expect("a live Sub rebinds");
 
-        let h = s.fire_history().expect("spawn reaction carries history");
+        let history = rebound.fire_history().expect("spawn reaction carries history");
         assert_eq!(
-            h.last_fired_at,
+            history.last_fired_at,
             Some(fired_at),
             "last_fired_at preserved — operator-facing fire history",
         );
-        assert_eq!(h.fire_count, 7, "fire_count preserved across rebind");
-        assert_eq!(s.name, "build", "name preserved");
-        assert_eq!(s.profile, profile, "profile preserved");
-        assert!(s.minted_by().is_none(), "minted_by preserved");
-        let spec = s.spawn_spec().expect("spawn reaction carries a spec");
+        assert_eq!(history.fire_count, 7, "fire_count preserved across rebind");
+        assert_eq!(rebound.name, "build", "name preserved");
+        assert_eq!(rebound.profile, profile, "profile preserved");
+        assert!(rebound.minted_by().is_none(), "minted_by preserved");
+        let spec = rebound.spawn_spec().expect("spawn reaction carries a spec");
         assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
-        assert_eq!(s.settle(), new_settle, "settle replaced");
+        assert_eq!(rebound.settle(), new_settle, "settle replaced");
         assert!(Arc::ptr_eq(spec.program(), &new_program), "program Arc replaced (no rewrap)");
         assert!(
             spec.needs_diff(),
@@ -1363,8 +1368,8 @@ mod tests {
         let profile = ProfileId::default();
         let sub = reg.insert(declared(profile, "build"));
         let _ = reg.remove(sub).expect("removed");
-        let res = reg.rebind(sub, params(anchor_only_program(), EffectScope::SubtreeRoot));
-        assert!(res.is_none(), "stale SubId yields None");
+        let rebound = reg.rebind(sub, params(anchor_only_program(), EffectScope::SubtreeRoot));
+        assert!(rebound.is_none(), "stale SubId yields None");
     }
 
     /// A mint spec over an arbitrary subtree scan, its mints running the fixture program at `scope`
@@ -1508,10 +1513,10 @@ mod tests {
             // All four named values pairwise distinct: each occupies its own bit position (verifies
             // the constants haven't drifted).
             let all = [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
-            for (i, a) in all.iter().enumerate() {
-                for (j, b) in all.iter().enumerate() {
-                    if i != j {
-                        assert_ne!(a, b, "bit constants must be pairwise distinct");
+            for (first_index, first) in all.iter().enumerate() {
+                for (second_index, second) in all.iter().enumerate() {
+                    if first_index != second_index {
+                        assert_ne!(first, second, "bit constants must be pairwise distinct");
                     }
                 }
             }
@@ -1519,41 +1524,41 @@ mod tests {
 
         #[test]
         fn or_combines_bits() {
-            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert!(s.intersects(ClassSet::STRUCTURE));
-            assert!(s.intersects(ClassSet::CONTENT));
-            assert!(!s.intersects(ClassSet::METADATA));
+            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert!(set.intersects(ClassSet::STRUCTURE));
+            assert!(set.intersects(ClassSet::CONTENT));
+            assert!(!set.intersects(ClassSet::METADATA));
         }
 
         #[test]
         fn or_assign_combines_in_place() {
-            let mut s = ClassSet::STRUCTURE;
-            s |= ClassSet::CONTENT;
-            assert_eq!(s, ClassSet::STRUCTURE | ClassSet::CONTENT);
+            let mut set = ClassSet::STRUCTURE;
+            set |= ClassSet::CONTENT;
+            assert_eq!(set, ClassSet::STRUCTURE | ClassSet::CONTENT);
         }
 
         #[test]
         fn and_intersects_bits() {
-            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert_eq!(s & ClassSet::STRUCTURE, ClassSet::STRUCTURE);
-            assert_eq!(s & ClassSet::METADATA, ClassSet::EMPTY);
+            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert_eq!(set & ClassSet::STRUCTURE, ClassSet::STRUCTURE);
+            assert_eq!(set & ClassSet::METADATA, ClassSet::EMPTY);
         }
 
         #[test]
         fn and_assign_intersects_in_place() {
-            let mut s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            s &= ClassSet::CONTENT | ClassSet::METADATA;
-            assert_eq!(s, ClassSet::CONTENT);
+            let mut set = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            set &= ClassSet::CONTENT | ClassSet::METADATA;
+            assert_eq!(set, ClassSet::CONTENT);
         }
 
         #[test]
         fn contains_requires_full_membership() {
-            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert!(s.contains(ClassSet::STRUCTURE));
-            assert!(s.contains(ClassSet::CONTENT));
-            assert!(s.contains(ClassSet::STRUCTURE | ClassSet::CONTENT));
-            assert!(!s.contains(ClassSet::METADATA));
-            assert!(!s.contains(ClassSet::CONTENT | ClassSet::METADATA));
+            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert!(set.contains(ClassSet::STRUCTURE));
+            assert!(set.contains(ClassSet::CONTENT));
+            assert!(set.contains(ClassSet::STRUCTURE | ClassSet::CONTENT));
+            assert!(!set.contains(ClassSet::METADATA));
+            assert!(!set.contains(ClassSet::CONTENT | ClassSet::METADATA));
         }
 
         /// `contains(EMPTY)` returns `false` — guards against the bitflags footgun where
@@ -1575,10 +1580,10 @@ mod tests {
 
         #[test]
         fn intersects_overlap_is_true() {
-            let s = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert!(s.intersects(ClassSet::STRUCTURE));
-            assert!(s.intersects(ClassSet::STRUCTURE | ClassSet::METADATA));
-            assert!(!s.intersects(ClassSet::METADATA));
+            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
+            assert!(set.intersects(ClassSet::STRUCTURE));
+            assert!(set.intersects(ClassSet::STRUCTURE | ClassSet::METADATA));
+            assert!(!set.intersects(ClassSet::METADATA));
         }
 
         /// A set debugs as the names of its classes, the way a log line shows an event's.

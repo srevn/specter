@@ -256,8 +256,8 @@ mod tests {
             },
         });
 
-        let owners = |o: &StepOutput| -> Vec<ProfileId> {
-            o.probe_ops().iter().map(ProbeOp::owner).collect()
+        let owners = |output: &StepOutput| -> Vec<ProfileId> {
+            output.probe_ops().iter().map(ProbeOp::owner).collect()
         };
         let expected = vec![profile1, profile2];
         // Owner-ordered by construction, before any seal.
@@ -373,23 +373,27 @@ mod tests {
         let sub_a = key(2);
         let sub_b = key(5);
         let profile = key(7);
-        let lo_resource = key(1);
-        let hi_resource = key(9);
-        // Push out of order: (sub_b, hi), (sub_a, hi), (sub_a, lo).
+        let lower_resource = key(1);
+        let higher_resource = key(9);
+        // Push out of order: (sub_b, higher_resource), (sub_a, higher_resource), (sub_a,
+        // lower_resource).
         let mut out = StepOutput::default();
-        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile }, hi_resource));
+        out.push_effect(effect(EffectKey::Subtree { sub: sub_b, profile }, higher_resource));
         out.push_effect(effect(
-            EffectKey::PerFile { sub: sub_a, profile, resource: hi_resource },
-            hi_resource,
+            EffectKey::PerFile { sub: sub_a, profile, resource: higher_resource },
+            higher_resource,
         ));
         out.push_effect(effect(
-            EffectKey::PerFile { sub: sub_a, profile, resource: lo_resource },
-            lo_resource,
+            EffectKey::PerFile { sub: sub_a, profile, resource: lower_resource },
+            lower_resource,
         ));
 
         out.sort_for_emission();
 
         let keys: Vec<(SubId, ResourceId)> = out.effects().iter().map(Effect::sort_key).collect();
-        assert_eq!(keys, vec![(sub_a, lo_resource), (sub_a, hi_resource), (sub_b, hi_resource)]);
+        assert_eq!(
+            keys,
+            vec![(sub_a, lower_resource), (sub_a, higher_resource), (sub_b, higher_resource)]
+        );
     }
 }

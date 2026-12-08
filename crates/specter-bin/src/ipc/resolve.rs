@@ -450,13 +450,13 @@ mod tests {
     /// fall-through; the message names the source and the absolute-path requirement.
     #[test]
     fn resolve_relative_override_is_hard_error() {
-        let cli_err = resolve(Some(Path::new("relative/x.sock")), env_of(&[])).unwrap_err();
-        assert!(matches!(cli_err, ResolveError::NonAbsolute { source: SocketSource::Cli, .. }));
-        let msg = cli_err.to_string();
-        assert!(msg.contains("--socket") && msg.contains("absolute"), "got: {msg}");
+        let cli_error = resolve(Some(Path::new("relative/x.sock")), env_of(&[])).unwrap_err();
+        assert!(matches!(cli_error, ResolveError::NonAbsolute { source: SocketSource::Cli, .. }));
+        let message = cli_error.to_string();
+        assert!(message.contains("--socket") && message.contains("absolute"), "got: {message}");
 
-        let env_err = resolve(None, env_of(&[("SPECTER_SOCK", "rel/x.sock")])).unwrap_err();
-        assert!(matches!(env_err, ResolveError::NonAbsolute { source: SocketSource::Env, .. }));
+        let env_error = resolve(None, env_of(&[("SPECTER_SOCK", "rel/x.sock")])).unwrap_err();
+        assert!(matches!(env_error, ResolveError::NonAbsolute { source: SocketSource::Env, .. }));
     }
 
     /// The length check reserves the bind-time staging suffix: a path at exactly the limit resolves,
@@ -472,14 +472,14 @@ mod tests {
 
         let over_limit = format!("/{}", "a".repeat(MAX_SOCKET_PATH_LEN));
         assert_eq!(over_limit.len(), MAX_SOCKET_PATH_LEN + 1);
-        let over_err = resolve(Some(Path::new(&over_limit)), env_of(&[])).unwrap_err();
+        let over_error = resolve(Some(Path::new(&over_limit)), env_of(&[])).unwrap_err();
         assert!(
-            matches!(over_err, ResolveError::TooLong { source: SocketSource::Cli, .. }),
+            matches!(over_error, ResolveError::TooLong { source: SocketSource::Cli, .. }),
             "an over-long --socket override is a source-attributed TooLong error",
         );
         assert!(
-            over_err.to_string().contains("from --socket"),
-            "the overlength error must name its source: {over_err}",
+            over_error.to_string().contains("from --socket"),
+            "the overlength error must name its source: {over_error}",
         );
     }
 

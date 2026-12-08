@@ -89,19 +89,19 @@ mod tests {
     #[test]
     fn from_metadata_populates_every_field() {
         let dir = TempDir::new().unwrap();
-        let p = dir.path().join("a.toml");
-        write(&p, b"hello");
+        let path = dir.path().join("a.toml");
+        write(&path, b"hello");
 
-        let meta = FileMetadata::from_path(&p).unwrap();
+        let metadata = FileMetadata::from_path(&path).unwrap();
 
-        assert_ne!(meta.inode, 0, "inode should be non-zero on any real FS");
-        assert_eq!(meta.size, 5);
+        assert_ne!(metadata.inode, 0, "inode should be non-zero on any real FS");
+        assert_eq!(metadata.size, 5);
         // mtime is seconds since epoch; any test running after ~1970 is positive. nsec sub-second
         // component depends on FS resolution (APFS/ext4 = ns-resolved; FAT-family = 0).
-        assert!(meta.mtime_sec > 0, "mtime should reflect current epoch");
+        assert!(metadata.mtime_sec > 0, "mtime should reflect current epoch");
         // mode always carries file-type bits from the kernel; a real lstat on a regular file is
         // `S_IFREG | <perm bits>`, never 0.
-        assert_ne!(meta.mode, 0, "mode should always carry file-type bits");
+        assert_ne!(metadata.mode, 0, "mode should always carry file-type bits");
     }
 
     #[test]
@@ -112,13 +112,13 @@ mod tests {
         write(&target, b"hello");
         std::os::unix::fs::symlink(&target, &link).expect("symlink");
 
-        let meta_target = FileMetadata::from_path(&target).unwrap();
-        let meta_link = FileMetadata::from_path(&link).unwrap();
+        let target_metadata = FileMetadata::from_path(&target).unwrap();
+        let link_metadata = FileMetadata::from_path(&link).unwrap();
 
         // Symlink-follow: both paths resolve to the same inode, so the captured metas are bit-equal.
         // Lstat-only would diverge here.
         assert_eq!(
-            meta_target, meta_link,
+            target_metadata, link_metadata,
             "from_path must follow symlinks (matches File::open semantics)"
         );
     }
@@ -128,38 +128,38 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("never-existed.toml");
 
-        let err = FileMetadata::from_path(&missing).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        let error = FileMetadata::from_path(&missing).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
     fn mode_changes_on_chmod_while_mtime_holds() {
         // Closes the chmod-after-EACCES recovery hole: a permissions flip that doesn't touch content
-        // must still register as a FileMeta delta, otherwise the lstat-filter would never re-trigger
-        // a load attempt after the daemon was locked out.
+        // must still register as a FileMetadata delta, otherwise the lstat-filter would never
+        // re-trigger a load attempt after the daemon was locked out.
         let dir = TempDir::new().unwrap();
-        let p = dir.path().join("a.toml");
-        write(&p, b"hello");
-        let mut perms = std::fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o644);
-        std::fs::set_permissions(&p, perms).unwrap();
+        let path = dir.path().join("a.toml");
+        write(&path, b"hello");
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o644);
+        std::fs::set_permissions(&path, permissions).unwrap();
 
-        let before = FileMetadata::from_path(&p).unwrap();
+        let old = FileMetadata::from_path(&path).unwrap();
 
-        let mut perms = std::fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&p, perms).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o600);
+        std::fs::set_permissions(&path, permissions).unwrap();
 
-        let after = FileMetadata::from_path(&p).unwrap();
+        let new = FileMetadata::from_path(&path).unwrap();
 
         assert_ne!(
-            before.mode, after.mode,
+            old.mode, new.mode,
             "mode must move on chmod (before={:o}, after={:o})",
-            before.mode, after.mode,
+            old.mode, new.mode,
         );
         assert_eq!(
-            (before.mtime_sec, before.mtime_nsec),
-            (after.mtime_sec, after.mtime_nsec),
+            (old.mtime_sec, old.mtime_nsec),
+            (new.mtime_sec, new.mtime_nsec),
             "mtime must NOT move on chmod (the whole reason mode carries its weight)",
         );
     }
@@ -167,33 +167,33 @@ mod tests {
     #[test]
     fn fstat_on_open_handle_is_inode_pinned_across_rename() {
         // The atomicity claim of `Config::from_path_with_metadata`: once `File::open` binds f to
-        // inode-X, `f.metadata()` keeps returning inode-X's meta regardless of subsequent path-level
-        // renames. Verifies the building block independently of the Config wrapper.
+        // inode-X, `file.metadata()` keeps returning inode-X's meta regardless of subsequent
+        // path-level renames. Verifies the building block independently of the Config wrapper.
         //
         // Every fingerprinted field is rename-stable: rename moves the path, not the inode's bytes
         // / mtime / mode / ownership. The full struct equality below pins the property end-to-end.
         let dir = TempDir::new().unwrap();
-        let p = dir.path().join("a.toml");
-        write(&p, b"original");
+        let path = dir.path().join("a.toml");
+        write(&path, b"original");
 
-        let f = std::fs::File::open(&p).unwrap();
-        let m_open = FileMetadata::from_metadata(&f.metadata().unwrap());
+        let file = std::fs::File::open(&path).unwrap();
+        let open_metadata = FileMetadata::from_metadata(&file.metadata().unwrap());
 
         let backup = dir.path().join("a.toml.bak");
-        std::fs::rename(&p, &backup).unwrap();
-        write(&p, b"replacement-with-different-length-bytes");
+        std::fs::rename(&path, &backup).unwrap();
+        write(&path, b"replacement-with-different-length-bytes");
 
-        let m_after_rename = FileMetadata::from_metadata(&f.metadata().unwrap());
-        let m_path = FileMetadata::from_path(&p).unwrap();
+        let after_rename_metadata = FileMetadata::from_metadata(&file.metadata().unwrap());
+        let path_metadata = FileMetadata::from_path(&path).unwrap();
 
         assert_eq!(
-            m_open, m_after_rename,
+            open_metadata, after_rename_metadata,
             "fstat on open fd must hold every field across rename — \
              the orphan inode's content, mtime, mode, and ownership \
              are inode-bound, not path-bound",
         );
         assert_ne!(
-            m_open.inode, m_path.inode,
+            open_metadata.inode, path_metadata.inode,
             "atomic-save (rename) creates a fresh inode at the path",
         );
     }

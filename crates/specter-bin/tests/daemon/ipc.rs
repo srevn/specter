@@ -34,10 +34,10 @@ fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
     Ok(line)
 }
 
-fn status(socket: &Path) -> StatusResponseSnap {
+fn status(socket: &Path) -> StatusResponseSnapshot {
     let line = one_shot(socket, r#"{"op":"status"}"#).expect("status request");
     match serde_json::from_str(line.trim_end()).expect("parse status") {
-        ResponseSnap::Status(s) => s,
+        ResponseSnapshot::Status(s) => s,
         other => panic!("expected Status, got {other:?}"),
     }
 }
@@ -49,16 +49,16 @@ fn status(socket: &Path) -> StatusResponseSnap {
 ///
 /// `last_reload` flattens on the wire — the daemon emits `last_reload_at` and `last_reload_via`
 /// directly alongside the peer fields on the `Some` side, and omits both entirely on the `None` side.
-/// The snap mirrors that shape via `#[serde(flatten, default)]` over an `Option<LastReloadSnap>` so
-/// a partial wire form (one of the two keys present) fails the integration deserialize loudly, just
-/// like the daemon-side wire type.
+/// The snapshot mirrors that shape via `#[serde(flatten, default)]` over an
+/// `Option<LastReloadSnapshot>` so a partial wire form (one of the two keys present) fails the
+/// integration deserialize loudly, just like the daemon-side wire type.
 #[derive(Debug, Deserialize)]
-struct StatusResponseSnap {
+struct StatusResponseSnapshot {
     uptime_secs: u64,
     start_wall: String,
     reload_count: u64,
     #[serde(flatten, default)]
-    last_reload: Option<LastReloadSnap>,
+    last_reload: Option<LastReloadSnapshot>,
     sub_total: usize,
     sub_disabled_toml: usize,
     sub_disabled_runtime: usize,
@@ -72,9 +72,9 @@ struct StatusResponseSnap {
 /// (`last_reload_at`, `last_reload_via`) on the `Some` side. Defined here so the integration test's
 /// wire-shape pin is independent of the daemon-side type's `pub(crate)` visibility.
 #[derive(Debug, Deserialize)]
-struct LastReloadSnap {
+struct LastReloadSnapshot {
     last_reload_at: String,
-    last_reload_via: ReloadTriggerSnap,
+    last_reload_via: ReloadTriggerSnapshot,
 }
 
 /// Mirror of `WireReloadTrigger`. Typed mirror (rather than `Option<String>`) so a rename on the
@@ -82,7 +82,7 @@ struct LastReloadSnap {
 /// on stale text.
 #[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum ReloadTriggerSnap {
+enum ReloadTriggerSnapshot {
     Sighup,
     Auto,
     Ipc,
@@ -92,11 +92,11 @@ enum ReloadTriggerSnap {
 /// fails the parse, which names it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum ResponseSnap {
+enum ResponseSnapshot {
     Ok,
-    Status(StatusResponseSnap),
-    List(ListResponseSnap),
-    Show(ShowResponseSnap),
+    Status(StatusResponseSnapshot),
+    List(ListResponseSnapshot),
+    Show(ShowResponseSnapshot),
     Err { code: String, error: String },
 }
 
@@ -104,21 +104,21 @@ enum ResponseSnap {
 /// tests assert against are modelled; unknown wire fields are deserialized into `_` via `serde`'s
 /// default deny-unknown-fields-off behaviour.
 #[derive(Debug, Deserialize)]
-struct ListResponseSnap {
-    rows: Vec<ListRowSnap>,
+struct ListResponseSnapshot {
+    rows: Vec<ListRowSnapshot>,
 }
 
 #[derive(Debug, Deserialize)]
-struct ListRowSnap {
+struct ListRowSnapshot {
     name: String,
     state: Option<String>,
-    disabled: Option<DisabledSourceSnap>,
+    disabled: Option<DisabledSourceSnapshot>,
 }
 
 /// Mirror of `DisabledSource`. Names + `snake_case` rename match the wire serialization.
 #[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum DisabledSourceSnap {
+enum DisabledSourceSnapshot {
     Runtime,
     Toml,
 }
@@ -127,7 +127,7 @@ enum DisabledSourceSnap {
 /// fails the parse, which names it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum ShowResponseSnap {
+enum ShowResponseSnapshot {
     Active { name: String },
     Unknown { name: String },
 }
@@ -143,18 +143,21 @@ fn status_round_trip() {
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let s = status(&sb.socket);
-    assert_eq!(s.sub_total, 0, "empty config ⇒ zero attached");
-    assert_eq!(s.sub_disabled_toml, 0);
-    assert_eq!(s.sub_disabled_runtime, 0);
-    assert_eq!(s.profile_active, 0);
-    assert_eq!(s.discovery_active, 0);
-    assert_eq!(s.reload_count, 0, "no reload triggered yet");
-    assert!(s.last_reload.is_none(), "no reload yet ⇒ paired last_reload absent on the wire");
-    assert!(!s.start_wall.is_empty(), "start_wall projection writes a non-empty RFC 3339 token");
-    assert_eq!(s.config_path, sb.cfg, "projection reports config path");
-    assert!(s.uptime_secs < 60, "the daemon started moments ago, in seconds");
-    assert_eq!(s.socket_path, sb.socket, "projection reports bound path");
+    let status = status(&sb.socket);
+    assert_eq!(status.sub_total, 0, "empty config ⇒ zero attached");
+    assert_eq!(status.sub_disabled_toml, 0);
+    assert_eq!(status.sub_disabled_runtime, 0);
+    assert_eq!(status.profile_active, 0);
+    assert_eq!(status.discovery_active, 0);
+    assert_eq!(status.reload_count, 0, "no reload triggered yet");
+    assert!(status.last_reload.is_none(), "no reload yet ⇒ paired last_reload absent on the wire");
+    assert!(
+        !status.start_wall.is_empty(),
+        "start_wall projection writes a non-empty RFC 3339 token"
+    );
+    assert_eq!(status.config_path, sb.config, "projection reports config path");
+    assert!(status.uptime_secs < 60, "the daemon started moments ago, in seconds");
+    assert_eq!(status.socket_path, sb.socket, "projection reports bound path");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -215,8 +218,8 @@ fn socket_mode_is_0600() {
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let meta = fs::metadata(&sb.socket).expect("lstat bound socket");
-    let mode = meta.permissions().mode() & 0o777;
+    let metadata = fs::metadata(&sb.socket).expect("lstat bound socket");
+    let mode = metadata.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "socket must be owner-only (0o600); got {mode:o}");
 
     let exit = terminate(child);
@@ -253,9 +256,9 @@ fn malformed_request_returns_err() {
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, "not json").expect("send malformed");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::Err { code, error } => {
+    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
+    match response {
+        ResponseSnapshot::Err { code, error } => {
             assert_eq!(code, "malformed", "code matches ERR_MALFORMED");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
@@ -276,9 +279,9 @@ fn unknown_op_returns_err() {
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"frobnicate"}"#).expect("send unknown op");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::Err { code, error } => {
+    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
+    match response {
+        ResponseSnapshot::Err { code, error } => {
             assert_eq!(code, "malformed", "unknown op surfaces as malformed");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
@@ -302,19 +305,19 @@ fn reload_via_ipc_increments_counters() {
     assert_eq!(status(&sb.socket).reload_count, 0, "no reload yet");
 
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
-    let reply_snap: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(reply_snap, ResponseSnap::Ok), "got {reply_snap:?}");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let after = status(&sb.socket);
     assert_eq!(after.reload_count, 1, "the reload is counted");
-    let lr = after.last_reload.as_ref().expect("successful reload stamps `last_reload`");
+    let last_reload = after.last_reload.as_ref().expect("successful reload stamps `last_reload`");
     assert_eq!(
-        lr.last_reload_via,
-        ReloadTriggerSnap::Ipc,
+        last_reload.last_reload_via,
+        ReloadTriggerSnapshot::Ipc,
         "IPC reload attributes the trigger to `ipc`",
     );
     assert!(
-        !lr.last_reload_at.is_empty(),
+        !last_reload.last_reload_at.is_empty(),
         "successful reload stamps a non-empty RFC 3339 wall-clock token",
     );
 
@@ -347,7 +350,7 @@ fn list_round_trip_alphabetic_with_disabled_rows() {
     let sb = Sandbox::new();
     // Anchor at the sandbox dir so the engine resolves it synchronously — eliminates the descent's
     // probe-arming variance when the operator stats the projection.
-    let cfg = format!(
+    let config = format!(
         r#"
 [[watch]]
 name      = "zebra"
@@ -362,20 +365,20 @@ enabled   = false
 "#,
         anchor = sb.dir.display(),
     );
-    fs::write(&sb.cfg, &cfg).expect("write config");
+    fs::write(&sb.config, &config).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"list"}"#).expect("list request");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::List(list) => {
+    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
+    match response {
+        ResponseSnapshot::List(list) => {
             assert_eq!(list.rows.len(), 2, "two rows declared");
             // BTreeMap-backed projection ⇒ alphabetic order: `alpha_off` (Toml-disabled) before
             // `zebra` (engine-attached).
             assert_eq!(list.rows[0].name, "alpha_off");
-            assert_eq!(list.rows[0].disabled, Some(DisabledSourceSnap::Toml));
+            assert_eq!(list.rows[0].disabled, Some(DisabledSourceSnapshot::Toml));
             assert_eq!(list.rows[1].name, "zebra");
             assert!(list.rows[1].disabled.is_none(), "attached row carries no disabled tag");
         }
@@ -392,7 +395,7 @@ enabled   = false
 #[test]
 fn show_round_trip_active_path() {
     let sb = Sandbox::new();
-    let cfg = format!(
+    let config = format!(
         r#"
 [[watch]]
 name      = "watched"
@@ -401,15 +404,15 @@ actions   = [{{ exec = ["true"] }}]
 "#,
         anchor = sb.dir.display(),
     );
-    fs::write(&sb.cfg, &cfg).expect("write config");
+    fs::write(&sb.config, &config).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"show","name":"watched"}"#).expect("show request");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::Show(ShowResponseSnap::Active { name }) => {
+    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
+    match response {
+        ResponseSnapshot::Show(ShowResponseSnapshot::Active { name }) => {
             assert_eq!(name, "watched");
         }
         other => panic!("expected Show::Active, got {other:?}"),
@@ -431,9 +434,9 @@ fn show_round_trip_unknown_exit_code() {
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
     let line = one_shot(&sb.socket, r#"{"op":"show","name":"ghost"}"#).expect("show request");
-    let resp: ResponseSnap = serde_json::from_str(line.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::Show(ShowResponseSnap::Unknown { name }) => assert_eq!(name, "ghost"),
+    let response: ResponseSnapshot = serde_json::from_str(line.trim_end()).expect("parse response");
+    match response {
+        ResponseSnapshot::Show(ShowResponseSnapshot::Unknown { name }) => assert_eq!(name, "ghost"),
         other => panic!("expected Show::Unknown, got {other:?}"),
     }
 
@@ -535,14 +538,14 @@ fn await_client_exit(
 /// per call so consecutive touches inside the same test do not coalesce into one filesystem event
 /// by accidental path reuse.
 fn touch_unique(anchor: &Path, label: &str) {
-    let p = anchor.join(format!("{label}-{}", std::process::id()));
-    fs::write(&p, b"x").unwrap_or_else(|e| panic!("touch {}: {e}", p.display()));
+    let path = anchor.join(format!("{label}-{}", std::process::id()));
+    fs::write(&path, b"x").unwrap_or_else(|e| panic!("touch {}: {e}", path.display()));
 }
 
-/// Wait until `rx` yields a line matching `pred`, or `deadline` is reached. Returns the matching
+/// Wait until `rx` yields a line matching `predicate`, or `deadline` is reached. Returns the matching
 /// line on success, `None` on timeout.
 fn wait_for_line<F: Fn(&str) -> bool>(
-    rx: &mpsc::Receiver<String>, pred: F, deadline: Duration,
+    rx: &mpsc::Receiver<String>, predicate: F, deadline: Duration,
 ) -> Option<String> {
     let stop = Instant::now() + deadline;
     loop {
@@ -552,7 +555,7 @@ fn wait_for_line<F: Fn(&str) -> bool>(
         }
         match rx.recv_timeout(stop - now) {
             Ok(line) => {
-                if pred(&line) {
+                if predicate(&line) {
                     return Some(line);
                 }
             }
@@ -563,13 +566,13 @@ fn wait_for_line<F: Fn(&str) -> bool>(
     }
 }
 
-/// Collect up to `n` consecutive lines from `rx` in arrival order, or fewer if `deadline` elapses
+/// Collect up to `count` consecutive lines from `rx` in arrival order, or fewer if `deadline` elapses
 /// first. Distinct from [`wait_for_line`], which filters by predicate and returns the first match —
 /// this preserves arrival order, the contract ordering-dependent tests pin.
-fn collect_lines(rx: &mpsc::Receiver<String>, n: usize, deadline: Duration) -> Vec<String> {
+fn collect_lines(rx: &mpsc::Receiver<String>, count: usize, deadline: Duration) -> Vec<String> {
     let stop = Instant::now() + deadline;
-    let mut out = Vec::with_capacity(n);
-    while out.len() < n {
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
         let now = Instant::now();
         if now >= stop {
             break;
@@ -641,10 +644,10 @@ fn subscribe_arm_shares_dial_connect_seam() {
         "tail connect failure must exit 1; got {:?}",
         tail.status,
     );
-    let tail_err = String::from_utf8_lossy(&tail.stderr);
+    let tail_stderr = String::from_utf8_lossy(&tail.stderr);
     assert!(
-        tail_err.contains("specter tail: cannot connect to") && tail_err.contains(&socket),
-        "tail must emit the dial connect-failure diagnostic naming the socket: {tail_err}",
+        tail_stderr.contains("specter tail: cannot connect to") && tail_stderr.contains(&socket),
+        "tail must emit the dial connect-failure diagnostic naming the socket: {tail_stderr}",
     );
 
     // One-shot family: `status` flows through `round_trip` → `dial`. The byte-identical shape (modulo
@@ -656,10 +659,11 @@ fn subscribe_arm_shares_dial_connect_seam() {
         "status connect failure must exit 1; got {:?}",
         status.status,
     );
-    let status_err = String::from_utf8_lossy(&status.stderr);
+    let status_stderr = String::from_utf8_lossy(&status.stderr);
     assert!(
-        status_err.contains("specter status: cannot connect to") && status_err.contains(&socket),
-        "status must emit the dial connect-failure diagnostic naming the socket: {status_err}",
+        status_stderr.contains("specter status: cannot connect to")
+            && status_stderr.contains(&socket),
+        "status must emit the dial connect-failure diagnostic naming the socket: {status_stderr}",
     );
 }
 
@@ -672,7 +676,7 @@ fn subscribe_arm_shares_dial_connect_seam() {
 fn tail_streams_sub_fired_after_touch() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("watcher", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("watcher", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -705,7 +709,7 @@ fn tail_streams_sub_fired_after_touch() {
 fn tail_json_output_round_trips_via_serde() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("jsonwatch", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("jsonwatch", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -719,24 +723,24 @@ fn tail_json_output_round_trips_via_serde() {
 
     // Parse as a generic JSON value so the test does not duplicate the bin's pub(crate)
     // WireDiagnostic shape.
-    let v: serde_json::Value =
+    let value: serde_json::Value =
         serde_json::from_str(line.trim_end()).expect("streamed line must be valid JSON");
-    assert_eq!(v.get("diag").and_then(|x| x.as_str()), Some("sub_fired"));
-    assert_eq!(v.get("level").and_then(|x| x.as_str()), Some("info"), "a fire is info: {line}");
+    assert_eq!(value.get("diag").and_then(|x| x.as_str()), Some("sub_fired"));
+    assert_eq!(value.get("level").and_then(|x| x.as_str()), Some("info"), "a fire is info: {line}");
     assert!(
-        v.get("at").and_then(serde_json::Value::as_str).is_some_and(|at| at.ends_with('Z')),
+        value.get("at").and_then(serde_json::Value::as_str).is_some_and(|at| at.ends_with('Z')),
         "a line carries its RFC 3339 time: {line}",
     );
     assert!(
-        v.get("sub").and_then(serde_json::Value::as_u64).is_some(),
+        value.get("sub").and_then(serde_json::Value::as_u64).is_some(),
         "SubFired line carries a numeric sub id: {line}",
     );
     assert!(
-        v.get("profile").and_then(serde_json::Value::as_u64).is_some(),
+        value.get("profile").and_then(serde_json::Value::as_u64).is_some(),
         "SubFired line carries a numeric profile id: {line}",
     );
     assert!(
-        v.get("count").and_then(serde_json::Value::as_u64).is_some(),
+        value.get("count").and_then(serde_json::Value::as_u64).is_some(),
         "SubFired line carries a numeric count: {line}",
     );
 
@@ -773,7 +777,7 @@ fn tail_json_output_round_trips_via_serde() {
 fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("orderwatch", &anchor, 300)).expect("write config");
+    fs::write(&sb.config, one_watch_config("orderwatch", &anchor, 300)).expect("write config");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
@@ -792,10 +796,10 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
 
     let mut first = String::new();
     reader.read_line(&mut first).expect("read first line");
-    let first_v: serde_json::Value =
+    let first_value: serde_json::Value =
         serde_json::from_str(first.trim_end()).expect("first line is valid JSON");
     assert_eq!(
-        first_v.get("kind").and_then(serde_json::Value::as_str),
+        first_value.get("kind").and_then(serde_json::Value::as_str),
         Some("subscribe_ack"),
         "ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
     );
@@ -807,10 +811,10 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     // synchronously line-by-line.
     let mut second = String::new();
     reader.read_line(&mut second).expect("read second line (SubFired from racing touch)");
-    let second_v: serde_json::Value =
+    let second_value: serde_json::Value =
         serde_json::from_str(second.trim_end()).expect("second line is valid JSON");
     assert_eq!(
-        second_v.get("diag").and_then(serde_json::Value::as_str),
+        second_value.get("diag").and_then(serde_json::Value::as_str),
         Some("sub_fired"),
         "second wire line must be SubFired (proves the subscriber \
          was registered ahead of the burst's emission — the \
@@ -833,7 +837,7 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
 fn wait_kind_fire_happy_path_exits_zero() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("firetarget", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("firetarget", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -858,7 +862,7 @@ fn wait_kind_fire_happy_path_exits_zero() {
 fn wait_kind_fire_timeout_exits_124() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("idletarget", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("idletarget", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -905,16 +909,16 @@ fn wait_unknown_sub_exits_one() {
 fn wait_race_window_closed_via_reload() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("gone", &anchor, 50)).expect("write initial config");
+    fs::write(&sb.config, one_watch_config("gone", &anchor, 50)).expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Reload: empty config, no watches.
-    fs::write(&sb.cfg, "").expect("rewrite to empty config");
+    fs::write(&sb.config, "").expect("rewrite to empty config");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let (mut wait_child, _rx) = spawn_client_stream(&sb, "wait", &["gone"]);
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
@@ -937,7 +941,7 @@ fn wait_race_window_closed_via_reload() {
 fn wait_fire_observing_detach_exits_two() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("victim", &anchor, 50)).expect("write initial config");
+    fs::write(&sb.config, one_watch_config("victim", &anchor, 50)).expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -947,10 +951,10 @@ fn wait_fire_observing_detach_exits_two() {
     thread::sleep(Duration::from_millis(400));
 
     // Reload removes the watch ⇒ engine emits SubDetached.
-    fs::write(&sb.cfg, "").expect("rewrite to empty config");
+    fs::write(&sb.config, "").expect("rewrite to empty config");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
         .expect("wait must exit on detach");
@@ -988,7 +992,7 @@ actions = [{{ exec = ["true"] }}]
 "#,
         tree = tree.display(),
     );
-    fs::write(&sb.cfg, config).expect("write config");
+    fs::write(&sb.config, config).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE));
@@ -1030,15 +1034,15 @@ actions = [{{ exec = ["true"] }}]
 
 /// Helper: poll `list` until its rows match a predicate, or timeout — for a state the daemon reaches
 /// through its own ticks, such as a minted Sub's Seed pinning.
-fn poll_list_until<F: Fn(&[ListRowSnap]) -> bool>(
-    socket: &Path, pred: F, deadline: Duration,
-) -> Option<Vec<ListRowSnap>> {
+fn poll_list_until<F: Fn(&[ListRowSnapshot]) -> bool>(
+    socket: &Path, predicate: F, deadline: Duration,
+) -> Option<Vec<ListRowSnapshot>> {
     let stop = Instant::now() + deadline;
     while Instant::now() < stop {
         if let Ok(line) = one_shot(socket, r#"{"op":"list"}"#)
-            && let Ok(ResponseSnap::List(list)) =
-                serde_json::from_str::<ResponseSnap>(line.trim_end())
-            && pred(&list.rows)
+            && let Ok(ResponseSnapshot::List(list)) =
+                serde_json::from_str::<ResponseSnapshot>(line.trim_end())
+            && predicate(&list.rows)
         {
             return Some(list.rows);
         }
@@ -1068,7 +1072,7 @@ fn wait_for_idle(socket: &Path, deadline: Duration) -> bool {
 fn disable_then_enable_cycle_round_trips_through_status() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -1080,8 +1084,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 
     // Disable.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse disable");
-    assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse disable");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let post_disable = status(&sb.socket);
     assert_eq!(post_disable.sub_disabled_runtime, 1, "status reflects disable");
@@ -1089,8 +1093,8 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 
     // Enable.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse enable");
-    assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse enable");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let post_enable = status(&sb.socket);
     assert_eq!(post_enable.sub_disabled_runtime, 0);
@@ -1113,7 +1117,7 @@ fn disable_then_enable_cycle_round_trips_through_status() {
 fn disable_suppresses_fires_enable_restores_them() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("cycler", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("cycler", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -1125,8 +1129,8 @@ fn disable_suppresses_fires_enable_restores_them() {
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"cycler"}"#).expect("disable");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
     // Touch while disabled. The Sub is gone from the engine; the Profile is reaped; the kqueue /
@@ -1151,8 +1155,8 @@ fn disable_suppresses_fires_enable_restores_them() {
     // with no runs, over a Profile whose first read is its baseline.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"cycler"}"#).expect("enable");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
@@ -1183,7 +1187,7 @@ fn disable_suppresses_fires_enable_restores_them() {
 fn disable_streams_sub_detached_before_profile_reaped() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("reapme", &anchor, 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config("reapme", &anchor, 50)).expect("write config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
@@ -1199,8 +1203,8 @@ fn disable_streams_sub_detached_before_profile_reaped() {
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"reapme"}"#).expect("disable");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
     let lines = collect_lines(&rx, 2, Duration::from_secs(5));
@@ -1273,9 +1277,10 @@ fn disable_unknown_minted_shape_name_returns_unknown_sub() {
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"template@/tmp/x"}"#)
         .expect("disable request");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse response");
-    match resp {
-        ResponseSnap::Err { code, error } => {
+    let response: ResponseSnapshot =
+        serde_json::from_str(reply.trim_end()).expect("parse response");
+    match response {
+        ResponseSnapshot::Err { code, error } => {
             assert_eq!(code, "unknown_sub", "typo reports structural truth");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
@@ -1300,18 +1305,18 @@ fn disable_unknown_minted_shape_name_returns_unknown_sub() {
 fn enable_toml_disabled_clears_override_then_errs() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
+    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     // Step 1: disable.
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse disable");
-    assert!(matches!(resp, ResponseSnap::Ok));
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse disable");
+    assert!(matches!(response, ResponseSnapshot::Ok));
 
     // Step 2: edit TOML to mark foo as enabled=false, then reload.
-    let v2 = format!(
+    let text_v2 = format!(
         r#"
 [[watch]]
 name      = "foo"
@@ -1322,10 +1327,10 @@ enabled   = false
 "#,
         anchor.display(),
     );
-    fs::write(&sb.cfg, &v2).expect("write config v2");
+    fs::write(&sb.config, &text_v2).expect("write config v2");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(resp, ResponseSnap::Ok));
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok));
 
     // After reload, override still recorded (TOML-disabled retention).
     let post_reload = status(&sb.socket);
@@ -1333,9 +1338,10 @@ enabled   = false
 
     // Step 3: enable returns toml_disabled.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 1");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse enable 1");
-    match resp {
-        ResponseSnap::Err { code, error } => {
+    let response: ResponseSnapshot =
+        serde_json::from_str(reply.trim_end()).expect("parse enable 1");
+    match response {
+        ResponseSnapshot::Err { code, error } => {
             assert_eq!(code, "toml_disabled");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
@@ -1344,9 +1350,10 @@ enabled   = false
 
     // Step 4: second enable returns not_disabled — override was cleared on step 3's failure path.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable 2");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse enable 2");
-    match resp {
-        ResponseSnap::Err { code, error } => {
+    let response: ResponseSnapshot =
+        serde_json::from_str(reply.trim_end()).expect("parse enable 2");
+    match response {
+        ResponseSnapshot::Err { code, error } => {
             assert_eq!(code, "not_disabled");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
@@ -1366,33 +1373,33 @@ enabled   = false
 fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
+    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
     // Reload against a TOML that doesn't carry foo at all.
-    fs::write(&sb.cfg, "").expect("write empty config");
+    fs::write(&sb.config, "").expect("write empty config");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
-    let post = status(&sb.socket);
-    assert_eq!(post.sub_disabled_runtime, 0, "prune dropped the override whose TOML row vanished");
+    let after = status(&sb.socket);
+    assert_eq!(after.sub_disabled_runtime, 0, "prune dropped the override whose TOML row vanished");
 
     // Sanity: subsequent enable returns not_disabled (proves the override is gone, not merely hidden
     // from the projection).
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"foo"}"#).expect("enable");
-    match serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse") {
-        ResponseSnap::Err { code, error } => {
+    match serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse") {
+        ResponseSnapshot::Err { code, error } => {
             assert_eq!(code, "not_disabled");
             assert!(!error.is_empty(), "Err carries a non-empty error message");
         }
@@ -1413,18 +1420,18 @@ fn reload_prune_drops_disabled_runtime_when_name_leaves_toml() {
 fn reload_retains_disabled_runtime_when_toml_keeps_row_disabled() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
+    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
-    let v2 = format!(
+    let text_v2 = format!(
         r#"
 [[watch]]
 name      = "foo"
@@ -1435,19 +1442,19 @@ enabled   = false
 "#,
         anchor.display(),
     );
-    fs::write(&sb.cfg, &v2).expect("write config v2");
+    fs::write(&sb.config, &text_v2).expect("write config v2");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
-    let post = status(&sb.socket);
+    let after = status(&sb.socket);
     assert_eq!(
-        post.sub_disabled_runtime, 1,
+        after.sub_disabled_runtime, 1,
         "TOML-disabled row anchors the override; prune retains it",
     );
-    assert_eq!(post.sub_disabled_toml, 1, "TOML carries foo as enabled=false");
+    assert_eq!(after.sub_disabled_toml, 1, "TOML carries foo as enabled=false");
 
     let exit = terminate(child);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -1462,30 +1469,30 @@ enabled   = false
 fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("foo", &anchor, 50)).expect("write config v1");
+    fs::write(&sb.config, one_watch_config("foo", &anchor, 50)).expect("write config v1");
 
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_idle(&sb.socket, PATIENCE));
 
     let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"foo"}"#).expect("disable");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
     // Edit the settle window. `settle` is a per-Sub param, so the unfiltered diff would surface
     // `modified_parameters` for foo. The filter must strip it so the engine never re-attaches.
-    fs::write(&sb.cfg, one_watch_config("foo", &anchor, 200)).expect("write config v2");
+    fs::write(&sb.config, one_watch_config("foo", &anchor, 200)).expect("write config v2");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
     assert!(matches!(
-        serde_json::from_str::<ResponseSnap>(reply.trim_end()).expect("parse"),
-        ResponseSnap::Ok,
+        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
+        ResponseSnapshot::Ok,
     ));
 
-    let post = status(&sb.socket);
-    assert_eq!(post.sub_total, 0, "foo stays detached across the reload");
+    let after = status(&sb.socket);
+    assert_eq!(after.sub_total, 0, "foo stays detached across the reload");
     assert_eq!(
-        post.sub_disabled_runtime, 1,
+        after.sub_disabled_runtime, 1,
         "override survives — TOML still carries foo as active",
     );
 
@@ -1501,7 +1508,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
 fn wait_kind_detach_happy_path_exits_zero() {
     let sb = Sandbox::new();
     let anchor = watched_anchor(&sb);
-    fs::write(&sb.cfg, one_watch_config("detachtarget", &anchor, 50))
+    fs::write(&sb.config, one_watch_config("detachtarget", &anchor, 50))
         .expect("write initial config");
 
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
@@ -1511,10 +1518,10 @@ fn wait_kind_detach_happy_path_exits_zero() {
         spawn_client_stream(&sb, "wait", &["detachtarget", "--kind", "detach"]);
     thread::sleep(Duration::from_millis(400));
 
-    fs::write(&sb.cfg, "").expect("rewrite to empty config");
+    fs::write(&sb.config, "").expect("rewrite to empty config");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
-    let resp: ResponseSnap = serde_json::from_str(reply.trim_end()).expect("parse reload");
-    assert!(matches!(resp, ResponseSnap::Ok), "got {resp:?}");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok), "got {response:?}");
 
     let exit = await_client_exit(&mut wait_child, Duration::from_secs(5))
         .expect("wait must exit on detach");
@@ -1557,24 +1564,25 @@ fn shutdown_with_wedged_subscribers_is_bounded() {
     // The `Vec` keeps every stream alive across the SIGTERM: dropping one would close the socket
     // and unblock the daemon's worker on EOF, defeating the wedged-subscriber premise.
     let mut wedged: Vec<UnixStream> = Vec::with_capacity(WEDGED_CLIENTS);
-    for i in 0..WEDGED_CLIENTS {
+    for index in 0..WEDGED_CLIENTS {
         let stream = UnixStream::connect(&sb.socket)
-            .unwrap_or_else(|e| panic!("connect subscriber {i}: {e}"));
+            .unwrap_or_else(|e| panic!("connect subscriber {index}: {e}"));
         stream.set_read_timeout(Some(Duration::from_secs(2))).expect("set_read_timeout");
         let mut writer = stream.try_clone().expect("try_clone for writer");
         writer
             .write_all(b"{\"op\":\"subscribe\"}\n")
-            .unwrap_or_else(|e| panic!("send subscribe {i}: {e}"));
+            .unwrap_or_else(|e| panic!("send subscribe {index}: {e}"));
         // Read exactly the SubscribeAck line on a cloned reader; the original stream stays in
         // `wedged` for the rest of the test without ever consuming another byte off the socket.
         let mut reader = BufReader::new(stream.try_clone().expect("try_clone for reader"));
         let mut ack = String::new();
-        reader.read_line(&mut ack).unwrap_or_else(|e| panic!("read ack {i}: {e}"));
-        let v: serde_json::Value = serde_json::from_str(ack.trim_end()).expect("ack is valid JSON");
+        reader.read_line(&mut ack).unwrap_or_else(|e| panic!("read ack {index}: {e}"));
+        let value: serde_json::Value =
+            serde_json::from_str(ack.trim_end()).expect("ack is valid JSON");
         assert_eq!(
-            v.get("kind").and_then(serde_json::Value::as_str),
+            value.get("kind").and_then(serde_json::Value::as_str),
             Some("subscribe_ack"),
-            "subscriber {i} expected SubscribeAck; got {ack}",
+            "subscriber {index} expected SubscribeAck; got {ack}",
         );
         wedged.push(stream);
     }

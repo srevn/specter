@@ -74,15 +74,15 @@ impl Sandbox {
         self
     }
 
-    /// Start the daemon under an open-file limit of `n`, soft and hard.
-    fn limit(mut self, n: u32) -> Self {
-        self.ulimit = Some(format!("-n {n}"));
+    /// Start the daemon under an open-file limit of `limit`, soft and hard.
+    fn limit(mut self, limit: u32) -> Self {
+        self.ulimit = Some(format!("-n {limit}"));
         self
     }
 
-    /// Start the daemon under a soft open-file limit of `n`, its hard one the runner's.
-    fn soft_limit(mut self, n: u32) -> Self {
-        self.ulimit = Some(format!("-S -n {n}"));
+    /// Start the daemon under a soft open-file limit of `limit`, its hard one the runner's.
+    fn soft_limit(mut self, limit: u32) -> Self {
+        self.ulimit = Some(format!("-S -n {limit}"));
         self
     }
 
@@ -166,7 +166,7 @@ impl Sandbox {
             format!("path = {}", json(&path)),
             format!(r#"settle = "{}ms""#, watch.settle),
         ];
-        lines.extend(watch.max_settle.map(|ms| format!(r#"max_settle = "{ms}ms""#)));
+        lines.extend(watch.max_settle.map(|millis| format!(r#"max_settle = "{millis}ms""#)));
         lines.extend(watch.per_file.then(|| String::from(r#"scope = "per-stable-file""#)));
         lines.extend(watch.events.map(|events| {
             let names: Vec<&str> = [
@@ -179,7 +179,7 @@ impl Sandbox {
             .collect();
             format!("events = {}", json(&names))
         }));
-        let timeout = watch.timeout.map_or_default(|ms| format!(r#", timeout = "{ms}ms""#));
+        let timeout = watch.timeout.map_or_default(|millis| format!(r#", timeout = "{millis}ms""#));
         lines.push(format!("actions = [{{ exec = {}{timeout} }}]", json(&argv)));
         lines.join("\n") + "\n"
     }
@@ -254,13 +254,13 @@ impl Watch {
         self
     }
 
-    const fn settle(mut self, ms: u64) -> Self {
-        self.settle = ms;
+    const fn settle(mut self, millis: u64) -> Self {
+        self.settle = millis;
         self
     }
 
-    const fn max_settle(mut self, ms: u64) -> Self {
-        self.max_settle = Some(ms);
+    const fn max_settle(mut self, millis: u64) -> Self {
+        self.max_settle = Some(millis);
         self
     }
 
@@ -282,9 +282,9 @@ impl Watch {
         self
     }
 
-    /// The command's `timeout`: the daemon stops it `ms` after it starts.
-    const fn timeout(mut self, ms: u64) -> Self {
-        self.timeout = Some(ms);
+    /// The command's `timeout`: the daemon stops it `millis` after it starts.
+    const fn timeout(mut self, millis: u64) -> Self {
+        self.timeout = Some(millis);
         self
     }
 }
@@ -311,9 +311,9 @@ impl Shown {
 }
 
 impl Daemon {
-    /// The path of `rel` in the tree.
-    fn path(&self, rel: &str) -> PathBuf {
-        self.sandbox.root.join("tree").join(rel)
+    /// The path of `relative` in the tree.
+    fn path(&self, relative: &str) -> PathBuf {
+        self.sandbox.root.join("tree").join(relative)
     }
 
     /// Make `op` on the tree, now.
@@ -548,14 +548,14 @@ fn has_reader(path: &Path) -> bool {
 fn stamped_after(earlier: &Path, later: &Path, bounds: Range<Duration>) {
     let stamp = |path: &Path| -> SystemTime {
         fs::metadata(path)
-            .and_then(|meta| meta.modified())
+            .and_then(|metadata| metadata.modified())
             .unwrap_or_else(|e| panic!("{} has no stamp: {e}", path.display()))
     };
     let name =
         |path: &Path| path.file_name().expect("a stamped file").to_string_lossy().into_owned();
     let (earlier_name, later_name) = (name(earlier), name(later));
-    let gap = stamp(later).duration_since(stamp(earlier)).unwrap_or_else(|e| {
-        panic!("`{later_name}` was stamped {:?} before `{earlier_name}`", e.duration())
+    let gap = stamp(later).duration_since(stamp(earlier)).unwrap_or_else(|error| {
+        panic!("`{later_name}` was stamped {:?} before `{earlier_name}`", error.duration())
     });
     println!("`{later_name}` was stamped {gap:?} after `{earlier_name}`");
     assert!(bounds.contains(&gap), "`{later_name}` was stamped {gap:?} after `{earlier_name}`");

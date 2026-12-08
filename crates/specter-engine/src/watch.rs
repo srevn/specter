@@ -513,8 +513,8 @@ mod tests {
         ))
     }
 
-    fn label(e: &Engine, profile: ProfileId) -> StateLabel {
-        e.profiles().get(profile).expect("the watch's Profile").state().label()
+    fn label(engine: &Engine, profile: ProfileId) -> StateLabel {
+        engine.profiles().get(profile).expect("the watch's Profile").state().label()
     }
 
     fn not_as_read(out: &StepOutput) -> Vec<(ProfileId, ResourceId)> {
@@ -567,10 +567,10 @@ mod tests {
     /// opens a burst from rest.
     #[test]
     fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
-        let mut e = Engine::new();
-        let w = pre_place_dir(&mut e, &["w"]);
+        let mut engine = Engine::new();
+        let w = pre_place_dir(&mut engine, &["w"]);
         let (_, profile, at) = attach_seeded(
-            &mut e,
+            &mut engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -579,22 +579,22 @@ mod tests {
             &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
-        let d = e.tree().find(Some(w), "d").expect("the read holds d");
+        let d = engine.tree().find(Some(w), "d").expect("the read holds d");
         let kept = |stat| {
             watch_response(d, Some(ContribKey::Descendant(profile)), WatchOutcome::Kept(stat))
         };
 
-        let as_read = e.step(kept(dir(2, 0)), at);
+        let as_read = engine.step(kept(dir(2, 0)), at);
         assert_eq!(not_as_read(&as_read), []);
-        assert_eq!(label(&e, profile), StateLabel::Idle);
+        assert_eq!(label(&engine, profile), StateLabel::Idle);
 
-        let moved = e.step(kept(dir(2, 1)), at);
+        let moved = engine.step(kept(dir(2, 1)), at);
         assert_eq!(not_as_read(&moved), [(profile, d)]);
-        assert_eq!(label(&e, profile), StateLabel::Batching);
+        assert_eq!(label(&engine, profile), StateLabel::Batching);
 
-        let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
+        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w/d"), "the moved directory, read itself");
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A new registration vouches for no read before it: every view on its slot is compared. An
@@ -602,13 +602,13 @@ mod tests {
     /// of an outer listing that does is named by that listing, which its walk then reads.
     #[test]
     fn a_placed_watch_compares_every_view_on_its_slot() {
-        let mut e = Engine::new();
-        let w = pre_place_dir(&mut e, &["p", "w"]);
-        let p = e.tree().parent(w).expect("w's parent");
+        let mut engine = Engine::new();
+        let w = pre_place_dir(&mut engine, &["p", "w"]);
+        let p = engine.tree().parent(w).expect("w's parent");
         let scan = SubtreeScan::builder().build();
         let start = Instant::now();
         let (_, inner, _) = attach_seeded(
-            &mut e,
+            &mut engine,
             "inner",
             SubAttachAnchor::Resource(w),
             scan.clone(),
@@ -618,7 +618,7 @@ mod tests {
             start,
         );
         let (_, outer, at) = attach_seeded(
-            &mut e,
+            &mut engine,
             "outer",
             SubAttachAnchor::Resource(p),
             scan,
@@ -628,17 +628,17 @@ mod tests {
             start,
         );
 
-        let out = e.step(watch_response(w, None, WatchOutcome::Placed(dir(9, 0))), at);
+        let out = engine.step(watch_response(w, None, WatchOutcome::Placed(dir(9, 0))), at);
 
-        assert_eq!(label(&e, inner), StateLabel::Pending, "the inner anchor is lost");
+        assert_eq!(label(&engine, inner), StateLabel::Pending, "the inner anchor is lost");
         assert_eq!(
-            e.descent_state(inner).map(DescentState::witness),
+            engine.descent_state(inner).map(DescentState::witness),
             Some(DescentWitness::Appeared)
         );
         assert_eq!(not_as_read(&out), [(outer, w)]);
-        let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the outer burst walks");
+        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the outer burst walks");
         assert_eq!(walked.as_path(), Path::new("/p"), "the listing that held w");
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// An anchor's own read is compared as an entry's is: a file anchor bound as read draws nothing;
@@ -646,11 +646,11 @@ mod tests {
     /// loss, the descent born a witness.
     #[test]
     fn a_placed_watch_compares_a_file_anchors_own_read() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         let now = Instant::now();
-        let _ = pre_place_dir(&mut e, &["w"]);
+        let _ = pre_place_dir(&mut engine, &["w"]);
         let (_, profile, _) = attach_returning(
-            &mut e,
+            &mut engine,
             "f",
             SubAttachAnchor::Path(PathBuf::from("/w/f")),
             SubtreeScan::builder().build(),
@@ -658,26 +658,26 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), now);
-        let _ = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 7)), now);
-        assert_eq!(label(&e, profile), StateLabel::Idle);
-        let anchor = e.profiles().get(profile).expect("the watch's Profile").resource();
+        let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), now);
+        let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 7)), now);
+        assert_eq!(label(&engine, profile), StateLabel::Idle);
+        let anchor = engine.profiles().get(profile).expect("the watch's Profile").resource();
         let placed = |stat| watch_response(anchor, None, WatchOutcome::Placed(stat));
 
-        let as_read = e.step(placed(file(7, 0)), now);
+        let as_read = engine.step(placed(file(7, 0)), now);
         assert_eq!(not_as_read(&as_read), []);
 
-        let moved = e.step(placed(file(7, 1)), now);
+        let moved = engine.step(placed(file(7, 1)), now);
         assert_eq!(not_as_read(&moved), [(profile, anchor)]);
-        assert_eq!(label(&e, profile), StateLabel::Batching);
+        assert_eq!(label(&engine, profile), StateLabel::Batching);
 
-        let _ = e.step(placed(file(8, 0)), now);
-        assert_eq!(label(&e, profile), StateLabel::Pending);
+        let _ = engine.step(placed(file(8, 0)), now);
+        assert_eq!(label(&engine, profile), StateLabel::Pending);
         assert_eq!(
-            e.descent_state(profile).map(DescentState::witness),
+            engine.descent_state(profile).map(DescentState::witness),
             Some(DescentWitness::Appeared)
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// On a new registration, what waits at the slot for a watch looks again: a park whose parent
@@ -685,13 +685,13 @@ mod tests {
     /// its ask.
     #[test]
     fn a_placed_watch_has_what_waits_at_its_slot_look_again_but_the_asker() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         let now = Instant::now();
-        let a = pre_place_dir(&mut e, &["q", "a"]);
-        let q = e.tree().parent(a).expect("a's parent");
+        let a = pre_place_dir(&mut engine, &["q", "a"]);
+        let q = engine.tree().parent(a).expect("a's parent");
         let scan = SubtreeScan::builder().build();
         let (_, parked, _) = attach_returning(
-            &mut e,
+            &mut engine,
             "parked",
             SubAttachAnchor::Resource(a),
             scan.clone(),
@@ -699,10 +699,10 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let _ = e.step(refused(a, PRESSURE), now);
-        assert_eq!(label(&e, parked), StateLabel::Parked);
+        let _ = engine.step(refused(a, PRESSURE), now);
+        assert_eq!(label(&engine, parked), StateLabel::Parked);
         let (_, asker, _) = attach_returning(
-            &mut e,
+            &mut engine,
             "asker",
             SubAttachAnchor::Path(PathBuf::from("/q/b/c")),
             scan,
@@ -710,9 +710,9 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        let walking = e.pending_probe_for(asker).expect("the descent walks at q");
+        let walking = engine.pending_probe_for(asker).expect("the descent walks at q");
 
-        let _ = e.step(
+        let _ = engine.step(
             watch_response(
                 q,
                 Some(ContribKey::DescentPrefix(asker)),
@@ -721,9 +721,9 @@ mod tests {
             now,
         );
 
-        assert_eq!(label(&e, parked), StateLabel::Pending, "the park descends anew from q");
-        assert_eq!(e.pending_probe_for(asker), Some(walking), "the asker's walk stands");
-        let _ = e.step(
+        assert_eq!(label(&engine, parked), StateLabel::Pending, "the park descends anew from q");
+        assert_eq!(engine.pending_probe_for(asker), Some(walking), "the asker's walk stands");
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: asker,
                 correlation: walking,
@@ -731,20 +731,20 @@ mod tests {
             }),
             now,
         );
-        assert_eq!(e.pending_probe_for(asker), None, "and no second walk is owed after it");
-        let _ = e.cancel_all_probes();
+        assert_eq!(engine.pending_probe_for(asker), None, "and no second walk is owed after it");
+        let _ = engine.cancel_all_probes();
     }
 
     /// A descent asks for its prefix's watch as it enters; nothing there is the prefix's departure,
     /// which rewinds the descent at once — never the park a refusal takes.
     #[test]
     fn a_descent_whose_prefix_holds_nothing_rewinds() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         let now = Instant::now();
-        let foo = pre_place_dir(&mut e, &["foo"]);
-        let root = e.tree().parent(foo).expect("foo hangs under the FS root");
+        let foo = pre_place_dir(&mut engine, &["foo"]);
+        let root = engine.tree().parent(foo).expect("foo hangs under the FS root");
         let (_, profile, attach) = attach_returning(
-            &mut e,
+            &mut engine,
             "guard",
             SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
             SubtreeScan::builder().build(),
@@ -758,22 +758,22 @@ mod tests {
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == foo && *key == asker
         )));
 
-        let out = e.step(watch_response(foo, Some(asker), WatchOutcome::Vanished), now);
+        let out = engine.step(watch_response(foo, Some(asker), WatchOutcome::Vanished), now);
 
-        assert_eq!(e.descent_state(profile).map(DescentState::current_prefix), Some(root));
+        assert_eq!(engine.descent_state(profile).map(DescentState::current_prefix), Some(root));
         assert!(!out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileParked { .. })));
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A departure unbinds its slot before what waits there acts: the descent that rewinds off it,
     /// beside a claim of another mask, asks no narrowed union of a watch on nothing.
     #[test]
     fn a_departure_unbinds_its_slot_before_what_waits_there_acts() {
-        let mut e = Engine::new();
-        let q = pre_place_dir(&mut e, &["q"]);
+        let mut engine = Engine::new();
+        let q = pre_place_dir(&mut engine, &["q"]);
         let scan = SubtreeScan::builder().build();
         let (_, _, at) = attach_seeded(
-            &mut e,
+            &mut engine,
             "q",
             SubAttachAnchor::Resource(q),
             scan.clone(),
@@ -783,7 +783,7 @@ mod tests {
             Instant::now(),
         );
         let _ = attach_returning(
-            &mut e,
+            &mut engine,
             "deep",
             SubAttachAnchor::Path(PathBuf::from("/q/r/s")),
             scan,
@@ -792,8 +792,8 @@ mod tests {
             at,
         );
 
-        let out =
-            e.step(Input::FsEvent { resource: q, event: FsEvent::Gone(Departure::Removed) }, at);
+        let out = engine
+            .step(Input::FsEvent { resource: q, event: FsEvent::Gone(Departure::Removed) }, at);
 
         assert!(
             !out.watch_ops
@@ -809,7 +809,7 @@ mod tests {
             "the last claim's release lets the watch go: {:?}",
             out.watch_ops
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// An anchor whose own watch finds nothing at its name is lost, whether its Seed has read or
@@ -817,11 +817,11 @@ mod tests {
     /// is.
     #[test]
     fn an_anchor_whose_watch_finds_nothing_is_lost_before_its_seed_reads() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         let now = Instant::now();
-        let w = pre_place_dir(&mut e, &["w"]);
+        let w = pre_place_dir(&mut engine, &["w"]);
         let (_, profile, attach) = attach_returning(
-            &mut e,
+            &mut engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -829,31 +829,31 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        assert!(e.pending_probe_for(profile).is_some(), "the Seed walks: nothing read yet");
+        assert!(engine.pending_probe_for(profile).is_some(), "the Seed walks: nothing read yet");
         let asker = ContribKey::Anchor(profile);
         assert!(attach.watch_ops.iter().any(|op| matches!(
             op,
             WatchOp::Watch { resource, asker: Some(key), .. } if *resource == w && *key == asker
         )));
 
-        let _ = e.step(watch_response(w, Some(asker), WatchOutcome::Vanished), now);
+        let _ = engine.step(watch_response(w, Some(asker), WatchOutcome::Vanished), now);
 
-        assert_eq!(label(&e, profile), StateLabel::Pending);
+        assert_eq!(label(&engine, profile), StateLabel::Pending);
         assert_eq!(
-            e.descent_state(profile).map(DescentState::witness),
+            engine.descent_state(profile).map(DescentState::witness),
             Some(DescentWitness::Appeared)
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A watched directory that a bind finds gone is noted gone, and read at the listing that held
     /// it: its own name holds nothing to read.
     #[test]
     fn a_watched_directory_found_gone_is_read_at_its_listing() {
-        let mut e = Engine::new();
-        let w = pre_place_dir(&mut e, &["w"]);
+        let mut engine = Engine::new();
+        let w = pre_place_dir(&mut engine, &["w"]);
         let (_, profile, at) = attach_seeded(
-            &mut e,
+            &mut engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -862,24 +862,24 @@ mod tests {
             &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
-        let d = e.tree().find(Some(w), "d").expect("the read holds d");
+        let d = engine.tree().find(Some(w), "d").expect("the read holds d");
 
-        let out = e.step(watch_response(d, None, WatchOutcome::Vanished), at);
+        let out = engine.step(watch_response(d, None, WatchOutcome::Vanished), at);
 
         assert_eq!(not_as_read(&out), [(profile, d)]);
-        let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
+        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A watched directory's own departure is read at the listing that held it, as a bind's finding
     /// is: the event alone, with no word from that listing's watch, roots the next walk there.
     #[test]
     fn a_watched_directorys_departure_is_read_at_its_listing() {
-        let mut e = Engine::new();
-        let w = pre_place_dir(&mut e, &["w"]);
+        let mut engine = Engine::new();
+        let w = pre_place_dir(&mut engine, &["w"]);
         let (_, _, at) = attach_seeded(
-            &mut e,
+            &mut engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -888,14 +888,14 @@ mod tests {
             &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
             Instant::now(),
         );
-        let d = e.tree().find(Some(w), "d").expect("the read holds d");
+        let d = engine.tree().find(Some(w), "d").expect("the read holds d");
 
-        let _ =
-            e.step(Input::FsEvent { resource: d, event: FsEvent::Gone(Departure::Removed) }, at);
+        let _ = engine
+            .step(Input::FsEvent { resource: d, event: FsEvent::Gone(Departure::Removed) }, at);
 
-        let walked = verify_walk(&mut e, at + SETTLE * 2).expect("the burst walks");
+        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     fn fresh() -> (Tree, ResourceId) {

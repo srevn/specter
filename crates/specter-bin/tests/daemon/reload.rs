@@ -32,15 +32,15 @@ fn send_sighup(child: &Child) {
 /// `exec = ["true"]` is a no-op, so tests need not clean up child processes: what they read is the
 /// bin's reload-pipeline log strings, not the subprocess output.
 fn write_one_watch(sb: &Sandbox, name: &str) {
-    fs::write(&sb.cfg, one_watch_config(name, &watched_anchor(sb), 50)).expect("write config");
+    fs::write(&sb.config, one_watch_config(name, &watched_anchor(sb), 50)).expect("write config");
 }
 
 /// Write a two-watch config — used by tests that prove a reload applied a structurally different
 /// config than the one the bin loaded at startup.
-fn write_two_watches(sb: &Sandbox, a: &str, b: &str) {
+fn write_two_watches(sb: &Sandbox, first: &str, second: &str) {
     let anchor = watched_anchor(sb);
-    let toml = one_watch_config(a, &anchor, 50) + &one_watch_config(b, &anchor, 50);
-    fs::write(&sb.cfg, toml).expect("write config");
+    let toml = one_watch_config(first, &anchor, 50) + &one_watch_config(second, &anchor, 50);
+    fs::write(&sb.config, toml).expect("write config");
 }
 
 /// Count occurrences of `needle` inside `haystack`. Used by the concurrent-pulse test to bound
@@ -138,7 +138,7 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     wait_for_log(&sb.log, |s| s.contains("specter starting"), PATIENCE).expect("startup logged");
 
     // Step 1: write garbage; expect "config reload failed".
-    fs::write(&sb.cfg, "this is not valid TOML !@#$%").expect("write garbage");
+    fs::write(&sb.config, "this is not valid TOML !@#$%").expect("write garbage");
     wait_for_log(&sb.log, |s| s.contains("config reload failed; keeping running config"), PATIENCE)
         .expect("parse-fail logged");
 
@@ -176,10 +176,10 @@ fn concurrent_sighup_and_edit_coalesces() {
     // coalesced. Then bound the count.
     thread::sleep(NO_RELOAD_WINDOW);
     let log_contents = fs::read_to_string(&sb.log).expect("read log");
-    let n = count(&log_contents, "config reload applied");
+    let reload_count = count(&log_contents, "config reload applied");
     assert!(
-        (1..=2).contains(&n),
-        "expected 1..=2 reloads under coalescing; got {n}\n--- log ---\n{log_contents}"
+        (1..=2).contains(&reload_count),
+        "expected 1..=2 reloads under coalescing; got {reload_count}\n--- log ---\n{log_contents}"
     );
 
     let status = terminate(daemon);
@@ -215,7 +215,7 @@ fn startup_toctou_edit_triggers_reload() {
     let sb = Sandbox::new();
     write_one_watch(&sb, "a");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    // Wait for the bin to be past Config::from_path_with_meta but before the post-init lstat —
+    // Wait for the bin to be past Config::from_path_with_metadata but before the post-init lstat —
     // "specter starting" sits exactly in that window.
     wait_for_log(&sb.log, |s| s.contains("specter starting"), PATIENCE)
         .expect("startup logged (TOCTOU window now open)");
@@ -250,7 +250,7 @@ fn enabled_toggle_round_trips_via_auto_reload() {
          actions = [{{ exec = [\"true\"] }}]\nsettle = \"50ms\"\nenabled = false\n",
         watched_anchor(&sb).display(),
     );
-    fs::write(&sb.cfg, &toml_disabled).expect("write disabled config");
+    fs::write(&sb.config, &toml_disabled).expect("write disabled config");
     wait_for_log(
         &sb.log,
         |s| s.contains("config reload applied") && s.contains("removed=1"),
@@ -293,7 +293,7 @@ fn chmod_triggers_empty_reload() {
     wait_for_log(&sb.log, |s| s.contains("specter starting"), PATIENCE).expect("startup logged");
 
     // chmod: 0o644 → 0o600. Same content; mode moves; mtime unchanged.
-    fs::set_permissions(&sb.cfg, fs::Permissions::from_mode(0o600)).expect("chmod test config");
+    fs::set_permissions(&sb.config, fs::Permissions::from_mode(0o600)).expect("chmod test config");
 
     wait_for_log(&sb.log, |s| s.contains("config reload: no watch changes"), PATIENCE)
         .expect("empty reload via mode delta");

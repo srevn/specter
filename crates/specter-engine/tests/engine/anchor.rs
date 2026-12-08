@@ -36,11 +36,11 @@ use std::time::{Duration, Instant};
 
 /// [`attach_returning`] at a pre-placed anchor with the suite's recursive `Subtree` config.
 fn attach_at(
-    e: &mut Engine, name: &str, anchor: ResourceId, events: ClassSet, max_settle: Duration,
+    engine: &mut Engine, name: &str, anchor: ResourceId, events: ClassSet, max_settle: Duration,
     now: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
     attach_returning(
-        e,
+        engine,
         name,
         SubAttachAnchor::Resource(anchor),
         SubtreeScan::builder().build(),
@@ -51,11 +51,13 @@ fn attach_at(
 }
 
 /// Pre-place `/watch/app.log` — a File anchor under a Dir parent, the atomic-save fixture shape.
-fn place_file_anchor(e: &mut Engine) -> (ResourceId, ResourceId) {
-    let parent = pre_place_dir(e, &["watch"]);
-    let anchor =
-        e.tree_mut().ensure_child(parent, "app.log", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::File);
+fn place_file_anchor(engine: &mut Engine) -> (ResourceId, ResourceId) {
+    let parent = pre_place_dir(engine, &["watch"]);
+    let anchor = engine
+        .tree_mut()
+        .ensure_child(parent, "app.log", ResourceRole::User)
+        .expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::File);
     (parent, anchor)
 }
 
@@ -65,40 +67,40 @@ fn place_file_anchor(e: &mut Engine) -> (ResourceId, ResourceId) {
 /// materialises into a Seed told the appearance, its read sent at its birth. Returns (the recovery
 /// verdict's step, instant after).
 fn replace_cycle(
-    e: &mut Engine, profile: ProfileId, parent: ResourceId, inode: u64, now: Instant,
+    engine: &mut Engine, profile: ProfileId, parent: ResourceId, inode: u64, now: Instant,
 ) -> (StepOutput, Instant) {
-    let anchor = e.profiles().get(profile).unwrap().resource();
+    let anchor = engine.profiles().get(profile).unwrap().resource();
     let t1 = now + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
     {
-        let p = e.profiles().get(profile).expect("profile survives anchor loss");
+        let live = engine.profiles().get(profile).expect("profile survives anchor loss");
         assert!(
-            matches!(p.state(), ProfileState::Pending(_)),
+            matches!(live.state(), ProfileState::Pending(_)),
             "observed loss re-enters descent in the loss step itself",
         );
-        assert!(p.view().is_none());
+        assert!(live.view().is_none());
     }
     // Parent STRUCTURE event (the rename's dir notification): the live descent absorbs it — the latch
     // is already set and the in-flight gate drops the re-probe.
     let t2 = t1 + Duration::from_millis(1);
-    let _ = e.step(
+    let _ = engine.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t2,
     );
     // Descent finds the replacement file -> materialize -> a Seed told the appearance.
-    let out = answer_probe(e, profile, segment_observed(Some(EntryKind::File)), t2);
+    let out = answer_probe(engine, profile, segment_observed(Some(EntryKind::File)), t2);
     assert!(out.effects().is_empty(), "descent itself never fires");
     assert!(
-        e.pending_probe_for(profile).is_some(),
+        engine.pending_probe_for(profile).is_some(),
         "the Seed's read leaves with the materialization"
     );
     // The Seed's first read is over no view, which reopens its window; the read a `settle` on folds
     // the recovery verdict.
     let Verify { out: verdict, at } =
-        conclude_with(e, profile, || anchor_ok(file_leaf(EntryKind::File, inode)), t2);
+        conclude_with(engine, profile, || anchor_ok(file_leaf(EntryKind::File, inode)), t2);
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state(),
+        engine.profiles().get(profile).unwrap().state(),
         ProfileState::Idle | ProfileState::Active(_, _)
     ));
     (verdict, at + SETTLE)
@@ -113,49 +115,58 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // Subtree arm — recovery in one round-trip via descent regardless of the recreated anchor's
     // shape. Pre-fix the cached `Some(File)` misrouted as a `ProbeRequest::AnchorFile` and wasted a
     // round-trip.
-    let mut e = Engine::new();
-    let parent = e.tree_mut().ensure_root("var", ResourceRole::User);
-    e.tree_mut().set_kind(parent, ResourceKind::Dir);
-    let anchor =
-        e.tree_mut().ensure_child(parent, "log", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::File);
+    let mut engine = Engine::new();
+    let parent = engine.tree_mut().ensure_root("var", ResourceRole::User);
+    engine.tree_mut().set_kind(parent, ResourceKind::Dir);
+    let anchor = engine
+        .tree_mut()
+        .ensure_child(parent, "log", ResourceRole::User)
+        .expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::File);
 
     // Q first — completes its Seed (File anchor → AnchorOk) → Idle, kind=Some(File).
     let t_q = Instant::now();
-    let (_sub_q, profile_q, out_q) =
-        attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
+    let (_sub_q, profile_q, out_q) = attach_at(
+        &mut engine,
+        "Q",
+        anchor,
+        ClassSet::EMPTY,
+        MAX_SETTLE + Duration::from_secs(1),
+        t_q,
+    );
     assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
-    let _ = seed_to_idle_with(&mut e, profile_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
-    assert_eq!(e.profiles().get(profile_q).unwrap().kind(), Some(ResourceKind::File));
+    let _ =
+        seed_to_idle_with(&mut engine, profile_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
+    assert_eq!(engine.profiles().get(profile_q).unwrap().kind(), Some(ResourceKind::File));
 
     // P next, its Seed's read in flight from the attach. Attach strictly after Q's two settle
     // windows.
     let t_p = t_q + SETTLE * 3;
     let (_sub_p, profile_p, out_p) =
-        attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
+        attach_at(&mut engine, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
     assert!(probe_requests(&out_p).next().is_some(), "a Seed reads at its birth");
     // `Profile.kind` is pinned at construction from the anchor's classified kind, independent of
     // the Seed.
-    assert_eq!(e.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::File));
+    assert_eq!(engine.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::File));
     // Both Profiles claim the anchor → watch_demand = 2 (each claim is installed at attach by
     // `seed_at_anchor`, before the Seed).
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 2);
+    assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 2);
 
     // Answer P's first read Vanished. discard_anchor_state clears P.kind, P.view, P.baseline,
     // P.anchor_claim. Vanished terminates the Seed on its first response.
-    assert_seed_verifying(&e, profile_p);
-    answer_probe(&mut e, profile_p, ProbeOutcome::Vanished, t_p);
-    let p = e.profiles().get(profile_p).expect("P alive");
-    assert!(p.kind().is_none(), "P.kind cleared by discard_anchor_state");
-    assert!(p.view().is_none());
-    assert!(!matches!(p.baseline(), Baseline::Snapshot(_)));
-    assert_eq!(p.anchor_claim(), AnchorClaim::None);
+    assert_seed_verifying(&engine, profile_p);
+    answer_probe(&mut engine, profile_p, ProbeOutcome::Vanished, t_p);
+    let live_p = engine.profiles().get(profile_p).expect("P alive");
+    assert!(live_p.kind().is_none(), "P.kind cleared by discard_anchor_state");
+    assert!(live_p.view().is_none());
+    assert!(!matches!(live_p.baseline(), Baseline::Snapshot(_)));
+    assert_eq!(live_p.anchor_claim(), AnchorClaim::None);
     assert!(
-        matches!(p.state(), ProfileState::Pending(_)),
+        matches!(live_p.state(), ProfileState::Pending(_)),
         "observed loss re-enters descent in the loss step itself",
     );
     // Q's claim keeps the anchor alive.
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
+    assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
 
     // Answer the loss step's descent probe: the segment re-classifies the anchor from the live
     // filesystem — `log` is a Dir now. Materialization re-reads kind from the segment, so the stale
@@ -163,20 +174,21 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     // told the appearance, whose read leaves with the materialization through the Subtree arm, where
     // a stale `Some(File)` would have emitted a `ProbeRequest::AnchorFile`.
     let mat_at = t_p + SETTLE;
-    let mat_out = answer_probe(&mut e, profile_p, segment_observed(Some(EntryKind::Dir)), mat_at);
+    let mat_out =
+        answer_probe(&mut engine, profile_p, segment_observed(Some(EntryKind::Dir)), mat_at);
     assert_eq!(
-        e.profiles().get(profile_p).unwrap().kind(),
+        engine.profiles().get(profile_p).unwrap().kind(),
         Some(ResourceKind::Dir),
         "kind re-classified from the parent's directory listing",
     );
-    let p_probe = probe_requests(&mat_out)
+    let probe_p = probe_requests(&mat_out)
         .find(|request| request.owner() == profile_p)
         .expect("P emits a recovery Seed probe");
     assert!(
-        matches!(p_probe, ProbeRequest::Subtree { .. }),
-        "freshly-observed Dir routes recovery through the Subtree probe; got {p_probe:?}",
+        matches!(probe_p, ProbeRequest::Subtree { .. }),
+        "freshly-observed Dir routes recovery through the Subtree probe; got {probe_p:?}",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 #[test]
@@ -184,43 +196,52 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
     // The Dir→File flip direction: the loss step's descent re-classifies the anchor as a File from
     // the parent listing, so the recovery Seed probes `AnchorFile` — the cheap lstat shape — and
     // the recovery stays bounded at one anchor probe.
-    let mut e = Engine::new();
-    let parent = e.tree_mut().ensure_root("src", ResourceRole::User);
-    e.tree_mut().set_kind(parent, ResourceKind::Dir);
-    let anchor =
-        e.tree_mut().ensure_child(parent, "build", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::Dir);
+    let mut engine = Engine::new();
+    let parent = engine.tree_mut().ensure_root("src", ResourceRole::User);
+    engine.tree_mut().set_kind(parent, ResourceKind::Dir);
+    let anchor = engine
+        .tree_mut()
+        .ensure_child(parent, "build", ResourceRole::User)
+        .expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     // Q's Seed (Dir anchor → SubtreeProven) → Idle.
     let t_q = Instant::now();
-    let (_sub_q, profile_q, out_q) =
-        attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
+    let (_sub_q, profile_q, out_q) = attach_at(
+        &mut engine,
+        "Q",
+        anchor,
+        ClassSet::EMPTY,
+        MAX_SETTLE + Duration::from_secs(1),
+        t_q,
+    );
     assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
-    let _ = seed_to_idle(&mut e, profile_q, &dir_snapshot(&[]), t_q);
+    let _ = seed_to_idle(&mut engine, profile_q, &dir_snapshot(&[]), t_q);
 
     // P attaches strictly after Q's two settle windows. `Profile.kind` is pinned at construction
     // from the anchor's classified kind, independent of the Seed's read.
     let t_p = t_q + SETTLE * 3;
     let (_sub_p, profile_p, out_p) =
-        attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
+        attach_at(&mut engine, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
     assert!(probe_requests(&out_p).next().is_some(), "a Seed reads at its birth");
-    assert_eq!(e.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::Dir));
+    assert_eq!(engine.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::Dir));
 
     // Answer P's first read Vanished. The loss step clears P.kind and re-enters descent at the
     // parent.
-    assert_seed_verifying(&e, profile_p);
-    answer_probe(&mut e, profile_p, ProbeOutcome::Vanished, t_p);
-    assert!(e.profiles().get(profile_p).unwrap().kind().is_none());
-    assert!(matches!(e.profiles().get(profile_p).unwrap().state(), ProfileState::Pending(_)));
+    assert_seed_verifying(&engine, profile_p);
+    answer_probe(&mut engine, profile_p, ProbeOutcome::Vanished, t_p);
+    assert!(engine.profiles().get(profile_p).unwrap().kind().is_none());
+    assert!(matches!(engine.profiles().get(profile_p).unwrap().state(), ProfileState::Pending(_)));
 
     // The descent probe re-classifies the anchor: `build` is a File now. Materialization opens a
     // Seed told the appearance, whose read leaves with it. The bound: P's recovery emits exactly
     // one anchor probe, and the freshly-observed File routes it through the cheap `AnchorFile` lstat
     // shape.
     let mat_at = t_p + SETTLE;
-    let mat_out = answer_probe(&mut e, profile_p, segment_observed(Some(EntryKind::File)), mat_at);
+    let mat_out =
+        answer_probe(&mut engine, profile_p, segment_observed(Some(EntryKind::File)), mat_at);
     assert_eq!(
-        e.profiles().get(profile_p).unwrap().kind(),
+        engine.profiles().get(profile_p).unwrap().kind(),
         Some(ResourceKind::File),
         "kind re-classified from the descent probe's segment answer",
     );
@@ -229,54 +250,68 @@ fn recovery_from_dir_to_file_anchor_bounded_to_one_round_trip() {
         1,
         "exactly one anchor probe emitted for P during recovery",
     );
-    let p_probe = probe_requests(&mat_out).next().expect("recovery probe emitted");
+    let probe_p = probe_requests(&mat_out).next().expect("recovery probe emitted");
     assert!(
-        matches!(p_probe, ProbeRequest::AnchorFile { .. }),
-        "Dir→File recovery probes the freshly-observed File shape; got {p_probe:?}",
+        matches!(probe_p, ProbeRequest::AnchorFile { .. }),
+        "Dir→File recovery probes the freshly-observed File shape; got {probe_p:?}",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 #[test]
 fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     // Mirror of `recovery_from_file_to_dir_anchor_uses_subtree_probe` for the Failed dispatch path.
     // dispatch_pre_fire_failed shares the helper; the post-recovery probe must be Subtree.
-    let mut e = Engine::new();
-    let parent = e.tree_mut().ensure_root("var", ResourceRole::User);
-    e.tree_mut().set_kind(parent, ResourceKind::Dir);
-    let anchor =
-        e.tree_mut().ensure_child(parent, "log", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::File);
+    let mut engine = Engine::new();
+    let parent = engine.tree_mut().ensure_root("var", ResourceRole::User);
+    engine.tree_mut().set_kind(parent, ResourceKind::Dir);
+    let anchor = engine
+        .tree_mut()
+        .ensure_child(parent, "log", ResourceRole::User)
+        .expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::File);
 
     // Q's Seed (File anchor → AnchorOk) → Idle.
     let t_q = Instant::now();
-    let (_sub_q, profile_q, out_q) =
-        attach_at(&mut e, "Q", anchor, ClassSet::EMPTY, MAX_SETTLE + Duration::from_secs(1), t_q);
+    let (_sub_q, profile_q, out_q) = attach_at(
+        &mut engine,
+        "Q",
+        anchor,
+        ClassSet::EMPTY,
+        MAX_SETTLE + Duration::from_secs(1),
+        t_q,
+    );
     assert!(probe_requests(&out_q).next().is_some(), "a Seed reads at its birth");
-    let _ = seed_to_idle_with(&mut e, profile_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
+    let _ =
+        seed_to_idle_with(&mut engine, profile_q, anchor_ok(file_leaf(EntryKind::File, 1)), t_q);
 
     // P attaches strictly after Q's two settle windows, its Seed reading at its birth.
     let t_p = t_q + SETTLE * 3;
     let (_sub_p, profile_p, out_p) =
-        attach_at(&mut e, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
+        attach_at(&mut engine, "P", anchor, ClassSet::EMPTY, MAX_SETTLE, t_p);
     assert!(probe_requests(&out_p).next().is_some(), "a Seed reads at its birth");
 
     // Answer P's first read Failed. dispatch_pre_fire_failed clears P.kind and terminates the Seed
     // on its first response.
-    assert_seed_verifying(&e, profile_p);
-    answer_probe(&mut e, profile_p, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }), t_p);
-    assert!(e.profiles().get(profile_p).unwrap().kind().is_none());
+    assert_seed_verifying(&engine, profile_p);
+    answer_probe(
+        &mut engine,
+        profile_p,
+        ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }),
+        t_p,
+    );
+    assert!(engine.profiles().get(profile_p).unwrap().kind().is_none());
 
     // The park left P `Parked`-anchorless. A recovery FsEvent at the anchor slot routes through the
     // event-scan recovery arm (which selects a `Parked` Profile whose own anchor slot is the event
     // resource) into a Pending descent — the descent probe materializes at the parent prefix.
     let recovery_t0 = t_p + SETTLE;
-    let recovery_out = e.step(
+    let recovery_out = engine.step(
         Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
         recovery_t0,
     );
     assert!(
-        matches!(e.profiles().get(profile_p).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(profile_p).unwrap().state(), ProfileState::Pending(_)),
         "recovery from a probe-Failed park re-enters descent",
     );
     assert_eq!(
@@ -290,12 +325,12 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
     // response and must be Subtree-shaped: the Failed-driven discard left kind=None, and the descent
     // observed a Dir.
     let settle_out =
-        answer_probe(&mut e, profile_p, segment_observed(Some(EntryKind::Dir)), recovery_t0);
-    let p_probe = probe_requests(&settle_out)
+        answer_probe(&mut engine, profile_p, segment_observed(Some(EntryKind::Dir)), recovery_t0);
+    let probe_p = probe_requests(&settle_out)
         .find(|request| request.owner() == profile_p)
         .expect("P emits a recovery Seed probe");
-    assert!(matches!(p_probe, ProbeRequest::Subtree { .. }));
-    let _ = e.cancel_all_probes();
+    assert!(matches!(probe_p, ProbeRequest::Subtree { .. }));
+    let _ = engine.cancel_all_probes();
 }
 
 /// A static file watch replaced atomically runs where its return differs from the baseline: the
@@ -303,24 +338,24 @@ fn anchor_loss_via_probe_failed_clears_kind_and_recovers_via_subtree() {
 /// once the settle window passes.
 #[test]
 fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
-    let mut e = Engine::new();
-    let (parent, anchor) = place_file_anchor(&mut e);
+    let mut engine = Engine::new();
+    let (parent, anchor) = place_file_anchor(&mut engine);
 
     let now = Instant::now();
     let (sub, profile, _) =
-        attach_at(&mut e, "static", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
+        attach_at(&mut engine, "static", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
+    let t0 = seed_to_idle_with(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // Replace 1 -> 2: the replacement differs from the baseline, so it runs.
-    let (verdict, t1) = replace_cycle(&mut e, profile, parent, 2, t0 + SETTLE);
+    let (verdict, t1) = replace_cycle(&mut engine, profile, parent, 2, t0 + SETTLE);
     assert_eq!(verdict.effects().len(), 1, "the replace runs");
-    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    assert!(engine.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
 
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
-    let _ = complete_effect_to_rebasing(&mut e, &verdict.effects()[0], t1);
-    let _ = answer_probe(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 2)), t1);
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
-    let _ = e.cancel_all_probes();
+    let _ = complete_effect_to_rebasing(&mut engine, &verdict.effects()[0], t1);
+    let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 2)), t1);
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    let _ = engine.cancel_all_probes();
 }
 
 /// Ordering race: the rename's parent STRUCTURE notification often *precedes* the anchor terminal.
@@ -329,36 +364,42 @@ fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
 /// post-terminal parent event at all — the live-daemon stall is structurally dead.
 #[test]
 fn parent_event_before_terminal_still_recovers_and_fires() {
-    let mut e = Engine::new();
-    let (parent, anchor) = place_file_anchor(&mut e);
+    let mut engine = Engine::new();
+    let (parent, anchor) = place_file_anchor(&mut engine);
 
     let now = Instant::now();
-    let (sub, profile, _) =
-        attach_at(&mut e, "ordering-race", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
-    let t1 = fire_standard_once(&mut e, sub, anchor, 2, t0 + SETTLE);
+    let (sub, profile, _) = attach_at(
+        &mut engine,
+        "ordering-race",
+        anchor,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
+    );
+    let t0 = seed_to_idle_with(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t1 = fire_standard_once(&mut engine, sub, anchor, 2, t0 + SETTLE);
 
     // The parent notification lands FIRST: the Profile is still healthy, so nothing moves.
     let t2 = t1 + Duration::from_millis(10);
-    let _ = e.step(
+    let _ = engine.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t2,
     );
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
-    assert!(e.pending_probe_for(profile).is_none());
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    assert!(engine.pending_probe_for(profile).is_none());
 
     // The terminal lands second — and is itself the recovery driver. No further parent event is
     // delivered for the rest of the test.
     let t3 = t2 + Duration::from_millis(1);
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
-    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t3);
+    let _ = engine
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
+    let out = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), t3);
     assert!(out.effects().is_empty());
     let Verify { out, .. } =
-        conclude_with(&mut e, profile, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
+        conclude_with(&mut engine, profile, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "recovery fires with no post-terminal parent event");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// `dispatch_pre_fire_vanished` (Standard route) at a descendant LCA while the anchor survives: an
@@ -366,46 +407,52 @@ fn parent_event_before_terminal_still_recovers_and_fires() {
 /// ambiguity in one hop — the anchor re-materializes from the parent listing and the triggered Seed
 /// fires (the `rm` was a change) instead of the watch parking dead.
 #[test]
-fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
-    let mut e = Engine::new();
-    let dir = pre_place_dir(&mut e, &["watch", "data"]);
+fn standard_vanished_at_descendant_lowest_common_ancestor_recovers_live_anchor_and_fires() {
+    let mut engine = Engine::new();
+    let dir = pre_place_dir(&mut engine, &["watch", "data"]);
     let now = Instant::now();
-    let (sub, profile, _) =
-        attach_at(&mut e, "descendant-lca", dir, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
+    let (sub, profile, _) = attach_at(
+        &mut engine,
+        "descendant-lca",
+        dir,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
+    );
     let t0 = seed_to_idle_with(
-        &mut e,
+        &mut engine,
         profile,
         proven(dir_snapshot(&[("f.txt", EntryKind::File, 1)])),
         now,
     );
     let child =
-        e.tree().find(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
+        engine.tree().find(Some(dir), "f.txt").expect("per-file reconcile created the child slot");
 
     // A change at the child opens a Standard burst whose closing read — and probe target — roots at
     // the child itself.
     let t1 = t0 + SETTLE;
-    let _ =
-        e.step(Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let _ = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t2);
+    drain_due(&mut engine, t2);
+    let _ = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, t2);
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "descendant-LCA Vanished re-enters descent rather than parking a dead watch",
     );
 
     // The descent probe shows the anchor alive: re-materialize -> a Seed told the appearance, its
     // read at its birth and its closing read a settle on -> the rm's change fires once settled.
-    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t2);
+    let out = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t2);
     assert!(out.effects().is_empty());
-    let Verify { out, .. } = conclude_with(&mut e, profile, || proven(dir_snapshot(&[])), t2);
+    let Verify { out, .. } = conclude_with(&mut engine, profile, || proven(dir_snapshot(&[])), t2);
     assert_eq!(
         out.effects().len(),
         1,
         "the interrupted change still fires after the one-hop recovery",
     );
-    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_probes();
+    assert!(engine.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    let _ = engine.cancel_all_probes();
 }
 
 /// Save storm: N replace cycles inside one settle window debounce to exactly one fire — each terminal
@@ -413,13 +460,13 @@ fn standard_vanished_at_descendant_lca_recovers_live_anchor_and_fires() {
 /// save's Seed survives its settle window.
 #[test]
 fn replace_storm_within_settle_window_fires_once() {
-    let mut e = Engine::new();
-    let (_parent, anchor) = place_file_anchor(&mut e);
+    let mut engine = Engine::new();
+    let (_parent, anchor) = place_file_anchor(&mut engine);
 
     let now = Instant::now();
     let (sub, profile, _) =
-        attach_at(&mut e, "storm", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
+        attach_at(&mut engine, "storm", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
+    let t0 = seed_to_idle_with(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // Three replaces 10ms apart — all inside one settle window. The anchor's slot id is stable across
     // replaces ((parent, segment) identity).
@@ -427,25 +474,28 @@ fn replace_storm_within_settle_window_fires_once() {
     let mut fired_during_storm = 0;
     for _ in 0..3 {
         t += Duration::from_millis(10);
-        let _ = e
+        let _ = engine
             .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t);
         assert!(
-            matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
+            matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
             "every terminal in the storm re-enters descent",
         );
-        let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t);
+        let out = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), t);
         fired_during_storm += out.effects().len();
-        assert!(e.pending_probe_for(profile).is_some(), "each cycle's Seed reads at its birth");
+        assert!(
+            engine.pending_probe_for(profile).is_some(),
+            "each cycle's Seed reads at its birth"
+        );
     }
     assert_eq!(fired_during_storm, 0, "nothing fires inside the storm");
 
     // The storm ends; the last save's Seed survives its settle window -> exactly one fire, with
     // the last save's content.
     let Verify { out, .. } =
-        conclude_with(&mut e, profile, || anchor_ok(file_leaf(EntryKind::File, 4)), t);
+        conclude_with(&mut engine, profile, || anchor_ok(file_leaf(EntryKind::File, 4)), t);
     assert_eq!(out.effects().len(), 1, "the storm debounces to one fire");
-    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_probes();
+    assert!(engine.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    let _ = engine.cancel_all_probes();
 }
 
 /// A repeated terminal during the recovery Seed's *Verifying* phase: the loss wrapper cancels the
@@ -454,38 +504,45 @@ fn replace_storm_within_settle_window_fires_once() {
 /// once.
 #[test]
 fn repeated_terminal_mid_verifying_cancels_and_recovers() {
-    let mut e = Engine::new();
-    let (_parent, anchor) = place_file_anchor(&mut e);
+    let mut engine = Engine::new();
+    let (_parent, anchor) = place_file_anchor(&mut engine);
 
     let now = Instant::now();
-    let (sub, profile, _) =
-        attach_at(&mut e, "mid-verify", anchor, ClassSet::DEFAULT_SUBTREE_ROOT, MAX_SETTLE, now);
-    let t0 = seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let (sub, profile, _) = attach_at(
+        &mut engine,
+        "mid-verify",
+        anchor,
+        ClassSet::DEFAULT_SUBTREE_ROOT,
+        MAX_SETTLE,
+        now,
+    );
+    let t0 = seed_to_idle_with(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // First replace: descend, materialize (inode 2) -> the Seed's read in flight from its birth, an
     // armed probe slot.
     let t1 = t0 + SETTLE;
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), t1);
     let t2 = t1 + SETTLE * 2;
-    let stale_corr = e.pending_probe_for(profile).expect("recovery Seed verify probe in flight");
+    let stale_correlation =
+        engine.pending_probe_for(profile).expect("recovery Seed verify probe in flight");
 
     // Second terminal lands mid-Verifying: cancel the armed slot, re-enter descent with a fresh
     // correlation.
     let t3 = t2 + Duration::from_millis(1);
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
-    let descent_corr =
-        e.pending_probe_for(profile).expect("descent probe re-armed by the second loss");
-    assert_ne!(descent_corr, stale_corr, "fresh correlation minted");
+    let _ = engine
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t3);
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
+    let descent_correlation =
+        engine.pending_probe_for(profile).expect("descent probe re-armed by the second loss");
+    assert_ne!(descent_correlation, stale_correlation, "fresh correlation minted");
 
     // The cancelled walk's late response drops stale; the descent is undisturbed.
-    let out = e.step(
+    let out = engine.step(
         Input::ProbeResponse(ProbeResponse {
             owner: profile,
-            correlation: stale_corr,
+            correlation: stale_correlation,
             outcome: anchor_ok(file_leaf(EntryKind::File, 2)),
         }),
         t3,
@@ -494,16 +551,16 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
         out.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. })),
         "late verify response drops stale",
     );
-    assert_eq!(e.pending_probe_for(profile), Some(descent_corr));
+    assert_eq!(engine.pending_probe_for(profile), Some(descent_correlation));
 
     // Recovery completes against the second replacement -> exactly one fire.
-    let out = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t3);
+    let out = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), t3);
     assert!(out.effects().is_empty());
     let Verify { out, .. } =
-        conclude_with(&mut e, profile, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
+        conclude_with(&mut engine, profile, || anchor_ok(file_leaf(EntryKind::File, 3)), t3);
     assert_eq!(out.effects().len(), 1, "the last save fires exactly once");
-    assert!(e.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
-    let _ = e.cancel_all_probes();
+    assert!(engine.subs().get(sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    let _ = engine.cancel_all_probes();
 }
 
 /// A non-atomic delete-then-write save: the witnessed descent finds the prefix but not the awaited
@@ -513,26 +570,26 @@ fn repeated_terminal_mid_verifying_cancels_and_recovers() {
 /// save's fire.
 #[test]
 fn delete_then_write_parks_narrated_then_recovers() {
-    let mut e = Engine::new();
-    let (parent, anchor) = place_file_anchor(&mut e);
+    let mut engine = Engine::new();
+    let (parent, anchor) = place_file_anchor(&mut engine);
 
     let now = Instant::now();
     let (_sub, profile, _) = attach_at(
-        &mut e,
+        &mut engine,
         "del-then-write",
         anchor,
         ClassSet::DEFAULT_SUBTREE_ROOT,
         MAX_SETTLE,
         now,
     );
-    let t0 = seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let t0 = seed_to_idle_with(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
 
     // The delete: the loss step re-enters descent witnessed; the write hasn't landed yet, so the
     // parent listing lacks the segment — the descent parks, narrated.
     let t1 = t0 + SETTLE;
-    let _ =
-        e.step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let parked = answer_probe(&mut e, profile, segment_observed(None), t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let parked = answer_probe(&mut engine, profile, segment_observed(None), t1);
     assert!(
         parked.diagnostics.iter().any(|d| matches!(
             d,
@@ -542,17 +599,17 @@ fn delete_then_write_parks_narrated_then_recovers() {
         "witnessed park narrates the awaited segment; got {:?}",
         parked.diagnostics,
     );
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
-    assert!(e.pending_probe_for(profile).is_none(), "parked descent awaits the next event");
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
+    assert!(engine.pending_probe_for(profile).is_none(), "parked descent awaits the next event");
 
     // The write lands: the parent notification re-probes; the advancing response materialises a Seed
     // told the appearance, its read at its birth, without narrating a park.
     let t2 = t1 + Duration::from_millis(5);
-    let _ = e.step(
+    let _ = engine.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         t2,
     );
-    let advanced = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::File)), t2);
+    let advanced = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), t2);
     assert!(
         !advanced
             .diagnostics
@@ -561,13 +618,13 @@ fn delete_then_write_parks_narrated_then_recovers() {
         "an advancing response never narrates a park",
     );
     assert!(
-        e.pending_probe_for(profile).is_some(),
+        engine.pending_probe_for(profile).is_some(),
         "the Seed's read leaves with the materialization"
     );
 
     // The latch persisted through the park: the recovery owes — and fires — the save's fire.
     let Verify { out, .. } =
-        conclude_with(&mut e, profile, || anchor_ok(file_leaf(EntryKind::File, 2)), t2);
+        conclude_with(&mut engine, profile, || anchor_ok(file_leaf(EntryKind::File, 2)), t2);
     assert_eq!(out.effects().len(), 1, "the delete-then-write save fires once recovered");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }

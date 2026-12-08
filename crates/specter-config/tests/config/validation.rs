@@ -7,11 +7,11 @@ use std::str::FromStr;
 const ROOT: &str = "/";
 
 fn assert_kinds(toml: &str, expected: &[IssueKind]) {
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     let kinds: Vec<IssueKind> = errors.iter().map(|e| e.kind).collect();
-    for k in expected {
-        assert!(kinds.contains(k), "expected {k:?} in {kinds:?} (issues: {errors:?})");
+    for kind in expected {
+        assert!(kinds.contains(kind), "expected {kind:?} in {kinds:?} (issues: {errors:?})");
     }
 }
 
@@ -59,9 +59,9 @@ fn issue_kind_path_contains_parent_dir() {
 /// manually (we can't drop privileges inside a test process).
 #[test]
 fn issue_kind_path_inaccessible() {
-    let td = tempfile::tempdir().unwrap();
-    let canon = td.path().canonicalize().unwrap();
-    let file = canon.join("regular-file");
+    let temp_dir = tempfile::tempdir().unwrap();
+    let canonical = temp_dir.path().canonicalize().unwrap();
+    let file = canonical.join("regular-file");
     std::fs::write(&file, b"hi").unwrap();
     let bad = file.join("missing-child");
     let toml = format!(
@@ -202,11 +202,11 @@ fn duplicate_name_across_enabled_and_disabled_rejected() {
 /// advisory that the verbatim regime needed has nothing left to report.
 #[test]
 fn dynamic_prefix_canonicalises_and_composes_with_static() {
-    let td = tempfile::tempdir().unwrap();
-    let canon_root = td.path().canonicalize().unwrap();
-    let target = canon_root.join("target");
+    let temp_dir = tempfile::tempdir().unwrap();
+    let canonical_root = temp_dir.path().canonicalize().unwrap();
+    let target = canonical_root.join("target");
     std::fs::create_dir(&target).unwrap();
-    let link = canon_root.join("link");
+    let link = canonical_root.join("link");
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
     let toml = format!(
@@ -214,10 +214,10 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
          [[watch]]\nname = \"static\"\npath = \"{link}\"\nactions = [{{ exec = [\"echo\"] }}]",
         link = link.display(),
     );
-    let cfg = Config::from_str(&toml).unwrap();
+    let config = Config::from_str(&toml).unwrap();
 
     // Both anchors resolved through the symlink onto the same canonical branch.
-    let WatchTarget::Dynamic(pattern) = &cfg.watches[0].target else {
+    let WatchTarget::Dynamic(pattern) = &config.watches[0].target else {
         panic!("a glob path is a dynamic target");
     };
     assert_eq!(
@@ -226,7 +226,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         "the dynamic pattern's literal prefix resolves to the link target",
     );
     assert_eq!(
-        cfg.watches[1].target,
+        config.watches[1].target,
         WatchTarget::Static(target),
         "the static sibling resolves to the same target — they compose",
     );
@@ -238,8 +238,8 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
 /// resolve is a load error, not a silent runtime park.
 #[test]
 fn dynamic_prefix_inaccessible_is_fatal() {
-    let td = tempfile::tempdir().unwrap();
-    let file = td.path().join("not-a-dir");
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file = temp_dir.path().join("not-a-dir");
     std::fs::write(&file, b"x").unwrap();
     // Literal prefix `<file>/sub` descends through a regular file → ENOTDIR (non-`NotFound`).
     let toml = format!(
@@ -255,8 +255,8 @@ fn dynamic_prefix_inaccessible_is_fatal() {
 #[test]
 fn kitchen_sink_collects_five_distinct_issues() {
     let toml = "[[watch]]\nname = \"\"\npath = \"src\"\nactions = [{ exec = [] }]\nsettle = \"0ms\"\nmax_depth = 0";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert_eq!(errors.len(), 5, "got {errors:?}");
     let kinds: Vec<IssueKind> = errors.iter().map(|e| e.kind).collect();
     for expected in [

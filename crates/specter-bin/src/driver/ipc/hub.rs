@@ -548,7 +548,8 @@ impl Hub {
                 // push_response just refused (so conn was in the map and close_after_flush is armed).
                 // The same &mut self borrow continues here — nothing between the two reaches has
                 // had the opportunity to remove the entry. The reserve invariant (ACCEPT_CAP +
-                // RESPONSE_TOO_BIG_RESERVE = WRITE_QUEUE_HIGH_WATER) makes push_err_in_reserve total.
+                // RESPONSE_TOO_BIG_RESERVE = WRITE_QUEUE_HIGH_WATER) makes push_error_in_reserve
+                // total.
                 self.conns
                     .get_mut(&token)
                     .expect(

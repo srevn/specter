@@ -84,9 +84,9 @@ mod tests {
 
     #[test]
     fn structure_on_dir_adds_write_extend_link() {
-        let f = class_set_to_fflags(ClassSet::STRUCTURE, WatchKind::Dir);
+        let fflags = class_set_to_fflags(ClassSet::STRUCTURE, WatchKind::Dir);
         assert_eq!(
-            f,
+            fflags,
             IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK,
             "STRUCTURE × Dir wrong"
         );
@@ -104,8 +104,8 @@ mod tests {
     /// link flag.
     #[test]
     fn content_on_file_adds_write_extend_attrib() {
-        let f = class_set_to_fflags(ClassSet::CONTENT, WatchKind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
+        let fflags = class_set_to_fflags(ClassSet::CONTENT, WatchKind::File);
+        assert_eq!(fflags, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
     }
 
     #[test]
@@ -125,8 +125,8 @@ mod tests {
     #[test]
     fn metadata_on_file_adds_attrib_and_link() {
         // NOTE_LINK on a File is METADATA (hardlink count change).
-        let f = class_set_to_fflags(ClassSet::METADATA, WatchKind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_ATTRIB | NOTE_LINK);
+        let fflags = class_set_to_fflags(ClassSet::METADATA, WatchKind::File);
+        assert_eq!(fflags, IDENTITY_FLOOR | NOTE_ATTRIB | NOTE_LINK);
     }
 
     // ── Combinations ─────────────────────────────────────────────────
@@ -134,32 +134,32 @@ mod tests {
     #[test]
     fn structure_and_content_on_dir_only_structure_applies() {
         // STRUCTURE | CONTENT on Dir: STRUCTURE wins; CONTENT is no-op.
-        let f = class_set_to_fflags(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
+        let fflags = class_set_to_fflags(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
+        assert_eq!(fflags, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
     }
 
     #[test]
     fn structure_and_content_on_file_only_content_applies() {
         // STRUCTURE | CONTENT on File: CONTENT wins; STRUCTURE is no-op. This is the
         // `DEFAULT_SUBTREE_ROOT` × file-leaf case.
-        let f = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
+        let fflags = class_set_to_fflags(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
+        assert_eq!(fflags, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
     }
 
     #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let f = class_set_to_fflags(all, WatchKind::Dir);
+        let fflags = class_set_to_fflags(all, WatchKind::Dir);
         // Dir gets STRUCTURE (W|E|L); CONTENT and METADATA are no-ops.
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
+        assert_eq!(fflags, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_LINK);
     }
 
     #[test]
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let f = class_set_to_fflags(all, WatchKind::File);
+        let fflags = class_set_to_fflags(all, WatchKind::File);
         // File gets CONTENT (W|E|A) + METADATA (A|L); STRUCTURE is no-op.
-        assert_eq!(f, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
+        assert_eq!(fflags, IDENTITY_FLOOR | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK);
     }
 
     /// Re-translation determinism: the function is pure, so the same inputs always yield the same
@@ -177,9 +177,9 @@ mod tests {
             ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
         ] {
             for kind in [WatchKind::Dir, WatchKind::File] {
-                let a = class_set_to_fflags(events, kind);
-                let b = class_set_to_fflags(events, kind);
-                assert_eq!(a, b, "{events:?} × {kind:?} not deterministic");
+                let first = class_set_to_fflags(events, kind);
+                let second = class_set_to_fflags(events, kind);
+                assert_eq!(first, second, "{events:?} × {kind:?} not deterministic");
             }
         }
     }

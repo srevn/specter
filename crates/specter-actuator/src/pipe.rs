@@ -200,15 +200,15 @@ mod tests {
     fn a_failure_stops_the_live_stages_upstream_of_it() {
         let spawner = MockSpawner::new();
         let step = spawner.step(3);
-        let [p0, p1, p2] = [0, 1, 2].map(|index| step.stages[index].pid());
-        spawner.complete_on_signal(p0, failed(Termination::Signal(15)));
-        spawner.complete_on_signal(p1, failed(Termination::Signal(15)));
-        spawner.complete(p2, failed(Termination::Exit(9))).unwrap();
+        let [pid0, pid1, pid2] = [0, 1, 2].map(|index| step.stages[index].pid());
+        spawner.complete_on_signal(pid0, failed(Termination::Signal(15)));
+        spawner.complete_on_signal(pid1, failed(Termination::Signal(15)));
+        spawner.complete(pid2, failed(Termination::Exit(9))).unwrap();
         let outcome = in_time(move || super::wait(&step));
         assert_eq!(outcome, failed(Termination::Exit(9)));
         assert_eq!(
             spawner.signals(),
-            [SignalRecord::Term(p0), SignalRecord::Term(p1)],
+            [SignalRecord::Term(pid0), SignalRecord::Term(pid1)],
             "each live stage upstream is stopped once, the failed stage not at all"
         );
     }

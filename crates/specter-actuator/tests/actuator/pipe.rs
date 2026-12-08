@@ -2,7 +2,7 @@
 //! upstream of it, the stages after it read what it wrote, and the pipe ends as its rightmost failed
 //! stage did. `pipe::tests` pins the same rule over stub stages.
 
-use super::{Harness, next_corr};
+use super::{Harness, next_correlation};
 use specter_actuator::testkit::{per_file_effect, pipe_program};
 use specter_core::testkit::{key, non_zero};
 use specter_core::{EffectOutcome, Input, Termination};
@@ -22,7 +22,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
         sub_seed,
         sub_seed,
         sub_seed,
-        next_corr(),
+        next_correlation(),
         program,
         Path::new("/tmp"),
     ));
@@ -38,9 +38,9 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
     );
 
     match &inputs[0] {
-        Input::EffectComplete(c) => {
-            assert_eq!(c.key.sub(), key(sub_seed));
-            assert_eq!(c.outcome, EffectOutcome::Failed(Termination::Exit(7)));
+        Input::EffectComplete(completion) => {
+            assert_eq!(completion.key.sub(), key(sub_seed));
+            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit(7)));
         }
         other => panic!("expected EffectComplete, got {other:?}"),
     }
@@ -58,14 +58,14 @@ fn pipe_drain_all_ok_completes_ok() {
         sub_seed,
         sub_seed,
         sub_seed,
-        next_corr(),
+        next_correlation(),
         program,
         Path::new("/tmp"),
     ));
     let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(10));
     match &inputs[0] {
-        Input::EffectComplete(c) => {
-            assert_eq!(c.outcome, EffectOutcome::Ok);
+        Input::EffectComplete(completion) => {
+            assert_eq!(completion.outcome, EffectOutcome::Ok);
         }
         other => panic!("expected EffectComplete, got {other:?}"),
     }
@@ -92,14 +92,14 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
         sub_seed,
         sub_seed,
         sub_seed,
-        next_corr(),
+        next_correlation(),
         program,
         Path::new("/tmp"),
     ));
     let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(20));
     match &inputs[0] {
-        Input::EffectComplete(c) => {
-            assert_eq!(c.outcome, EffectOutcome::Failed(Termination::Exit(3)));
+        Input::EffectComplete(completion) => {
+            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit(3)));
         }
         other => panic!("expected EffectComplete, got {other:?}"),
     }

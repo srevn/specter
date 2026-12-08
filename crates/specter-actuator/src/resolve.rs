@@ -616,8 +616,8 @@ mod tests {
     /// Time-sensitive tests call [`super::resolve_stage`] directly with the instant they want;
     /// diff-tmp-aware tests pass `diff_path: Some(_)` directly; env-aware tests build a fresh
     /// snapshot inline.
-    fn resolve(e: &Effect) -> StageSpec<'_> {
-        super::resolve_stage(e, exec_of(e), SystemTime::UNIX_EPOCH, None, &empty_env())
+    fn resolve(effect: &Effect) -> StageSpec<'_> {
+        super::resolve_stage(effect, exec_of(effect), SystemTime::UNIX_EPOCH, None, &empty_env())
             .expect("test fixtures render a program and set every env var they read")
     }
 
@@ -628,8 +628,8 @@ mod tests {
 
     /// Borrow the single [`ExecAction`] inside an [`Effect`]'s program. Tests build effects with
     /// exactly one `SpawnBody::Exec` op; this is a fixture-side accessor, not a production API.
-    fn exec_of(e: &Effect) -> &ExecAction {
-        match &e.program.ops()[0].body() {
+    fn exec_of(effect: &Effect) -> &ExecAction {
+        match &effect.program.ops()[0].body() {
             SpawnBody::Exec(exec) => exec,
             SpawnBody::Pipe(_) => panic!("test fixtures use only Exec body"),
         }
@@ -638,17 +638,17 @@ mod tests {
     /// The resolver derives `target_path` from `(anchor_path, relative())` at spawn time. Tests pass
     /// the anchor + relative pair; the helper does no extra dispatch.
     ///
-    /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file segment, `PerStableFile` ⇒
-    /// per-file segment); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
+    /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file relative path, `PerStableFile`
+    /// ⇒ per-file relative path); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
     fn make_effect(
         sub_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
-        segment: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
+        relative: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
     ) -> Effect {
         let target = match scope {
             EffectScope::SubtreeRoot => EffectTarget::Subtree { diff },
             EffectScope::PerStableFile => EffectTarget::PerFile {
                 resource: ResourceId::default(),
-                relative: CompactString::from(segment),
+                relative: CompactString::from(relative),
                 // PerFile diff is mandatory. Callers that passed `None` did not reference a
                 // diff-derived placeholder, which an empty `Diff::default()` renders as no diff
                 // would.
@@ -666,19 +666,19 @@ mod tests {
         }
     }
 
-    fn lit(s: &str) -> ArgPart {
-        ArgPart::literal(s)
+    fn literal(text: &str) -> ArgPart {
+        ArgPart::literal(text)
     }
-    fn ph(p: Placeholder) -> ArgPart {
-        ArgPart::Placeholder(p)
+    fn placeholder(placeholder: Placeholder) -> ArgPart {
+        ArgPart::Placeholder(placeholder)
     }
     fn arg(parts: Vec<ArgPart>) -> ArgTemplate {
         ArgTemplate::new(parts)
     }
 
-    fn entry_ref(seg: &str, inode: u64) -> EntryRef {
+    fn entry_ref(relative: &str, inode: u64) -> EntryRef {
         EntryRef {
-            relative: CompactString::from(seg),
+            relative: CompactString::from(relative),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(inode, 0),
         }
@@ -688,62 +688,62 @@ mod tests {
 
     #[test]
     fn resolve_simple_literal_passes_through() {
-        let e = make_effect(
+        let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("make")])],
+            vec![arg(vec![literal("make")])],
             Path::new("/proj"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["make".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["make".to_string()]);
     }
 
     #[test]
     fn resolve_with_path_placeholder() {
-        let e = make_effect(
+        let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("fmt")]), arg(vec![ph(Placeholder::Path)])],
+            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Path)])],
             Path::new("/proj"),
             "src/a.c",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["fmt".to_string(), "/proj/src/a.c".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["fmt".to_string(), "/proj/src/a.c".to_string()]);
     }
 
     #[test]
     fn resolve_with_relative_placeholder() {
-        let e = make_effect(
+        let effect = make_effect(
             "log",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("log")]), arg(vec![ph(Placeholder::Relative)])],
+            vec![arg(vec![literal("log")]), arg(vec![placeholder(Placeholder::Relative)])],
             Path::new("/proj"),
             "src/a.c",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["log".to_string(), "src/a.c".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["log".to_string(), "src/a.c".to_string()]);
     }
 
     #[test]
     fn resolve_with_anchor_placeholder() {
-        let e = make_effect(
+        let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("build")]), arg(vec![ph(Placeholder::Anchor)])],
+            vec![arg(vec![literal("build")]), arg(vec![placeholder(Placeholder::Anchor)])],
             Path::new("/proj"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["build".to_string(), "/proj".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["build".to_string(), "/proj".to_string()]);
     }
 
     // ---------- ${specter.excluded} / SPECTER_EXCLUDED ----------
@@ -752,13 +752,13 @@ mod tests {
     fn resolve_excluded_one_arg_per_pattern() {
         // `--exclude=${specter.excluded}` tiles the literal prefix per pattern, mirroring the
         // diff-derived multi-value behaviour.
-        let mut e = make_effect(
+        let mut effect = make_effect(
             "rsync",
             EffectScope::SubtreeRoot,
             vec![
-                arg(vec![lit("rsync")]),
-                arg(vec![lit("--exclude="), ph(Placeholder::Excluded)]),
-                arg(vec![lit("/src/")]),
+                arg(vec![literal("rsync")]),
+                arg(vec![literal("--exclude="), placeholder(Placeholder::Excluded)]),
+                arg(vec![literal("/src/")]),
             ],
             Path::new("/p"),
             "",
@@ -766,14 +766,14 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        e.exclude = vec![
+        effect.exclude = vec![
             CompactString::from("*.tmp"),
             CompactString::from("cache/"),
             CompactString::from("**/.git/"),
         ]
         .into();
         assert_eq!(
-            argv(&resolve(&e)),
+            argv(&resolve(&effect)),
             vec![
                 "rsync".to_string(),
                 "--exclude=*.tmp".to_string(),
@@ -788,13 +788,13 @@ mod tests {
     fn resolve_excluded_empty_drops_slot() {
         // Empty exclude list mirrors empty-diff: drop the entire `--exclude=${specter.excluded}`
         // slot rather than emit `--exclude=`.
-        let e = make_effect(
+        let effect = make_effect(
             "rsync",
             EffectScope::SubtreeRoot,
             vec![
-                arg(vec![lit("rsync")]),
-                arg(vec![lit("--exclude="), ph(Placeholder::Excluded)]),
-                arg(vec![lit("/src/")]),
+                arg(vec![literal("rsync")]),
+                arg(vec![literal("--exclude="), placeholder(Placeholder::Excluded)]),
+                arg(vec![literal("/src/")]),
             ],
             Path::new("/p"),
             "",
@@ -804,7 +804,7 @@ mod tests {
         );
         // exclude defaults empty in make_effect.
         assert_eq!(
-            argv(&resolve(&e)),
+            argv(&resolve(&effect)),
             vec!["rsync".to_string(), "/src/".to_string()],
             "empty ${{specter.excluded}} drops the surrounding slot"
         );
@@ -814,23 +814,23 @@ mod tests {
     fn env_exclude_newline_separated() {
         // Newline-separated source strings, no trailing newline. Survives any pattern content
         // (commas, spaces, apostrophes) that's legal in glob source strings.
-        let mut e = make_effect(
+        let mut effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        e.exclude = vec![
+        effect.exclude = vec![
             CompactString::from("*.tmp"),
             CompactString::from("cache/"),
             CompactString::from("**/.git/"),
         ]
         .into();
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(
             env.iter().find(|e| e.key == "SPECTER_EXCLUDED").unwrap().value,
             "*.tmp\ncache/\n**/.git/",
@@ -841,17 +841,17 @@ mod tests {
     #[test]
     fn env_exclude_empty_is_empty_string() {
         // Empty exclude list ⇒ empty env value, NOT a blank line.
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_EXCLUDED").unwrap().value, "");
     }
 
@@ -865,17 +865,17 @@ mod tests {
     #[test]
     fn resolve_time_uses_injected_now() {
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(FIXED_NOW_SECS);
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![ph(Placeholder::Time)])],
+            vec![arg(vec![placeholder(Placeholder::Time)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let spec = super::resolve_stage(&e, exec_of(&e), now, None, &empty_env())
+        let spec = super::resolve_stage(&effect, exec_of(&effect), now, None, &empty_env())
             .expect("test fixtures don\'t exercise the strict-env failure path");
         assert_eq!(argv(&spec), vec![FIXED_NOW_RFC3339.to_owned()]);
     }
@@ -883,17 +883,17 @@ mod tests {
     #[test]
     fn env_specter_time_uses_injected_now() {
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(FIXED_NOW_SECS);
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = super::resolve_stage(&e, exec_of(&e), now, None, &empty_env())
+        let env = super::resolve_stage(&effect, exec_of(&effect), now, None, &empty_env())
             .expect("test fixtures don\'t exercise the strict-env failure path")
             .env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_TIME").unwrap().value, FIXED_NOW_RFC3339);
@@ -904,25 +904,26 @@ mod tests {
         // Production never reads a clock outside the renderable range on a sane Unix host, but tests
         // can construct one at either edge. The resolver clamps both so the spawn path can't fail
         // on a hostile clock.
-        let pre = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(1);
-        let e = make_effect(
+        let pre_epoch = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(1);
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![ph(Placeholder::Time)])],
+            vec![arg(vec![placeholder(Placeholder::Time)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let spec = super::resolve_stage(&e, exec_of(&e), pre, None, &empty_env())
+        let spec = super::resolve_stage(&effect, exec_of(&effect), pre_epoch, None, &empty_env())
             .expect("test fixtures don\'t exercise the strict-env failure path");
         assert_eq!(argv(&spec), vec!["1970-01-01T00:00:00Z".to_owned()]);
 
         // 10000-01-01T00:00:00Z — past jiff's `Timestamp::MAX`, which is the rendered ceiling.
-        let post = SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(70_389_528);
-        let spec = super::resolve_stage(&e, exec_of(&e), post, None, &empty_env())
-            .expect("test fixtures don\'t exercise the strict-env failure path");
+        let past_ceiling = SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(70_389_528);
+        let spec =
+            super::resolve_stage(&effect, exec_of(&effect), past_ceiling, None, &empty_env())
+                .expect("test fixtures don\'t exercise the strict-env failure path");
         assert_eq!(argv(&spec), vec!["9999-12-30T22:00:00Z".to_owned()]);
     }
 
@@ -935,65 +936,65 @@ mod tests {
     //   Subtree  | /        | n/a          | ${specter.parent} = ""       (only empty case)
 
     #[test]
-    fn resolve_parent_is_target_dir_for_perfile() {
+    fn resolve_parent_is_target_dir_for_per_file() {
         // PerFile target = anchor.join(segment); ${specter.parent} = the directory immediately
         // containing the file that triggered the fire.
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![ph(Placeholder::Parent)])],
+            vec![arg(vec![placeholder(Placeholder::Parent)])],
             Path::new("/anchor"),
             "foo.rs",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["/anchor".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["/anchor".to_string()]);
     }
 
     #[test]
     fn resolve_parent_is_anchor_parent_for_subtree() {
         // Subtree target_path == anchor_path; ${specter.parent} = parent of the anchor (one level
         // above the watch root).
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![ph(Placeholder::Parent)])],
+            vec![arg(vec![placeholder(Placeholder::Parent)])],
             Path::new("/proj/sub"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["/proj".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["/proj".to_string()]);
     }
 
     #[test]
-    fn resolve_parent_for_perfile_at_root_is_root() {
+    fn resolve_parent_for_per_file_at_root_is_root() {
         // Filesystem-root anchor with PerFile scope: target_path = "/foo.rs", parent = "/" (NOT
         // empty). Guards against the easy misreading that any anchor at root yields empty
         // ${specter.parent}.
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![ph(Placeholder::Parent)])],
+            vec![arg(vec![placeholder(Placeholder::Parent)])],
             Path::new("/"),
             "foo.rs",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["/".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["/".to_string()]);
     }
 
     #[test]
     fn resolve_parent_empty_only_for_subtree_at_root() {
         // The only configuration that yields an empty ${specter.parent}: Subtree scope anchored at
         // filesystem root (target_path = "/", which has no parent).
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![ph(Placeholder::Parent)])],
+            vec![arg(vec![placeholder(Placeholder::Parent)])],
             Path::new("/"),
             "",
             false,
@@ -1002,40 +1003,40 @@ mod tests {
         );
         // Empty parent → ArgTemplate produces a single empty argv slot (single-value placeholders
         // never drop the slot, only multi-values with zero entries do).
-        assert_eq!(argv(&resolve(&e)), vec![String::new()]);
+        assert_eq!(argv(&resolve(&effect)), vec![String::new()]);
     }
 
     #[test]
     fn env_parent_empty_only_for_subtree_at_root() {
         // SPECTER_PARENT mirrors ${specter.parent}: empty string only at fs root for Subtree scope;
         // "/" everywhere else at the root level.
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_PARENT").unwrap().value, "");
     }
 
     #[test]
-    fn env_parent_for_perfile_is_target_directory() {
-        let e = make_effect(
+    fn env_parent_for_per_file_is_target_directory() {
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/anchor"),
             "src/foo.rs",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_PARENT").unwrap().value, "/anchor/src");
     }
 
@@ -1043,10 +1044,13 @@ mod tests {
     fn resolve_substitutes_watch_name() {
         // `${specter.watch}` substitutes `effect.sub_name` — mirrors `$SPECTER_WATCH` env value but
         // in argv form.
-        let e = make_effect(
+        let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("notify-send")]), arg(vec![ph(Placeholder::Watch), lit(" settled")])],
+            vec![
+                arg(vec![literal("notify-send")]),
+                arg(vec![placeholder(Placeholder::Watch), literal(" settled")]),
+            ],
             Path::new("/proj"),
             "",
             false,
@@ -1054,24 +1058,24 @@ mod tests {
             None,
         );
         assert_eq!(
-            argv(&resolve(&e)),
+            argv(&resolve(&effect)),
             vec!["notify-send".to_string(), "build settled".to_string()]
         );
     }
 
     #[test]
     fn resolve_with_concatenated_literal_and_placeholder() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("--input="), ph(Placeholder::Path)])],
+            vec![arg(vec![literal("--input="), placeholder(Placeholder::Path)])],
             Path::new("/proj"),
             "a.c",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["--input=/proj/a.c".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["--input=/proj/a.c".to_string()]);
     }
 
     #[test]
@@ -1080,10 +1084,10 @@ mod tests {
             created: smallvec![entry_ref("a.rs", 1), entry_ref("b.rs", 2), entry_ref("c.rs", 3)],
             ..Default::default()
         };
-        let e = make_effect(
+        let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("fmt")]), arg(vec![ph(Placeholder::Created)])],
+            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Created)])],
             Path::new("/proj"),
             "",
             false,
@@ -1091,7 +1095,7 @@ mod tests {
             Some(Arc::new(diff)),
         );
         assert_eq!(
-            argv(&resolve(&e)),
+            argv(&resolve(&effect)),
             vec!["fmt".to_string(), "a.rs".to_string(), "b.rs".to_string(), "c.rs".to_string()]
         );
     }
@@ -1102,33 +1106,33 @@ mod tests {
             deleted: smallvec![entry_ref("x", 9), entry_ref("y", 10)],
             ..Default::default()
         };
-        let e = make_effect(
+        let effect = make_effect(
             "rmlog",
             EffectScope::PerStableFile,
-            vec![arg(vec![ph(Placeholder::Deleted)])],
+            vec![arg(vec![placeholder(Placeholder::Deleted)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        assert_eq!(argv(&resolve(&e)), vec!["x".to_string(), "y".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["x".to_string(), "y".to_string()]);
     }
 
     #[test]
     fn resolve_with_modified_expands_to_n_argv() {
         let diff = Diff { modified: smallvec![entry_ref("m.rs", 1)], ..Default::default() };
-        let e = make_effect(
+        let effect = make_effect(
             "lint",
             EffectScope::PerStableFile,
-            vec![arg(vec![ph(Placeholder::Modified)])],
+            vec![arg(vec![placeholder(Placeholder::Modified)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        assert_eq!(argv(&resolve(&e)), vec!["m.rs".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["m.rs".to_string()]);
     }
 
     #[test]
@@ -1140,13 +1144,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        let e = make_effect(
+        let effect = make_effect(
             "mv",
             EffectScope::PerStableFile,
             vec![
-                arg(vec![lit("mv")]),
-                arg(vec![ph(Placeholder::RenamedFrom)]),
-                arg(vec![ph(Placeholder::RenamedTo)]),
+                arg(vec![literal("mv")]),
+                arg(vec![placeholder(Placeholder::RenamedFrom)]),
+                arg(vec![placeholder(Placeholder::RenamedTo)]),
             ],
             Path::new("/p"),
             "",
@@ -1155,7 +1159,7 @@ mod tests {
             Some(Arc::new(diff)),
         );
         assert_eq!(
-            argv(&resolve(&e)),
+            argv(&resolve(&effect)),
             vec![
                 "mv".to_string(),
                 "a".to_string(),
@@ -1168,45 +1172,45 @@ mod tests {
 
     #[test]
     fn resolve_with_diff_placeholder_and_no_diff_yields_zero_args() {
-        let e = make_effect(
+        let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("fmt")]), arg(vec![ph(Placeholder::Created)])],
+            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Created)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        assert_eq!(argv(&resolve(&e)), vec!["fmt".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["fmt".to_string()]);
     }
 
     #[test]
     fn resolve_with_empty_diff_placeholder_yields_zero_args() {
-        let e = make_effect(
+        let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("fmt")]), arg(vec![ph(Placeholder::Created)])],
+            vec![arg(vec![literal("fmt")]), arg(vec![placeholder(Placeholder::Created)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(Diff::default())),
         );
-        assert_eq!(argv(&resolve(&e)), vec!["fmt".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["fmt".to_string()]);
     }
 
     #[test]
     fn resolve_with_multivalue_in_separate_args_emits_literals_as_standalone_slots() {
         let diff =
             Diff { created: smallvec![entry_ref("a", 1), entry_ref("b", 2)], ..Default::default() };
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
             vec![
-                arg(vec![lit("pre")]),
-                arg(vec![ph(Placeholder::Created)]),
-                arg(vec![lit("post")]),
+                arg(vec![literal("pre")]),
+                arg(vec![placeholder(Placeholder::Created)]),
+                arg(vec![literal("post")]),
             ],
             Path::new("/p"),
             "",
@@ -1215,7 +1219,7 @@ mod tests {
             Some(Arc::new(diff)),
         );
         assert_eq!(
-            argv(&resolve(&e)),
+            argv(&resolve(&effect)),
             vec!["pre".to_string(), "a".to_string(), "b".to_string(), "post".to_string()]
         );
     }
@@ -1224,50 +1228,58 @@ mod tests {
     fn resolve_with_multivalue_having_prefix_literal_tiles_per_value() {
         let diff =
             Diff { created: smallvec![entry_ref("a", 1), entry_ref("b", 2)], ..Default::default() };
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("--out="), ph(Placeholder::Created)])],
+            vec![arg(vec![literal("--out="), placeholder(Placeholder::Created)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        assert_eq!(argv(&resolve(&e)), vec!["--out=a".to_string(), "--out=b".to_string()]);
+        assert_eq!(argv(&resolve(&effect)), vec!["--out=a".to_string(), "--out=b".to_string()]);
     }
 
     #[test]
     fn resolve_with_multivalue_having_prefix_and_empty_diff_yields_zero_slots() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("fmt")]), arg(vec![lit("--out="), ph(Placeholder::Created)])],
+            vec![
+                arg(vec![literal("fmt")]),
+                arg(vec![literal("--out="), placeholder(Placeholder::Created)]),
+            ],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(Diff::default())),
         );
-        assert_eq!(argv(&resolve(&e)), ["fmt"]);
+        assert_eq!(argv(&resolve(&effect)), ["fmt"]);
     }
 
     /// An argv whose every slot renders to nothing names no program, so the stage is refused before
     /// any process of its step is spawned.
     #[test]
     fn resolve_refuses_an_argv_that_renders_no_slot() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("--out="), ph(Placeholder::Created)])],
+            vec![arg(vec![literal("--out="), placeholder(Placeholder::Created)])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(Diff::default())),
         );
-        let refused =
-            super::resolve_stage(&e, exec_of(&e), SystemTime::UNIX_EPOCH, None, &empty_env());
+        let refused = super::resolve_stage(
+            &effect,
+            exec_of(&effect),
+            SystemTime::UNIX_EPOCH,
+            None,
+            &empty_env(),
+        );
         assert_eq!(refused.expect_err("no slot, so no program"), super::ResolveError::EmptyArgv);
     }
 
@@ -1282,17 +1294,17 @@ mod tests {
             created: smallvec![entry_ref("a.rs", 1), entry_ref("src/b.rs", 2), entry_ref("c", 3),],
             ..Default::default()
         };
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(
             env.iter().find(|e| e.key == "SPECTER_CREATED").unwrap().value,
             "a.rs\nsrc/b.rs\nc",
@@ -1309,17 +1321,17 @@ mod tests {
             modified: smallvec![entry_ref("m1", 3)],
             ..Default::default()
         };
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_DELETED").unwrap().value, "d1\nd2");
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_MODIFIED").unwrap().value, "m1");
         // Categories not populated stay empty even though the diff is present.
@@ -1338,17 +1350,17 @@ mod tests {
             ],
             ..Default::default()
         };
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(
             env.iter().find(|e| e.key == "SPECTER_RENAMED_FROM").unwrap().value,
             "old1\nold2",
@@ -1363,18 +1375,18 @@ mod tests {
         // mirrors SPECTER_EXCLUDED and avoids `set -u` surprises in the spawned shell. The
         // `Some(Diff::default())` variant exits the same way through `env_multivalue`'s empty-list
         // branch (already pinned by `env_exclude_empty_is_empty_string`).
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
-        for k in [
+        let env = resolve(&effect).env;
+        for key in [
             "SPECTER_CREATED",
             "SPECTER_DELETED",
             "SPECTER_MODIFIED",
@@ -1382,9 +1394,9 @@ mod tests {
             "SPECTER_RENAMED_TO",
         ] {
             assert_eq!(
-                env.iter().find(|e| e.key == k).unwrap().value,
+                env.iter().find(|e| e.key == key).unwrap().value,
                 "",
-                "{k} must be empty when Effect.diff is None",
+                "{key} must be empty when Effect.diff is None",
             );
         }
     }
@@ -1393,150 +1405,150 @@ mod tests {
 
     #[test]
     fn env_contains_specter_path_for_subtree_root() {
-        let e = make_effect(
+        let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("make")])],
+            vec![arg(vec![literal("make")])],
             Path::new("/proj"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         let path = env.iter().find(|e| e.key == "SPECTER_PATH").unwrap();
         assert_eq!(path.value, "/proj");
     }
 
     #[test]
     fn env_contains_specter_path_for_per_stable_file() {
-        let e = make_effect(
+        let effect = make_effect(
             "fmt",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("fmt")])],
+            vec![arg(vec![literal("fmt")])],
             Path::new("/proj"),
             "a.c",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         let path = env.iter().find(|e| e.key == "SPECTER_PATH").unwrap();
         assert_eq!(path.value, "/proj/a.c");
     }
 
     #[test]
     fn env_specter_relative_path_empty_for_subtree_root() {
-        let e = make_effect(
+        let effect = make_effect(
             "b",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("x")])],
+            vec![arg(vec![literal("x")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_RELATIVE_PATH").unwrap().value, "");
     }
 
     #[test]
     fn env_specter_relative_path_for_per_stable_file() {
-        let e = make_effect(
+        let effect = make_effect(
             "f",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("x")])],
+            vec![arg(vec![literal("x")])],
             Path::new("/p"),
             "src/a.c",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_RELATIVE_PATH").unwrap().value, "src/a.c");
     }
 
     #[test]
     fn env_specter_anchor_for_both_scopes() {
         for scope in [EffectScope::SubtreeRoot, EffectScope::PerStableFile] {
-            let e = make_effect(
+            let effect = make_effect(
                 "x",
                 scope,
-                vec![arg(vec![lit("y")])],
+                vec![arg(vec![literal("y")])],
                 Path::new("/anchor/dir"),
                 "",
                 false,
                 CorrelationId::from(1),
                 None,
             );
-            let env = resolve(&e).env;
-            let v = env.iter().find(|e| e.key == "SPECTER_ANCHOR").unwrap();
-            assert_eq!(v.value, "/anchor/dir", "scope = {scope:?}");
+            let env = resolve(&effect).env;
+            let anchor = env.iter().find(|e| e.key == "SPECTER_ANCHOR").unwrap();
+            assert_eq!(anchor.value, "/anchor/dir", "scope = {scope:?}");
         }
     }
 
     #[test]
     fn env_specter_watch_uses_sub_name() {
-        let e = make_effect(
+        let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_WATCH").unwrap().value, "build");
     }
 
     #[test]
     fn env_specter_forced_zero_when_unforced() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_FORCED").unwrap().value, "0");
     }
 
     #[test]
     fn env_specter_forced_one_when_forced() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             true,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_FORCED").unwrap().value, "1");
     }
 
     #[test]
     fn env_specter_event_kind_dir_subtree_for_subtree_root() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(
             env.iter().find(|e| e.key == "SPECTER_EVENT_KIND").unwrap().value,
             "dir-subtree"
@@ -1545,66 +1557,66 @@ mod tests {
 
     #[test]
     fn env_specter_event_kind_file_for_per_stable_file() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "a",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_EVENT_KIND").unwrap().value, "file");
     }
 
     #[test]
     fn env_specter_correlation_decimal_for_v1() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(42),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert_eq!(env.iter().find(|e| e.key == "SPECTER_CORRELATION").unwrap().value, "42");
     }
 
     #[test]
     fn env_does_not_contain_specter_diff_path() {
         let diff = Diff { created: smallvec![entry_ref("a", 1)], ..Default::default() };
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "a",
             false,
             CorrelationId::from(1),
             Some(Arc::new(diff)),
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         assert!(env.iter().all(|e| e.key != "SPECTER_DIFF_PATH"));
     }
 
     #[test]
     fn env_order_is_alphabetical() {
-        let e = make_effect(
+        let effect = make_effect(
             "watch",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         let keys: Vec<&str> = env.iter().map(|e| e.key).collect();
         assert_eq!(
             keys,
@@ -1633,10 +1645,10 @@ mod tests {
         // With `diff_path: Some(_)`, SPECTER_DIFF_PATH joins the env in alphabetical position
         // (between SPECTER_DELETED and SPECTER_EVENT_KIND), keeping a total order across the
         // spawn-time set the child observes.
-        let e = make_effect(
+        let effect = make_effect(
             "watch",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("y")])],
+            vec![arg(vec![literal("y")])],
             Path::new("/p"),
             "",
             false,
@@ -1645,8 +1657,8 @@ mod tests {
         );
         let diff_path = Path::new("/tmp/specter-1234-deadbeef.diff");
         let env = super::resolve_stage(
-            &e,
-            exec_of(&e),
+            &effect,
+            exec_of(&effect),
             SystemTime::UNIX_EPOCH,
             Some(diff_path),
             &empty_env(),
@@ -1693,17 +1705,17 @@ mod tests {
 
     #[test]
     fn env_specter_path_and_parent_borrow_for_subtree() {
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/proj/sub"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         let path = env.iter().find(|e| e.key == "SPECTER_PATH").unwrap();
         let parent = env.iter().find(|e| e.key == "SPECTER_PARENT").unwrap();
         assert!(
@@ -1719,21 +1731,21 @@ mod tests {
     }
 
     #[test]
-    fn env_specter_path_and_parent_own_for_perfile() {
+    fn env_specter_path_and_parent_own_for_per_file() {
         // PerFile `target_path = anchor.join(segment)` is a freshly-joined `PathBuf` living only on
         // the resolve stack; both fields must own their bytes for the env vec to outlive the resolve
         // call.
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::PerStableFile,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/proj"),
             "a.c",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
+        let env = resolve(&effect).env;
         let path = env.iter().find(|e| e.key == "SPECTER_PATH").unwrap();
         let parent = env.iter().find(|e| e.key == "SPECTER_PARENT").unwrap();
         assert!(matches!(path.value, Cow::Owned(_)));
@@ -1749,18 +1761,18 @@ mod tests {
         // six `String::new()` allocations per resolve on the common path for Subs that don't
         // reference diff placeholders. One probe per category is enough — they all route through
         // the same helper.
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
-            vec![arg(vec![lit("noop")])],
+            vec![arg(vec![literal("noop")])],
             Path::new("/p"),
             "",
             false,
             CorrelationId::from(1),
             None,
         );
-        let env = resolve(&e).env;
-        for k in [
+        let env = resolve(&effect).env;
+        for key in [
             "SPECTER_CREATED",
             "SPECTER_DELETED",
             "SPECTER_MODIFIED",
@@ -1768,10 +1780,10 @@ mod tests {
             "SPECTER_RENAMED_TO",
             "SPECTER_EXCLUDED",
         ] {
-            let v = env.iter().find(|e| e.key == k).unwrap();
+            let var = env.iter().find(|e| e.key == key).unwrap();
             assert!(
-                matches!(v.value, Cow::Borrowed(_)),
-                "{k} must be Cow::Borrowed when its source list is empty",
+                matches!(var.value, Cow::Borrowed(_)),
+                "{key} must be Cow::Borrowed when its source list is empty",
             );
         }
     }
@@ -1783,7 +1795,7 @@ mod tests {
     #[test]
     fn resolve_env_var_substitutes_from_snapshot() {
         let env = EnvSnapshot::from_vars_os([("HOME".into(), "/home/op".into())]);
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
             vec![arg(vec![ArgPart::EnvVar { name: "HOME".into(), default: None }])],
@@ -1793,8 +1805,9 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        let spec = super::resolve_stage(&e, exec_of(&e), SystemTime::UNIX_EPOCH, None, &env)
-            .expect("HOME present in snapshot");
+        let spec =
+            super::resolve_stage(&effect, exec_of(&effect), SystemTime::UNIX_EPOCH, None, &env)
+                .expect("HOME present in snapshot");
         assert_eq!(argv(&spec), vec!["/home/op".to_string()]);
     }
 
@@ -1803,7 +1816,7 @@ mod tests {
     #[test]
     fn resolve_env_var_unset_without_default_returns_unset_env_var_error() {
         let env = empty_env();
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
             vec![arg(vec![ArgPart::EnvVar { name: "MISSING".into(), default: None }])],
@@ -1813,9 +1826,10 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        let err = super::resolve_stage(&e, exec_of(&e), SystemTime::UNIX_EPOCH, None, &env)
-            .expect_err("unset env var must fail strict resolve");
-        assert_eq!(err, crate::resolve::ResolveError::UnsetEnvVar { name: "MISSING".into() });
+        let error =
+            super::resolve_stage(&effect, exec_of(&effect), SystemTime::UNIX_EPOCH, None, &env)
+                .expect_err("unset env var must fail strict resolve");
+        assert_eq!(error, crate::resolve::ResolveError::UnsetEnvVar { name: "MISSING".into() });
     }
 
     /// Unset env var with a `:-default` renders the default literal — explicit lenient opt-in. Empty
@@ -1823,7 +1837,7 @@ mod tests {
     #[test]
     fn resolve_env_var_unset_with_default_renders_default() {
         let env = empty_env();
-        let e = make_effect(
+        let effect = make_effect(
             "x",
             EffectScope::SubtreeRoot,
             vec![
@@ -1839,8 +1853,9 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        let spec = super::resolve_stage(&e, exec_of(&e), SystemTime::UNIX_EPOCH, None, &env)
-            .expect("default rendered when env unset");
+        let spec =
+            super::resolve_stage(&effect, exec_of(&effect), SystemTime::UNIX_EPOCH, None, &env)
+                .expect("default rendered when env unset");
         assert_eq!(argv(&spec), vec!["/tmp".to_string(), String::new()]);
     }
 }

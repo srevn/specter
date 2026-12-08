@@ -9,8 +9,8 @@ use std::time::Duration;
 
 #[test]
 fn non_existent_command_returns_failed() {
-    let mut h = Harness::new(non_zero(2));
-    h.submit(per_file_effect(
+    let mut harness = Harness::new(non_zero(2));
+    harness.submit(per_file_effect(
         1,
         1,
         1,
@@ -18,20 +18,20 @@ fn non_existent_command_returns_failed() {
         steps_program([["/no/such/binary"]]),
         &std::env::temp_dir(),
     ));
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(2));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
     match &completions[0] {
-        Input::EffectComplete(c) => {
-            assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
+        Input::EffectComplete(completion) => {
+            assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
         }
         other => panic!("expected EffectComplete::Failed; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
 }
 
 #[test]
 fn non_zero_exit_returns_failed_with_exit_code() {
-    let mut h = Harness::new(non_zero(2));
-    h.submit(per_file_effect(
+    let mut harness = Harness::new(non_zero(2));
+    harness.submit(per_file_effect(
         1,
         1,
         1,
@@ -39,7 +39,7 @@ fn non_zero_exit_returns_failed_with_exit_code() {
         steps_program([["/bin/sh", "-c", "exit 42"]]),
         &std::env::temp_dir(),
     ));
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
         Input::EffectComplete(c) => match &c.outcome {
             EffectOutcome::Failed(Termination::Exit(exit_code)) => {
@@ -49,13 +49,13 @@ fn non_zero_exit_returns_failed_with_exit_code() {
         },
         other => panic!("expected EffectComplete; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
 }
 
 #[test]
 fn zero_exit_returns_ok() {
-    let mut h = Harness::new(non_zero(2));
-    h.submit(per_file_effect(
+    let mut harness = Harness::new(non_zero(2));
+    harness.submit(per_file_effect(
         1,
         1,
         1,
@@ -63,18 +63,18 @@ fn zero_exit_returns_ok() {
         steps_program([["/bin/sh", "-c", "exit 0"]]),
         &std::env::temp_dir(),
     ));
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
         Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
         other => panic!("expected EffectComplete; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
 }
 
 #[test]
 fn nonexistent_cwd_returns_failed() {
-    let mut h = Harness::new(non_zero(2));
-    h.submit(per_file_effect(
+    let mut harness = Harness::new(non_zero(2));
+    harness.submit(per_file_effect(
         1,
         1,
         1,
@@ -82,20 +82,20 @@ fn nonexistent_cwd_returns_failed() {
         steps_program([["/bin/sh", "-c", "exit 0"]]),
         Path::new("/this/path/does/not/exist"),
     ));
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(2));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
     match &completions[0] {
-        Input::EffectComplete(c) => {
-            assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
+        Input::EffectComplete(completion) => {
+            assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
         }
         other => panic!("expected EffectComplete::Failed; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
 }
 
 #[test]
 fn empty_argv_returns_failed() {
-    let mut h = Harness::new(non_zero(2));
-    h.submit(per_file_effect(
+    let mut harness = Harness::new(non_zero(2));
+    harness.submit(per_file_effect(
         1,
         1,
         1,
@@ -103,12 +103,12 @@ fn empty_argv_returns_failed() {
         steps_program([Vec::<&str>::new()]),
         &std::env::temp_dir(),
     ));
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(2));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
     match &completions[0] {
-        Input::EffectComplete(c) => {
-            assert!(matches!(c.outcome, EffectOutcome::Failed(Termination::Internal)));
+        Input::EffectComplete(completion) => {
+            assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
         }
         other => panic!("expected Failed; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
 }

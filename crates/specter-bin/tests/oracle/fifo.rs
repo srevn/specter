@@ -1,12 +1,12 @@
 //! A FIFO in the watched tree.
 
-use super::{DEFAULT, w};
+use super::{DEFAULT, watch};
 use specter_bin::testkit::world::{Op, Scenario, Watch};
 
 /// A FIFO in the tree, its traffic beside an append that opens a burst.
 #[test]
 fn a_fifos_traffic_beside_a_change() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::fifo("w/p"))
         .with(Op::write("w/a", 1))
         .at(1000, Op::traffic("w/p", 3))

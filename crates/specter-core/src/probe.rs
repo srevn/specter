@@ -134,16 +134,16 @@ mod tests {
     use crate::ids::ProbeCorrelation;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    fn corr(n: u64) -> ProbeCorrelation {
-        ProbeCorrelation::from(n)
+    fn correlation(number: u64) -> ProbeCorrelation {
+        ProbeCorrelation::from(number)
     }
 
     /// `empty()` is idle: not armed, no correlation. An idle slot reaching drop is silent — the
     /// linear protocol only fires the tripwire on an *armed* drop.
     #[test]
     fn empty_is_idle() {
-        let s = ProbeSlot::empty();
-        assert_eq!(s.correlation(), None);
+        let slot = ProbeSlot::empty();
+        assert_eq!(slot.correlation(), None);
     }
 
     /// `armed(c)` reports armed and surfaces the correlation. The slot is disarmed before it drops
@@ -151,19 +151,19 @@ mod tests {
     /// projection) is proven before the consume.
     #[test]
     fn armed_reports_correlation() {
-        let mut s = ProbeSlot::armed(corr(7));
-        assert_eq!(s.correlation(), Some(corr(7)));
-        let _ = s.disarm();
+        let mut slot = ProbeSlot::armed(correlation(7));
+        assert_eq!(slot.correlation(), Some(correlation(7)));
+        let _ = slot.disarm();
     }
 
     /// `arm` on an idle slot makes it armed with the supplied correlation. Disarmed before drop to
     /// satisfy the linear protocol.
     #[test]
     fn arm_idle_slot_makes_it_armed() {
-        let mut s = ProbeSlot::empty();
-        s.arm(corr(11));
-        assert_eq!(s.correlation(), Some(corr(11)));
-        let _ = s.disarm();
+        let mut slot = ProbeSlot::empty();
+        slot.arm(correlation(11));
+        assert_eq!(slot.correlation(), Some(correlation(11)));
+        let _ = slot.disarm();
     }
 
     /// `arm` on an already-armed slot panics unconditionally — a re-arm would orphan the prior
@@ -171,35 +171,35 @@ mod tests {
     #[test]
     #[should_panic(expected = "armed while already armed")]
     fn arm_panics_on_double_arm() {
-        let mut s = ProbeSlot::armed(corr(1));
-        s.arm(corr(2)); // panics
+        let mut slot = ProbeSlot::armed(correlation(1));
+        slot.arm(correlation(2)); // panics
     }
 
     /// `disarm` on an armed slot returns the prior correlation and leaves the slot idle.
     #[test]
     fn disarm_returns_prior_and_idles() {
-        let mut s = ProbeSlot::armed(corr(9));
-        assert_eq!(s.disarm(), Some(corr(9)));
-        assert_eq!(s.correlation(), None);
+        let mut slot = ProbeSlot::armed(correlation(9));
+        assert_eq!(slot.disarm(), Some(correlation(9)));
+        assert_eq!(slot.correlation(), None);
     }
 
     /// `disarm` on an idle slot is a clean `None`, slot stays idle.
     #[test]
     fn disarm_idle_slot_returns_none() {
-        let mut s = ProbeSlot::empty();
-        assert_eq!(s.disarm(), None);
-        assert!(s.correlation().is_none());
+        let mut slot = ProbeSlot::empty();
+        assert_eq!(slot.disarm(), None);
+        assert!(slot.correlation().is_none());
     }
 
     /// A slot can be re-armed after a disarm (the consume-then-mint cycle descent advance relies
     /// on). The re-arm leaves the slot armed, so it is disarmed again before drop.
     #[test]
     fn rearm_after_disarm_is_allowed() {
-        let mut s = ProbeSlot::armed(corr(1));
-        assert_eq!(s.disarm(), Some(corr(1)));
-        s.arm(corr(2));
-        assert_eq!(s.correlation(), Some(corr(2)));
-        let _ = s.disarm();
+        let mut slot = ProbeSlot::armed(correlation(1));
+        assert_eq!(slot.disarm(), Some(correlation(1)));
+        slot.arm(correlation(2));
+        assert_eq!(slot.correlation(), Some(correlation(2)));
+        let _ = slot.disarm();
     }
 
     /// `Default` is `empty()`. Load-bearing: any `#[derive(Default)]` on a carrier holding a
@@ -207,9 +207,9 @@ mod tests {
     /// that carrier is dropped.
     #[test]
     fn default_is_empty() {
-        let s = ProbeSlot::default();
-        assert_eq!(s, ProbeSlot::empty());
-        assert!(s.correlation().is_none());
+        let slot = ProbeSlot::default();
+        assert_eq!(slot, ProbeSlot::empty());
+        assert!(slot.correlation().is_none());
     }
 
     /// Dropping an **armed** slot (not during an unwind) trips the linearity tripwire: it panics,
@@ -219,22 +219,22 @@ mod tests {
     #[test]
     fn drop_while_armed_panics_with_orphaned_correlation() {
         let panicked = catch_unwind(AssertUnwindSafe(|| {
-            let _s = ProbeSlot::armed(corr(42));
-            // `_s` drops here, still armed → tripwire fires.
+            let _slot = ProbeSlot::armed(correlation(42));
+            // `_slot` drops here, still armed → tripwire fires.
         }));
         let payload = panicked.expect_err("dropping an armed slot must panic");
-        let msg = payload
+        let message = payload
             .downcast_ref::<String>()
             .map(String::as_str)
             .or_else(|| payload.downcast_ref::<&str>().copied())
             .expect("panic payload is a string");
         assert!(
-            msg.contains("ProbeSlot dropped while armed"),
-            "payload must name the linearity class, got: {msg}",
+            message.contains("ProbeSlot dropped while armed"),
+            "payload must name the linearity class, got: {message}",
         );
         assert!(
-            msg.contains(&format!("{:?}", corr(42))),
-            "payload must carry the orphaned correlation, got: {msg}",
+            message.contains(&format!("{:?}", correlation(42))),
+            "payload must carry the orphaned correlation, got: {message}",
         );
     }
 
@@ -243,11 +243,11 @@ mod tests {
     #[test]
     fn drop_when_disarmed_or_empty_is_silent() {
         let quiet = catch_unwind(AssertUnwindSafe(|| {
-            let mut s = ProbeSlot::armed(corr(8));
-            let _ = s.disarm();
-            // `s` drops here, idle → silent.
-            let _e = ProbeSlot::empty();
-            // `_e` drops here, never armed → silent.
+            let mut disarmed = ProbeSlot::armed(correlation(8));
+            let _ = disarmed.disarm();
+            // `disarmed` drops here, idle → silent.
+            let _empty = ProbeSlot::empty();
+            // `_empty` drops here, never armed → silent.
         }));
         assert!(quiet.is_ok(), "an idle/empty slot reaching drop must not panic");
     }
@@ -264,19 +264,19 @@ mod tests {
         }
 
         let payload = catch_unwind(AssertUnwindSafe(|| {
-            let _h = Holder { _slot: ProbeSlot::armed(corr(99)) };
+            let _holder = Holder { _slot: ProbeSlot::armed(correlation(99)) };
             panic!("primary");
-            // Unwinding past here drops `_h` (and its armed slot) *while panicking* → the tripwire
-            // must observe `panicking() == true` and stay silent.
+            // Unwinding past here drops `_holder` (and its armed slot) *while panicking* → the
+            // tripwire must observe `panicking() == true` and stay silent.
         }))
         .expect_err("the primary panic must propagate");
-        let msg = payload
+        let message = payload
             .downcast_ref::<&str>()
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .expect("panic payload is a string");
         assert_eq!(
-            msg, "primary",
+            message, "primary",
             "the original panic must propagate; the in-unwind armed-drop \
              must neither abort nor replace it",
         );

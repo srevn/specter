@@ -8,8 +8,8 @@ use std::str::FromStr;
 #[test]
 fn three_watches_against_minimal_classifies_each_correctly() {
     // minimal.toml has watch `build` with actions = [{ exec = ["echo"] }]. three-watches.toml has
-    // `build` (cmd ["make"]), `lint`, `fmt`. small → big: `build`'s command changed (params-only ⇒
-    // modified_params), `lint`+`fmt` are added.
+    // `build` (cmd ["make"]), `lint`, `fmt`. small → big: `build`'s command changed (parameters-only
+    // ⇒ modified_parameters), `lint`+`fmt` are added.
     let small = load("minimal.toml").unwrap();
     let big = load("three-watches.toml").unwrap();
 
@@ -28,36 +28,40 @@ fn three_watches_against_minimal_classifies_each_correctly() {
 
 #[test]
 fn identical_fixture_yields_no_diff() {
-    let a = load("three-watches.toml").unwrap();
-    let b = load("three-watches.toml").unwrap();
-    let d = diff(&a, &b);
-    assert!(d.added.is_empty());
-    assert_eq!(d.removed, [] as [CompactString; 0]);
-    assert!(d.modified_identity.is_empty());
-    assert!(d.modified_parameters.is_empty());
+    let old = load("three-watches.toml").unwrap();
+    let new = load("three-watches.toml").unwrap();
+    let diff = diff(&old, &new);
+    assert!(diff.added.is_empty());
+    assert_eq!(diff.removed, [] as [CompactString; 0]);
+    assert!(diff.modified_identity.is_empty());
+    assert!(diff.modified_parameters.is_empty());
 }
 
 #[test]
 fn reorder_only_yields_no_diff() {
-    let a = load("three-watches.toml").unwrap();
-    let mut b_watches = a.watches.clone();
-    b_watches.reverse();
-    let b = Config { log: a.log.clone(), watches: b_watches };
-    let d = diff(&a, &b);
-    assert!(d.added.is_empty(), "added: {:?}", d.added);
-    assert!(d.removed.is_empty(), "removed: {:?}", d.removed);
-    assert!(d.modified_identity.is_empty(), "modified_identity: {:?}", d.modified_identity);
-    assert!(d.modified_parameters.is_empty(), "modified_parameters: {:?}", d.modified_parameters);
+    let old = load("three-watches.toml").unwrap();
+    let mut new_watches = old.watches.clone();
+    new_watches.reverse();
+    let new = Config { log: old.log.clone(), watches: new_watches };
+    let diff = diff(&old, &new);
+    assert!(diff.added.is_empty(), "added: {:?}", diff.added);
+    assert!(diff.removed.is_empty(), "removed: {:?}", diff.removed);
+    assert!(diff.modified_identity.is_empty(), "modified_identity: {:?}", diff.modified_identity);
+    assert!(
+        diff.modified_parameters.is_empty(),
+        "modified_parameters: {:?}",
+        diff.modified_parameters
+    );
 }
 
 #[test]
-fn changing_only_command_marks_modified_params() {
+fn changing_only_command_marks_modified_parameters() {
     let toml_a = "[[watch]]\nname = \"a\"\npath = \"/\"\nactions = [{ exec = [\"echo\"] }]";
     let toml_b = "[[watch]]\nname = \"a\"\npath = \"/\"\nactions = [{ exec = [\"fmt\"] }]";
-    let a = Config::from_str(toml_a).unwrap();
-    let b = Config::from_str(toml_b).unwrap();
-    let d = diff(&a, &b);
-    assert!(d.modified_identity.is_empty());
-    assert_eq!(d.modified_parameters.len(), 1);
-    assert_eq!(d.modified_parameters[0].name, "a");
+    let old = Config::from_str(toml_a).unwrap();
+    let new = Config::from_str(toml_b).unwrap();
+    let diff = diff(&old, &new);
+    assert!(diff.modified_identity.is_empty());
+    assert_eq!(diff.modified_parameters.len(), 1);
+    assert_eq!(diff.modified_parameters[0].name, "a");
 }

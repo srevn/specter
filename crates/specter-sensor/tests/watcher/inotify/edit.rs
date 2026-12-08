@@ -32,21 +32,21 @@ use tempfile::TempDir;
 /// - Per-leaf file watched with CONTENT (File-only mask: `IN_MODIFY | IN_CLOSE_WRITE`).
 #[test]
 fn in_place_edit_fires_content_changed_on_per_file_wd() {
-    let tmp = TempDir::new().unwrap();
-    let file_path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let file_path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
     std::fs::write(&file_path, "v1").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
 
     let dir_resource = key(1);
     let file_resource = key(2);
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let dir_watch = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let dir_watch = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(
         matches!(dir_watch, WatchOutcome::Placed(_)),
         "watch dir with STRUCTURE: {dir_watch:?}"
     );
-    let file_watch = w.watch(file_resource, &file_path, ClassSet::CONTENT);
+    let file_watch = watcher.watch(file_resource, &file_path, ClassSet::CONTENT);
     assert!(
         matches!(file_watch, WatchOutcome::Placed(_)),
         "watch file with CONTENT: {file_watch:?}"
@@ -58,9 +58,9 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
     // `content` change.
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    let out = drain_until(&mut w, |(resource, e)| {
+    let out = drain_until(&mut watcher, |(resource, event)| {
         *resource == file_resource
-            && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+            && matches!(event, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
     })
     .expect("per-file wd must fire a content change on in-place edit");
 
@@ -68,9 +68,9 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
     // `content` change per write — count and assert.
     let modified_count = out
         .iter()
-        .filter(|(resource, e)| {
+        .filter(|(resource, event)| {
             *resource == file_resource
-                && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+                && matches!(event, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
         })
         .count();
     assert!(
@@ -79,7 +79,7 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
          IN_MODIFY + IN_CLOSE_WRITE must collapse within a single drain"
     );
 
-    drop(w);
+    drop(watcher);
 }
 
 /// Confirm the symptom: a STRUCTURE-only Dir watch (no per-file wd) does NOT fire on in-place file
@@ -87,23 +87,23 @@ fn in_place_edit_fires_content_changed_on_per_file_wd() {
 /// child file is observable via the file's `IN_MODIFY` registration, not the dir's.
 #[test]
 fn in_place_edit_does_not_fire_on_structure_only_dir_watch() {
-    let tmp = TempDir::new().unwrap();
-    let file_path = tmp.path().join("file.txt");
+    let temp_dir = TempDir::new().unwrap();
+    let file_path = temp_dir.path().join("file.txt");
     std::fs::write(&file_path, "v1").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let dir_resource = key(1);
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
 
     // Drain any registration noise.
-    let _ = drain_for(&mut w, Duration::from_millis(100));
+    let _ = drain_for(&mut watcher, Duration::from_millis(100));
 
     // In-place edit (the symptom case).
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    let out = drain_for(&mut w, Duration::from_millis(300));
+    let out = drain_for(&mut watcher, Duration::from_millis(300));
 
     // The dir's STRUCTURE-only watch must not fire on a child's in-place edit. STRUCTURE on Dir
     // installs only `IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO`; child content modify
@@ -114,5 +114,5 @@ fn in_place_edit_does_not_fire_on_structure_only_dir_watch() {
         "STRUCTURE-only Dir watch must stay silent on a child's in-place edit; got {out:?}",
     );
 
-    drop(w);
+    drop(watcher);
 }

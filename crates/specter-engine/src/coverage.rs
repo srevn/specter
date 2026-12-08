@@ -421,8 +421,8 @@ mod tests {
         (resource, profile_at(resource, builder.build()))
     }
 
-    fn glob(src: &str) -> GlobPattern {
-        GlobPattern::compile(src).expect("test glob compiles")
+    fn glob(source: &str) -> GlobPattern {
+        GlobPattern::compile(source).expect("test glob compiles")
     }
 
     #[test]
@@ -437,8 +437,9 @@ mod tests {
         let mut tree = Tree::new();
         let resource = tree.ensure_root("log.txt", ResourceRole::User);
         mark(&mut tree, resource, ResourceKind::File);
-        let p = profile_at(resource, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert!(covers(&p, resource, &tree, &mut ScanPath::default()));
+        let profile =
+            profile_at(resource, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
+        assert!(covers(&profile, resource, &tree, &mut ScanPath::default()));
     }
 
     #[test]
@@ -448,11 +449,11 @@ mod tests {
         let mut tree = Tree::new();
         let resource = tree.ensure_root("log.txt", ResourceRole::User);
         mark(&mut tree, resource, ResourceKind::File);
-        let p = profile_at(
+        let profile = profile_at(
             resource,
             SubtreeScan::builder().pattern(glob("*.rs")).max_depth(NonZeroU32::new(1)).build(),
         );
-        assert!(covers(&p, resource, &tree, &mut ScanPath::default()));
+        assert!(covers(&profile, resource, &tree, &mut ScanPath::default()));
     }
 
     #[test]
@@ -585,12 +586,12 @@ mod tests {
         mark(&mut tree, src, ResourceKind::Dir);
         let lib = tree.ensure_child(src, "lib.rs", ResourceRole::User).expect("test live parent");
         mark(&mut tree, lib, ResourceKind::File);
-        let other_src =
+        let other =
             tree.ensure_child(root, "other.rs", ResourceRole::User).expect("test live parent");
-        mark(&mut tree, other_src, ResourceKind::File);
+        mark(&mut tree, other, ResourceKind::File);
         assert!(covers(&profile, lib, &tree, &mut ScanPath::default()));
         // `other.rs` lives directly under root and doesn't match `src/**/*.rs`.
-        assert!(!covers(&profile, other_src, &tree, &mut ScanPath::default()));
+        assert!(!covers(&profile, other, &tree, &mut ScanPath::default()));
     }
 
     #[test]
@@ -790,8 +791,8 @@ mod tests {
         for resource in [d1, d2] {
             mark(&mut tree, resource, ResourceKind::Dir);
         }
-        let f2 = tree.ensure_child(d1, "f.rs", ResourceRole::User).expect("test live parent");
-        mark(&mut tree, f2, ResourceKind::File);
+        let file = tree.ensure_child(d1, "f.rs", ResourceRole::User).expect("test live parent");
+        mark(&mut tree, file, ResourceKind::File);
 
         let mut scratch = ScanPath::default();
         assert_eq!(
@@ -805,7 +806,7 @@ mod tests {
             "the max_depth rim Dir is admitted but not descended into",
         );
         assert_eq!(
-            classify(&profile, f2, &tree, &mut scratch),
+            classify(&profile, file, &tree, &mut scratch),
             CoverageClass::Interior,
             "a File on the rim depth is Interior",
         );
@@ -856,7 +857,7 @@ mod tests {
     // ===== positional covers (MatchChain) =====
     //
     // `covers` reuses its chain walk unchanged — the positional shape only swaps the per-prefix
-    // predicate. These pin the covers-specific compositions (cumulative-`rel` depth feeding
+    // predicate. These pin the covers-specific compositions (cumulative-`relative` depth feeding
     // `matches_at`; the final prefix's `kind_or_file` collapse meeting the kinded chain rule); the
     // predicate arms themselves are the `scan` grid's.
 
@@ -980,7 +981,7 @@ mod tests {
     // Resolution tests for the `covers` derivation. Walks Resource ancestors of a child Profile's
     // anchor; at each ancestor, picks the smallest covering [`ProfileId`].
 
-    fn cfg_recursive() -> SubtreeScan {
+    fn scan_recursive() -> SubtreeScan {
         SubtreeScan::builder().build()
     }
 
@@ -994,7 +995,7 @@ mod tests {
         let mut profiles = ProfileMap::new();
         let resource = tree.ensure_root("root", ResourceRole::User);
         mark_dir(&mut tree, resource);
-        let profile = profiles.attach(&mut tree, profile_at(resource, cfg_recursive()));
+        let profile = profiles.attach(&mut tree, profile_at(resource, scan_recursive()));
         assert!(
             nearest_covering_ancestor(&tree, &profiles, profile, &mut ScanPath::default())
                 .is_none()
@@ -1011,9 +1012,9 @@ mod tests {
         for resource in [root, a, b] {
             mark_dir(&mut tree, resource);
         }
-        let root_profile = profiles.attach(&mut tree, profile_at(root, cfg_recursive()));
-        let profile_a = profiles.attach(&mut tree, profile_at(a, cfg_recursive()));
-        let profile_b = profiles.attach(&mut tree, profile_at(b, cfg_recursive()));
+        let root_profile = profiles.attach(&mut tree, profile_at(root, scan_recursive()));
+        let profile_a = profiles.attach(&mut tree, profile_at(a, scan_recursive()));
+        let profile_b = profiles.attach(&mut tree, profile_at(b, scan_recursive()));
 
         assert_eq!(
             nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default()),
@@ -1045,7 +1046,7 @@ mod tests {
             &mut tree,
             profile_at(root, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()),
         );
-        let profile_b = profiles.attach(&mut tree, profile_at(b, cfg_recursive()));
+        let profile_b = profiles.attach(&mut tree, profile_at(b, scan_recursive()));
         assert_eq!(
             nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default()),
             None
@@ -1060,9 +1061,9 @@ mod tests {
         let resource = tree.ensure_root("root", ResourceRole::User);
         mark_dir(&mut tree, resource);
         let profile_a = profiles
-            .attach(&mut tree, profile_with(resource, cfg_recursive(), Duration::from_secs(6)));
+            .attach(&mut tree, profile_with(resource, scan_recursive(), Duration::from_secs(6)));
         let profile_b = profiles
-            .attach(&mut tree, profile_with(resource, cfg_recursive(), Duration::from_secs(12)));
+            .attach(&mut tree, profile_with(resource, scan_recursive(), Duration::from_secs(12)));
         // Both at root; root has no Profile ancestor; resolution walks ancestors of root.resource
         // (none — root is a Tree root).
         assert!(
@@ -1087,11 +1088,11 @@ mod tests {
         mark_dir(&mut tree, leaf);
         // Two distinct Profiles at root, distinct config_hashes via differing max_settle (makes them
         // separate Profiles).
-        let root_profile_a =
-            profiles.attach(&mut tree, profile_with(root, cfg_recursive(), Duration::from_secs(6)));
+        let root_profile_a = profiles
+            .attach(&mut tree, profile_with(root, scan_recursive(), Duration::from_secs(6)));
         let root_profile_b = profiles
-            .attach(&mut tree, profile_with(root, cfg_recursive(), Duration::from_secs(12)));
-        let leaf_profile = profiles.attach(&mut tree, profile_at(leaf, cfg_recursive()));
+            .attach(&mut tree, profile_with(root, scan_recursive(), Duration::from_secs(12)));
+        let leaf_profile = profiles.attach(&mut tree, profile_at(leaf, scan_recursive()));
 
         let smaller = std::cmp::min(root_profile_a, root_profile_b);
         assert_eq!(
@@ -1115,9 +1116,9 @@ mod tests {
         for resource in [root, a, b] {
             mark_dir(&mut tree, resource);
         }
-        let root_profile = profiles.attach(&mut tree, profile_at(root, cfg_recursive()));
+        let root_profile = profiles.attach(&mut tree, profile_at(root, scan_recursive()));
         // `a` deliberately carries no Profile.
-        let profile_b = profiles.attach(&mut tree, profile_at(b, cfg_recursive()));
+        let profile_b = profiles.attach(&mut tree, profile_at(b, scan_recursive()));
         assert_eq!(
             nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default()),
             Some(root_profile),
@@ -1162,8 +1163,8 @@ mod tests {
         tree: &mut Tree, profiles: &mut ProfileMap, resource: ResourceId,
         builder: SubtreeScanBuilder, opened: Option<WindowOpening>,
     ) -> ProfileId {
-        let mut p = profile_at(resource, builder.build());
-        p.transition_state(ProfileState::Active(
+        let mut profile = profile_at(resource, builder.build());
+        profile.transition_state(ProfileState::Active(
             ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                 TimerId::from(1),
                 EntryNotes::default(),
@@ -1176,7 +1177,7 @@ mod tests {
             ))),
             BurstFinish::ReturnToIdle,
         ));
-        profiles.attach(tree, p)
+        profiles.attach(tree, profile)
     }
 
     #[test]

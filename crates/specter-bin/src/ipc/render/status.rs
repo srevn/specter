@@ -138,23 +138,23 @@ mod tests {
     /// banner and includes the canonical socket-path + config-path footer.
     #[test]
     fn render_minimal_status_includes_every_label() {
-        let mut s = String::new();
-        render(&mut s, &fresh_status(), false, Styler::Plain);
-        assert!(s.starts_with("specter status\n"), "header present");
+        let mut out = String::new();
+        render(&mut out, &fresh_status(), false, Styler::Plain);
+        assert!(out.starts_with("specter status\n"), "header present");
         for label in
             ["uptime", "started", "reloads", "subs", "profiles", "discovery", "config", "socket"]
         {
-            assert!(s.contains(label), "missing label {label:?} in:\n{s}");
+            assert!(out.contains(label), "missing label {label:?} in:\n{out}");
         }
-        assert!(s.contains("/tmp/specter-test.sock"), "socket path appears");
-        assert!(s.contains("/etc/specter.toml"), "config path appears");
+        assert!(out.contains("/tmp/specter-test.sock"), "socket path appears");
+        assert!(out.contains("/etc/specter.toml"), "config path appears");
 
         let one = StatusResponse { discovery_active: 1, ..fresh_status() };
-        let mut s = String::new();
-        render(&mut s, &one, false, Styler::Plain);
+        let mut out = String::new();
+        render(&mut out, &one, false, Styler::Plain);
         assert!(
-            s.lines().any(|l| l == "discovery           1 template"),
-            "one template is counted as one:\n{s}",
+            out.lines().any(|l| l == "discovery           1 template"),
+            "one template is counted as one:\n{out}",
         );
     }
 
@@ -163,14 +163,14 @@ mod tests {
     #[test]
     fn render_says_the_kernel_watches_held_of_their_share() {
         let line = |held, share| {
-            let resp = StatusResponse {
+            let response = StatusResponse {
                 kernel_watch_held: held,
                 kernel_watch_share: share,
                 ..fresh_status()
             };
-            let mut s = String::new();
-            render(&mut s, &resp, false, Styler::Plain);
-            s.lines().find(|l| l.starts_with("kernel")).map(str::to_owned)
+            let mut out = String::new();
+            render(&mut out, &response, false, Styler::Plain);
+            out.lines().find(|l| l.starts_with("kernel")).map(str::to_owned)
         };
         assert_eq!(
             line(205, Some(16_349)).as_deref(),
@@ -197,11 +197,11 @@ mod tests {
     fn format_reloads_minimal_and_full_lines() {
         assert_eq!(format_reloads(0, None), "0");
 
-        let lr = WireLastReload {
+        let last_reload = WireLastReload {
             at: WireTime::from(UNIX_EPOCH + Duration::from_mins(2)),
             via: WireReloadTrigger::Sighup,
         };
-        let line = format_reloads(3, Some(&lr));
+        let line = format_reloads(3, Some(&last_reload));
         assert!(line.starts_with("3 (last ") && line.ends_with(" via sighup)"), "got: {line}");
     }
 
@@ -212,11 +212,11 @@ mod tests {
     fn status_active_strips_to_plain() {
         use crate::testkit::strip_ansi;
 
-        let resp = fresh_status();
+        let response = fresh_status();
         let mut active = String::new();
-        render(&mut active, &resp, false, Styler::Active);
+        render(&mut active, &response, false, Styler::Active);
         let mut plain = String::new();
-        render(&mut plain, &resp, false, Styler::Plain);
+        render(&mut plain, &response, false, Styler::Plain);
         assert!(active.contains('\x1b'), "Active emits SGR escapes: {active:?}");
         assert_eq!(strip_ansi(&active), plain, "stripping Active yields Plain");
     }

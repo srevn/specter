@@ -35,23 +35,23 @@ use tempfile::TempDir;
 /// normalizes to a `content` change.
 #[test]
 fn in_place_edit_fires_content_changed_on_per_file_fd() {
-    let tmp = TempDir::new().unwrap();
-    let file_path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let file_path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
     std::fs::write(&file_path, "v1").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
 
     // Engine's typical registration for a subtree-root × default events Sub: dir with STRUCTURE,
     // file with CONTENT.
     let dir_resource = key(1);
     let file_resource = key(2);
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let dir_watch = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let dir_watch = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(
         matches!(dir_watch, WatchOutcome::Placed(_)),
         "watch dir with STRUCTURE: {dir_watch:?}"
     );
-    let file_watch = w.watch(file_resource, &file_path, ClassSet::CONTENT);
+    let file_watch = watcher.watch(file_resource, &file_path, ClassSet::CONTENT);
     assert!(
         matches!(file_watch, WatchOutcome::Placed(_)),
         "watch file with CONTENT: {file_watch:?}"
@@ -62,13 +62,13 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
     // unlink, so the parent dir's mtime stays put.
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
+    drain_until(&mut watcher, |(resource, event)| {
         *resource == file_resource
-            && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+            && matches!(event, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
     })
     .expect("per-file FD must fire a content change on in-place edit");
 
-    drop(w);
+    drop(watcher);
 }
 
 /// Confirm the symptom: a STRUCTURE-only Dir watch (no per-file FD) does NOT fire on in-place file
@@ -80,23 +80,23 @@ fn in_place_edit_fires_content_changed_on_per_file_fd() {
 /// and the design rationale needs revisiting.
 #[test]
 fn in_place_edit_does_not_fire_on_dir_watch_alone() {
-    let tmp = TempDir::new().unwrap();
-    let file_path = tmp.path().join("file.txt");
+    let temp_dir = TempDir::new().unwrap();
+    let file_path = temp_dir.path().join("file.txt");
     std::fs::write(&file_path, "v1").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let dir_resource = key(1);
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
 
     // Drain any registration ack noise so the post-edit drain is clean.
-    let _ = drain_for(&mut w, Duration::from_millis(100));
+    let _ = drain_for(&mut watcher, Duration::from_millis(100));
 
     // In-place edit (the symptom case).
     std::fs::write(&file_path, "v2 with more bytes").unwrap();
 
-    let out = drain_for(&mut w, Duration::from_millis(300));
+    let out = drain_for(&mut watcher, Duration::from_millis(300));
 
     // The dir's STRUCTURE watch must NOT fire on an in-place edit. If it does, the documented design
     // assumption (APFS/HFS+ doesn't bump parent mtime on in-place writes) is violated and the
@@ -108,5 +108,5 @@ fn in_place_edit_does_not_fire_on_dir_watch_alone() {
          dir's STRUCTURE watch must stay silent; got {out:?}",
     );
 
-    drop(w);
+    drop(watcher);
 }

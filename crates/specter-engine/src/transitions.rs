@@ -756,7 +756,7 @@ impl Engine {
     pub(crate) fn on_config_diff(
         &mut self, diff: SubRegistryDiff, now: Instant, out: &mut StepOutput,
     ) {
-        // removed → modified_params → modified_identity → added
+        // removed → modified_parameters → modified_identity → added
         for name in diff.removed {
             match self.subs.find_by_name(&name) {
                 Some(sub) => self.detach_sub(sub, DetachReason::ConfigDiffRemoved, out),
@@ -1573,12 +1573,12 @@ mod tests {
     /// Engine + Sub attached at `/anchor` (Dir, recursive). Returns the engine, `ProfileId`, `SubId`.
     fn engine_with_attached_sub()
     -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
         let (sub, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -1586,19 +1586,19 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        (e, profile, sub, resource, now)
+        (engine, profile, sub, resource, now)
     }
 
     /// `LeafEntry` for File-anchored Profiles. Consumed directly by `ProbeOutcome::AnchorOk`; the
     /// wrapping `TreeSnapshot::File` lives on the engine-internal `Profile::view`, not the wire
     /// response.
-    fn file_tree_snap(kind: EntryKind, size: u64, mtime: SystemTime, inode: u64) -> LeafEntry {
+    fn leaf_entry(kind: EntryKind, size: u64, mtime: SystemTime, inode: u64) -> LeafEntry {
         LeafEntry::synthetic(kind, size, mtime, FsIdentity::synthetic(inode, 0))
     }
 
     /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
-    /// verdict to pinned `Idle`, pinning against `snap`. After this, `Profile::view` and
-    /// `Profile.baseline` are set to `snap`.
+    /// verdict to pinned `Idle`, pinning against `snapshot`. After this, `Profile::view` and
+    /// `Profile.baseline` are set to `snapshot`.
     ///
     /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline,
     /// so its answer is not sorted, its window is closed, and the fold reaches
@@ -1609,12 +1609,12 @@ mod tests {
     /// Returns the pinning response's [`StepOutput`] so callers can assert the Seed-completion
     /// emission (a first read runs nothing, so it is effect-empty).
     fn complete_seed_burst_with(
-        e: &mut Engine, profile: specter_core::ProfileId, snap: Arc<DirSnapshot>,
+        engine: &mut Engine, profile: specter_core::ProfileId, snapshot: Arc<DirSnapshot>,
     ) -> StepOutput {
         let at = Instant::now();
-        let last = answer_probe(e, profile, proven(snap), at);
+        let last = answer_probe(engine, profile, proven(snapshot), at);
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "one Authoritative Seed sample pins the baseline → Idle",
         );
         last
@@ -1622,8 +1622,8 @@ mod tests {
 
     /// [`complete_seed_burst_with`] against an empty baseline — the common case for attach→Idle
     /// setups that don't pin specific children.
-    fn complete_seed_burst(e: &mut Engine, profile: specter_core::ProfileId) -> StepOutput {
-        complete_seed_burst_with(e, profile, dir_snapshot(&[]))
+    fn complete_seed_burst(engine: &mut Engine, profile: specter_core::ProfileId) -> StepOutput {
+        complete_seed_burst_with(engine, profile, dir_snapshot(&[]))
     }
 
     /// Assert every Seed — a pre-fire burst owing the whole subtree — is in
@@ -1632,20 +1632,20 @@ mod tests {
     /// Pure state projection over the whole `ProfileMap`: `start_seed_burst` puts every Seed in
     /// `Verifying` at its birth with its probe in flight, so this helper does not advance time. For
     /// the full Seed pin use [`complete_seed_burst`].
-    fn assert_seed_verifying(e: &Engine) {
-        let profiles: Vec<_> = e.profiles.iter().map(|(profile, _)| profile).collect();
+    fn assert_seed_verifying(engine: &Engine) {
+        let profiles: Vec<_> = engine.profiles.iter().map(|(profile, _)| profile).collect();
         for profile in profiles {
-            let Some(p) = e.profiles.get(profile) else {
+            let Some(live) = engine.profiles.get(profile) else {
                 continue;
             };
-            let ProfileState::Active(ActiveBurst::PreFire(pre), _) = p.state() else {
+            let ProfileState::Active(ActiveBurst::PreFire(burst), _) = live.state() else {
                 continue;
             };
-            if matches!(pre.owed, PathScope::Whole) {
+            if matches!(burst.owed, PathScope::Whole) {
                 assert!(
-                    matches!(pre.phase, PreFirePhase::Verifying { .. }),
+                    matches!(burst.phase, PreFirePhase::Verifying { .. }),
                     "a Seed reads at its birth: expected Verifying, got {:?}",
-                    pre.phase,
+                    burst.phase,
                 );
             }
         }
@@ -1655,10 +1655,10 @@ mod tests {
 
     #[test]
     fn attach_sub_fresh_profile_emits_watch_probe() {
-        let (mut e, _profile, _sub, resource, _now) = engine_with_attached_sub();
+        let (mut engine, _profile, _sub, resource, _now) = engine_with_attached_sub();
         // After attach: anchor watch_demand=1, Profile is Active(Seed Verifying).
-        assert_eq!(e.tree.get(resource).unwrap().watch_demand(), 1);
-        let _ = e.cancel_all_probes();
+        assert_eq!(engine.tree.get(resource).unwrap().watch_demand(), 1);
+        let _ = engine.cancel_all_probes();
     }
 
     /// `Profile.kind` is the cached witness of the anchor's classification:
@@ -1668,13 +1668,13 @@ mod tests {
     /// post-`Profile::new` write.
     #[test]
     fn attach_sub_caches_anchor_kind_for_classified_resource() {
-        let (mut e, profile, _sub, _resource, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _resource, _now) = engine_with_attached_sub();
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
             "resource-based attach reads the classified anchor's kind into Profile.kind",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// Resource-based attach against an `Unknown` slot leaves `Profile.kind = None` until the first
@@ -1682,14 +1682,14 @@ mod tests {
     /// shape — the rare unprobed-attach path's only signal of the anchor's classification.
     #[test]
     fn attach_sub_unprobed_anchor_seeds_kind_on_first_response() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         // Resource exists but kind is left Unknown — the rare path where a caller passes a
         // resource-based attach against a freshly-`ensure`'d slot whose kind hasn't been classified
         // by any prior probe.
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -1699,21 +1699,21 @@ mod tests {
         );
 
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
         // The Seed's read is in flight from its birth.
-        assert_seed_verifying(&e);
+        assert_seed_verifying(&engine);
 
         // Drive the first Seed verify with a Dir-shaped response. The kind-classification fallback
         // in `dispatch_pre_fire` caches the anchor kind from the response shape on the *first*
         // response, before the first-sample `Retry` verdict re-batches.
-        let snap = dir_snapshot(&[]);
-        let _ = answer_probe(&mut e, profile, proven(snap), now);
+        let snapshot = dir_snapshot(&[]);
+        let _ = answer_probe(&mut engine, profile, proven(snapshot), now);
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
             "Seed-Ok fallback caches the anchor kind from the response shape",
         );
@@ -1726,13 +1726,13 @@ mod tests {
     /// the Profile reaches its first classification before any subsequent dispatcher work runs.
     #[test]
     fn dispatch_pre_fire_classifies_kind_on_first_seed_subtree() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
         // Leave the Resource Unknown — anchor_kind from `Resource::kind()` collapses Unknown to None,
         // so Profile.kind starts as None.
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -1741,16 +1741,16 @@ mod tests {
             now,
         );
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
-        assert_seed_verifying(&e);
-        let snap = dir_snapshot(&[]);
-        let _ = answer_probe(&mut e, profile, proven(snap), now);
+        assert_seed_verifying(&engine);
+        let snapshot = dir_snapshot(&[]);
+        let _ = answer_probe(&mut engine, profile, proven(snapshot), now);
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
             "SubtreeProven on a kind-None Profile classifies as Dir at dispatch_pre_fire",
         );
@@ -1761,8 +1761,8 @@ mod tests {
     /// is the canonical witness, so the fallback cannot be specialised to one shape.
     #[test]
     fn dispatch_pre_fire_classifies_kind_on_first_seed_anchor() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
         // Resource is Unknown ⇒ Profile.kind starts as None. The Seed burst emits
         // `ProbeRequest::Subtree` per the unified fallback (Subtree is the safe default for
         // unclassified anchors). The walker, finding a regular file at the path, replies with
@@ -1773,7 +1773,7 @@ mod tests {
         // (defense-in-depth + symmetry with the SubtreeProven arm).
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -1782,16 +1782,16 @@ mod tests {
             now,
         );
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
-        assert_seed_verifying(&e);
-        let leaf = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let _ = answer_probe(&mut e, profile, anchor_ok(leaf), now);
+        assert_seed_verifying(&engine);
+        let leaf = leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1);
+        let _ = answer_probe(&mut engine, profile, anchor_ok(leaf), now);
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File),
             "AnchorOk on a kind-None Profile classifies as File at dispatch_pre_fire",
         );
@@ -1808,11 +1808,11 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
     fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
-        let mut e = Engine::new();
-        pre_place_dir(&mut e, &["foo"]);
+        let mut engine = Engine::new();
+        pre_place_dir(&mut engine, &["foo"]);
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/bar")),
             SubtreeScan::builder().build(),
@@ -1822,7 +1822,7 @@ mod tests {
         );
         assert!(
             matches!(
-                e.profiles.get(profile).map(specter_core::Profile::state),
+                engine.profiles.get(profile).map(specter_core::Profile::state),
                 Some(ProfileState::Pending(_)),
             ),
             "path-based attach against an absent leaf goes Pending",
@@ -1832,8 +1832,8 @@ mod tests {
         // `probe_descent` answers a structural query and can only yield `SegmentObserved` /
         // `Vanished` / `Failed`. We synthesise the breach to exercise the walker-contract
         // debug_assert in `dispatch_descent_violation`.
-        let leaf = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let _ = answer_probe(&mut e, profile, anchor_ok(leaf), now);
+        let leaf = leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1);
+        let _ = answer_probe(&mut engine, profile, anchor_ok(leaf), now);
     }
 
     /// Walker contract: a Verifying / Rebasing probe response carries a quiescence observation
@@ -1845,7 +1845,7 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "walker contract violated"))]
     fn a_walk_answered_out_of_contract_is_loud_in_debug_and_parks_what_its_burst_owes() {
-        let (e, profile, said, out) =
+        let (engine, profile, said, out) =
             rebase_told_something(ProbeOutcome::SegmentObserved { kind: None });
         assert!(
             out.diagnostics.iter().any(
@@ -1854,18 +1854,19 @@ mod tests {
             "the violation is named; got {:?}",
             out.diagnostics,
         );
-        let pre = e.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
+        let burst =
+            engine.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
         let anchor = said.parent().expect("a.rs lies under the anchor");
         assert!(
             matches!(
-                &pre.owed,
+                &burst.owed,
                 PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
             ),
             "it owes what its burst parked, what its run absorbed: {:?}",
-            pre.owed,
+            burst.owed,
         );
         assert!(
-            pre.named.files.contains(&said),
+            burst.named.files.contains(&said),
             "it is told what was said since the rebase was sent"
         );
     }
@@ -1882,12 +1883,12 @@ mod tests {
     fn kind_mismatched_response_routes_through_lose_anchor_debug() {
         // Set up a File-kinded Profile in Active(Verifying) and inject a SubtreeProven (Dir)
         // response.
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::File);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::File);
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -1898,24 +1899,24 @@ mod tests {
         // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
         let mut at = now + SETTLE;
         answer_probe(
-            &mut e,
+            &mut engine,
             profile,
-            anchor_ok(file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1)),
+            anchor_ok(leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1)),
             at,
         );
         assert_eq!(
-            e.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File)
         );
 
         // Drive a Standard burst (FsEvent at the anchor) and let the settle timer fire so a Verifying
         // probe is in flight.
         at += SETTLE;
-        let _ =
-            e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::METADATA) }, at);
+        let _ = engine
+            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::METADATA) }, at);
         let settle_at = at + SETTLE;
-        while let Some(entry) = e.pop_expired(settle_at) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(settle_at) {
+            engine.step(
                 Input::TimerExpired { id: entry.id, kind: entry.kind, profile: entry.profile },
                 settle_at,
             );
@@ -1924,21 +1925,21 @@ mod tests {
         // Inject the kind-mismatched response: a SubtreeProven (Dir) for a File-kinded Profile. The
         // boundary check fires the debug_assert.
         let dir = dir_snapshot(&[]);
-        let _ = answer_probe(&mut e, profile, proven(dir), settle_at);
+        let _ = answer_probe(&mut engine, profile, proven(dir), settle_at);
     }
 
     #[test]
     fn attach_sub_existing_profile_bumps_refcount() {
-        let (mut e, profile, _sub, resource, now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, resource, now) = engine_with_attached_sub();
         let pre_state =
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _));
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _));
         assert!(pre_state, "first attach went Active");
-        let pre_count = e.subs.at(profile).len();
+        let pre_count = engine.subs.at(profile).len();
 
         // Second attach with the same config_hash — must match the fixture's events mask, since
         // `events` folds into `config_hash`.
         let (_, profile2, out) = attach_returning(
-            &mut e,
+            &mut engine,
             "second",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -1946,12 +1947,12 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        assert_eq!(e.subs.at(profile).len(), pre_count + 1);
+        assert_eq!(engine.subs.at(profile).len(), pre_count + 1);
         assert_eq!(profile2, profile, "shared Profile");
         // No fresh watch/probe emitted: existing Profile already has them.
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     // ---- ProbeResponse dispatch ----
@@ -1961,76 +1962,75 @@ mod tests {
     /// the broad coverage.
     #[test]
     fn engine_dispatch_through_shim_matches_v4_behaviour() {
-        let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _root, _now) = engine_with_attached_sub();
         // Drive the Seed burst to a pinned Idle baseline.
-        let out = complete_seed_burst(&mut e, profile);
-        let p = e.profiles.get(profile).unwrap();
-        assert!(matches!(p.state(), ProfileState::Idle));
-        assert!(p.view().is_some(), "Seed-Ok sets the view");
+        let out = complete_seed_burst(&mut engine, profile);
+        let live = engine.profiles.get(profile).unwrap();
+        assert!(matches!(live.state(), ProfileState::Idle));
+        assert!(live.view().is_some(), "Seed-Ok sets the view");
         assert!(out.effects().is_empty(), "Seed bursts never fire Effects");
     }
 
     #[test]
     fn probe_response_seed_ok_sets_baseline_and_idles_no_effect() {
-        let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
-        let out = complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, _root, _now) = engine_with_attached_sub();
+        let out = complete_seed_burst(&mut engine, profile);
 
-        let p = e.profiles.get(profile).unwrap();
-        assert!(matches!(p.state(), ProfileState::Idle));
-        assert!(matches!(p.baseline(), Baseline::Snapshot(_)));
-        assert!(p.view().is_some());
+        let live = engine.profiles.get(profile).unwrap();
+        assert!(matches!(live.state(), ProfileState::Idle));
+        assert!(matches!(live.baseline(), Baseline::Snapshot(_)));
+        assert!(live.view().is_some());
         assert!(out.effects().is_empty(), "Seed bursts never fire Effects");
     }
 
     #[test]
     fn probe_response_seed_vanished_parks_and_diagnoses() {
-        let (mut e, profile, _sub, _resource, now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _resource, now) = engine_with_attached_sub();
         // Answer the Seed's read at its birth Vanished — a terminal outcome regardless of verdict.
-        assert_seed_verifying(&e);
-        let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, now + SETTLE);
-        let p = e.profiles.get(profile).unwrap();
+        assert_seed_verifying(&engine);
+        let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, now + SETTLE);
+        let live = engine.profiles.get(profile).unwrap();
         // Root anchor — no recovery parent, so the observed-loss wrapper's fallback parks.
-        assert!(matches!(p.state(), ProfileState::Parked));
-        assert_eq!(p.baseline(), &Baseline::Unset, "no read set one");
-        assert!(p.view().is_none());
-        let has_diag =
+        assert!(matches!(live.state(), ProfileState::Parked));
+        assert_eq!(live.baseline(), &Baseline::Unset, "no read set one");
+        assert!(live.view().is_none());
+        let has_diagnostic =
             out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. }));
-        assert!(has_diag);
+        assert!(has_diagnostic);
     }
 
     #[test]
     fn probe_response_seed_failed_diagnoses() {
-        let (mut e, profile, _sub, _resource, now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _resource, now) = engine_with_attached_sub();
         // Answer the Seed's read at its birth Failed — a terminal outcome regardless of verdict.
-        assert_seed_verifying(&e);
+        assert_seed_verifying(&engine);
         let out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             now + SETTLE,
         );
-        let has_diag =
-            out.diagnostics.iter().any(|d| {
-                matches!(
-                    d,
-                    Diagnostic::ProbeFailed { failure: ProbeFailure::Denied { errno: 13 }, .. },
-                )
-            });
-        assert!(has_diag);
+        let has_diagnostic = out.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                Diagnostic::ProbeFailed { failure: ProbeFailure::Denied { errno: 13 }, .. },
+            )
+        });
+        assert!(has_diagnostic);
     }
 
     #[test]
     fn probe_response_correlation_mismatch_drops_with_diagnostic() {
-        let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _root, _now) = engine_with_attached_sub();
         // Inject a response with the wrong correlation.
         let bogus = specter_core::ProbeCorrelation::from(99_999);
-        let snap = dir_snapshot(&[]);
-        let out = e.step(
+        let snapshot = dir_snapshot(&[]);
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation: bogus,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
+                    snapshot,
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -2040,22 +2040,25 @@ mod tests {
             out.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. }));
         assert!(stale);
         // State unchanged: still Active(Seed Verifying).
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)));
-        let _ = e.cancel_all_probes();
+        assert!(matches!(
+            engine.profiles.get(profile).unwrap().state(),
+            ProfileState::Active(_, _)
+        ));
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
     fn probe_response_for_idle_profile_drops_with_diagnostic() {
-        let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, _root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         // Profile is Idle; injecting a ProbeResponse drops with diagnostic.
-        let snap = dir_snapshot(&[]);
-        let out = e.step(
+        let snapshot = dir_snapshot(&[]);
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation: specter_core::ProbeCorrelation::from(1),
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
+                    snapshot,
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -2078,14 +2081,17 @@ mod tests {
         // Stable verdict emits the Effect and transitions to `PostFirePhase::Awaiting`; the engine
         // waits for the completion before returning to Idle. Idle means "nothing in flight" —
         // outstanding Effects keep the burst Active until they report back.
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
         // FsEvent at anchor → Standard Batching.
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
+        engine.step(
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+            now,
+        );
         // Settle fires.
-        while let Some(entry) = e.pop_expired(now + SETTLE) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(now + SETTLE) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 now + SETTLE,
             );
@@ -2094,15 +2100,15 @@ mod tests {
         // on finds nothing new and folds through `quiescence_verdict` to
         // `Stable(StableReason::Natural)`, whose view differs from the baseline the Seed pinned: it
         // fires the Effect.
-        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+        let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
-            &mut e,
+            &mut engine,
             profile,
-            || proven(Arc::clone(&snap)),
+            || proven(Arc::clone(&snapshot)),
             now + SETTLE + Duration::from_millis(1),
         );
         let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
-            e.profiles.get(profile).unwrap().state()
+            engine.profiles.get(profile).unwrap().state()
         else {
             panic!("expected Active(Awaiting) after firing");
         };
@@ -2112,12 +2118,12 @@ mod tests {
             burst.phase,
         );
         assert_eq!(out.effects().len(), 1, "one Effect emitted at stable verdict");
-        let eff = &out.effects()[0];
-        assert!(!eff.forced);
+        let effect = &out.effects()[0];
+        assert!(!effect.forced);
         // Engine carries the lowered ActionProgram; the actuator resolves argv at spawn time. Assert
         // on the template's literal-only first arg instead of the resolved argv. (`/bin/true` is
         // the test's stub command — see `empty_program()`.)
-        let SpawnBody::Exec(exec) = &eff.program.ops()[0].body() else {
+        let SpawnBody::Exec(exec) = &effect.program.ops()[0].body() else {
             panic!("expected SpawnBody::Exec");
         };
         assert_eq!(exec.argv().len(), 1);
@@ -2128,24 +2134,24 @@ mod tests {
         // Substitution-domain inputs that the actuator-side resolver renders to SPECTER_PATH /
         // SPECTER_WATCH / SPECTER_FORCED / SPECTER_EVENT_KIND.
         assert!(
-            !eff.anchor_path.as_os_str().is_empty(),
+            !effect.anchor_path.as_os_str().is_empty(),
             "anchor_path populated; resolver derives target_path from anchor + relative"
         );
         assert!(
-            !eff.sub_name.is_empty(),
+            !effect.sub_name.is_empty(),
             "sub_name populated for ${{specter.watch}} / SPECTER_WATCH"
         );
-        assert!(!eff.forced, "SPECTER_FORCED == \"0\" derives from forced=false");
+        assert!(!effect.forced, "SPECTER_FORCED == \"0\" derives from forced=false");
         assert!(
-            matches!(eff.target, specter_core::EffectTarget::Subtree { .. }),
+            matches!(effect.target, specter_core::EffectTarget::Subtree { .. }),
             "EVENT_KIND=dir-subtree derives from the Subtree target",
         );
         // SPECTER_DIFF_PATH is an actuator-side augmentation; engine's Effect doesn't carry it. The
-        // structural witness is `eff.diff()`:
-        assert!(eff.diff().is_none(), "engine doesn't include diff for non-needs_diff Sub");
+        // structural witness is `effect.diff()`:
+        assert!(effect.diff().is_none(), "engine doesn't include diff for non-needs_diff Sub");
         // cwd derives from (anchor_path, anchor_kind) at spawn time. Pin both:
-        assert_eq!(eff.anchor_path.as_os_str(), "anchor");
-        assert_eq!(eff.anchor_kind, specter_core::ResourceKind::Dir);
+        assert_eq!(effect.anchor_path.as_os_str(), "anchor");
+        assert_eq!(effect.anchor_kind, specter_core::ResourceKind::Dir);
     }
 
     #[test]
@@ -2155,15 +2161,17 @@ mod tests {
         // The surrounding burst flow (probe target, view-shape preservation, graft path) is exercised
         // by `standard_burst_on_file_anchor_targets_anchor_not_parent_dir`; this test asserts only
         // the cwd / env-var contract.
-        let mut e = Engine::new();
-        let parent = e.tree.ensure_root("parentdir", ResourceRole::User);
-        e.tree.set_kind(parent, ResourceKind::Dir);
-        let file_anchor =
-            e.tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(file_anchor, ResourceKind::File);
+        let mut engine = Engine::new();
+        let parent = engine.tree.ensure_root("parentdir", ResourceRole::User);
+        engine.tree.set_kind(parent, ResourceKind::Dir);
+        let file_anchor = engine
+            .tree
+            .ensure_child(parent, "main.rs", ResourceRole::User)
+            .expect("test live parent");
+        engine.tree.set_kind(file_anchor, ResourceKind::File);
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "build",
             SubAttachAnchor::Resource(file_anchor),
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
@@ -2173,18 +2181,18 @@ mod tests {
         );
         // Seed → Idle: a cold Seed reads at its birth, and a single Authoritative response pins →
         // Idle.
-        let snap = file_tree_snap(EntryKind::File, 0, std::time::UNIX_EPOCH, 1);
-        answer_probe(&mut e, profile, anchor_ok(snap), now + SETTLE);
+        let leaf = leaf_entry(EntryKind::File, 0, std::time::UNIX_EPOCH, 1);
+        answer_probe(&mut engine, profile, anchor_ok(leaf), now + SETTLE);
         // Standard burst over the file grown in place. Start it after the Seed pin so the timeline
         // stays monotonic.
         let t1 = now + SETTLE * 3;
-        e.step(
+        engine.step(
             Input::FsEvent { resource: file_anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
             t1,
         );
         let t2 = t1 + SETTLE * 2;
-        while let Some(entry) = e.pop_expired(t2) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(t2) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 t2,
             );
@@ -2192,23 +2200,23 @@ mod tests {
         // The file's event announced its move, so the verify response folds to
         // `Stable(StableReason::Natural)` on the first sample — single dispatch fires the Effect.
         let out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
-            anchor_ok(file_tree_snap(EntryKind::File, 1, std::time::UNIX_EPOCH, 1)),
+            anchor_ok(leaf_entry(EntryKind::File, 1, std::time::UNIX_EPOCH, 1)),
             t2,
         );
         assert_eq!(out.effects().len(), 1);
-        let eff = &out.effects()[0];
+        let effect = &out.effects()[0];
         // File-kind anchor: actuator's `resolve_cwd` returns parent dir. The engine's job here is
         // to pin (anchor_path, anchor_kind) so the actuator's resolve_cwd reaches "parentdir". The
         // original cwd assertion ("File-kind anchor uses parent dir as cwd") is now structural:
         // anchor_path is the file, anchor_kind is File ⇒ resolve_cwd returns parent.
-        assert_eq!(eff.anchor_path.as_os_str(), "parentdir/main.rs");
-        assert_eq!(eff.anchor_kind, specter_core::ResourceKind::File);
+        assert_eq!(effect.anchor_path.as_os_str(), "parentdir/main.rs");
+        assert_eq!(effect.anchor_kind, specter_core::ResourceKind::File);
         // SPECTER_PATH and SPECTER_ANCHOR both derive from `anchor_path` for a File-anchor Subtree
         // Effect: the resolver returns `Cow::Borrowed(&anchor_path)` when `relative()` is empty, so
         // both env values share the same byte sequence.
-        assert_eq!(eff.relative(), "");
+        assert_eq!(effect.relative(), "");
     }
 
     #[test]
@@ -2218,15 +2226,17 @@ mod tests {
         // parent dir and (2) preserve `Profile::view` as `TreeSnapshot::File(_)` post-dispatch —
         // the snapshot navigation invariant, an anchor-shaped view, breaks if a Standard burst graft
         // wholesale-replaces with a Dir snapshot rooted at the parent.
-        let mut e = Engine::new();
-        let parent = e.tree.ensure_root("parentdir", ResourceRole::User);
-        e.tree.set_kind(parent, ResourceKind::Dir);
-        let file_anchor =
-            e.tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(file_anchor, ResourceKind::File);
+        let mut engine = Engine::new();
+        let parent = engine.tree.ensure_root("parentdir", ResourceRole::User);
+        engine.tree.set_kind(parent, ResourceKind::Dir);
+        let file_anchor = engine
+            .tree
+            .ensure_child(parent, "main.rs", ResourceRole::User)
+            .expect("test live parent");
+        engine.tree.set_kind(file_anchor, ResourceKind::File);
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "build",
             SubAttachAnchor::Resource(file_anchor),
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
@@ -2236,21 +2246,21 @@ mod tests {
         );
 
         // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
-        let snap = file_tree_snap(EntryKind::File, 0, UNIX_EPOCH, 1);
-        answer_probe(&mut e, profile, anchor_ok(snap), now + SETTLE);
+        let leaf = leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1);
+        answer_probe(&mut engine, profile, anchor_ok(leaf), now + SETTLE);
 
         // Drive a Standard burst from an FsEvent at the file. Capture the probe request emitted on
         // the settle-timer expiry step. Start it after the Seed burst's two settle windows (monotonic
         // timeline).
         let t1 = now + SETTLE * 3;
-        e.step(
+        engine.step(
             Input::FsEvent { resource: file_anchor, event: FsEvent::Changed(ClassSet::CONTENT) },
             t1,
         );
         let t2 = t1 + SETTLE * 2;
         let mut probe_request: Option<ProbeRequest> = None;
-        while let Some(entry) = e.pop_expired(t2) {
-            let out = e.step(
+        while let Some(entry) = engine.pop_expired(t2) {
+            let out = engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 t2,
             );
@@ -2261,7 +2271,7 @@ mod tests {
         // path. The two assertions are the structural witnesses for the design: File anchors take
         // the typed `AnchorFile` arm (single-`lstat` walker dispatch) and never promote past the
         // anchor to the parent dir.
-        let anchor_path = e.tree.path_of(file_anchor).expect("anchor path resolves");
+        let anchor_path = engine.tree.path_of(file_anchor).expect("anchor path resolves");
         match probe_request.as_ref() {
             Some(ProbeRequest::AnchorFile { target_path, .. }) => {
                 assert_eq!(
@@ -2280,18 +2290,18 @@ mod tests {
         // `Stable(StableReason::Natural)` on the first sample — single dispatch, grafts the leaf
         // into the view and fires the Effect.
         let out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
-            anchor_ok(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
+            anchor_ok(leaf_entry(EntryKind::File, 1, UNIX_EPOCH, 1)),
             t2,
         );
 
-        let p = e.profiles.get(profile).expect("Profile alive");
-        match p.view() {
+        let live = engine.profiles.get(profile).expect("Profile alive");
+        match live.view() {
             Some(TreeSnapshot::File(_)) => {} // navigation invariant preserved
-            Some(TreeSnapshot::Dir(arc)) => panic!(
+            Some(TreeSnapshot::Dir(listing)) => panic!(
                 "Profile::view corrupted to Dir(root_metadata={:?}); expected File(leaf)",
-                arc.root_metadata(),
+                listing.root_metadata(),
             ),
             None => panic!("Profile::view must be Some(File(leaf)) post-Standard"),
         }
@@ -2301,7 +2311,7 @@ mod tests {
 
         // (4) The anchor's `watch_demand` is exactly 1 (Profile claim only).
         assert_eq!(
-            e.tree.get(file_anchor).map(specter_core::Resource::watch_demand),
+            engine.tree.get(file_anchor).map(specter_core::Resource::watch_demand),
             Some(1),
             "no spurious watch_demand bump on the anchor",
         );
@@ -2311,24 +2321,24 @@ mod tests {
     /// last, and its run is forced.
     #[test]
     fn standard_burst_force_fires_on_max_settle() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
         let change =
             || Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) };
-        e.step(change(), now);
+        engine.step(change(), now);
         // A change inside the last settle before the deadline holds the window open through it.
         let held = now + MAX_SETTLE;
-        e.step(change(), held);
+        engine.step(change(), held);
         let deadline = held + Duration::from_millis(1);
-        crate::testkit::drain_due(&mut e, deadline);
+        crate::testkit::drain_due(&mut engine, deadline);
 
-        let snap = dir_snapshot(&[("new.rs", EntryKind::File, 99)]);
-        let out = answer_probe(&mut e, profile, proven(snap), deadline);
+        let snapshot = dir_snapshot(&[("new.rs", EntryKind::File, 99)]);
+        let out = answer_probe(&mut engine, profile, proven(snapshot), deadline);
         // Forced fire transitions to Awaiting (Effect in flight). The post-fire rebase happens when
         // the eventual EffectComplete drives the Awaiting → Rebasing transition.
-        let phase = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => &post.phase,
+        let phase = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => &burst.phase,
             _ => panic!("expected Active(Awaiting)"),
         };
         assert!(
@@ -2343,26 +2353,26 @@ mod tests {
     /// at its entry — and the walk stays in flight, its correlation and its phase as they were.
     #[test]
     fn an_event_during_a_walk_keeps_the_walk() {
-        let (mut e, profile, _sub, root, _) = engine_with_attached_sub();
-        assert_seed_verifying(&e);
-        let in_flight = e.pending_probe_for(profile).expect("the Seed's walk is in flight");
+        let (mut engine, profile, _sub, root, _) = engine_with_attached_sub();
+        assert_seed_verifying(&engine);
+        let in_flight = engine.pending_probe_for(profile).expect("the Seed's walk is in flight");
         let at = Instant::now();
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
             at,
         );
         assert!(out.probe_ops().is_empty(), "no Cancel and no walk: {:?}", out.probe_ops());
-        assert_eq!(e.pending_probe_for(profile), Some(in_flight), "the walk stays in flight");
-        let burst = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
+        assert_eq!(engine.pending_probe_for(profile), Some(in_flight), "the walk stays in flight");
+        let burst = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
             other => panic!("expected Active(PreFire), got {other:?}"),
         };
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert_eq!(
             burst.opened,
-            Some(WindowOpening { at, by: WindowTrigger::Event, path: e.tree.path_of(root) })
+            Some(WindowOpening { at, by: WindowTrigger::Event, path: engine.tree.path_of(root) })
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A walk that read all it was sent for is committed when it answers, before it is judged: the
@@ -2371,29 +2381,29 @@ mod tests {
     /// nothing.
     #[test]
     fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
-        let mut e = Engine::new();
-        let anchor = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(anchor, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let anchor = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(anchor, ResourceKind::Dir);
         let t0 = Instant::now();
-        let (_sub, profile) = crate::testkit::attach_structure_only(&mut e, anchor, t0);
-        complete_seed_burst(&mut e, profile);
-        let _ = e.step(
+        let (_sub, profile) = crate::testkit::attach_structure_only(&mut engine, anchor, t0);
+        complete_seed_burst(&mut engine, profile);
+        let _ = engine.step(
             Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             t0,
         );
 
-        let respond = |e: &mut Engine, at: Instant, snapshot, authority| {
-            crate::testkit::drain_due(e, at);
+        let respond = |engine: &mut Engine, at: Instant, snapshot, authority| {
+            crate::testkit::drain_due(engine, at);
             let outcome = ProbeOutcome::SubtreeProven { snapshot, authority };
-            answer_probe(e, profile, outcome, at)
+            answer_probe(engine, profile, outcome, at)
         };
 
         let read = dir_snapshot_nested(&[("d", covered_at(2, &[]))]);
         let t1 = t0 + SETTLE * 2;
-        let out = respond(&mut e, t1, Arc::clone(&read), ProofAuthority::Authoritative);
+        let out = respond(&mut engine, t1, Arc::clone(&read), ProofAuthority::Authoritative);
         assert!(out.effects().is_empty(), "a first sample concludes nothing");
-        assert_eq!(view_hash(&e, profile), Some(read.dir_hash()), "the answer is the view");
-        let d = e.tree.find(Some(anchor), "d").expect("the commit makes the directory's slot");
+        assert_eq!(view_hash(&engine, profile), Some(read.dir_hash()), "the answer is the view");
+        let d = engine.tree.find(Some(anchor), "d").expect("the commit makes the directory's slot");
         assert!(
             out.watch_ops
                 .iter()
@@ -2406,7 +2416,7 @@ mod tests {
             dir_snapshot_nested(&[("d", covered_at(2, &[])), ("late", covered_at(3, &[]))]);
         let denied = Arc::from(std::path::Path::new("anchor/d"));
         let out = respond(
-            &mut e,
+            &mut engine,
             t1 + SETTLE * 2,
             unread,
             ProofAuthority::certify(BTreeSet::from([denied])),
@@ -2417,7 +2427,7 @@ mod tests {
             out.watch_ops
         );
         assert_eq!(
-            view_hash(&e, profile),
+            view_hash(&engine, profile),
             Some(read.dir_hash()),
             "an unread answer is not the view"
         );
@@ -2439,18 +2449,18 @@ mod tests {
     #[test]
     fn an_unread_directory_is_named_once_until_a_full_read() {
         use std::path::Path;
-        let (mut e, profile, _sub, root, _) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let structure =
             || Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) };
         let mut at = Instant::now();
-        let _ = e.step(structure(), at);
+        let _ = engine.step(structure(), at);
         // Answer the walk in flight, `denied` the directories it could not read.
-        let answer = |e: &mut Engine, at: Instant, denied: &[&str]| {
+        let answer = |engine: &mut Engine, at: Instant, denied: &[&str]| {
             let authority =
                 ProofAuthority::certify(denied.iter().map(|d| Arc::from(Path::new(d))).collect());
             let outcome = ProbeOutcome::SubtreeProven { snapshot: dir_snapshot(&[]), authority };
-            answer_probe(e, profile, outcome, at)
+            answer_probe(engine, profile, outcome, at)
         };
 
         let walks: [(&[&str], &[&str]); 3] = [
@@ -2460,8 +2470,8 @@ mod tests {
         ];
         for (denied, named) in walks {
             at += SETTLE * 2;
-            crate::testkit::drain_due(&mut e, at);
-            let out = answer(&mut e, at, denied);
+            crate::testkit::drain_due(&mut engine, at);
+            let out = answer(&mut engine, at, denied);
             let named: Vec<&Path> = named.iter().map(Path::new).collect();
             assert_eq!(named_unreadable(&out), named, "{denied:?} names {named:?}");
         }
@@ -2469,50 +2479,51 @@ mod tests {
         // A read of all it was sent for clears the set; an event inside it keeps the burst from
         // concluding on it.
         at += SETTLE * 2;
-        crate::testkit::drain_due(&mut e, at);
-        let _ = e.step(structure(), at);
-        let out = answer(&mut e, at, &[]);
+        crate::testkit::drain_due(&mut engine, at);
+        let _ = engine.step(structure(), at);
+        let out = answer(&mut engine, at, &[]);
         assert!(out.effects().is_empty(), "the event inside the walk keeps its window open");
         at += SETTLE * 2;
-        crate::testkit::drain_due(&mut e, at);
-        let out = answer(&mut e, at, &["/anchor/a"]);
+        crate::testkit::drain_due(&mut engine, at);
+        let out = answer(&mut engine, at, &["/anchor/a"]);
         assert_eq!(
             named_unreadable(&out),
             [Path::new("/anchor/a")],
             "named again after a full read"
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// An answer is judged by the window its walk met between its send and its answer: an event
     /// inside the walk keeps the window open, however late the answer comes.
     #[test]
     fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
-        let (mut e, profile, _sub, root, _) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let structure =
             || Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) };
         let t0 = Instant::now();
-        let _ = e.step(structure(), t0);
+        let _ = engine.step(structure(), t0);
         let sent = t0 + SETTLE;
-        crate::testkit::drain_due(&mut e, sent);
-        let correlation = e.pending_probe_for(profile).expect("the window's close sends a walk");
-        let _ = e.step(structure(), sent + Duration::from_millis(1));
+        crate::testkit::drain_due(&mut engine, sent);
+        let correlation =
+            engine.pending_probe_for(profile).expect("the window's close sends a walk");
+        let _ = engine.step(structure(), sent + Duration::from_millis(1));
 
         let outcome = ProbeOutcome::SubtreeProven {
             snapshot: dir_snapshot(&[]),
             authority: ProofAuthority::Authoritative,
         };
-        let out = e.step(
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }),
             sent + SETTLE * 3,
         );
         assert!(out.effects().is_empty(), "the window the walk met is open: no fire");
         assert!(
             matches!(
-                e.profiles.get(profile).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                    if matches!(pre.phase, PreFirePhase::Batching { .. })
+                engine.profiles.get(profile).unwrap().state(),
+                ProfileState::Active(ActiveBurst::PreFire(burst), _)
+                    if matches!(burst.phase, PreFirePhase::Batching { .. })
             ),
             "the burst rests until its window closes",
         );
@@ -2522,18 +2533,21 @@ mod tests {
     /// the in-flight probe and clears the channel.
     #[test]
     fn lose_anchor_during_verifying_clears_pending_probe() {
-        let (mut e, profile, _sub, root, _) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _) = engine_with_attached_sub();
         // The Seed's read at its birth is the in-flight probe an anchor-terminal event cancels.
-        assert_seed_verifying(&e);
-        assert!(e.pending_probe_for(profile).is_some(), "a Seed's read in flight from its birth");
+        assert_seed_verifying(&engine);
+        assert!(
+            engine.pending_probe_for(profile).is_some(),
+            "a Seed's read in flight from its birth"
+        );
 
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
 
         assert!(
-            e.pending_probe_for(profile).is_none(),
+            engine.pending_probe_for(profile).is_none(),
             "anchor terminal during Verifying disarms the slot",
         );
         let cancels = out
@@ -2549,19 +2563,19 @@ mod tests {
     /// with no second state-shape or inner-correlation layer to double-fire on degenerate inputs.
     #[test]
     fn stale_probe_response_emits_exactly_one_diagnostic() {
-        let (mut e, profile, _sub, _root, _) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _root, _) = engine_with_attached_sub();
         // The Seed's read at its birth is a legitimate Seed probe, live when the stale response
         // lands.
-        assert_seed_verifying(&e);
+        assert_seed_verifying(&engine);
         let bogus = specter_core::ProbeCorrelation::from(99_999);
-        let snap = dir_snapshot(&[]);
+        let snapshot = dir_snapshot(&[]);
 
-        let out = e.step(
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation: bogus,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: snap,
+                    snapshot,
                     authority: ProofAuthority::Authoritative,
                 },
             }),
@@ -2581,8 +2595,11 @@ mod tests {
             out.diagnostics,
         );
         // Live channel untouched: the legitimate Seed probe is still in flight.
-        assert!(e.pending_probe_for(profile).is_some(), "live channel untouched by stale response");
-        let _ = e.cancel_all_probes();
+        assert!(
+            engine.pending_probe_for(profile).is_some(),
+            "live channel untouched by stale response"
+        );
+        let _ = engine.cancel_all_probes();
     }
 
     /// A change at the anchor is read against the Profile's mask like any other. A content-only watch
@@ -2591,11 +2608,11 @@ mod tests {
     /// driving nothing. Its departure alone passes unread, for it is the anchor's loss.
     #[test]
     fn fs_event_at_the_anchor_is_read_against_its_mask() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -2603,9 +2620,9 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        complete_seed_burst(&mut e, profile);
+        complete_seed_burst(&mut engine, profile);
 
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
@@ -2617,11 +2634,11 @@ mod tests {
             out.diagnostics,
         );
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "and drives nothing"
         );
 
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
@@ -2630,7 +2647,7 @@ mod tests {
             "the anchor's departure passes the filter",
         );
         assert!(
-            e.profiles.get(profile).unwrap().view().is_none(),
+            engine.profiles.get(profile).unwrap().view().is_none(),
             "the departure is the anchor's loss, whatever the mask",
         );
     }
@@ -2641,24 +2658,29 @@ mod tests {
     /// mutation.
     #[test]
     fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
 
         // Materialize a covered descendant. Claim its watch so the event passes the
         // `EventOnUnwatchedResource` head guard; the Profile's unbounded scan covers it.
-        let child =
-            e.tree.ensure_child(root, "child.txt", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(child, ResourceKind::File);
-        let _ =
-            e.tree.claim(child, specter_core::ContribKey::Descendant(profile), ClassSet::CONTENT);
+        let child = engine
+            .tree
+            .ensure_child(root, "child.txt", ResourceRole::User)
+            .expect("test live parent");
+        engine.tree.set_kind(child, ResourceKind::File);
+        let _ = engine.tree.claim(
+            child,
+            specter_core::ContribKey::Descendant(profile),
+            ClassSet::CONTENT,
+        );
 
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
             Instant::now(),
         );
-        let has_class_drop = out.diagnostics.iter().any(|d| {
+        let has_class_drop = out.diagnostics.iter().any(|diagnostic| {
             matches!(
-                d,
+                diagnostic,
                 Diagnostic::EventClassDropped {
                     resource,
                     event: FsEvent::Changed(ClassSet::METADATA),
@@ -2672,7 +2694,7 @@ mod tests {
         );
         // No `MetadataChangedIgnored` lingers — the variant was deleted. No state mutation: the
         // filter `continue`s before drive_burst.
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle));
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
     }
 
     /// Identity events on a *descendant File* fold into the CONTENT class. A Profile excluding
@@ -2681,12 +2703,12 @@ mod tests {
     /// is anchor-only.
     #[test]
     fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
         let (sub, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -2694,21 +2716,26 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        complete_seed_burst(&mut e, profile);
+        complete_seed_burst(&mut engine, profile);
 
-        let child =
-            e.tree.ensure_child(resource, "f.txt", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(child, ResourceKind::File);
-        let _ =
-            e.tree.claim(child, specter_core::ContribKey::Descendant(profile), ClassSet::STRUCTURE);
+        let child = engine
+            .tree
+            .ensure_child(resource, "f.txt", ResourceRole::User)
+            .expect("test live parent");
+        engine.tree.set_kind(child, ResourceKind::File);
+        let _ = engine.tree.claim(
+            child,
+            specter_core::ContribKey::Descendant(profile),
+            ClassSet::STRUCTURE,
+        );
 
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource: child, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
-        let has_class_drop = out.diagnostics.iter().any(|d| {
+        let has_class_drop = out.diagnostics.iter().any(|diagnostic| {
             matches!(
-                d,
+                diagnostic,
                 Diagnostic::EventClassDropped { event: FsEvent::Gone(Departure::Removed), .. }
             )
         });
@@ -2717,25 +2744,25 @@ mod tests {
             "Removed on a descendant File folds to CONTENT and drops on STRUCTURE-only mask",
         );
         // Profile remains Idle: a dropped event tells no burst anything.
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle));
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
         // Sanity: anchor's contribution is intact (we did NOT terminate).
-        assert_eq!(e.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
+        assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
         let _ = sub;
     }
 
     #[test]
     fn fs_event_for_unwatched_resource_emits_diagnostic() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("ghost", ResourceRole::User);
-        let out = e.step(
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("ghost", ResourceRole::User);
+        let out = engine.step(
             Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) },
             Instant::now(),
         );
-        let has_diag = out
+        let has_diagnostic = out
             .diagnostics
             .iter()
             .any(|d| matches!(d, Diagnostic::EventOnUnwatchedResource { .. }));
-        assert!(has_diag);
+        assert!(has_diagnostic);
     }
 
     #[test]
@@ -2744,19 +2771,19 @@ mod tests {
         // renamed) and no Profile in the engine cares. The event must NOT be diagnosed as "unwatched
         // resource" — the Resource IS Watched. The new `EventNoConsumer` variant signals this benign
         // case so the bin can log it at TRACE rather than WARN.
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         // Materialize an unrelated Watched resource (e.g., a parent that someone else holds open).
         // watch_demand > 0 ensures the event isn't routed through the `EventOnUnwatchedResource`
         // path.
-        let resource = e.tree.ensure_root("lonely", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
-        let _ = e.tree.claim(
+        let resource = engine.tree.ensure_root("lonely", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
+        let _ = engine.tree.claim(
             resource,
             specter_core::ContribKey::Anchor(specter_core::ProfileId::default()),
             ClassSet::STRUCTURE,
         );
 
-        let out = e.step(
+        let out = engine.step(
             Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
@@ -2773,26 +2800,32 @@ mod tests {
 
     #[test]
     fn fs_event_removed_at_anchor_active_terminates() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         // Drive a Standard burst.
         let now = Instant::now();
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)));
+        engine.step(
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+            now,
+        );
+        assert!(matches!(
+            engine.profiles.get(profile).unwrap().state(),
+            ProfileState::Active(_, _)
+        ));
         // Now Removed at anchor → terminate.
-        let out = e
+        let out = engine
             .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
-        let p = e.profiles.get(profile).unwrap();
+        let live = engine.profiles.get(profile).unwrap();
         // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
-        assert!(matches!(p.state(), ProfileState::Parked));
+        assert!(matches!(live.state(), ProfileState::Parked));
         assert_eq!(
-            p.baseline(),
+            live.baseline(),
             &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
             "baseline kept across the loss",
         );
-        assert!(p.view().is_none());
+        assert!(live.view().is_none());
         // watch_demand on anchor → 0; one Unwatch op emitted.
-        assert_eq!(e.tree.get(root).unwrap().watch_demand(), 0);
+        assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 0);
         let unwatches =
             out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Unwatch { .. })).count();
         assert!(unwatches >= 1);
@@ -2806,29 +2839,29 @@ mod tests {
         // — while the baseline stays, for the anchor's return to be measured against. This root
         // anchor has no recovery parent, so the loss wrapper's fallback parks the Profile; the
         // `Parked` state is what the event-scan recovery arm selects on later activity at the slot.
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
-        assert_eq!(e.tree.get(root).unwrap().watch_demand(), 1);
-        assert_eq!(e.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
-        assert!(e.profiles.get(profile).unwrap().view().is_some());
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
+        assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
+        assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
+        assert!(engine.profiles.get(profile).unwrap().view().is_some());
 
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
 
         // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Parked));
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Parked));
         // watch_demand and the claim released; the view dropped, the baseline kept.
-        assert_eq!(e.tree.get(root).unwrap().watch_demand(), 0);
-        let p = e.profiles.get(profile).unwrap();
-        assert_eq!(p.anchor_claim(), AnchorClaim::None);
+        assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 0);
+        let live = engine.profiles.get(profile).unwrap();
+        assert_eq!(live.anchor_claim(), AnchorClaim::None);
         assert_eq!(
-            p.baseline(),
+            live.baseline(),
             &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
             "baseline kept across the loss",
         );
-        assert!(p.view().is_none());
+        assert!(live.view().is_none());
     }
 
     #[test]
@@ -2841,41 +2874,41 @@ mod tests {
         // `classify_event_carriers` runs on every covering scan here (and across the whole suite),
         // so a desync panics in debug regardless of the explicit asserts below — this test pins the
         // *implication* and the loss balance the tripwire alone does not state.
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
 
         let empty =
             |e: &Engine, resource: ResourceId| e.classify_event_carriers(resource).is_empty();
 
         // Healthy anchored Idle ⇒ carrier-free steady state.
         {
-            let p = e.profiles().get(profile).unwrap();
-            assert!(p.view().is_some() && matches!(p.state(), ProfileState::Idle));
+            let live = engine.profiles().get(profile).unwrap();
+            assert!(live.view().is_some() && matches!(live.state(), ProfileState::Idle));
         }
         assert_eq!(
-            e.profiles().nonsteady(),
+            engine.profiles().nonsteady(),
             0,
             "a healthy anchored Idle Profile is excluded from the carrier count",
         );
-        assert!(empty(&e, root), "gate zero ⇒ no carrier at the anchor");
-        if let Some(par) = e.tree.parent(root) {
-            assert!(empty(&e, par), "gate zero ⇒ no carrier at the parent");
+        assert!(empty(&engine, root), "gate zero ⇒ no carrier at the anchor");
+        if let Some(par) = engine.tree.parent(root) {
+            assert!(empty(&engine, par), "gate zero ⇒ no carrier at the parent");
         }
 
         // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor
         // has no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that
         // must move the count 0 → 1.
-        e.step(
+        engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
 
         {
-            let p = e.profiles().get(profile).unwrap();
-            assert!(matches!(p.state(), ProfileState::Parked) && p.view().is_none());
+            let live = engine.profiles().get(profile).unwrap();
+            assert!(matches!(live.state(), ProfileState::Parked) && live.view().is_none());
         }
         assert_eq!(
-            e.profiles().nonsteady(),
+            engine.profiles().nonsteady(),
             1,
             "the park's state edge recorded the carrier count (a zero here would \
              false-skip the recovery scan)",
@@ -2883,7 +2916,7 @@ mod tests {
         // The gated scan finds the park through its anchor-slot channel: the slot is the Profile's
         // own anchor, so an event there is a recovery signal even with no watch_root_parent cached.
         assert!(
-            !empty(&e, root),
+            !empty(&engine, root),
             "the parked Profile is a recovery carrier at its own anchor slot"
         );
     }
@@ -2892,24 +2925,27 @@ mod tests {
 
     #[test]
     fn timer_expired_settle_in_batching_transitions_to_probing() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
+        engine.step(
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+            now,
+        );
         // Pop the settle timer.
-        let entry = e.pop_expired(now + SETTLE).expect("settle timer ready");
-        let out = e.step(
+        let entry = engine.pop_expired(now + SETTLE).expect("settle timer ready");
+        let out = engine.step(
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
             now + SETTLE,
         );
-        let p = e.profiles.get(profile).unwrap();
+        let live = engine.profiles.get(profile).unwrap();
         assert!(matches!(
-            p.state(),
+            live.state(),
             ProfileState::Active(_, _) // Verifying
         ));
         let probe_count = probe_requests(&out).count();
         assert_eq!(probe_count, 1);
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// An external `FsEvent` on the burst's own anchor, arriving mid-Batching, is processed (not
@@ -2919,25 +2955,25 @@ mod tests {
     /// control; no soak.
     #[test]
     fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let t0 = Instant::now();
 
         // First anchor event opens the Standard burst (Idle → Batching), its window at the event.
-        let out_a = e.step(
+        let out_a = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
             t0,
         );
-        let root_path = e.tree.path_of(root).expect("anchor path resolves");
+        let root_path = engine.tree.path_of(root).expect("anchor path resolves");
         let at_root = |at| {
             Some(WindowOpening { at, by: WindowTrigger::Event, path: Some(Arc::clone(&root_path)) })
         };
         assert!(
             matches!(
-                e.profiles.get(profile).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                    if matches!(pre.phase, PreFirePhase::Batching { .. })
-                        && pre.opened == at_root(t0)
+                engine.profiles.get(profile).unwrap().state(),
+                ProfileState::Active(ActiveBurst::PreFire(burst), _)
+                    if matches!(burst.phase, PreFirePhase::Batching { .. })
+                        && burst.opened == at_root(t0)
             ),
             "first anchor event opens Batching, its window opened at the event",
         );
@@ -2946,46 +2982,46 @@ mod tests {
         // Second anchor event, still inside the settle window. Assert it is recorded — it enters
         // the burst accumulator and opens the window anew.
         let t1 = t0 + SETTLE / 2;
-        let out_b = e.step(
+        let out_b = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
             t1,
         );
         {
-            let pre = match e.profiles.get(profile).unwrap().state() {
-                ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
+            let burst = match engine.profiles.get(profile).unwrap().state() {
+                ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
                 other => panic!("expected Active(PreFire) mid-burst, got {other:?}"),
             };
             assert!(
-                matches!(pre.phase, PreFirePhase::Batching { .. }),
+                matches!(burst.phase, PreFirePhase::Batching { .. }),
                 "second anchor event keeps Batching (timer reused, not re-minted)",
             );
             assert!(
-                pre.named.chains().contains(&root_path),
+                burst.named.chains().contains(&root_path),
                 "the burst is told the anchor event's path, a chain its closing read reads — not \
                  silently dropped",
             );
-            assert_eq!(pre.opened, at_root(t1), "the anchor event opened the window anew");
+            assert_eq!(burst.opened, at_root(t1), "the anchor event opened the window anew");
         }
         assert!(out_b.effects().is_empty(), "no fire on the second event");
 
         // The original timer expires at t0 + SETTLE, but the window opened at t1 (< SETTLE ago): it
         // rests again, at the window's close.
-        let ta = t0 + SETTLE;
-        let entry = e.pop_expired(ta).expect("first settle timer ready");
-        let out_c = e.step(
+        let first_expiry = t0 + SETTLE;
+        let entry = engine.pop_expired(first_expiry).expect("first settle timer ready");
+        let out_c = engine.step(
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            ta,
+            first_expiry,
         );
         assert!(
             matches!(
-                e.profiles.get(profile).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                    if matches!(pre.phase, PreFirePhase::Batching { .. })
+                engine.profiles.get(profile).unwrap().state(),
+                ProfileState::Active(ActiveBurst::PreFire(burst), _)
+                    if matches!(burst.phase, PreFirePhase::Batching { .. })
             ),
             "debounce: still Batching after the first settle expiry",
         );
         assert!(
-            e.pending_probe_for(profile).is_none(),
+            engine.pending_probe_for(profile).is_none(),
             "debounce did not verify — no probe in flight"
         );
         assert!(
@@ -2995,13 +3031,18 @@ mod tests {
 
         // Quiet for ≥ SETTLE past the last event: the rescheduled timer expires and transitions to
         // Verifying with exactly one probe.
-        let tb = t0 + SETTLE * 2;
-        let entry = e.pop_expired(tb).expect("rescheduled settle timer ready — proves the re-arm");
-        let out_d = e.step(
+        let second_expiry = t0 + SETTLE * 2;
+        let entry = engine
+            .pop_expired(second_expiry)
+            .expect("rescheduled settle timer ready — proves the re-arm");
+        let out_d = engine.step(
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            tb,
+            second_expiry,
         );
-        assert!(e.pop_expired(tb).is_none(), "exactly one settle timer pending after the re-arm");
+        assert!(
+            engine.pop_expired(second_expiry).is_none(),
+            "exactly one settle timer pending after the re-arm"
+        );
         let probe_count = probe_requests(&out_d).count();
         assert_eq!(probe_count, 1, "rescheduled settle transitions to one verify");
         assert!(out_d.effects().is_empty(), "no fire before the verify responds");
@@ -3009,33 +3050,34 @@ mod tests {
         // The verify shows `a.rs` for the first time, which reopens the window; the read a `settle`
         // on finds nothing new and folds to `Stable(StableReason::Natural)`, whose view differs from
         // the baseline the Seed pinned: it fires the Effect.
-        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+        let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
         let crate::testkit::Verify { out: out_e, .. } = crate::testkit::conclude_with(
-            &mut e,
+            &mut engine,
             profile,
-            || proven(Arc::clone(&snap)),
-            tb + Duration::from_millis(1),
+            || proven(Arc::clone(&snapshot)),
+            second_expiry + Duration::from_millis(1),
         );
         assert_eq!(
             out_e.effects().len(),
             1,
             "two anchor events + a debounce reschedule fire exactly once",
         );
+        let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
+            engine.profiles.get(profile).unwrap().state()
+        else {
+            panic!("single fire cycle — the burst fired");
+        };
         assert!(
-            matches!(
-                e.profiles.get(profile).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PostFire(post), _)
-                    if matches!(&post.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1)
-            ),
+            matches!(&burst.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
             "single fire cycle — one outstanding Effect, no second burst",
         );
     }
 
     #[test]
     fn timer_expired_stale_id_emits_diagnostic() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         let bogus = specter_core::TimerId::from(99_999);
-        let out = e.step(
+        let out = engine.step(
             Input::TimerExpired {
                 profile: specter_core::ProfileId::default(),
                 kind: specter_core::TimerKind::Settle,
@@ -3060,10 +3102,10 @@ mod tests {
         // Idle is one no run awaits (a refused anchor watch parked the Profile mid-run) — emit
         // `EffectCompleteUnawaited`, with its Effect and how its command ended, and drop without
         // state change.
-        let (mut e, profile, sub, _root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, _root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let correlation = CorrelationId::from(7);
-        let out = e.step(
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion {
                 key: EffectKey::Subtree { sub, profile },
                 correlation,
@@ -3071,9 +3113,9 @@ mod tests {
             }),
             Instant::now(),
         );
-        let has_diag = out.diagnostics.iter().any(|d| {
+        let has_diagnostic = out.diagnostics.iter().any(|diagnostic| {
             matches!(
-                d,
+                diagnostic,
                 Diagnostic::EffectCompleteUnawaited {
                     sub: SubRef { id: s, minted_by: None, .. },
                     profile: p,
@@ -3082,10 +3124,10 @@ mod tests {
                 } if *s == sub && *p == profile && *c == correlation,
             )
         });
-        assert!(has_diag, "EffectComplete::Ok in Idle is one no run awaits, and is said");
+        assert!(has_diagnostic, "EffectComplete::Ok in Idle is one no run awaits, and is said");
         // No probe emitted — the Profile stays Idle.
         assert!(out.probe_ops().is_empty());
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle));
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
     }
 
     #[test]
@@ -3093,11 +3135,11 @@ mod tests {
         // In Idle a Failed completion is one no run awaits (the engine isn't tracking it): it is
         // said, EffectCompleteUnawaited with how its command failed, and leaves the baseline as it
         // is.
-        let (mut e, profile, sub, _root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, _root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let pre_baseline =
-            matches!(e.profiles.get(profile).unwrap().baseline(), Baseline::Snapshot(_));
-        let out = e.step(
+            matches!(engine.profiles.get(profile).unwrap().baseline(), Baseline::Snapshot(_));
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion {
                 key: EffectKey::Subtree { sub, profile },
                 correlation: CorrelationId::default(),
@@ -3105,9 +3147,9 @@ mod tests {
             }),
             Instant::now(),
         );
-        let has_diag = out.diagnostics.iter().any(|d| {
+        let has_diagnostic = out.diagnostics.iter().any(|diagnostic| {
             matches!(
-                d,
+                diagnostic,
                 Diagnostic::EffectCompleteUnawaited {
                     sub: SubRef { id: s, minted_by: None, .. },
                     profile: p,
@@ -3116,11 +3158,11 @@ mod tests {
                 } if *s == sub && *p == profile,
             )
         });
-        assert!(has_diag, "Failed in Idle is said unawaited, with how its command failed");
+        assert!(has_diagnostic, "Failed in Idle is said unawaited, with how its command failed");
         assert!(out.effects().is_empty());
         assert!(out.probe_ops().is_empty());
         assert_eq!(
-            matches!(e.profiles.get(profile).unwrap().baseline(), Baseline::Snapshot(_)),
+            matches!(engine.profiles.get(profile).unwrap().baseline(), Baseline::Snapshot(_)),
             pre_baseline,
             "baseline unchanged on Failed",
         );
@@ -3130,11 +3172,11 @@ mod tests {
 
     #[test]
     fn effect_emission_carries_diff_when_needs_diff() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest {
+        let request = SubAttachRequest {
             events: DEFAULT_EVENTS,
             parameters: SubParameters {
                 settle: SETTLE,
@@ -3143,17 +3185,17 @@ mod tests {
             },
             ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
-        let (sub, profile, _) = attach_request(&mut e, req, now);
-        assert!(e.subs.get(sub).unwrap().spawn_spec().unwrap().needs_diff());
+        let (sub, profile, _) = attach_request(&mut engine, request, now);
+        assert!(engine.subs.get(sub).unwrap().spawn_spec().unwrap().needs_diff());
 
         // Seed burst → baseline = empty snapshot.
-        complete_seed_burst(&mut e, profile);
+        complete_seed_burst(&mut engine, profile);
 
         // Standard burst, first round: FsEvent → settle → probe → snapshot with a new entry. The
         // first response is *not stable* (the view was empty), so the Engine reschedules another
         // settle cycle.
-        e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-        let snap_with_entry = dir_snapshot(&[("new.rs", EntryKind::File, 5)]);
+        engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
+        let snapshot_with_entry = dir_snapshot(&[("new.rs", EntryKind::File, 5)]);
 
         // Iteratively drain settle timers and inject probe responses until the burst stabilizes (one
         // Effect emitted).
@@ -3161,13 +3203,13 @@ mod tests {
         let mut effect_out = None;
         for _ in 0..6 {
             t += SETTLE * 4; // big enough to cover backoff
-            while let Some(entry) = e.pop_expired(t) {
-                e.step(
+            while let Some(entry) = engine.pop_expired(t) {
+                engine.step(
                     Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                     t,
                 );
             }
-            let out = answer_probe(&mut e, profile, proven(snap_with_entry.clone()), t);
+            let out = answer_probe(&mut engine, profile, proven(snapshot_with_entry.clone()), t);
             if !out.effects().is_empty() {
                 effect_out = Some(out);
                 break;
@@ -3189,21 +3231,21 @@ mod tests {
         // Uses a `STRUCTURE`-only Profile so the graft can be exercised on the first read without
         // per-file FDs landing on the File child — CONTENT in the mask would set `has_per_file_fds =
         // true`, doubling the Watch count.
-        let mut e = Engine::new();
-        let anchor = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(anchor, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let anchor = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(anchor, ResourceKind::Dir);
         let now = Instant::now();
-        let (_sub, profile) = crate::testkit::attach_structure_only(&mut e, anchor, now);
+        let (_sub, profile) = crate::testkit::attach_structure_only(&mut engine, anchor, now);
         // A Seed reads at its birth: its probe is in flight directly after `attach_sub`.
-        assert_seed_verifying(&e);
+        assert_seed_verifying(&engine);
         // First-probe response with one File and one Dir descendant. Only the Dir gets a Watch op;
         // the File materializes without an FD contribution. The graft (and thus the descendant Watch
         // ops) runs on the first response even though its verdict is Retry.
-        let snap = specter_core::testkit::dir_snapshot_nested(&[
+        let snapshot = specter_core::testkit::dir_snapshot_nested(&[
             ("a.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
             ("subdir", specter_core::testkit::covered_at(2, &[])),
         ]);
-        let out = answer_probe(&mut e, profile, proven(snap), now + SETTLE);
+        let out = answer_probe(&mut engine, profile, proven(snapshot), now + SETTLE);
         // 1 Watch op (subdir Dir). File doesn't contribute Watch.
         let watches = out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
         assert_eq!(watches, 1);
@@ -3213,30 +3255,30 @@ mod tests {
 
     #[test]
     fn probe_op_for_file_anchor_is_file_kind() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("log.txt", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::File);
-        let req = SubAttachRequest {
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("log.txt", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::File);
+        let request = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             ..anchor_request("file-sub", SubAttachAnchor::Resource(resource))
         };
         let now = Instant::now();
-        let attach_out = e.step(Input::AttachSub(req), now);
+        let attach_out = engine.step(Input::AttachSub(request), now);
         // A Seed reads at its birth: the probe emits during `attach_sub`, not on a timer's expiry.
         assert!(
             matches!(probe_requests(&attach_out).next(), Some(ProbeRequest::AnchorFile { .. })),
             "File-anchored Profile's Seed must emit ProbeRequest::AnchorFile at attach",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     // ---- refused ----
 
     #[test]
     fn watch_op_rejected_already_unwatched_emits_diagnostic_only() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("x", ResourceRole::User);
-        let result = e.step(refused(resource, PRESSURE), Instant::now());
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("x", ResourceRole::User);
+        let result = engine.step(refused(resource, PRESSURE), Instant::now());
         assert!(result.watch_ops.is_empty());
         assert!(result.diagnostics.iter().any(|d| matches!(d, Diagnostic::WatchOpRejected { .. })));
     }
@@ -3246,10 +3288,10 @@ mod tests {
     #[test]
     fn watch_op_rejected_purges_pending_descent_at_rejected_prefix() {
         // Set up: pre-existing /foo, attach `/foo/bar` (descent at /foo).
-        let mut e = Engine::new();
-        let foo = pre_place_dir(&mut e, &["foo"]);
+        let mut engine = Engine::new();
+        let foo = pre_place_dir(&mut engine, &["foo"]);
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/bar")),
             SubtreeScan::builder().build(),
@@ -3257,17 +3299,17 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        assert!(e.descent_state(profile).is_some());
-        let initial_corr = e.pending_probe_for(profile).expect("first probe in flight");
-        let initial_demand = e.tree.get(foo).unwrap().watch_demand();
+        assert!(engine.descent_state(profile).is_some());
+        let initial_correlation = engine.pending_probe_for(profile).expect("first probe in flight");
+        let initial_demand = engine.tree.get(foo).unwrap().watch_demand();
         assert_eq!(initial_demand, 1);
 
         // Inject WatchOpRejected (e.g., EMFILE) for the descent prefix.
-        let result = e.step(refused(foo, PRESSURE), Instant::now());
+        let result = engine.step(refused(foo, PRESSURE), Instant::now());
 
         // The clamp zeroed watch_demand; the descent has been purged.
-        assert_eq!(e.tree.get(foo).unwrap().watch_demand(), 0);
-        assert!(e.descent_state(profile).is_none(), "descent purged on rejection");
+        assert_eq!(engine.tree.get(foo).unwrap().watch_demand(), 0);
+        assert!(engine.descent_state(profile).is_none(), "descent purged on rejection");
 
         // A Cancel for the in-flight probe was emitted.
         assert!(
@@ -3291,10 +3333,10 @@ mod tests {
 
         // Late `ProbeResponse` for the cancelled correlation arrives — must be silently discarded
         // (descent removed, correlation no longer matches anything).
-        let late = e.step(
+        let late = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: initial_corr,
+                correlation: initial_correlation,
                 outcome: ProbeOutcome::Vanished,
             }),
             Instant::now(),
@@ -3309,8 +3351,8 @@ mod tests {
     fn watch_op_rejected_for_anchored_profile_emits_anchor_claim_purged() {
         // Materialized Profile, WatchOpRejected at its anchor — emits ProfileClaimPurged{Anchor} +
         // WatchOpRejected.
-        let (mut e, profile, _sub, resource, _now) = engine_with_attached_sub();
-        let result = e.step(refused(resource, PRESSURE), Instant::now());
+        let (mut engine, profile, _sub, resource, _now) = engine_with_attached_sub();
+        let result = engine.step(refused(resource, PRESSURE), Instant::now());
         assert!(
             result.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
                 profile: p, claim, resource: r, ..
@@ -3320,7 +3362,7 @@ mod tests {
         assert!(result.diagnostics.iter().any(|d| matches!(d, Diagnostic::WatchOpRejected { .. })));
         // Anchor claim cleared.
         assert_eq!(
-            e.profiles.get(profile).unwrap().anchor_claim(),
+            engine.profiles.get(profile).unwrap().anchor_claim(),
             AnchorClaim::None,
             "anchor_claim cleared by purge",
         );
@@ -3330,10 +3372,10 @@ mod tests {
     fn watch_op_rejected_purges_multiple_descents_at_same_prefix() {
         // Two Profiles share a descent prefix (e.g., two Subs anchored at siblings under the same
         // scaffold). WatchOpRejected purges both.
-        let mut e = Engine::new();
-        let foo = pre_place_dir(&mut e, &["foo"]);
+        let mut engine = Engine::new();
+        let foo = pre_place_dir(&mut engine, &["foo"]);
         let (_, profile_a) = attach(
-            &mut e,
+            &mut engine,
             "a",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/sib_a")),
             SubtreeScan::builder().build(),
@@ -3342,7 +3384,7 @@ mod tests {
             Instant::now(),
         );
         let (_, profile_b) = attach(
-            &mut e,
+            &mut engine,
             "b",
             SubAttachAnchor::Path(std::path::PathBuf::from("/foo/sib_b")),
             SubtreeScan::builder().build(),
@@ -3351,19 +3393,22 @@ mod tests {
             Instant::now(),
         );
         // Both descents at /foo (different anchors).
-        assert!(e.descent_state(profile_a).is_some());
-        assert!(e.descent_state(profile_b).is_some());
-        assert_eq!(e.tree.get(foo).unwrap().watch_demand(), 2);
+        assert!(engine.descent_state(profile_a).is_some());
+        assert!(engine.descent_state(profile_b).is_some());
+        assert_eq!(engine.tree.get(foo).unwrap().watch_demand(), 2);
 
-        let result = e.step(refused(foo, PRESSURE), Instant::now());
+        let result = engine.step(refused(foo, PRESSURE), Instant::now());
 
-        assert!(e.descent_state(profile_a).is_none());
-        assert!(e.descent_state(profile_b).is_none());
+        assert!(engine.descent_state(profile_a).is_none());
+        assert!(engine.descent_state(profile_b).is_none());
         let purged_count = result
             .diagnostics
             .iter()
-            .filter(|d| {
-                matches!(d, Diagnostic::ProfileClaimPurged { claim: ClaimKind::DescentPrefix, .. })
+            .filter(|diagnostic| {
+                matches!(
+                    diagnostic,
+                    Diagnostic::ProfileClaimPurged { claim: ClaimKind::DescentPrefix, .. }
+                )
             })
             .count();
         assert_eq!(purged_count, 2, "one ProfileClaimPurged{{DescentPrefix}} per descent");
@@ -3375,14 +3420,15 @@ mod tests {
     fn sensor_overflow_global_idle_reseeds_to_active_seed() {
         // Idle Profile (post-`complete_seed_burst`): an overflow drives a direct `start_seed_burst`
         // call; the Profile transitions to `Active(Seed)`, its read sent at its birth.
-        let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle));
+        let (mut engine, profile, _sub, _root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
 
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-        let burst = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
+        let burst = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
             s => panic!("expected Active(Seed) after overflow; got {s:?}"),
         };
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
@@ -3390,56 +3436,59 @@ mod tests {
             burst.named.is_empty() && matches!(burst.owed, PathScope::Whole),
             "the reseed is told nothing and owes the whole subtree",
         );
-        assert!(e.pending_probe_for(profile).is_some(), "the reseed reads at its birth");
+        assert!(engine.pending_probe_for(profile).is_some(), "the reseed reads at its birth");
         assert!(
             out.diagnostics
                 .iter()
                 .any(|d| matches!(d, Diagnostic::SensorOverflow { scope: OverflowScope::Global })),
             "Diagnostic::SensorOverflow{{Global}} emitted exactly once per overflow input",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// An overflow reseeds a burst still proving its quiet in place: the same burst, its window and
     /// its deadline standing, owes the whole subtree and reads it at once.
     #[test]
     fn sensor_overflow_reseeds_a_settling_burst_in_place() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
+        engine.step(
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+            now,
+        );
         // Its closing read shows an entry no event announced: a surprise reopens the window.
         let at = now + SETTLE;
-        crate::testkit::drain_due(&mut e, at);
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::File, 7)])), at);
-        let before = e
+        crate::testkit::drain_due(&mut engine, at);
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::File, 7)])), at);
+        let before = engine
             .profiles
             .get(profile)
             .and_then(specter_core::Profile::pre_fire_burst)
             .expect("still settling");
         assert_eq!(
             before.opened.as_ref().and_then(|opened| opened.path.clone()),
-            e.tree.path_of(root).map(|root| Arc::from(root.join("x"))),
+            engine.tree.path_of(root).map(|root| Arc::from(root.join("x"))),
             "at the entry it showed",
         );
         let (opened, deadline) = (before.opened.clone(), before.deadline);
 
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+        let out = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
 
-        let pre = e
+        let burst = engine
             .profiles
             .get(profile)
             .and_then(specter_core::Profile::pre_fire_burst)
             .expect("the burst is kept");
         assert_eq!(
-            (&pre.opened, pre.deadline),
+            (&burst.opened, burst.deadline),
             (&opened, deadline),
             "its window and deadline stand"
         );
-        assert!(matches!(pre.owed, PathScope::Whole));
+        assert!(matches!(burst.owed, PathScope::Whole));
         assert!(
             matches!(
-                pre.phase,
+                burst.phase,
                 PreFirePhase::Verifying {
                     reach: Reach::Close,
                     obligation: ProofObligation::WholeSubtree,
@@ -3447,10 +3496,10 @@ mod tests {
                 }
             ),
             "it reads the whole subtree at once; got {:?}",
-            pre.phase,
+            burst.phase,
         );
         assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// Overflow over an armed verify slot disarms rather than drops it: overflow on a *genuinely
@@ -3464,22 +3513,23 @@ mod tests {
     /// drops it; owner-scoped, exactly one `Probe`, zero `Cancel`.
     #[test]
     fn sensor_overflow_armed_verifying_reseeds_no_cancel() {
-        let (mut e, profile, _sub, _root, _) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _root, _) = engine_with_attached_sub();
         // A Seed reads at its birth: the verify probe is in flight directly after attach. Asserting
         // it here is the whole point — a pre-consumed slot would not reproduce the armed-slot drop
         // hazard.
-        assert_seed_verifying(&e);
-        let burst = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
+        assert_seed_verifying(&engine);
+        let burst = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
             s => panic!("fixture: expected Active(PreFire(Verifying)); got {s:?}"),
         };
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(
-            e.pending_probe_for(profile).is_some(),
+            engine.pending_probe_for(profile).is_some(),
             "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
         );
 
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
         // (b) The reseed's read at its birth is the owner's one op.
         assert!(probes(&out, profile), "the reseed emits its read at its birth");
@@ -3487,8 +3537,8 @@ mod tests {
         // (c) Profile back in Active(PreFire(Verifying)), reading the whole subtree — a fresh
         // quiescence sequence. Reaching here without tripping ProbeSlot's Drop tripwire is the
         // armed-slot-drop guard.
-        let burst = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => pre,
+        let burst = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
             s => panic!("expected Active(Seed) after overflow; got {s:?}"),
         };
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
@@ -3496,7 +3546,7 @@ mod tests {
             burst.named.is_empty() && matches!(burst.owed, PathScope::Whole),
             "the reseed is told nothing and owes the whole subtree",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// Overflow while the command runs: the burst is past its conclusion, so the overflow keeps it,
@@ -3504,21 +3554,27 @@ mod tests {
     /// run's last completion sends reads what the overflow lost.
     #[test]
     fn sensor_overflow_keeps_a_run_awaited_which_absorbs_the_whole_subtree() {
-        let (mut e, profile, _sub, root, _now0) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
-        let stable_out = drive_to_first_effect(&mut e, profile, root, now);
+        let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
 
-        let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 3);
+        let _ =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 3);
 
-        let post = e.profiles.get(profile).unwrap().post_fire_burst().expect("the run is kept");
-        assert!(matches!(post.phase, PostFirePhase::Awaiting(_)));
+        let burst =
+            engine.profiles.get(profile).unwrap().post_fire_burst().expect("the run is kept");
+        assert!(matches!(burst.phase, PostFirePhase::Awaiting(_)));
         assert!(
-            matches!(post.absorbed, PathScope::Whole),
+            matches!(burst.absorbed, PathScope::Whole),
             "the run absorbs it: {:?}",
-            post.absorbed
+            burst.absorbed
         );
-        assert!(post.residual.is_empty(), "the residual owes nothing for it: {:?}", post.residual);
-        let out = e.step(
+        assert!(
+            burst.residual.is_empty(),
+            "the residual owes nothing for it: {:?}",
+            burst.residual
+        );
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion::new(
                 &stable_out.effects()[0],
                 EffectOutcome::Ok,
@@ -3526,7 +3582,7 @@ mod tests {
             now + SETTLE * 4,
         );
         assert!(probe_requests(&out).next().is_some(), "and its rebase reads it");
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// Armed-slot overflow, Rebasing: the burst is past its conclusion, so the overflow keeps it —
@@ -3534,30 +3590,31 @@ mod tests {
     /// subtree, for the walk in flight may have read before the loss.
     #[test]
     fn sensor_overflow_keeps_a_rebase_in_flight_owing_its_restart_the_whole_subtree() {
-        let (mut e, profile, _sub, root, _now0) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
-        let stable_out = drive_to_first_effect(&mut e, profile, root, now);
+        let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
         let effect = &stable_out.effects()[0];
-        let _ = crate::testkit::complete_effect_to_rebasing(&mut e, effect, now + SETTLE * 3);
-        let walk = e.pending_probe_for(profile).expect("fixture: the rebase's walk is out");
+        let _ = crate::testkit::complete_effect_to_rebasing(&mut engine, effect, now + SETTLE * 3);
+        let walk = engine.pending_probe_for(profile).expect("fixture: the rebase's walk is out");
 
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 4);
+        let out =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 4);
 
         assert!(
             out.probe_ops().iter().all(|op| op.owner() != profile),
             "no probe and no cancel for it"
         );
-        assert_eq!(e.pending_probe_for(profile), Some(walk), "the walk in flight is kept");
-        let post = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => post,
+        assert_eq!(engine.pending_probe_for(profile), Some(walk), "the walk in flight is kept");
+        let burst = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => burst,
             s => panic!("expected the rebase kept; got {s:?}"),
         };
-        assert!(matches!(post.phase, PostFirePhase::Rebasing { .. }));
+        assert!(matches!(burst.phase, PostFirePhase::Rebasing { .. }));
         assert!(
-            matches!(post.residual.owed, PathScope::Whole),
+            matches!(burst.residual.owed, PathScope::Whole),
             "the burst it restarts reads it whole"
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A zombie's burst — its last Sub detached while its walk is in flight — is reseeded in place
@@ -3565,34 +3622,35 @@ mod tests {
     /// reap left to the burst's end.
     #[test]
     fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
-        let (mut e, profile, sub, _root, _) = engine_with_attached_sub();
-        let walk = e
+        let (mut engine, profile, sub, _root, _) = engine_with_attached_sub();
+        let walk = engine
             .pending_probe_for(profile)
             .expect("fixture: a Seed's walk is in flight from its birth");
-        let _ = e.step(Input::DetachSub(sub), Instant::now());
+        let _ = engine.step(Input::DetachSub(sub), Instant::now());
         assert!(
             matches!(
-                e.profiles.get(profile).unwrap().state().burst_finish(),
+                engine.profiles.get(profile).unwrap().state().burst_finish(),
                 Some(BurstFinish::Reap { .. })
             ),
             "fixture: burst marked Reap by detaching the last Sub",
         );
 
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
         assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
         assert!(
-            e.pending_probe_for(profile).is_some_and(|read| read != walk),
+            engine.pending_probe_for(profile).is_some_and(|read| read != walk),
             "the walk is replaced"
         );
         assert!(
             matches!(
-                e.profiles.get(profile).map(|p| p.state().burst_finish()),
+                engine.profiles.get(profile).map(|p| p.state().burst_finish()),
                 Some(Some(BurstFinish::Reap { .. }))
             ),
             "the zombie is kept, to be reaped at its burst's end",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -3603,9 +3661,9 @@ mod tests {
         // instead — no second probe at overflow time, the armed slot untouched — and the descent's
         // own response dispatch repays the debt with a fresh probe that reads the post-overflow tree.
         // Pins both halves: the latch (overflow step) and the repay (response step).
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/missing/anchor")),
             SubtreeScan::builder().build(),
@@ -3613,14 +3671,15 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        assert!(e.descent_state(profile).is_some(), "fixture: profile is in Pending(_)");
-        let in_flight_corr =
-            e.pending_probe_for(profile).expect("fixture: descent probe in flight");
+        assert!(engine.descent_state(profile).is_some(), "fixture: profile is in Pending(_)");
+        let in_flight_correlation =
+            engine.pending_probe_for(profile).expect("fixture: descent probe in flight");
 
-        let pre_prefix = e.descent_state(profile).unwrap().current_prefix();
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let pre_prefix = engine.descent_state(profile).unwrap().current_prefix();
+        let out =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-        let descent = e.descent_state(profile).expect("Pending preserved across overflow");
+        let descent = engine.descent_state(profile).expect("Pending preserved across overflow");
         assert_eq!(
             descent.current_prefix(),
             pre_prefix,
@@ -3638,8 +3697,8 @@ mod tests {
             "overflow latches the debt rather than emitting a second probe",
         );
         assert_eq!(
-            e.pending_probe_for(profile),
-            Some(in_flight_corr),
+            engine.pending_probe_for(profile),
+            Some(in_flight_correlation),
             "in-flight correlation preserved across overflow",
         );
         assert!(
@@ -3651,24 +3710,24 @@ mod tests {
         // so the descent parks. Without the latch the dropped overflow would wedge here — the
         // segment's creation edge is gone and nothing would re-probe. The latch repays it: a fresh
         // probe that postdates the overflow is emitted in this very dispatch step.
-        let out = e.step(
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: in_flight_corr,
+                correlation: in_flight_correlation,
                 outcome: ProbeOutcome::SegmentObserved { kind: None },
             }),
             Instant::now(),
         );
-        assert!(e.descent_state(profile).is_some(), "descent still live after the stale park");
-        let repay_corr = e
+        assert!(engine.descent_state(profile).is_some(), "descent still live after the stale park");
+        let repay_correlation = engine
             .pending_probe_for(profile)
             .expect("re-probe-owed debt repaid: a fresh descent probe is in flight");
         assert_ne!(
-            repay_corr, in_flight_corr,
+            repay_correlation, in_flight_correlation,
             "the repay probe carries a fresh correlation that postdates the overflow",
         );
         assert!(probes(&out, profile), "the repay probe is emitted in the response-dispatch step");
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -3677,10 +3736,10 @@ mod tests {
         // absent / failed, so the descent is waiting on an IN_CREATE): overflow re-probes the current
         // prefix. Without the re-probe, an IN_CREATE lost to the unreliable window wedges the descent
         // forever — the stall this pins against.
-        let mut e = Engine::new();
-        let a = pre_place_dir(&mut e, &["a"]);
+        let mut engine = Engine::new();
+        let a = pre_place_dir(&mut engine, &["a"]);
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "guard",
             SubAttachAnchor::Path(std::path::PathBuf::from("/a/b")),
             SubtreeScan::builder().build(),
@@ -3693,30 +3752,31 @@ mod tests {
         // exact "awaiting an event the kernel may have dropped" shape the overflow re-probe exists
         // for.
         let _ = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             Instant::now(),
         );
         assert!(
-            e.pending_probe_for(profile).is_none(),
+            engine.pending_probe_for(profile).is_none(),
             "fixture: slot disarmed after Failed response"
         );
-        assert!(e.descent_state(profile).is_some(), "fixture: still descending");
+        assert!(engine.descent_state(profile).is_some(), "fixture: still descending");
 
-        let out = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
 
-        let a_path = e.tree.path_of(a).expect("a path resolves");
+        let path_a = engine.tree.path_of(a).expect("a path resolves");
         assert!(
             probe_requests(&out).any(|request| matches!(
                 request,
                 ProbeRequest::Descent { owner, target_path, .. }
-                    if *owner == profile && **target_path == *a_path,
+                    if *owner == profile && **target_path == *path_a,
             )),
             "fresh descent probe at the current prefix /a",
         );
-        assert!(e.pending_probe_for(profile).is_some(), "descent slot re-armed post-overflow");
-        let _ = e.cancel_all_probes();
+        assert!(engine.pending_probe_for(profile).is_some(), "descent slot re-armed post-overflow");
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -3724,16 +3784,18 @@ mod tests {
         // OverflowScope::Resource(r) reseeds only Profiles whose anchor lies in the subtree rooted
         // at r — the FSEvents per-stream signal. Set up two siblings under one root; overflow at
         // the first sibling's resource reseeds only the first.
-        let mut e = Engine::new();
-        let parent = e.tree.ensure_root("parent", ResourceRole::User);
-        e.tree.set_kind(parent, ResourceKind::Dir);
-        let a = e.tree.ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(a, ResourceKind::Dir);
-        let b = e.tree.ensure_child(parent, "b", ResourceRole::User).expect("test live parent");
-        e.tree.set_kind(b, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let parent = engine.tree.ensure_root("parent", ResourceRole::User);
+        engine.tree.set_kind(parent, ResourceKind::Dir);
+        let a =
+            engine.tree.ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
+        engine.tree.set_kind(a, ResourceKind::Dir);
+        let b =
+            engine.tree.ensure_child(parent, "b", ResourceRole::User).expect("test live parent");
+        engine.tree.set_kind(b, ResourceKind::Dir);
         let now = Instant::now();
         let (_, profile_a) = attach(
-            &mut e,
+            &mut engine,
             "sub-a",
             SubAttachAnchor::Resource(a),
             SubtreeScan::builder().build(),
@@ -3742,7 +3804,7 @@ mod tests {
             now,
         );
         let (_, profile_b) = attach(
-            &mut e,
+            &mut engine,
             "sub-b",
             SubAttachAnchor::Resource(b),
             SubtreeScan::builder().build(),
@@ -3750,27 +3812,28 @@ mod tests {
             MAX_SETTLE,
             now,
         );
-        complete_seed_burst(&mut e, profile_a);
-        complete_seed_burst(&mut e, profile_b);
-        assert!(matches!(e.profiles.get(profile_a).unwrap().state(), ProfileState::Idle));
-        assert!(matches!(e.profiles.get(profile_b).unwrap().state(), ProfileState::Idle));
+        complete_seed_burst(&mut engine, profile_a);
+        complete_seed_burst(&mut engine, profile_b);
+        assert!(matches!(engine.profiles.get(profile_a).unwrap().state(), ProfileState::Idle));
+        assert!(matches!(engine.profiles.get(profile_b).unwrap().state(), ProfileState::Idle));
 
         // Overflow scoped to `a` — only Profile A reseeds.
-        let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Resource(a) }, Instant::now());
+        let _ = engine
+            .step(Input::SensorOverflow { scope: OverflowScope::Resource(a) }, Instant::now());
 
         assert!(
             matches!(
-                e.profiles.get(profile_a).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                    if matches!(pre.owed, PathScope::Whole)
+                engine.profiles.get(profile_a).unwrap().state(),
+                ProfileState::Active(ActiveBurst::PreFire(burst), _)
+                    if matches!(burst.owed, PathScope::Whole)
             ),
             "Profile A (anchor at a) reseeded",
         );
         assert!(
-            matches!(e.profiles.get(profile_b).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile_b).unwrap().state(), ProfileState::Idle),
             "Profile B (anchor at b, sibling of a) untouched",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// An overflow asks again at once, by no claim, for each bound watch in its scope that no read
@@ -3779,15 +3842,15 @@ mod tests {
     /// neither, and an overflow scoped to a slot asks at or under it.
     #[test]
     fn an_overflow_asks_again_for_each_bound_watch_in_its_scope() {
-        let mut e = Engine::new();
-        let w = crate::testkit::pre_place_dir(&mut e, &["w"]);
+        let mut engine = Engine::new();
+        let w = crate::testkit::pre_place_dir(&mut engine, &["w"]);
         let listing = specter_core::testkit::dir_snapshot_nested(&[
             ("viewed", specter_core::testkit::covered_at(2, &[])),
             ("departed", specter_core::testkit::covered_at(3, &[])),
             ("refused", specter_core::testkit::covered_at(4, &[])),
         ]);
         let (_, profile, at) = crate::testkit::attach_seeded(
-            &mut e,
+            &mut engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -3797,12 +3860,12 @@ mod tests {
             Instant::now(),
         );
         let [viewed, departed, refused] = ["viewed", "departed", "refused"]
-            .map(|name| e.tree.find(Some(w), name).expect("listed"));
-        let parent = e.tree.parent(w).expect("w's parent, which its Profile claims");
+            .map(|name| engine.tree.find(Some(w), name).expect("listed"));
+        let parent = engine.tree.parent(w).expect("w's parent, which its Profile claims");
         let gone = FsEvent::Gone(Departure::Removed);
-        let _ = e.step(Input::FsEvent { resource: departed, event: gone }, at);
+        let _ = engine.step(Input::FsEvent { resource: departed, event: gone }, at);
         let unwatchable = specter_core::WatchFailure::Unwatchable { errno: 13 };
-        let _ = e.step(specter_core::testkit::refused(refused, unwatchable), at);
+        let _ = engine.step(specter_core::testkit::refused(refused, unwatchable), at);
         let asked = |out: &StepOutput| -> Vec<(ResourceId, Option<specter_core::ContribKey>)> {
             out.watch_ops
                 .iter()
@@ -3813,20 +3876,21 @@ mod tests {
                 .collect()
         };
 
-        let overflow = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+        let overflow = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
         let mut at_once = vec![(parent, None), (w, None)];
         at_once.sort();
         assert_eq!(asked(&overflow), at_once);
 
-        let reseed = crate::testkit::verify(&mut e, profile, &listing, at);
+        let reseed = crate::testkit::verify(&mut engine, profile, &listing, at);
         let view = Some(specter_core::ContribKey::Descendant(profile));
         let mut at_its_commit = vec![(viewed, view), (departed, view)];
         at_its_commit.sort();
         assert_eq!(asked(&reseed.out), at_its_commit);
 
-        let scoped = e.step(Input::SensorOverflow { scope: OverflowScope::Resource(w) }, reseed.at);
+        let scoped =
+            engine.step(Input::SensorOverflow { scope: OverflowScope::Resource(w) }, reseed.at);
         assert_eq!(asked(&scoped), [(w, None)]);
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// At an overflow the reseed's walk stands where the ask finds the anchor's watch kept; where
@@ -3834,10 +3898,10 @@ mod tests {
     /// born a witness.
     #[test]
     fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_cancelled() {
-        let mut e = Engine::new();
-        let w = crate::testkit::pre_place_dir(&mut e, &["w"]);
+        let mut engine = Engine::new();
+        let w = crate::testkit::pre_place_dir(&mut engine, &["w"]);
         let (_, profile, at) = crate::testkit::attach_seeded(
-            &mut e,
+            &mut engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -3846,8 +3910,8 @@ mod tests {
             &specter_core::testkit::dir_snapshot_nested(&[]),
             Instant::now(),
         );
-        let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
-        let reseed = e.pending_probe_for(profile).expect("the reseed walks");
+        let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+        let reseed = engine.pending_probe_for(profile).expect("the reseed walks");
         let dir = |inode| {
             specter_core::EntryStat::Dir(DirMetadata::synthetic(
                 UNIX_EPOCH,
@@ -3856,23 +3920,23 @@ mod tests {
         };
         let answer = |outcome| watch_response(w, None, outcome);
 
-        let _ = e.step(answer(specter_core::WatchOutcome::Kept(dir(0))), at);
+        let _ = engine.step(answer(specter_core::WatchOutcome::Kept(dir(0))), at);
         assert_eq!(
-            e.pending_probe_for(profile),
+            engine.pending_probe_for(profile),
             Some(reseed),
             "a kept watch leaves the walk standing"
         );
 
-        let _ = e.step(answer(specter_core::WatchOutcome::Placed(dir(9))), at);
+        let _ = engine.step(answer(specter_core::WatchOutcome::Placed(dir(9))), at);
         assert_eq!(
-            e.descent_state(profile).map(specter_core::DescentState::witness),
+            engine.descent_state(profile).map(specter_core::DescentState::witness),
             Some(DescentWitness::Appeared)
         );
         assert!(
-            e.pending_probe_for(profile).is_some_and(|walk| walk != reseed),
+            engine.pending_probe_for(profile).is_some_and(|walk| walk != reseed),
             "the descent walks"
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// While its command runs, an anchor a bind finds another object at is the run's: the burst
@@ -3880,24 +3944,24 @@ mod tests {
     /// at rest the same answer loses it.
     #[test]
     fn an_anchor_found_another_object_while_its_command_runs_is_the_runs() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let fired = drive_to_first_effect(&mut e, profile, root, now);
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let fired = drive_to_first_effect(&mut engine, profile, root, now);
         assert_eq!(fired.effects().len(), 1, "fixture: the run is out");
         let other = specter_core::EntryStat::Dir(DirMetadata::synthetic(
             UNIX_EPOCH,
             FsIdentity::synthetic(9, 0),
         ));
 
-        let _ = e.step(
+        let _ = engine.step(
             watch_response(root, None, specter_core::WatchOutcome::Placed(other)),
             now + SETTLE * 3,
         );
 
         assert!(matches!(
-            e.profiles.get(profile).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(post), _)
-                if matches!(post.phase, PostFirePhase::Awaiting(_))
-                    && matches!(post.absorbed, PathScope::Whole)
+            engine.profiles.get(profile).unwrap().state(),
+            ProfileState::Active(ActiveBurst::PostFire(burst), _)
+                if matches!(burst.phase, PostFirePhase::Awaiting(_))
+                    && matches!(burst.absorbed, PathScope::Whole)
         ));
     }
 
@@ -3905,27 +3969,27 @@ mod tests {
 
     #[test]
     fn seed_vanished_then_reap_releases_anchor_via_claim() {
-        let (mut e, profile, sub, resource, _) = engine_with_attached_sub();
+        let (mut engine, profile, sub, resource, _) = engine_with_attached_sub();
         // Anchor watch_demand is 1, anchor_claim is Held.
-        assert_eq!(e.tree.get(resource).unwrap().watch_demand(), 1);
-        assert_eq!(e.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
+        assert_eq!(engine.tree.get(resource).unwrap().watch_demand(), 1);
+        assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
 
         // A Seed reads at its birth: its verify probe is in flight to drive the Vanished response
         // below.
-        assert_seed_verifying(&e);
+        assert_seed_verifying(&engine);
 
         // Detach the Sub mid-burst → reap_pending = true.
-        let _ = e.step(Input::DetachSub(sub), Instant::now());
+        let _ = engine.step(Input::DetachSub(sub), Instant::now());
         assert!(matches!(
-            e.profiles.get(profile).unwrap().state().burst_finish(),
+            engine.profiles.get(profile).unwrap().state().burst_finish(),
             Some(BurstFinish::Reap { .. })
         ));
 
         // Drive Seed Vanished to fire the reap.
-        let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, Instant::now());
+        let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, Instant::now());
 
         // Profile reaped; anchor's contribution released → Unwatch emitted.
-        assert!(e.profiles.get(profile).is_none(), "Profile reaped");
+        assert!(engine.profiles.get(profile).is_none(), "Profile reaped");
         let saw_unwatch = out
             .watch_ops
             .iter()
@@ -3940,13 +4004,13 @@ mod tests {
 
     #[test]
     fn detach_sub_idle_profile_reaps_immediately() {
-        let (mut e, profile, sub, resource, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, resource, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         // Profile is now Idle.
-        assert!(matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle));
-        let out = e.step(Input::DetachSub(sub), Instant::now());
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
+        let out = engine.step(Input::DetachSub(sub), Instant::now());
         // Profile reaped; anchor unwatched.
-        assert!(e.profiles.get(profile).is_none());
+        assert!(engine.profiles.get(profile).is_none());
         assert!(
             out.watch_ops
                 .iter()
@@ -3960,37 +4024,40 @@ mod tests {
 
     #[test]
     fn detach_sub_active_profile_marks_reap_pending() {
-        let (mut e, profile, sub, _resource, _now) = engine_with_attached_sub();
+        let (mut engine, profile, sub, _resource, _now) = engine_with_attached_sub();
         // Profile is Active(Seed Verifying) — Seed-burst still in flight.
-        let _ = e.step(Input::DetachSub(sub), Instant::now());
-        let p = e.profiles.get(profile).expect("profile alive until burst ends");
-        assert!(matches!(p.state().burst_finish(), Some(BurstFinish::Reap { .. })));
-        assert!(e.subs.at(profile).is_empty(), "no Subs remain after detaching the sole Sub");
-        let _ = e.cancel_all_probes();
+        let _ = engine.step(Input::DetachSub(sub), Instant::now());
+        let live = engine.profiles.get(profile).expect("profile alive until burst ends");
+        assert!(matches!(live.state().burst_finish(), Some(BurstFinish::Reap { .. })));
+        assert!(engine.subs.at(profile).is_empty(), "no Subs remain after detaching the sole Sub");
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
     fn reap_pending_burst_completion_skips_effects_and_reaps() {
         // Sub on Active(Standard, stable) Profile; detach mid-burst; finish burst — no Effect
         // emitted; Profile reaped.
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
 
         // Drive Standard burst.
         let t1 = Instant::now();
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+        engine.step(
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+            t1,
+        );
 
         // Detach the Sub mid-burst.
-        let _ = e.step(Input::DetachSub(sub), Instant::now());
+        let _ = engine.step(Input::DetachSub(sub), Instant::now());
         assert!(matches!(
-            e.profiles.get(profile).unwrap().state().burst_finish(),
+            engine.profiles.get(profile).unwrap().state().burst_finish(),
             Some(BurstFinish::Reap { .. })
         ));
 
         // Drain the settle timer to advance to Verifying.
         let t2 = t1 + SETTLE * 2;
-        while let Some(entry) = e.pop_expired(t2) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(t2) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 t2,
             );
@@ -3999,17 +4066,17 @@ mod tests {
         // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
         // dispatch. A reap-pending burst suppresses the Effect and finishes by reaping. No Effect
         // is emitted.
-        let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t2);
+        let out = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t2);
         assert!(out.effects().is_empty(), "reap_pending suppresses Effect");
-        assert!(e.profiles.get(profile).is_none(), "Profile reaped at burst end");
+        assert!(engine.profiles.get(profile).is_none(), "Profile reaped at burst end");
     }
 
     /// A Profile under two Subs, `fast` (50 ms) then `slow` (200 ms), its cold Seed's walk in flight.
     fn engine_with_fast_and_slow_subs()
     -> (Engine, specter_core::ProfileId, specter_core::SubId, specter_core::SubId, ResourceId) {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
         let request = |name: &str, settle: Duration| SubAttachRequest {
             events: DEFAULT_EVENTS,
@@ -4020,9 +4087,10 @@ mod tests {
             ..anchor_request(name, SubAttachAnchor::Resource(resource))
         };
         let (fast, profile, _) =
-            attach_request(&mut e, request("fast", Duration::from_millis(50)), now);
-        let (slow, _, _) = attach_request(&mut e, request("slow", Duration::from_millis(200)), now);
-        (e, profile, fast, slow, resource)
+            attach_request(&mut engine, request("fast", Duration::from_millis(50)), now);
+        let (slow, _, _) =
+            attach_request(&mut engine, request("slow", Duration::from_millis(200)), now);
+        (engine, profile, fast, slow, resource)
     }
 
     #[test]
@@ -4030,101 +4098,101 @@ mod tests {
         // Detach the faster of two Subs: the next window the Profile opens is the slower one's. It
         // opens at the event; the walk in flight's answer rests the burst for the listing's look,
         // and the look's for the window's close.
-        let (mut e, profile, fast, _, resource) = engine_with_fast_and_slow_subs();
-        let _ = e.step(Input::DetachSub(fast), Instant::now());
+        let (mut engine, profile, fast, _, resource) = engine_with_fast_and_slow_subs();
+        let _ = engine.step(Input::DetachSub(fast), Instant::now());
 
-        let t = Instant::now();
-        let _ =
-            e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
-        crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
-        assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(200)));
-        let _ = e.cancel_all_probes();
+        let now = Instant::now();
+        let _ = engine
+            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+        crate::testkit::drain_due(&mut engine, now);
+        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+        assert_eq!(engine.next_deadline(), Some(now + Duration::from_millis(200)));
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
     fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
         // The last Sub to leave a running burst sets the floor it winds down at: here `fast`, the
         // slower Sub having left first. No Sub remains for the registry to fold one from.
-        let (mut e, profile, fast, slow, resource) = engine_with_fast_and_slow_subs();
-        let _ = e.step(Input::DetachSub(slow), Instant::now());
-        let _ = e.step(Input::DetachSub(fast), Instant::now());
+        let (mut engine, profile, fast, slow, resource) = engine_with_fast_and_slow_subs();
+        let _ = engine.step(Input::DetachSub(slow), Instant::now());
+        let _ = engine.step(Input::DetachSub(fast), Instant::now());
         assert_eq!(
-            e.profiles.get(profile).unwrap().state().burst_finish(),
+            engine.profiles.get(profile).unwrap().state().burst_finish(),
             Some(BurstFinish::Reap { settle: Duration::from_millis(50) }),
         );
 
-        let t = Instant::now();
-        let _ =
-            e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
-        crate::testkit::drain_due(&mut e, t);
-        let _ = crate::testkit::answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t);
-        assert_eq!(e.next_deadline(), Some(t + Duration::from_millis(50)));
-        let _ = e.cancel_all_probes();
+        let now = Instant::now();
+        let _ = engine
+            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+        crate::testkit::drain_due(&mut engine, now);
+        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+        assert_eq!(engine.next_deadline(), Some(now + Duration::from_millis(50)));
+        let _ = engine.cancel_all_probes();
     }
 
     // ---- on_config_diff ----
 
     #[test]
     fn config_diff_added_only_attaches_subs() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
 
-        let req = SubAttachRequest {
+        let request = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             ..anchor_request("added", SubAttachAnchor::Resource(resource))
         };
         let mut diff = specter_core::SubRegistryDiff::default();
-        diff.added.push(req);
+        diff.added.push(request);
 
-        let out = e.step(Input::ConfigDiff(diff), Instant::now());
+        let out = engine.step(Input::ConfigDiff(diff), Instant::now());
         assert!(out.watch_ops.iter().any(|op| matches!(op, WatchOp::Watch { .. })));
         // A Seed reads at its birth: the attach starts the burst AND emits its probe.
         assert!(
             probe_requests(&out).next().is_some(),
             "a Seed reads at its birth: the attach emits its probe",
         );
-        let (_profile, p) = e.profiles.iter().next().expect("one Profile attached");
+        let (_profile, profile) = engine.profiles.iter().next().expect("one Profile attached");
         assert!(
             matches!(
-                p.state(),
-                ProfileState::Active(ActiveBurst::PreFire(pre), _)
-                    if matches!(pre.phase, PreFirePhase::Verifying { .. })
-                        && matches!(pre.owed, PathScope::Whole)
+                profile.state(),
+                ProfileState::Active(ActiveBurst::PreFire(burst), _)
+                    if matches!(burst.phase, PreFirePhase::Verifying { .. })
+                        && matches!(burst.owed, PathScope::Whole)
             ),
             "ConfigDiff.added attaches the Sub and starts its Seed burst, reading at its birth",
         );
-        assert_eq!(e.subs().len(), 1);
-        let _ = e.cancel_all_probes();
+        assert_eq!(engine.subs().len(), 1);
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
     fn config_diff_removed_then_added_atomic() {
         // Engine has Sub A at /anchor; ConfigDiff removes A and adds B (path-based, anchored at
         // /anchor — re-creates the slot if A's detach reaped it).
-        let (mut e, profile_a, sub_a, _resource, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile_a);
+        let (mut engine, profile_a, sub_a, _resource, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile_a);
 
         // Path-based add — the engine re-materializes if needed.
-        let req_b = SubAttachRequest {
+        let request_b = SubAttachRequest {
             // different config_hash (non-recursive)
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             ..anchor_request("B", SubAttachAnchor::Path(std::path::PathBuf::from("/anchor")))
         };
         let mut diff = specter_core::SubRegistryDiff::default();
         diff.removed.push(CompactString::from("test-sub"));
-        diff.added.push(req_b);
+        diff.added.push(request_b);
 
-        let out = e.step(Input::ConfigDiff(diff), Instant::now());
+        let out = engine.step(Input::ConfigDiff(diff), Instant::now());
         // A reaped (sub registry no longer has it); B added.
-        assert!(e.subs().get(sub_a).is_none());
-        assert_eq!(e.subs().len(), 1);
+        assert!(engine.subs().get(sub_a).is_none());
+        assert_eq!(engine.subs().len(), 1);
         // Single sorted StepOutput; multiple watch_ops merged.
         assert!(!out.watch_ops.is_empty());
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// The name-keyed shim resolves `removed` / `modified_*` against the engine's own registry:
@@ -4138,7 +4206,7 @@ mod tests {
     ///
     #[test]
     fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
-        let mut e = Engine::new();
+        let mut engine = Engine::new();
 
         let revenant = SubAttachRequest {
             scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
@@ -4151,7 +4219,7 @@ mod tests {
         subs.removed.push(CompactString::from("ghost")); // never attached
         subs.modified_parameters.push(revenant); // never attached ⇒ attach-only fallback
 
-        let out = e.step(Input::ConfigDiff(subs), Instant::now());
+        let out = engine.step(Input::ConfigDiff(subs), Instant::now());
 
         assert!(
             out.diagnostics.iter().any(|d| matches!(
@@ -4176,15 +4244,15 @@ mod tests {
              stale-id detach path",
         );
         assert!(
-            e.subs().find_by_name("revenant").is_some(),
+            engine.subs().find_by_name("revenant").is_some(),
             "a `modified_parameters` name the engine never attached retries as \
              a fresh attach (registered, not skipped forever)",
         );
         assert!(
-            e.subs().find_by_name("ghost").is_none(),
+            engine.subs().find_by_name("ghost").is_none(),
             "the unknown `removed` name attached nothing",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     // ---- PerStableFile emission ----
@@ -4192,11 +4260,11 @@ mod tests {
     #[test]
     fn per_stable_file_fires_one_effect_per_created_entry() {
         // Profile with PerStableFile Sub; burst stabilizes with 2 created file entries.
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest {
+        let request = SubAttachRequest {
             events: ClassSet::DEFAULT_PER_FILE,
             parameters: SubParameters {
                 settle: SETTLE,
@@ -4204,30 +4272,34 @@ mod tests {
             },
             ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
-        let (sub, profile, _) = attach_request(&mut e, req, now);
+        let (sub, profile, _) = attach_request(&mut engine, request, now);
 
         // Complete Seed with empty baseline.
-        complete_seed_burst(&mut e, profile);
+        complete_seed_burst(&mut engine, profile);
 
         // FsEvent → Standard burst.
         let t1 = now + Duration::from_millis(10);
-        e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+        engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
         // Drain settle.
         let t2 = t1 + SETTLE * 2;
-        while let Some(entry) = e.pop_expired(t2) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(t2) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 t2,
             );
         }
-        assert!(e.pending_probe_for(profile).is_some(), "Verifying probe in flight");
+        assert!(engine.pending_probe_for(profile).is_some(), "Verifying probe in flight");
 
         // Answer with 2 file entries: seen for the first time, they reopen the window, and the read
         // a `settle` on folds to `Stable(Natural)` and fires.
-        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        let crate::testkit::Verify { out, .. } =
-            crate::testkit::conclude_with(&mut e, profile, || proven(Arc::clone(&snap)), t2);
+        let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
+        let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
+            &mut engine,
+            profile,
+            || proven(Arc::clone(&snapshot)),
+            t2,
+        );
         // Stable; baseline is empty, the view has 2 files → diff.created has 2.
         let per_file_effects: Vec<&specter_core::Effect> = out
             .effects()
@@ -4235,11 +4307,11 @@ mod tests {
             .filter(|e| matches!(&e.key(), EffectKey::PerFile { sub: s, .. } if *s == sub))
             .collect();
         assert_eq!(per_file_effects.len(), 2, "one Effect per created file");
-        for eff in &per_file_effects {
+        for effect in &per_file_effects {
             // Engine carries the unresolved ActionProgram; the resolver runs in the actuator. Assert
             // the template references the diff-derived `${specter.created}` placeholder (the test
             // fixture's `diff_program()`).
-            let SpawnBody::Exec(exec) = &eff.program.ops()[0].body() else {
+            let SpawnBody::Exec(exec) = &effect.program.ops()[0].body() else {
                 panic!("expected SpawnBody::Exec");
             };
             assert!(
@@ -4250,18 +4322,18 @@ mod tests {
                 "diff_program's template references ${{specter.created}}"
             );
             // anchor_path + anchor_kind ⇒ actuator's resolve_cwd("anchor", Dir) = "anchor".
-            assert_eq!(eff.anchor_path.as_os_str(), "anchor");
-            assert_eq!(eff.anchor_kind, specter_core::ResourceKind::Dir);
+            assert_eq!(effect.anchor_path.as_os_str(), "anchor");
+            assert_eq!(effect.anchor_kind, specter_core::ResourceKind::Dir);
             // relative() ⇒ SPECTER_RELATIVE_PATH source. The resolver derives SPECTER_PATH =
             // anchor_path.join(relative()) at spawn time; this assertion implicitly pins target_path
             // to "anchor/a.rs" or "anchor/b.rs".
             assert!(
-                eff.relative() == "a.rs" || eff.relative() == "b.rs",
+                effect.relative() == "a.rs" || effect.relative() == "b.rs",
                 "relative() = {:?}",
-                eff.relative(),
+                effect.relative(),
             );
             // SPECTER_EVENT_KIND="file" derives from the PerFile target.
-            assert!(matches!(eff.target, specter_core::EffectTarget::PerFile { .. }));
+            assert!(matches!(effect.target, specter_core::EffectTarget::PerFile { .. }));
         }
     }
 
@@ -4269,11 +4341,11 @@ mod tests {
     /// so the file runs under its new name through `renamed.to`.
     #[test]
     fn per_stable_file_fires_on_a_file_renamed_into_place() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest {
+        let request = SubAttachRequest {
             events: ClassSet::DEFAULT_PER_FILE,
             parameters: SubParameters {
                 settle: SETTLE,
@@ -4281,15 +4353,15 @@ mod tests {
             },
             ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
-        let (sub, profile, _) = attach_request(&mut e, req, now);
+        let (sub, profile, _) = attach_request(&mut engine, request, now);
         complete_seed_burst_with(
-            &mut e,
+            &mut engine,
             profile,
             dir_snapshot(&[("a.rs.tmp", EntryKind::File, 7)]),
         );
 
         let out = drive_standard_verdict(
-            &mut e,
+            &mut engine,
             profile,
             resource,
             &dir_snapshot(&[("a.rs", EntryKind::File, 7)]),
@@ -4298,7 +4370,9 @@ mod tests {
         let fired: Vec<&str> = out
             .effects()
             .iter()
-            .filter(|eff| matches!(&eff.key(), EffectKey::PerFile { sub: s, .. } if *s == sub))
+            .filter(
+                |effect| matches!(&effect.key(), EffectKey::PerFile { sub: s, .. } if *s == sub),
+            )
             .map(specter_core::Effect::relative)
             .collect();
         assert_eq!(fired, ["a.rs"], "the renamed file runs once, under its new name");
@@ -4308,11 +4382,11 @@ mod tests {
     fn per_stable_file_skips_dir_entries() {
         // Mixed Diff: a created File beside a created Dir and a Dir the baseline already lists.
         // PerStableFile must fire ONE Effect (the File).
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
-        let req = SubAttachRequest {
+        let request = SubAttachRequest {
             events: ClassSet::DEFAULT_PER_FILE,
             parameters: SubParameters {
                 settle: SETTLE,
@@ -4320,40 +4394,44 @@ mod tests {
             },
             ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
         };
-        let (sub, profile, _) = attach_request(&mut e, req, now);
+        let (sub, profile, _) = attach_request(&mut engine, request, now);
 
         // Seed completes against a snapshot already containing one Dir (`subdir`). After Seed,
         // `subdir` is in the baseline and won't re-appear as `created` later.
         let subdir = || ("subdir", specter_core::testkit::covered_at(10, &[]));
         complete_seed_burst_with(
-            &mut e,
+            &mut engine,
             profile,
             specter_core::testkit::dir_snapshot_nested(&[subdir()]),
         );
 
         // FsEvent → Standard burst.
         let t1 = now + Duration::from_millis(10);
-        e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+        engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
         let t2 = t1 + SETTLE * 2;
-        while let Some(entry) = e.pop_expired(t2) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(t2) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 t2,
             );
         }
-        assert!(e.pending_probe_for(profile).is_some(), "Verifying probe in flight");
+        assert!(engine.pending_probe_for(profile).is_some(), "Verifying probe in flight");
 
         // Mixed snapshot: subdir (in the baseline), newdir (new Dir), main.rs (new File). Diff =
         // created=[main.rs, newdir]; a Dir never diffs as modified. Only main.rs should fire.
-        let mixed_snap = specter_core::testkit::dir_snapshot_nested(&[
+        let mixed_snapshot = specter_core::testkit::dir_snapshot_nested(&[
             ("main.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
             ("newdir", specter_core::testkit::covered_at(11, &[])),
             subdir(),
         ]);
         // `main.rs` and `newdir`, seen for the first time, reopen the window; the read a `settle`
         // on folds to `Stable(StableReason::Natural)` and fires the per-file Effects.
-        let crate::testkit::Verify { out, .. } =
-            crate::testkit::conclude_with(&mut e, profile, || proven(Arc::clone(&mixed_snap)), t2);
+        let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
+            &mut engine,
+            profile,
+            || proven(Arc::clone(&mixed_snapshot)),
+            t2,
+        );
 
         let per_file_effects: Vec<&specter_core::Effect> = out
             .effects()
@@ -4378,25 +4456,25 @@ mod tests {
     /// on folds through `quiescence_verdict` to `Stable(StableReason::Natural)` and fires, its view
     /// differing from the empty baseline the Seed pinned.
     fn drive_to_first_effect(
-        e: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
+        engine: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
     ) -> StepOutput {
         // Complete Seed.
-        complete_seed_burst(e, profile);
+        complete_seed_burst(engine, profile);
         // Inject FsEvent → Standard burst at root.
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
         // The window's close reads `a.rs` for the first time, which reopens the window; the read a
         // `settle` on finds nothing new and fires.
-        let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-        let read = |e: &mut Engine, at: Instant| {
-            crate::testkit::drain_due(e, at);
-            answer_probe(e, profile, proven(Arc::clone(&snap)), at)
+        let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+        let read = |engine: &mut Engine, at: Instant| {
+            crate::testkit::drain_due(engine, at);
+            answer_probe(engine, profile, proven(Arc::clone(&snapshot)), at)
         };
-        let first = read(e, now + SETTLE);
+        let first = read(engine, now + SETTLE);
         assert!(first.effects().is_empty(), "a first-seen entry reopens the window");
-        read(e, now + SETTLE * 2)
+        read(engine, now + SETTLE * 2)
     }
 
     /// `Effect.target` for a `Subtree`-keyed Effect is the Profile anchor — captured from
@@ -4405,9 +4483,9 @@ mod tests {
     /// `target` assignment surfaces here.
     #[test]
     fn subtree_effect_target_is_anchor_at_emission() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
         let now = Instant::now();
-        let out = drive_to_first_effect(&mut e, profile, root, now);
+        let out = drive_to_first_effect(&mut engine, profile, root, now);
 
         assert_eq!(out.effects().len(), 1, "Subtree-Ok fires one Effect");
         assert!(
@@ -4423,7 +4501,7 @@ mod tests {
             "Subtree.target is the Profile anchor at emission time",
         );
         assert_eq!(
-            e.profiles.get(profile).unwrap().resource(),
+            engine.profiles.get(profile).unwrap().resource(),
             root,
             "anchor is unchanged post-emit (sanity)",
         );
@@ -4434,17 +4512,20 @@ mod tests {
     /// while the command runs is stale.
     #[test]
     fn the_last_completion_moves_the_baseline_to_the_tree_the_fire_was_decided_on() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
         let now = Instant::now();
-        let out = drive_to_first_effect(&mut e, profile, root, now);
-        let fired_on =
-            e.profiles.get(profile).and_then(specter_core::Profile::view).expect("the fire's view");
+        let out = drive_to_first_effect(&mut engine, profile, root, now);
+        let fired_on = engine
+            .profiles
+            .get(profile)
+            .and_then(specter_core::Profile::view)
+            .expect("the fire's view");
         assert_ne!(
-            e.profiles.get(profile).map(specter_core::Profile::baseline),
+            engine.profiles.get(profile).map(specter_core::Profile::baseline),
             Some(&Baseline::Snapshot(fired_on.clone()))
         );
 
-        let stale = e.step(
+        let stale = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation: specter_core::ProbeCorrelation::from(99_999),
@@ -4459,15 +4540,15 @@ mod tests {
             stale.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. }))
         );
 
-        let _ = e.step(
+        let _ = engine.step(
             Input::EffectComplete(EffectCompletion::new(&out.effects()[0], EffectOutcome::Ok)),
             now,
         );
         assert_eq!(
-            e.profiles.get(profile).map(specter_core::Profile::baseline),
+            engine.profiles.get(profile).map(specter_core::Profile::baseline),
             Some(&Baseline::Snapshot(fired_on))
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -4475,8 +4556,8 @@ mod tests {
         // Fresh attach, **no FsEvents witnessed**: the first read is the baseline, so the Seed pins
         // (restart-safe: Specter persists no baseline, so a daemon restart over an unchanged tree
         // must not re-fire). `complete_seed_burst` returns the pinning response's StepOutput.
-        let (mut e, profile, _sub, _root, _now) = engine_with_attached_sub();
-        let out = complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, _root, _now) = engine_with_attached_sub();
+        let out = complete_seed_burst(&mut engine, profile);
         assert!(out.effects().is_empty(), "fresh Seed that witnessed no activity fires no Effect");
     }
 
@@ -4489,10 +4570,10 @@ mod tests {
         // This test pins the new invariant: a Profile constructed with a mask containing CONTENT
         // (or METADATA) starts with the flag set, and a Sub attaching via the same `(resource,
         // config_hash)` does not change it.
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
-        let req = SubAttachRequest {
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
+        let request = SubAttachRequest {
             events: ClassSet::CONTENT,
             parameters: SubParameters {
                 settle: SETTLE,
@@ -4500,15 +4581,15 @@ mod tests {
             },
             ..anchor_request("formatter", SubAttachAnchor::Resource(resource))
         };
-        let (sub, profile, _) = attach_request(&mut e, req, Instant::now());
+        let (sub, profile, _) = attach_request(&mut engine, request, Instant::now());
         assert!(
-            e.profiles.get(profile).unwrap().has_per_file_fds(),
+            engine.profiles.get(profile).unwrap().has_per_file_fds(),
             "CONTENT-mask Profile has has_per_file_fds = true at construction",
         );
 
         // A Sub with the same `(resource, max_settle, scan, events)` shares the existing Profile;
         // the flag stays true.
-        let req2 = SubAttachRequest {
+        let request2 = SubAttachRequest {
             events: ClassSet::CONTENT,
             parameters: SubParameters {
                 settle: SETTLE,
@@ -4516,25 +4597,25 @@ mod tests {
             },
             ..anchor_request("formatter-2", SubAttachAnchor::Resource(resource))
         };
-        let _ = e.step(Input::AttachSub(req2), Instant::now());
-        assert!(e.profiles.get(profile).unwrap().has_per_file_fds());
+        let _ = engine.step(Input::AttachSub(request2), Instant::now());
+        assert!(engine.profiles.get(profile).unwrap().has_per_file_fds());
 
         // Detaching the second Sub leaves the Profile alive (a Sub still remains before detach);
         // the flag still doesn't flip because the Profile's events mask is invariant.
-        let _ = e.step(Input::DetachSub(sub), Instant::now());
-        assert!(e.profiles.get(profile).unwrap().has_per_file_fds());
-        let _ = e.cancel_all_probes();
+        let _ = engine.step(Input::DetachSub(sub), Instant::now());
+        assert!(engine.profiles.get(profile).unwrap().has_per_file_fds());
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
     fn structure_only_profile_has_per_file_fds_false() {
         // Inverse case: a STRUCTURE-only mask leaves `has_per_file_fds` false. The reconciler
         // (`claim_created`) then doesn't bump per-leaf watch_demand for covered files.
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "ls-only",
             SubAttachAnchor::Resource(resource),
             SubtreeScan::builder().build(),
@@ -4542,8 +4623,8 @@ mod tests {
             MAX_SETTLE,
             Instant::now(),
         );
-        assert!(!e.profiles.get(profile).unwrap().has_per_file_fds());
-        let _ = e.cancel_all_probes();
+        assert!(!engine.profiles.get(profile).unwrap().has_per_file_fds());
+        let _ = engine.cancel_all_probes();
     }
 
     // ---------- A walk whose root is below the anchor ----------
@@ -4551,14 +4632,14 @@ mod tests {
     /// A watch at `/w` whose view lists `d/e/f`, its burst opened by a write at `f`, and the walk
     /// its verify roots at `f`'s listing, `w/d/e`: the watch's Profile, and the instant the walk is
     /// in flight.
-    fn walking_below_the_anchor(e: &mut Engine) -> (specter_core::ProfileId, Instant) {
+    fn walking_below_the_anchor(engine: &mut Engine) -> (specter_core::ProfileId, Instant) {
         use specter_core::testkit::{covered_at, dir_snapshot_nested, file_leaf};
-        let w = crate::testkit::pre_place_dir(e, &["w"]);
+        let w = crate::testkit::pre_place_dir(engine, &["w"]);
         let f = ChildEntry::Leaf(file_leaf(EntryKind::File, 4));
         let listing =
             dir_snapshot_nested(&[("d", covered_at(2, &[("e", covered_at(3, &[("f", f)]))]))]);
         let (_, profile, at) = crate::testkit::attach_seeded(
-            e,
+            engine,
             "w",
             SubAttachAnchor::Resource(w),
             SubtreeScan::builder().build(),
@@ -4567,13 +4648,13 @@ mod tests {
             &listing,
             Instant::now(),
         );
-        let f = ["d", "e", "f"]
-            .into_iter()
-            .fold(w, |parent, name| e.tree.find(Some(parent), name).expect("the view lists d/e/f"));
-        let _ =
-            e.step(Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
+        let f = ["d", "e", "f"].into_iter().fold(w, |parent, name| {
+            engine.tree.find(Some(parent), name).expect("the view lists d/e/f")
+        });
+        let _ = engine
+            .step(Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
         let walking = at + SETTLE * 2;
-        let walked = crate::testkit::verify_walk(e, walking);
+        let walked = crate::testkit::verify_walk(engine, walking);
         assert_eq!(
             walked.as_deref(),
             Some(std::path::Path::new("/w/d/e")),
@@ -4587,10 +4668,11 @@ mod tests {
     /// then at depth one, the anchor standing throughout, its claim never released, nothing narrated.
     #[test]
     fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
-        let mut e = Engine::new();
-        let (profile, mut at) = walking_below_the_anchor(&mut e);
+        let mut engine = Engine::new();
+        let (profile, mut at) = walking_below_the_anchor(&mut engine);
         for listing in ["/w/d", "/w"] {
-            let out = crate::testkit::answer_probe(&mut e, profile, ProbeOutcome::Vanished, at);
+            let out =
+                crate::testkit::answer_probe(&mut engine, profile, ProbeOutcome::Vanished, at);
             assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
             assert!(
                 !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
@@ -4598,11 +4680,13 @@ mod tests {
                 out.diagnostics,
             );
             at += SETTLE * 2;
-            let walked = crate::testkit::verify_walk(&mut e, at);
+            let walked = crate::testkit::verify_walk(&mut engine, at);
             assert_eq!(walked.as_deref(), Some(std::path::Path::new(listing)));
         }
-        assert!(e.profiles.get(profile).is_some_and(|p| p.anchor_claim() == AnchorClaim::Held));
-        let _ = e.cancel_all_probes();
+        assert!(
+            engine.profiles.get(profile).is_some_and(|p| p.anchor_claim() == AnchorClaim::Held)
+        );
+        let _ = engine.cancel_all_probes();
     }
 
     /// A walk whose root below the anchor may not be read could not read that directory: it is named
@@ -4610,12 +4694,12 @@ mod tests {
     /// watch neither parks nor lets a claim go.
     #[test]
     fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() {
-        let mut e = Engine::new();
-        let (profile, at) = walking_below_the_anchor(&mut e);
+        let mut engine = Engine::new();
+        let (profile, at) = walking_below_the_anchor(&mut engine);
         let denied = || ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
         let root = std::path::Path::new("/w/d/e");
 
-        let out = crate::testkit::answer_probe(&mut e, profile, denied(), at);
+        let out = crate::testkit::answer_probe(&mut engine, profile, denied(), at);
         assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
         assert_eq!(named_unreadable(&out), [root], "named as a directory the walk could not read");
         assert!(
@@ -4623,15 +4707,15 @@ mod tests {
             "it says nothing of the anchor: {:?}",
             out.diagnostics,
         );
-        let walked = crate::testkit::verify_walk(&mut e, at + SETTLE * 2);
+        let walked = crate::testkit::verify_walk(&mut engine, at + SETTLE * 2);
         assert_eq!(walked.as_deref(), Some(root), "the same root, again");
 
         let deadline = at + MAX_SETTLE;
-        let out = crate::testkit::answer_probe(&mut e, profile, denied(), at + SETTLE * 2);
+        let out = crate::testkit::answer_probe(&mut engine, profile, denied(), at + SETTLE * 2);
         assert!(named_unreadable(&out).is_empty(), "named once a burst");
-        let walked = crate::testkit::verify_walk(&mut e, deadline);
+        let walked = crate::testkit::verify_walk(&mut engine, deadline);
         assert_eq!(walked.as_deref(), Some(root), "in flight at the deadline");
-        let out = crate::testkit::answer_probe(&mut e, profile, denied(), deadline);
+        let out = crate::testkit::answer_probe(&mut engine, profile, denied(), deadline);
         assert!(out.watch_ops.is_empty(), "no claim let go: {:?}", out.watch_ops);
         assert!(
             out.diagnostics.iter().any(|d| matches!(
@@ -4642,9 +4726,13 @@ mod tests {
             "the deadline names what it still could not read: {:?}",
             out.diagnostics,
         );
-        let p = e.profiles.get(profile).expect("the watch's Profile");
-        assert!(matches!(p.state(), ProfileState::Idle), "set aside, not parked: {:?}", p.state());
-        assert_eq!(p.anchor_claim(), AnchorClaim::Held);
+        let live = engine.profiles.get(profile).expect("the watch's Profile");
+        assert!(
+            matches!(live.state(), ProfileState::Idle),
+            "set aside, not parked: {:?}",
+            live.state()
+        );
+        assert_eq!(live.anchor_claim(), AnchorClaim::Held);
     }
 
     // ---------- Anchor-loss kind-cache invalidation ----------
@@ -4660,25 +4748,25 @@ mod tests {
     /// Drive a Profile from fresh-attach into `Active(Standard, Verifying)` with
     /// `pending_probe.is_some()`. Returns the live correlation.
     fn drive_to_standard_verifying(
-        e: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
+        engine: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
     ) -> specter_core::ProbeCorrelation {
-        complete_seed_burst(e, profile);
-        let _ = e.step(
+        complete_seed_burst(engine, profile);
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
-        let settle_timer = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
+        let settle_timer = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Batching { timer: settle_timer, .. } => *settle_timer,
                 _ => panic!("expected Standard Batching"),
             },
             _ => panic!("expected Active"),
         };
-        let _ = e.step(
+        let _ = engine.step(
             Input::TimerExpired { profile, kind: TimerKind::Settle, id: settle_timer },
             now + SETTLE,
         );
-        e.pending_probe_for(profile).expect("Verifying probe in flight")
+        engine.pending_probe_for(profile).expect("Verifying probe in flight")
     }
 
     /// Drive into `Active(_, Rebasing)`: a Standard burst's stable verdict fires its Effect, whose
@@ -4686,9 +4774,9 @@ mod tests {
     /// sends the rebase. Returns the rebase probe correlation so the caller can drive the rebase
     /// response.
     fn drive_to_rebasing(
-        e: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
+        engine: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
     ) -> specter_core::ProbeCorrelation {
-        let stable_out = drive_to_first_effect(e, profile, root, now);
+        let stable_out = drive_to_first_effect(engine, profile, root, now);
         assert_eq!(
             stable_out.effects().len(),
             1,
@@ -4696,65 +4784,66 @@ mod tests {
             stable_out.effects(),
         );
         let effect = &stable_out.effects()[0];
-        let _ = crate::testkit::complete_effect_to_rebasing(e, effect, now + SETTLE * 3);
-        match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(post), _) => assert!(
-                matches!(post.phase, PostFirePhase::Rebasing { .. }),
+        let _ = crate::testkit::complete_effect_to_rebasing(engine, effect, now + SETTLE * 3);
+        match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => assert!(
+                matches!(burst.phase, PostFirePhase::Rebasing { .. }),
                 "expected Active(PostFire(Rebasing)) after the run's last completion, got {:?}",
-                post.phase,
+                burst.phase,
             ),
             other => {
                 panic!("expected Active(PostFire) after the run's last completion, got {other:?}")
             }
         }
-        e.pending_probe_for(profile)
+        engine
+            .pending_probe_for(profile)
             .expect("rebase probe in flight after the run's last completion")
     }
 
     #[test]
     fn dispatch_pre_fire_vanished_seed_clears_profile_kind() {
-        let (mut e, profile, _sub, _resource, _) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _resource, _) = engine_with_attached_sub();
         assert_eq!(
-            e.profiles.get(profile).unwrap().kind(),
+            engine.profiles.get(profile).unwrap().kind(),
             Some(ResourceKind::Dir),
             "fresh attach caches anchor's classified kind",
         );
         // The Seed's read at its birth is in flight; answer it Vanished.
-        assert_seed_verifying(&e);
-        let _ = answer_probe(&mut e, profile, ProbeOutcome::Vanished, Instant::now());
+        assert_seed_verifying(&engine);
+        let _ = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, Instant::now());
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "Seed-Vanished must clear the cached anchor kind",
         );
     }
 
     #[test]
     fn dispatch_pre_fire_failed_seed_clears_profile_kind() {
-        let (mut e, profile, _sub, _resource, _) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _resource, _) = engine_with_attached_sub();
         // The Seed's read at its birth is in flight; answer it Failed.
-        assert_seed_verifying(&e);
+        assert_seed_verifying(&engine);
         let _ = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }),
             Instant::now(),
         );
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "Seed-Failed must clear the cached anchor kind",
         );
     }
 
     #[test]
     fn dispatch_pre_fire_vanished_standard_clears_profile_kind() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let correlation = drive_to_standard_verifying(&mut e, profile, root, now);
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let correlation = drive_to_standard_verifying(&mut engine, profile, root, now);
         assert_eq!(
-            e.profiles.get(profile).unwrap().kind(),
+            engine.profiles.get(profile).unwrap().kind(),
             Some(ResourceKind::Dir),
             "kind cached pre-dispatch",
         );
-        let _ = e.step(
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation,
@@ -4763,16 +4852,16 @@ mod tests {
             now + SETTLE,
         );
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "Standard-Vanished must clear the cached anchor kind",
         );
     }
 
     #[test]
     fn dispatch_pre_fire_failed_standard_clears_profile_kind() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let correlation = drive_to_standard_verifying(&mut e, profile, root, now);
-        let _ = e.step(
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let correlation = drive_to_standard_verifying(&mut engine, profile, root, now);
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation,
@@ -4781,21 +4870,21 @@ mod tests {
             now + SETTLE,
         );
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "Standard-Failed must clear the cached anchor kind",
         );
     }
 
     #[test]
     fn dispatch_rebase_vanished_clears_profile_kind() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let correlation = drive_to_rebasing(&mut e, profile, root, now);
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let correlation = drive_to_rebasing(&mut engine, profile, root, now);
         assert_eq!(
-            e.profiles.get(profile).unwrap().kind(),
+            engine.profiles.get(profile).unwrap().kind(),
             Some(ResourceKind::Dir),
             "kind cached pre-rebase",
         );
-        let _ = e.step(
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation,
@@ -4804,16 +4893,16 @@ mod tests {
             now + SETTLE * 4,
         );
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "Rebase-Vanished must clear the cached anchor kind",
         );
     }
 
     #[test]
     fn dispatch_rebase_failed_clears_profile_kind() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let correlation = drive_to_rebasing(&mut e, profile, root, now);
-        let _ = e.step(
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let correlation = drive_to_rebasing(&mut engine, profile, root, now);
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation,
@@ -4822,7 +4911,7 @@ mod tests {
             now + SETTLE * 4,
         );
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "Rebase-Failed must clear the cached anchor kind",
         );
     }
@@ -4845,14 +4934,14 @@ mod tests {
     /// guard a baseline-less Seed cannot assert.
     #[test]
     fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let correlation = drive_to_standard_verifying(&mut e, profile, root, now);
-        let baseline = baseline_hash(&e, profile);
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let correlation = drive_to_standard_verifying(&mut engine, profile, root, now);
+        let baseline = baseline_hash(&engine, profile);
         assert!(baseline.is_some(), "the Standard burst inherits the Seed baseline");
 
         // Before the deadline: re-batch for another window; baseline + anchor watch retained,
         // pressure surfaced.
-        let retry_out = e.step(
+        let retry_out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
                 correlation,
@@ -4860,17 +4949,21 @@ mod tests {
             }),
             now + SETTLE,
         );
-        match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
-                matches!(pre.phase, PreFirePhase::Batching { .. }),
+        match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => assert!(
+                matches!(burst.phase, PreFirePhase::Batching { .. }),
                 "Pressure before the deadline re-batches for another window; got {:?}",
-                pre.phase,
+                burst.phase,
             ),
             other => panic!("expected Active(PreFire(Batching)); got {other:?}"),
         }
-        assert_eq!(baseline_hash(&e, profile), baseline, "the retry never tears down the baseline");
         assert_eq!(
-            e.tree.get(root).unwrap().watch_demand(),
+            baseline_hash(&engine, profile),
+            baseline,
+            "the retry never tears down the baseline"
+        );
+        assert_eq!(
+            engine.tree.get(root).unwrap().watch_demand(),
             1,
             "FD pressure is not anchor loss — the anchor watch is retained",
         );
@@ -4889,35 +4982,35 @@ mod tests {
         // At the deadline: reached while the walk the settle expiry sent is in flight, which makes
         // that walk's answer the burst's last — here a failure, the bounded terminal.
         let deadline = now + MAX_SETTLE + Duration::from_millis(1);
-        while let Some(entry) = e.pop_expired(deadline) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(deadline) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 deadline,
             );
         }
         let _ = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
             deadline,
         );
 
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "Pressure at a reached deadline is the bounded terminal — the burst finishes",
         );
         assert_eq!(
-            baseline_hash(&e, profile),
+            baseline_hash(&engine, profile),
             baseline,
             "the terminal retains the baseline — FD pressure said nothing about the tree",
         );
         assert_eq!(
-            e.tree.get(root).unwrap().watch_demand(),
+            engine.tree.get(root).unwrap().watch_demand(),
             1,
             "the terminal retains the anchor watch — recovery is the anchor's own next event",
         );
         assert!(
-            !e.profiles.get_mut(profile).unwrap().take_standing_obligation().is_empty(),
+            !engine.profiles.get_mut(profile).unwrap().take_standing_obligation().is_empty(),
             "what the burst owed a read is parked for the next burst",
         );
     }
@@ -4928,28 +5021,28 @@ mod tests {
     /// Pressure arms in one lifecycle.
     #[test]
     fn seed_pressure_retries_then_forced_finishes_without_baseline() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
         // A Seed reads at its birth: a probe in flight, no baseline yet.
-        assert_eq!(baseline_hash(&e, profile), None, "a fresh Seed has no baseline");
+        assert_eq!(baseline_hash(&engine, profile), None, "a fresh Seed has no baseline");
 
         // Before the deadline: re-batch, still baseline-less, anchor watch retained.
         let retry_out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
             now,
         );
-        match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => {
+        match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
                 assert!(
-                    matches!(pre.phase, PreFirePhase::Batching { .. }),
+                    matches!(burst.phase, PreFirePhase::Batching { .. }),
                     "Seed Pressure before the deadline re-batches; got {:?}",
-                    pre.phase,
+                    burst.phase,
                 );
             }
             other => panic!("expected Active(PreFire(Batching)); got {other:?}"),
         }
-        assert_eq!(baseline_hash(&e, profile), None, "the retry establishes no baseline");
+        assert_eq!(baseline_hash(&engine, profile), None, "the retry establishes no baseline");
         assert!(
             retry_out.diagnostics.iter().any(|d| matches!(
                 d,
@@ -4962,26 +5055,30 @@ mod tests {
 
         // At the deadline: the walk in flight is the burst's last, and its failure the terminal.
         let deadline = now + MAX_SETTLE + Duration::from_millis(1);
-        while let Some(entry) = e.pop_expired(deadline) {
-            e.step(
+        while let Some(entry) = engine.pop_expired(deadline) {
+            engine.step(
                 Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
                 deadline,
             );
         }
         let _ = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }),
             deadline,
         );
 
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "Pressure at a reached deadline finishes the Seed burst",
         );
-        assert_eq!(baseline_hash(&e, profile), None, "a Seed that never observed pins no baseline");
         assert_eq!(
-            e.tree.get(root).unwrap().watch_demand(),
+            baseline_hash(&engine, profile),
+            None,
+            "a Seed that never observed pins no baseline"
+        );
+        assert_eq!(
+            engine.tree.get(root).unwrap().watch_demand(),
             1,
             "the anchor watch is retained — the anchor's next event re-seeds",
         );
@@ -4990,19 +5087,19 @@ mod tests {
     #[test]
     fn lose_anchor_clears_profile_kind() {
         // Anchor terminal event during a materialised burst.
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         assert_eq!(
-            e.profiles.get(profile).unwrap().kind(),
+            engine.profiles.get(profile).unwrap().kind(),
             Some(ResourceKind::Dir),
             "kind cached post-Seed-Ok",
         );
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
             Instant::now(),
         );
         assert!(
-            e.profiles.get(profile).unwrap().kind().is_none(),
+            engine.profiles.get(profile).unwrap().kind().is_none(),
             "anchor terminal event must clear the cached anchor kind",
         );
     }
@@ -5013,30 +5110,30 @@ mod tests {
     /// otherwise silently break the burst-end pathway.
     #[test]
     fn lose_anchor_was_active_pre_helper_ordering() {
-        let (mut e, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         // Re-enter Active by injecting an FsEvent → Standard Batching.
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             Instant::now(),
         );
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
             "harness pre-condition: Profile is Active",
         );
 
         let mut out = StepOutput::default();
-        assert!(e.lose_anchor(profile, &mut out), "the loss is taken");
+        assert!(engine.lose_anchor(profile, &mut out), "the loss is taken");
 
-        let p = e.profiles.get(profile).expect("Profile lives");
+        let live = engine.profiles.get(profile).expect("Profile lives");
         assert!(
-            matches!(p.state(), ProfileState::Idle),
+            matches!(live.state(), ProfileState::Idle),
             "was_active=true ⇒ finish_burst_to_idle ran ⇒ state is Idle; got {:?}",
-            p.state(),
+            live.state(),
         );
-        assert!(p.kind().is_none(), "kind cleared by discard_anchor_state");
+        assert!(live.kind().is_none(), "kind cleared by discard_anchor_state");
         assert_eq!(
-            p.anchor_claim(),
+            live.anchor_claim(),
             AnchorClaim::None,
             "anchor claim released by discard_anchor_state",
         );
@@ -5055,12 +5152,12 @@ mod tests {
     /// admits the CONTENT-classed event.
     #[test]
     fn an_event_while_the_command_runs_is_the_runs_and_the_rebase_reads_its_chain() {
-        let mut e = Engine::new();
-        let root = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(root, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let root = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(root, ResourceKind::Dir);
         let now = Instant::now();
         let (_, profile) = attach(
-            &mut e,
+            &mut engine,
             "test-sub",
             SubAttachAnchor::Resource(root),
             SubtreeScan::builder().build(),
@@ -5069,7 +5166,7 @@ mod tests {
             now,
         );
 
-        let stable_out = drive_to_first_effect(&mut e, profile, root, now);
+        let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
         assert_eq!(stable_out.effects().len(), 1, "stable verdict fires Effect");
         let effect = &stable_out.effects()[0];
 
@@ -5078,9 +5175,9 @@ mod tests {
         // Resource under root and bumps its watch_demand (per-file FD) because the Profile carries
         // CONTENT in its events_union.
         let descendant =
-            e.tree.find(Some(root), "a.rs").expect("standard burst's reconcile created a.rs");
+            engine.tree.find(Some(root), "a.rs").expect("standard burst's reconcile created a.rs");
         assert!(
-            e.tree.get(descendant).is_some_and(|r| r.watch_demand() > 0),
+            engine.tree.get(descendant).is_some_and(|r| r.watch_demand() > 0),
             "per-file FD must be wired up for the descendant — otherwise \
              the content change drops at on_fs_event's watch_demand gate \
              before reaching the burst",
@@ -5089,7 +5186,7 @@ mod tests {
         // Inject an FsEvent during Awaiting. A `content` change is the in-place content-edit class
         // — the same FsEvent kqueue emits for a `write(2)` against a per-file FD, which is the
         // carve-out scenario this test pins (the parent dir's mtime is unchanged).
-        let absorb_out = e.step(
+        let absorb_out = engine.step(
             Input::FsEvent { resource: descendant, event: FsEvent::Changed(ClassSet::CONTENT) },
             now + SETTLE * 2,
         );
@@ -5101,7 +5198,7 @@ mod tests {
             "Awaiting absorb must emit EventAbsorbedByRun",
         );
         let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
-            e.profiles.get(profile).unwrap().state()
+            engine.profiles.get(profile).unwrap().state()
         else {
             panic!("expected Active(Awaiting)");
         };
@@ -5109,17 +5206,17 @@ mod tests {
 
         // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first), minting the rebase
         // probe in the same step.
-        let rebase_out = e.step(
+        let rebase_out = engine.step(
             Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
 
-        let req = probe_requests(&rebase_out)
+        let request = probe_requests(&rebase_out)
             .next()
             .expect("Rebase probe minted on EffectComplete (Awaiting → Rebasing)");
         let (anchor, written) =
-            (e.tree.path_of(root).unwrap(), e.tree.path_of(descendant).unwrap());
-        match req {
+            (engine.tree.path_of(root).unwrap(), engine.tree.path_of(descendant).unwrap());
+        match request {
             ProbeRequest::Subtree {
                 target_path,
                 obligation: ProofObligation::Chains(chains),
@@ -5132,32 +5229,32 @@ mod tests {
         }
 
         let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
-            e.profiles.get(profile).unwrap().state()
+            engine.profiles.get(profile).unwrap().state()
         else {
             panic!("expected Active(Rebasing)");
         };
         assert!(matches!(burst.phase, PostFirePhase::Rebasing { .. }));
         assert!(burst.residual.is_empty(), "nothing crosses to the burst the rebase restarts");
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A run that left nothing to read ends at its last completion: no rebase is sent, and the watch
     /// rests in that step.
     #[test]
     fn a_run_that_left_nothing_to_read_ends_at_its_last_completion() {
-        let (mut e, profile, _sub, root, _now0) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
-        let stable_out = drive_to_first_effect(&mut e, profile, root, now);
+        let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
         let effect = &stable_out.effects()[0];
 
-        let out = e.step(
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
 
         assert!(out.probe_ops().is_empty(), "no read is taken: {:?}", out.probe_ops());
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "the burst ends in the completion's step",
         );
     }
@@ -5166,23 +5263,24 @@ mod tests {
     /// to read: an entry whose watch was refused is read by the rebase, its chain alone.
     #[test]
     fn a_run_whose_view_holds_an_entry_with_no_watch_sends_its_rebase_for_it() {
-        let (mut e, profile, _sub, root, _now0) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
-        let stable_out = drive_to_first_effect(&mut e, profile, root, now);
+        let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
         let effect = &stable_out.effects()[0];
-        let refused = e.tree.find(Some(root), "a.rs").expect("the fire's view holds a.rs");
-        e.tree.refuse(refused);
+        let refused = engine.tree.find(Some(root), "a.rs").expect("the fire's view holds a.rs");
+        engine.tree.refuse(refused);
 
-        let out = e.step(
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
 
-        let req = probe_requests(&out)
+        let request = probe_requests(&out)
             .next()
             .expect("the rebase is sent for the entry no watch speaks for");
-        let (anchor, unwatched) = (e.tree.path_of(root).unwrap(), e.tree.path_of(refused).unwrap());
-        match req {
+        let (anchor, unwatched) =
+            (engine.tree.path_of(root).unwrap(), engine.tree.path_of(refused).unwrap());
+        match request {
             ProbeRequest::Subtree {
                 target_path,
                 obligation: ProofObligation::Chains(chains),
@@ -5193,7 +5291,7 @@ mod tests {
             }
             other => panic!("the rebase reads the entry's chain; got {other:?}"),
         }
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// What a fire left owed is read by its run's rebase, though the run absorbed nothing: a
@@ -5204,39 +5302,43 @@ mod tests {
     /// and announced by nothing, so the fire is forced on a window a surprise holds open.
     #[test]
     fn a_run_whose_fire_left_something_owed_sends_its_rebase() {
-        let (mut e, profile, _sub, root, _now0) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, _sub, root, _now0) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let start = Instant::now();
-        e.step(
+        engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             start,
         );
-        let answer = |e: &mut Engine, listing: Arc<DirSnapshot>, at: Instant| {
-            answer_probe(e, profile, proven(listing), at)
+        let answer = |engine: &mut Engine, listing: Arc<DirSnapshot>, at: Instant| {
+            answer_probe(engine, profile, proven(listing), at)
         };
-        crate::testkit::drain_due(&mut e, start);
-        let _ = answer(&mut e, dir_snapshot(&[("draft", EntryKind::File, 1)]), start);
+        crate::testkit::drain_due(&mut engine, start);
+        let _ = answer(&mut engine, dir_snapshot(&[("draft", EntryKind::File, 1)]), start);
         let reached = start + MAX_SETTLE;
-        let _ = e.step(
+        let _ = engine.step(
             Input::TimerExpired {
                 profile,
                 kind: TimerKind::BurstDeadline,
-                id: crate::testkit::deadline_timer(&e, profile),
+                id: crate::testkit::deadline_timer(&engine, profile),
             },
             reached,
         );
         let surprised =
             dir_snapshot(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
-        let fired = answer(&mut e, surprised, reached);
+        let fired = answer(&mut engine, surprised, reached);
         assert_eq!(fired.effects().len(), 1, "fixture: the forced fire runs");
-        let post =
-            e.profiles.get(profile).unwrap().post_fire_burst().expect("fixture: past its fire");
+        let burst = engine
+            .profiles
+            .get(profile)
+            .unwrap()
+            .post_fire_burst()
+            .expect("fixture: past its fire");
         assert!(
-            !post.residual.owed.is_empty() && post.absorbed.is_empty(),
+            !burst.residual.owed.is_empty() && burst.absorbed.is_empty(),
             "fixture: the fire left something owed, and the run absorbed nothing",
         );
 
-        let out = e.step(
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             reached + SETTLE,
         );
@@ -5245,7 +5347,7 @@ mod tests {
             probe_requests(&out).next().is_some(),
             "the rebase is sent for what the residual owes",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// A run that left nothing to read restarts at its last completion where its residual names
@@ -5254,37 +5356,37 @@ mod tests {
     /// live there.
     #[test]
     fn a_quiet_run_restarts_at_its_completion_on_what_its_residual_names() {
-        let (mut e, profile, sub, root, _now0) = engine_with_attached_sub();
+        let (mut engine, profile, sub, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
-        let fired = drive_to_first_effect(&mut e, profile, root, now);
-        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let fired = drive_to_first_effect(&mut engine, profile, root, now);
+        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let moved = specter_core::EntryStat::File {
             fs_id: FsIdentity::synthetic(1, 0),
             stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
         };
         let own = Some(specter_core::ContribKey::Descendant(profile));
-        let _ = e.step(
+        let _ = engine.step(
             watch_response(a, own, specter_core::WatchOutcome::Kept(moved)),
             now + SETTLE * 2,
         );
-        e.step(Input::ArmAbsorb { sub, duration: None }, now + SETTLE * 2);
+        engine.step(Input::ArmAbsorb { sub, duration: None }, now + SETTLE * 2);
 
         let done_at = now + SETTLE * 2 + Duration::from_millis(1);
-        let out = e.step(
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             done_at,
         );
 
         assert!(out.probe_ops().is_empty(), "what the residual names is the restart's to read");
-        let p = e.profiles.get(profile).unwrap();
-        let pre = p.pre_fire_burst().expect("the burst restarts in place");
-        assert!(pre.named.files.contains(&e.tree.path_of(a).expect("a.rs resolves")));
+        let live = engine.profiles.get(profile).unwrap();
+        let burst = live.pre_fire_burst().expect("the burst restarts in place");
+        assert!(burst.named.files.contains(&engine.tree.path_of(a).expect("a.rs resolves")));
         assert_eq!(
-            pre.opened,
+            burst.opened,
             Some(specter_core::WindowOpening { at: done_at, by: WindowTrigger::Event, path: None }),
             "its window opens at the completion, at no one entry",
         );
-        assert!(p.state().is_fold_latched(), "born under the window live at the completion");
+        assert!(live.state().is_fold_latched(), "born under the window live at the completion");
     }
 
     /// What a bind another claim asked for, or none, finds against the fire-time view is the run's:
@@ -5292,11 +5394,11 @@ mod tests {
     /// for it, and is never the residual's.
     #[test]
     fn what_another_claims_bind_finds_past_the_fire_is_absorbed() {
-        let (mut e, profile, _sub, root, _now0) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now0) = engine_with_attached_sub();
         let now = Instant::now();
-        let fired = drive_to_first_effect(&mut e, profile, root, now);
-        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
-        let (anchor, file) = (e.tree.path_of(root).unwrap(), e.tree.path_of(a).unwrap());
+        let fired = drive_to_first_effect(&mut engine, profile, root, now);
+        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let (anchor, file) = (engine.tree.path_of(root).unwrap(), engine.tree.path_of(a).unwrap());
         let found = |inode, size| {
             let stat = specter_core::EntryStat::File {
                 fs_id: FsIdentity::synthetic(inode, 0),
@@ -5304,40 +5406,41 @@ mod tests {
             };
             watch_response(a, None, specter_core::WatchOutcome::Placed(stat))
         };
-        let absorbed = |e: &Engine| -> Vec<Arc<std::path::Path>> {
-            let post = e.profiles.get(profile).unwrap().post_fire_burst().expect("past its fire");
-            assert!(post.residual.is_empty(), "never the residual's: {:?}", post.residual);
-            match &post.absorbed {
+        let absorbed = |engine: &Engine| -> Vec<Arc<std::path::Path>> {
+            let burst =
+                engine.profiles.get(profile).unwrap().post_fire_burst().expect("past its fire");
+            assert!(burst.residual.is_empty(), "never the residual's: {:?}", burst.residual);
+            match &burst.absorbed {
                 PathScope::Paths(paths) => paths.iter().cloned().collect(),
                 PathScope::Whole => panic!("the run absorbed the whole subtree"),
             }
         };
 
         // While the command runs: `a.rs` moved since its read, the file itself.
-        let _ = e.step(found(1, 1), now + SETTLE * 2);
-        assert_eq!(absorbed(&e), [Arc::clone(&file)]);
+        let _ = engine.step(found(1, 1), now + SETTLE * 2);
+        assert_eq!(absorbed(&engine), [Arc::clone(&file)]);
 
         // While its rebase reads: another object under the name, read at the listing that held it.
-        let _ = e.step(
+        let _ = engine.step(
             Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             now + SETTLE * 3,
         );
-        let _ = e.step(found(2, 0), now + SETTLE * 3);
-        assert_eq!(absorbed(&e), [anchor, file]);
-        let _ = e.cancel_all_probes();
+        let _ = engine.step(found(2, 0), now + SETTLE * 3);
+        assert_eq!(absorbed(&engine), [anchor, file]);
+        let _ = engine.cancel_all_probes();
     }
 
     // ---------- the rebase: one read ----------
 
-    fn baseline_hash(e: &Engine, profile: specter_core::ProfileId) -> Option<u128> {
-        match e.profiles.get(profile).unwrap().baseline() {
+    fn baseline_hash(engine: &Engine, profile: specter_core::ProfileId) -> Option<u128> {
+        match engine.profiles.get(profile).unwrap().baseline() {
             Baseline::Snapshot(tree) => Some(tree.hash()),
             Baseline::Absent | Baseline::Unset => None,
         }
     }
 
-    fn view_hash(e: &Engine, profile: specter_core::ProfileId) -> Option<u128> {
-        e.profiles.get(profile).unwrap().view().map(|s| s.hash())
+    fn view_hash(engine: &Engine, profile: specter_core::ProfileId) -> Option<u128> {
+        engine.profiles.get(profile).unwrap().view().map(|s| s.hash())
     }
 
     /// An answer the rebase's walk could not read: `anchor/opaque` denied it.
@@ -5354,14 +5457,14 @@ mod tests {
     /// finishes.
     #[test]
     fn rebase_authoritative_commits_baseline_and_finishes() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let rebase_corr = drive_to_rebasing(&mut e, profile, root, now);
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
 
         let observed = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        e.step(
+        engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: rebase_corr,
+                correlation: rebase_correlation,
                 outcome: ProbeOutcome::SubtreeProven {
                     snapshot: observed.clone(),
                     authority: ProofAuthority::Authoritative,
@@ -5371,11 +5474,11 @@ mod tests {
         );
 
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "a rebase that read concludes — finish to Idle",
         );
         assert_eq!(
-            baseline_hash(&e, profile),
+            baseline_hash(&engine, profile),
             Some(observed.dir_hash()),
             "it commits the snapshot and rebases the baseline",
         );
@@ -5389,35 +5492,39 @@ mod tests {
     /// those chains.
     #[test]
     fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_what_its_run_absorbed() {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let rebase_corr = drive_to_rebasing(&mut e, profile, root, now);
-        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
+        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let moved = specter_core::EntryStat::File {
             fs_id: FsIdentity::synthetic(1, 0),
             stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
         };
-        let _ = e.step(
+        let _ = engine.step(
             watch_response(a, None, specter_core::WatchOutcome::Placed(moved)),
             now + SETTLE * 3,
         );
         let (baseline_before, current_before) =
-            (baseline_hash(&e, profile), view_hash(&e, profile));
+            (baseline_hash(&engine, profile), view_hash(&engine, profile));
 
-        let out = e.step(
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: rebase_corr,
+                correlation: rebase_correlation,
                 outcome: unread_rebase_answer(),
             }),
             now + SETTLE * 4,
         );
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "not read again: the watch rests",
         );
-        assert_eq!(view_hash(&e, profile), current_before, "an unread answer is not committed");
         assert_eq!(
-            baseline_hash(&e, profile),
+            view_hash(&engine, profile),
+            current_before,
+            "an unread answer is not committed"
+        );
+        assert_eq!(
+            baseline_hash(&engine, profile),
             baseline_before,
             "the baseline stays where the run left it"
         );
@@ -5433,24 +5540,28 @@ mod tests {
             .collect();
         assert_eq!(named, [std::path::Path::new("anchor/opaque")], "the directory is named once");
 
-        let (anchor, file) = (e.tree.path_of(root).unwrap(), e.tree.path_of(a).unwrap());
+        let (anchor, file) = (engine.tree.path_of(root).unwrap(), engine.tree.path_of(a).unwrap());
         let said_at = now + SETTLE * 5;
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
             said_at,
         );
-        let pre =
-            e.profiles.get(profile).unwrap().pre_fire_burst().expect("the change opens a burst");
+        let burst = engine
+            .profiles
+            .get(profile)
+            .unwrap()
+            .pre_fire_burst()
+            .expect("the change opens a burst");
         assert!(
-            matches!(&pre.owed, PathScope::Paths(owed) if owed.iter().eq([&anchor, &file])),
+            matches!(&burst.owed, PathScope::Paths(owed) if owed.iter().eq([&anchor, &file])),
             "it owes what the rebase parked: {:?}",
-            pre.owed,
+            burst.owed,
         );
-        let close = e.step(
+        let close = engine.step(
             Input::TimerExpired {
                 profile,
                 kind: TimerKind::Settle,
-                id: crate::testkit::settle_timer(&e, profile),
+                id: crate::testkit::settle_timer(&engine, profile),
             },
             said_at + SETTLE,
         );
@@ -5463,7 +5574,7 @@ mod tests {
             "the next burst's closing read reads the parked chains; got {:?}",
             close.probe_ops(),
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// Drive `a.rs`'s watch to a rebase, say a change at `a.rs` while it reads, and answer it with
@@ -5471,24 +5582,24 @@ mod tests {
     fn rebase_told_something(
         answer: ProbeOutcome,
     ) -> (Engine, specter_core::ProfileId, std::sync::Arc<std::path::Path>, StepOutput) {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        let rebase_corr = drive_to_rebasing(&mut e, profile, root, now);
-        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
+        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let said_at = now + SETTLE * 3 + Duration::from_millis(1);
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
             said_at,
         );
-        let out = e.step(
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: rebase_corr,
+                correlation: rebase_correlation,
                 outcome: answer,
             }),
             said_at + Duration::from_millis(1),
         );
-        let path = e.tree.path_of(a).expect("a.rs resolves");
-        (e, profile, path, out)
+        let path = engine.tree.path_of(a).expect("a.rs resolves");
+        (engine, profile, path, out)
     }
 
     /// A rebase that could not read ends as one that read does: what was said since it was sent
@@ -5496,24 +5607,25 @@ mod tests {
     /// — here the anchor's listing, which the command wrote.
     #[test]
     fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed() {
-        let (e, profile, said, out) = rebase_told_something(unread_rebase_answer());
+        let (engine, profile, said, out) = rebase_told_something(unread_rebase_answer());
         assert!(
             out.diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceUnreadable { .. })),
             "the directory is named; got {:?}",
             out.diagnostics,
         );
-        let pre = e.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
+        let burst =
+            engine.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
         let anchor = said.parent().expect("a.rs lies under the anchor");
         assert!(
             matches!(
-                &pre.owed,
+                &burst.owed,
                 PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
             ),
             "it owes what the rebase parked: {:?}",
-            pre.owed,
+            burst.owed,
         );
         assert!(
-            pre.named.files.contains(&said),
+            burst.named.files.contains(&said),
             "it is told what was said since the rebase was sent"
         );
     }
@@ -5522,7 +5634,7 @@ mod tests {
     /// absorbed parked for the burst it restarts.
     #[test]
     fn a_rebase_that_lacked_a_resource_parks_what_its_run_absorbed() {
-        let (e, profile, said, out) =
+        let (engine, profile, said, out) =
             rebase_told_something(ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
         assert_eq!(
             out.diagnostics
@@ -5536,15 +5648,16 @@ mod tests {
             "the want of a resource is named once; got {:?}",
             out.diagnostics,
         );
-        let pre = e.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
+        let burst =
+            engine.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
         let anchor = said.parent().expect("a.rs lies under the anchor");
         assert!(
             matches!(
-                &pre.owed,
+                &burst.owed,
                 PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
             ),
             "it owes what the rebase parked: {:?}",
-            pre.owed,
+            burst.owed,
         );
     }
 
@@ -5559,9 +5672,9 @@ mod tests {
         std::sync::Arc<std::path::Path>,
         Instant,
     ) {
-        let (mut e, profile, _sub, root, now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
-        let _ = e.step(
+        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
@@ -5569,24 +5682,24 @@ mod tests {
             "d",
             covered_at(2, &[("f", specter_core::testkit::leaf(EntryKind::File, 3))]),
         )]);
-        let read = |e: &mut Engine, at: Instant| {
-            crate::testkit::drain_due(e, at);
-            answer_probe(e, profile, proven(Arc::clone(&view)), at)
+        let read = |engine: &mut Engine, at: Instant| {
+            crate::testkit::drain_due(engine, at);
+            answer_probe(engine, profile, proven(Arc::clone(&view)), at)
         };
-        let _ = read(&mut e, now + SETTLE);
-        let fired = read(&mut e, now + SETTLE * 2);
-        let d = e.tree.find(Some(root), "d").expect("the fire's commit claims d");
-        let f = e.tree.find(Some(d), "f").expect("the fire's commit claims d/f");
-        let _ = e.step(
+        let _ = read(&mut engine, now + SETTLE);
+        let fired = read(&mut engine, now + SETTLE * 2);
+        let d = engine.tree.find(Some(root), "d").expect("the fire's commit claims d");
+        let f = engine.tree.find(Some(d), "f").expect("the fire's commit claims d/f");
+        let _ = engine.step(
             Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) },
             now + SETTLE * 2,
         );
         let sent = now + SETTLE * 3;
-        let out = e.step(
+        let out = engine.step(
             Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
             sent,
         );
-        let (d, f) = (e.tree.path_of(d).unwrap(), e.tree.path_of(f).unwrap());
+        let (d, f) = (engine.tree.path_of(d).unwrap(), engine.tree.path_of(f).unwrap());
         assert!(
             probe_requests(&out).any(|request| matches!(
                 request,
@@ -5599,7 +5712,7 @@ mod tests {
             "fixture: the rebase roots at d to read d/f; got {:?}",
             out.probe_ops(),
         );
-        (e, profile, d, f, sent)
+        (engine, profile, d, f, sent)
     }
 
     /// A rebase whose root below the anchor is gone when it reads found a departure, not the anchor's
@@ -5607,23 +5720,23 @@ mod tests {
     /// the root's departure, its first read a look at the listing that held it.
     #[test]
     fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
-        let (mut e, profile, d, _f, sent) = rebasing_below_the_anchor();
-        let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, sent);
+        let (mut engine, profile, d, _f, sent) = rebasing_below_the_anchor();
+        let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, sent);
 
         assert!(
             !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
             "a root below the anchor gone is no loss; got {:?}",
             out.diagnostics,
         );
-        let p = e.profiles.get(profile).unwrap();
-        assert_eq!(p.kind(), Some(ResourceKind::Dir), "the anchor stands");
-        let pre = p.pre_fire_burst().expect("a burst restarts on the departure");
-        assert!(pre.named.gone.contains(&d), "it is told the root left its name");
-        assert!(pre.owed.is_empty(), "nothing is parked: {:?}", pre.owed);
+        let live = engine.profiles.get(profile).unwrap();
+        assert_eq!(live.kind(), Some(ResourceKind::Dir), "the anchor stands");
+        let burst = live.pre_fire_burst().expect("a burst restarts on the departure");
+        assert!(burst.named.gone.contains(&d), "it is told the root left its name");
+        assert!(burst.owed.is_empty(), "nothing is parked: {:?}", burst.owed);
         assert!(
-            matches!(pre.phase, PreFirePhase::Batching { reach: Reach::Look, .. }),
+            matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }),
             "its first read looks at the listing that held the root; got {:?}",
-            pre.phase,
+            burst.phase,
         );
     }
 
@@ -5631,9 +5744,9 @@ mod tests {
     /// unread, no probe failure, the anchor stands, and what its run absorbed is parked.
     #[test]
     fn a_rebase_denied_its_root_below_the_anchor_parks_what_its_run_absorbed() {
-        let (mut e, profile, d, f, sent) = rebasing_below_the_anchor();
+        let (mut engine, profile, d, f, sent) = rebasing_below_the_anchor();
         let out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
             sent,
@@ -5653,10 +5766,10 @@ mod tests {
             "a root below the anchor says nothing of the anchor; got {:?}",
             out.diagnostics,
         );
-        let p = e.profiles.get_mut(profile).unwrap();
-        assert_eq!(p.kind(), Some(ResourceKind::Dir), "the anchor stands");
-        assert!(matches!(p.state(), ProfileState::Idle), "nothing said since: the watch rests");
-        let parked = p.take_standing_obligation();
+        let live = engine.profiles.get_mut(profile).unwrap();
+        assert_eq!(live.kind(), Some(ResourceKind::Dir), "the anchor stands");
+        assert!(matches!(live.state(), ProfileState::Idle), "nothing said since: the watch rests");
+        let parked = live.take_standing_obligation();
         assert!(
             matches!(&parked, PathScope::Paths(paths) if paths.iter().eq([&f])),
             "what the run absorbed is parked: {parked:?}",
@@ -5667,27 +5780,27 @@ mod tests {
     /// while it read: no burst restarts on a Profile whose last Sub left.
     #[test]
     fn a_zombies_unread_rebase_ends_in_the_reap() {
-        let (mut e, profile, sub, root, now) = engine_with_attached_sub();
-        let rebase_corr = drive_to_rebasing(&mut e, profile, root, now);
-        let a = e.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
+        let (mut engine, profile, sub, root, now) = engine_with_attached_sub();
+        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
+        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
         let said_at = now + SETTLE * 3 + Duration::from_millis(1);
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
             said_at,
         );
-        let _ = e.step(Input::DetachSub(sub), said_at);
+        let _ = engine.step(Input::DetachSub(sub), said_at);
         assert!(
             matches!(
-                e.profiles.get(profile).unwrap().state().burst_finish(),
+                engine.profiles.get(profile).unwrap().state().burst_finish(),
                 Some(BurstFinish::Reap { .. })
             ),
             "fixture: detaching the last Sub mid-rebase marks the burst for the reap",
         );
 
-        let out = e.step(
+        let out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: rebase_corr,
+                correlation: rebase_correlation,
                 outcome: unread_rebase_answer(),
             }),
             said_at + Duration::from_millis(1),
@@ -5698,7 +5811,7 @@ mod tests {
             "the directory is named; got {:?}",
             out.diagnostics,
         );
-        assert!(e.profiles.get(profile).is_none(), "the zombie is reaped at its burst's end");
+        assert!(engine.profiles.get(profile).is_none(), "the zombie is reaped at its burst's end");
     }
 
     /// A rebase is a cut of the post-command tree and proves nothing: on a mask whose events cannot
@@ -5706,39 +5819,43 @@ mod tests {
     /// is the baseline, with no second read.
     #[test]
     fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
-        let (_sub, profile) = crate::testkit::attach_structure_only(&mut e, resource, now);
-        let seed_done = crate::testkit::seed_to_idle(&mut e, profile, &dir_snapshot(&[]), now);
+        let (_sub, profile) = crate::testkit::attach_structure_only(&mut engine, resource, now);
+        let seed_done = crate::testkit::seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
 
-        let fire_snap = dir_snapshot(&[("draft", EntryKind::File, 1)]);
+        let fire_snapshot = dir_snapshot(&[("draft", EntryKind::File, 1)]);
         let fire_start = seed_done + Duration::from_millis(1);
-        e.step(
+        engine.step(
             Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             fire_start,
         );
         let fired = crate::testkit::conclude_with(
-            &mut e,
+            &mut engine,
             profile,
-            || proven(Arc::clone(&fire_snap)),
+            || proven(Arc::clone(&fire_snapshot)),
             fire_start,
         );
         let effect = &fired.out.effects()[0];
         let after_fire = fired.at + Duration::from_millis(1);
-        e.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), after_fire);
+        engine.step(
+            Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
+            after_fire,
+        );
 
         // The command left the tree other than the fire read it.
         let written = dir_snapshot(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
-        let out = answer_probe(&mut e, profile, proven(Arc::clone(&written)), after_fire + SETTLE);
+        let out =
+            answer_probe(&mut engine, profile, proven(Arc::clone(&written)), after_fire + SETTLE);
 
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "the first fully read rebase concludes the burst",
         );
         assert_eq!(
-            baseline_hash(&e, profile),
+            baseline_hash(&engine, profile),
             Some(written.dir_hash()),
             "that answer is the baseline"
         );
@@ -5754,18 +5871,18 @@ mod tests {
     /// and the burst fires.
     #[test]
     fn a_run_forced_on_a_surprise_names_its_entry_on_its_fire_line() {
-        let mut e = Engine::new();
-        let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-        e.tree.set_kind(resource, ResourceKind::Dir);
+        let mut engine = Engine::new();
+        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+        engine.tree.set_kind(resource, ResourceKind::Dir);
         let now = Instant::now();
-        let (_sub, profile) = crate::testkit::attach_structure_only(&mut e, resource, now);
+        let (_sub, profile) = crate::testkit::attach_structure_only(&mut engine, resource, now);
         let baseline = dir_snapshot(&[]);
-        let seed_done = crate::testkit::seed_to_idle(&mut e, profile, &baseline, now);
+        let seed_done = crate::testkit::seed_to_idle(&mut engine, profile, &baseline, now);
 
         // Open Standard burst; `start_standard_burst` schedules the `BurstDeadline` at `burst_start +
         // MAX_SETTLE`.
         let burst_start = seed_done + Duration::from_millis(1);
-        e.step(
+        engine.step(
             Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             burst_start,
         );
@@ -5773,47 +5890,49 @@ mod tests {
         // Read 1: Settle expires → Verifying probe → response (snap A), committed: `draft`, first
         // seen and announced by the anchor's event, reopens the window as an event does ⇒ Retry ⇒
         // Batching.
-        let a = dir_snapshot(&[("draft", EntryKind::File, 1)]);
-        let s1_at = burst_start + SETTLE * 2;
-        crate::testkit::drain_due(&mut e, s1_at);
-        let s1_out = answer_probe(&mut e, profile, proven(Arc::clone(&a)), s1_at);
+        let snapshot_a = dir_snapshot(&[("draft", EntryKind::File, 1)]);
+        let read1_at = burst_start + SETTLE * 2;
+        crate::testkit::drain_due(&mut engine, read1_at);
+        let read1_out =
+            answer_probe(&mut engine, profile, proven(Arc::clone(&snapshot_a)), read1_at);
         assert!(
-            s1_out.effects().is_empty(),
+            read1_out.effects().is_empty(),
             "read 1: a first-seen entry ⇒ Retry ⇒ no fire (re-Batching)",
         );
 
         // Fire the BurstDeadline mid-Batching: `reach_deadline` marks it reached, and
         // `on_burst_deadline_expired` takes the read at once (Batching phase: no probe in flight).
-        let bd_id = match e.profiles.get(profile).unwrap().state() {
+        let deadline = match engine.profiles.get(profile).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(_), _) => {
-                crate::testkit::deadline_timer(&e, profile)
+                crate::testkit::deadline_timer(&engine, profile)
             }
             other => panic!("expected Active(PreFire) after read 1; got {other:?}"),
         };
-        let bd_out = e.step(
-            Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: bd_id },
+        let deadline_out = engine.step(
+            Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
             burst_start + MAX_SETTLE + Duration::from_millis(1),
         );
-        let corr2 =
-            first_probe_correlation(&bd_out).expect("the reached deadline takes the read at once");
+        let correlation2 = first_probe_correlation(&deadline_out)
+            .expect("the reached deadline takes the read at once");
 
         // Read 2, at the reached deadline: `late`, first seen and announced by nothing — a surprise
         // holds the window open ⇒ Stable(Forced(Surprise)) + fire.
-        let b = dir_snapshot(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
-        let s2_out = e.step(
+        let snapshot_b =
+            dir_snapshot(&[("draft", EntryKind::File, 1), ("late", EntryKind::File, 5)]);
+        let read2_out = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: corr2,
+                correlation: correlation2,
                 outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: Arc::clone(&b),
+                    snapshot: Arc::clone(&snapshot_b),
                     authority: ProofAuthority::Authoritative,
                 },
             }),
             burst_start + MAX_SETTLE + Duration::from_millis(2),
         );
 
-        assert_eq!(s2_out.effects().len(), 1, "Stable(Forced) fires");
-        let fired = s2_out.diagnostics.iter().find_map(|d| match d {
+        assert_eq!(read2_out.effects().len(), 1, "Stable(Forced) fires");
+        let fired = read2_out.diagnostics.iter().find_map(|d| match d {
             Diagnostic::SubFired { forced, .. } => Some(forced),
             _ => None,
         });
@@ -5831,9 +5950,9 @@ mod tests {
     /// supplied phase / probe target. Used by tests that drive `dispatch_pre_fire_verdict` directly
     /// with a pre-staged Profile.
     fn active_pre_fire_burst(
-        e: &mut Engine, profile: specter_core::ProfileId, phase: PreFirePhase, now: Instant,
+        engine: &mut Engine, profile: specter_core::ProfileId, phase: PreFirePhase, now: Instant,
     ) -> ProfileState {
-        let deadline = e.timers.schedule(now + MAX_SETTLE, profile, TimerKind::BurstDeadline);
+        let deadline = engine.timers.schedule(now + MAX_SETTLE, profile, TimerKind::BurstDeadline);
         let mut rested = PreFireBurst::new(
             deadline,
             EntryNotes::default(),
@@ -5842,7 +5961,7 @@ mod tests {
             now,
             false,
             SETTLE,
-            |at| e.timers.schedule(at, profile, TimerKind::Settle),
+            |at| engine.timers.schedule(at, profile, TimerKind::Settle),
         );
         rested.phase = phase;
         ProfileState::Active(ActiveBurst::PreFire(Box::new(rested)), BurstFinish::ReturnToIdle)
@@ -5855,11 +5974,11 @@ mod tests {
     #[test]
     fn dispatch_pre_fire_verdict_says_on_the_fire_line_what_a_forced_run_cut_short() {
         for by in [WindowTrigger::Event, WindowTrigger::Surprise] {
-            let (mut e, profile, _sub, anchor, now) = engine_with_attached_sub();
-            complete_seed_burst(&mut e, profile);
+            let (mut engine, profile, _sub, anchor, now) = engine_with_attached_sub();
+            complete_seed_burst(&mut engine, profile);
 
             let state = active_pre_fire_burst(
-                &mut e,
+                &mut engine,
                 profile,
                 PreFirePhase::Verifying {
                     reach: Reach::Close,
@@ -5871,20 +5990,21 @@ mod tests {
                 },
                 now,
             );
-            if let Some(p) = e.profiles.get_mut(profile) {
-                p.transition_state(state);
+            if let Some(live) = engine.profiles.get_mut(profile) {
+                live.transition_state(state);
             }
-            e.reach_deadline(profile);
+            engine.reach_deadline(profile);
 
-            let snap = dir_snapshot(&[("a", EntryKind::File, 1)]);
+            let snapshot = dir_snapshot(&[("a", EntryKind::File, 1)]);
             let mut out = StepOutput::default();
-            e.commit(profile, anchor, TreeSnapshot::Dir(snap), &mut out)
+            engine
+                .commit(profile, anchor, TreeSnapshot::Dir(snapshot), &mut out)
                 .expect("the view takes the answer");
             let entry: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/a"));
             let reopening =
                 WindowReopening { by, owed: PathSet::new(), path: Some(Arc::clone(&entry)) };
-            e.note_walk_read(profile, Some(reopening), now);
-            e.dispatch_pre_fire_verdict(
+            engine.note_walk_read(profile, Some(reopening), now);
+            engine.dispatch_pre_fire_verdict(
                 profile,
                 &ProofAuthority::Authoritative,
                 now,
@@ -5921,11 +6041,11 @@ mod tests {
     /// Idle.
     #[test]
     fn dispatch_pre_fire_unread_at_the_deadline_abandons_and_finishes() {
-        let (mut e, profile, _sub, anchor, now) = engine_with_attached_sub();
-        let _ = e.cancel_all_probes();
+        let (mut engine, profile, _sub, anchor, now) = engine_with_attached_sub();
+        let _ = engine.cancel_all_probes();
 
         let state = active_pre_fire_burst(
-            &mut e,
+            &mut engine,
             profile,
             PreFirePhase::Verifying {
                 reach: Reach::Close,
@@ -5937,15 +6057,15 @@ mod tests {
             },
             now,
         );
-        if let Some(p) = e.profiles.get_mut(profile) {
-            p.transition_state(state);
+        if let Some(live) = engine.profiles.get_mut(profile) {
+            live.transition_state(state);
         }
 
-        e.reach_deadline(profile);
+        engine.reach_deadline(profile);
         let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/sealed"));
         let mut out = StepOutput::default();
         let denied = NonEmptyPathSet::new(BTreeSet::from([Arc::clone(&unread)])).expect("one path");
-        e.dispatch_pre_fire_unread(profile, denied, Reach::Close, now, now, &mut out);
+        engine.dispatch_pre_fire_unread(profile, denied, Reach::Close, now, now, &mut out);
 
         let unreadable: Vec<_> = out
             .diagnostics
@@ -5967,7 +6087,7 @@ mod tests {
             "Abandon's diagnostic carries the verdict's first_unread verbatim",
         );
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "Abandon finishes the burst to Idle",
         );
     }
@@ -5975,27 +6095,28 @@ mod tests {
     // ---------- absorb: runtime fold-without-fire ----------
 
     /// Drive an already-Idle Profile through one Standard burst to its quiescence verdict, pinning
-    /// against `snap`: `FsEvent` at `root`, then the closing read — and, where it shows an entry
+    /// against `snapshot`: `FsEvent` at `root`, then the closing read — and, where it shows an entry
     /// for the first time, the read a `settle` on. Returns the verdict `StepOutput` (the fire/fold
     /// emission) so callers assert effects + diagnostics. Births the burst at `fs_event_at`; the
     /// caller arms the window before this call (birth-latch). The retro-latch path arms mid-Batching
     /// and drives the steps inline.
     fn drive_standard_verdict(
-        e: &mut Engine, profile: specter_core::ProfileId, root: ResourceId,
-        snap: &Arc<DirSnapshot>, fs_event_at: Instant,
+        engine: &mut Engine, profile: specter_core::ProfileId, root: ResourceId,
+        snapshot: &Arc<DirSnapshot>, fs_event_at: Instant,
     ) -> StepOutput {
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             fs_event_at,
         );
-        crate::testkit::conclude_with(e, profile, || proven(Arc::clone(snap)), fs_event_at).out
+        crate::testkit::conclude_with(engine, profile, || proven(Arc::clone(snapshot)), fs_event_at)
+            .out
     }
 
     /// `baseline().hash() == view().hash()` for a Dir-anchored Profile — the post-fold evidence that
     /// the fold's pin moved the baseline onto the folded sample.
-    fn baseline_equals_view(e: &Engine, profile: specter_core::ProfileId) -> bool {
-        let p = e.profiles.get(profile).unwrap();
-        match (p.baseline(), p.view()) {
+    fn baseline_equals_view(engine: &Engine, profile: specter_core::ProfileId) -> bool {
+        let live = engine.profiles.get(profile).unwrap();
+        match (live.baseline(), live.view()) {
             (Baseline::Snapshot(b), Some(c)) => b.hash() == c.hash(),
             _ => false,
         }
@@ -6007,18 +6128,18 @@ mod tests {
     /// nothing; the Profile's `absorb_count` bumps to 1.
     #[test]
     fn standard_burst_born_under_window_folds_without_firing() {
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
 
         // Arm the window BEFORE the FsEvent births the Standard burst, so the birth consult latches
         // it.
-        e.step(Input::ArmAbsorb { sub, duration: None }, now);
+        engine.step(Input::ArmAbsorb { sub, duration: None }, now);
 
         // A drifted snapshot — a new child the baseline lacks. Unlatched, this burst would run; the
         // fold advances the baseline onto the drift without emitting.
         let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 7)]);
-        let out = drive_standard_verdict(&mut e, profile, root, &drift, now);
+        let out = drive_standard_verdict(&mut engine, profile, root, &drift, now);
 
         assert!(
             out.effects().is_empty(),
@@ -6030,15 +6151,15 @@ mod tests {
             "fold emits QuiescenceAbsorbed",
         );
         assert!(
-            matches!(e.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
             "fold pins and finishes the burst to Idle",
         );
         assert!(
-            baseline_equals_view(&e, profile),
+            baseline_equals_view(&engine, profile),
             "fold advances the baseline onto the folded drift (rebase family)",
         );
-        let post_baseline = match e.profiles.get(profile).unwrap().baseline() {
-            Baseline::Snapshot(TreeSnapshot::Dir(arc)) => arc.dir_hash(),
+        let post_baseline = match engine.profiles.get(profile).unwrap().baseline() {
+            Baseline::Snapshot(TreeSnapshot::Dir(listing)) => listing.dir_hash(),
             _ => panic!("baseline is a Dir snapshot post-fold"),
         };
         assert_eq!(
@@ -6046,10 +6167,10 @@ mod tests {
             drift.dir_hash(),
             "the advanced baseline is the drifted sample, not the pre-fold empty tree",
         );
-        let history = e.subs.get(sub).unwrap().fire_history().unwrap();
+        let history = engine.subs.get(sub).unwrap().fire_history().unwrap();
         assert_eq!(history.fire_count, 0, "a fold does not bump fire_count");
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_count(),
+            engine.profiles.get(profile).unwrap().absorb_count(),
             1,
             "the fold bumps the Profile's absorb_count",
         );
@@ -6060,37 +6181,37 @@ mod tests {
     /// than firing.
     #[test]
     fn arming_window_retro_latches_in_flight_batching_burst() {
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
 
         // FsEvent births the Standard burst (in Batching) BEFORE any window.
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
         assert!(
-            !e.profiles.get(profile).unwrap().state().is_fold_latched(),
+            !engine.profiles.get(profile).unwrap().state().is_fold_latched(),
             "burst is unlatched before the arm (born without a window)",
         );
-        let settle_timer = crate::testkit::settle_timer(&e, profile);
+        let settle_timer = crate::testkit::settle_timer(&engine, profile);
 
         // Arm the window while the burst is in Batching — the retro-latch.
-        e.step(Input::ArmAbsorb { sub, duration: None }, now);
+        engine.step(Input::ArmAbsorb { sub, duration: None }, now);
         assert!(
-            e.profiles.get(profile).unwrap().state().is_fold_latched(),
+            engine.profiles.get(profile).unwrap().state().is_fold_latched(),
             "arm_absorb retro-latches the in-flight Batching burst",
         );
 
         // Drive the retro-latched burst to its verdict → folds: `echo.rs`, seen for the first time,
         // reopens the window, and the read a `settle` on folds.
-        let _ = e.step(
+        let _ = engine.step(
             Input::TimerExpired { profile, kind: TimerKind::Settle, id: settle_timer },
             now + SETTLE,
         );
         let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 7)]);
         let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
-            &mut e,
+            &mut engine,
             profile,
             || proven(Arc::clone(&drift)),
             now + SETTLE,
@@ -6101,9 +6222,9 @@ mod tests {
             out.diagnostics.iter().any(|d| *d == Diagnostic::QuiescenceAbsorbed { profile }),
             "retro-latched fold emits QuiescenceAbsorbed",
         );
-        assert_eq!(e.profiles.get(profile).unwrap().absorb_count(), 1);
+        assert_eq!(engine.profiles.get(profile).unwrap().absorb_count(), 1);
         assert_eq!(
-            e.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
+            engine.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
             Some(0)
         );
     }
@@ -6112,21 +6233,21 @@ mod tests {
     /// separate episode then fires normally — the one-shot cover is spent.
     #[test]
     fn consume_on_first_folds_once_then_fires() {
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let t0 = Instant::now();
 
-        e.step(Input::ArmAbsorb { sub, duration: None }, t0);
+        engine.step(Input::ArmAbsorb { sub, duration: None }, t0);
         let drift1 = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-        let fold_out = drive_standard_verdict(&mut e, profile, root, &drift1, t0);
+        let fold_out = drive_standard_verdict(&mut engine, profile, root, &drift1, t0);
         assert!(fold_out.effects().is_empty(), "first episode folds");
         assert!(
-            e.profiles.get(profile).unwrap().absorb_window().is_none(),
+            engine.profiles.get(profile).unwrap().absorb_window().is_none(),
             "ConsumeOnFirst retires the window on the first fold",
         );
-        assert_eq!(e.profiles.get(profile).unwrap().absorb_count(), 1);
+        assert_eq!(engine.profiles.get(profile).unwrap().absorb_count(), 1);
         assert_eq!(
-            e.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
+            engine.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
             Some(0),
             "fold did not fire"
         );
@@ -6134,19 +6255,20 @@ mod tests {
         // Second, separate episode — no live window ⇒ fires normally.
         let t1 = t0 + SETTLE * 10;
         let drift2 = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        let fire_out = drive_standard_verdict(&mut e, profile, root, &drift2, t1);
+        let fire_out = drive_standard_verdict(&mut engine, profile, root, &drift2, t1);
         assert_eq!(
             fire_out.effects().len(),
             1,
             "the consumed window does not cover the next episode — it fires",
         );
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_count(),
+            engine.profiles.get(profile).unwrap().absorb_count(),
             1,
             "a real fire does not bump absorb_count",
         );
         assert!(
-            e.subs
+            engine
+                .subs
                 .get(sub)
                 .and_then(specter_core::Sub::fire_history)
                 .is_some_and(|h| h.fire_count > 0),
@@ -6158,35 +6280,35 @@ mod tests {
     /// window both fold. Once the clock passes `expiry`, the window reads inert and a burst fires.
     #[test]
     fn persist_until_folds_repeatedly_then_fires_after_expiry() {
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let t0 = Instant::now();
         // A window wide enough to span both fold episodes but expire before the third. Each episode
         // consumes ~SETTLE of clock in the helper.
         let window = SETTLE * 5;
 
-        e.step(Input::ArmAbsorb { sub, duration: Some(window) }, t0);
+        engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, t0);
 
         let drift1 = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-        let fold1 = drive_standard_verdict(&mut e, profile, root, &drift1, t0);
+        let fold1 = drive_standard_verdict(&mut engine, profile, root, &drift1, t0);
         assert!(fold1.effects().is_empty(), "first episode folds under PersistUntil");
         assert!(
-            e.profiles.get(profile).unwrap().absorb_window().is_some(),
+            engine.profiles.get(profile).unwrap().absorb_window().is_some(),
             "PersistUntil survives the first fold",
         );
 
         // Second episode, still inside the window (t0 + SETTLE < expiry).
         let t1 = t0 + SETTLE + Duration::from_millis(1);
         let drift2 = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        let fold2 = drive_standard_verdict(&mut e, profile, root, &drift2, t1);
+        let fold2 = drive_standard_verdict(&mut engine, profile, root, &drift2, t1);
         assert!(fold2.effects().is_empty(), "second episode folds under PersistUntil");
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_count(),
+            engine.profiles.get(profile).unwrap().absorb_count(),
             2,
             "both folds bumped the count"
         );
         assert_eq!(
-            e.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
+            engine.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
             Some(0),
             "no fold fired"
         );
@@ -6194,10 +6316,11 @@ mod tests {
         // Third episode, born after expiry ⇒ window inert ⇒ fires.
         let t2 = t0 + window + Duration::from_millis(1);
         let drift3 = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("c.rs", EntryKind::File, 3)]);
-        let fire_out = drive_standard_verdict(&mut e, profile, root, &drift3, t2);
+        let fire_out = drive_standard_verdict(&mut engine, profile, root, &drift3, t2);
         assert_eq!(fire_out.effects().len(), 1, "a burst born past the PersistUntil expiry fires");
         assert!(
-            e.subs
+            engine
+                .subs
                 .get(sub)
                 .and_then(specter_core::Sub::fire_history)
                 .is_some_and(|h| h.fire_count > 0),
@@ -6211,24 +6334,24 @@ mod tests {
     /// consumes it.
     #[test]
     fn cold_seed_over_an_unchanged_tree_pins_and_preserves_window() {
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
 
         // Arm a one-shot window on the now-Idle Profile.
-        e.step(Input::ArmAbsorb { sub, duration: None }, now);
+        engine.step(Input::ArmAbsorb { sub, duration: None }, now);
 
         // SensorOverflow reseeds the Idle Profile into a cold Seed burst, reading at its birth, born
         // fold-latched (the window is live at its birth).
-        let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, now);
+        let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, now);
         assert!(
-            e.profiles.get(profile).unwrap().state().is_fold_latched(),
+            engine.profiles.get(profile).unwrap().state().is_fold_latched(),
             "the cold Seed is born fold-latched under the live window",
         );
 
         // Answer the cold Seed's probe Authoritative with the baseline's tree: the view equals its
         // baseline, so it pins and the fold is inert.
-        let seed_out = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
+        let seed_out = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
         assert!(seed_out.effects().is_empty(), "a reseed over an unchanged tree runs nothing");
         assert!(
             !seed_out
@@ -6238,11 +6361,11 @@ mod tests {
             "a redundant Cold Seed pins silently — no QuiescenceAbsorbed",
         );
         assert!(
-            e.profiles.get(profile).unwrap().absorb_window().is_some(),
+            engine.profiles.get(profile).unwrap().absorb_window().is_some(),
             "the pin did NOT consume the window",
         );
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_count(),
+            engine.profiles.get(profile).unwrap().absorb_count(),
             0,
             "a redundant Cold Seed records no fold",
         );
@@ -6250,18 +6373,18 @@ mod tests {
         // The surviving window now covers the first genuinely-fireable burst: a Standard drift burst
         // folds and consumes it.
         let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 9)]);
-        let fold_out = drive_standard_verdict(&mut e, profile, root, &drift, now);
+        let fold_out = drive_standard_verdict(&mut engine, profile, root, &drift, now);
         assert!(
             fold_out.effects().is_empty(),
             "the preserved window folds the first fireable burst"
         );
-        assert_eq!(e.profiles.get(profile).unwrap().absorb_count(), 1);
+        assert_eq!(engine.profiles.get(profile).unwrap().absorb_count(), 1);
         assert!(
-            e.profiles.get(profile).unwrap().absorb_window().is_none(),
+            engine.profiles.get(profile).unwrap().absorb_window().is_none(),
             "the first fireable fold finally consumes the ConsumeOnFirst window",
         );
         assert_eq!(
-            e.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
+            engine.subs.get(sub).and_then(specter_core::Sub::fire_history).map(|h| h.fire_count),
             Some(0),
             "the fireable burst folded, not fired"
         );
@@ -6272,40 +6395,43 @@ mod tests {
     /// `Residual::into_pre_fire`) freezes the live window at its birth and folds at its verdict.
     #[test]
     fn residual_restart_under_window_folds() {
-        let (mut e, profile, sub, root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
         let now = Instant::now();
         // Fire once (real Effect), then drive the burst into Rebasing with an event said there, so
         // the rebase response restarts a fresh Standard burst.
-        let stable_out = drive_to_first_effect(&mut e, profile, root, now);
+        let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
         assert_eq!(stable_out.effects().len(), 1, "first burst fires a real Effect");
         let effect = &stable_out.effects()[0];
 
         // The descendant the fire created — an event on it after the exit is the residual's.
-        let child =
-            e.tree.find(Some(root), "a.rs").expect("the standard burst's reconcile created a.rs");
+        let child = engine
+            .tree
+            .find(Some(root), "a.rs")
+            .expect("the standard burst's reconcile created a.rs");
 
         // The command wrote its tree, so its completion sends the rebase (probe in flight).
         let rebasing_at = now + SETTLE * 2;
-        let rearm_out = crate::testkit::complete_effect_to_rebasing(&mut e, effect, rebasing_at);
-        let rebase_corr = crate::testkit::first_probe_correlation(&rearm_out)
+        let rearm_out =
+            crate::testkit::complete_effect_to_rebasing(&mut engine, effect, rebasing_at);
+        let rebase_correlation = crate::testkit::first_probe_correlation(&rearm_out)
             .expect("Rebasing probe in flight after the run's last completion");
 
         // Arm the window DURING post-fire (Rebasing) — it cannot retro-latch a PostFire burst
         // (no-op), but it stands for the next pre-fire birth, including the residual restart.
-        e.step(Input::ArmAbsorb { sub, duration: None }, rebasing_at);
+        engine.step(Input::ArmAbsorb { sub, duration: None }, rebasing_at);
 
         // FsEvent during the Rebasing round-trip → absorbed into the final-window residual.
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
             rebasing_at + Duration::from_millis(1),
         );
 
         // Authoritative rebase response with a non-empty residual ⇒ restart.
         let restart_at = rebasing_at + Duration::from_millis(2);
-        let _ = e.step(
+        let _ = engine.step(
             Input::ProbeResponse(ProbeResponse {
                 owner: profile,
-                correlation: rebase_corr,
+                correlation: rebase_correlation,
                 outcome: ProbeOutcome::SubtreeProven {
                     snapshot: dir_snapshot(&[("a.rs", EntryKind::File, 1)]),
                     authority: ProofAuthority::Authoritative,
@@ -6318,31 +6444,31 @@ mod tests {
         // fold-latched. The latch read is sealed to core; assert it through the public
         // `is_fold_latched()` accessor before destructuring the burst.
         assert!(
-            e.profiles.get(profile).unwrap().state().is_fold_latched(),
+            engine.profiles.get(profile).unwrap().state().is_fold_latched(),
             "the restarted burst froze the live window at its birth",
         );
-        let settle_timer = match e.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(pre), _) => match &pre.phase {
+        let settle_timer = match engine.profiles.get(profile).unwrap().state() {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Batching { timer: settle_timer, .. } => *settle_timer,
                 other => panic!("residual restart re-enters Batching; got {other:?}"),
             },
             other => panic!("expected a restarted Active(PreFire) burst; got {other:?}"),
         };
-        let absorb_count_before = e.profiles.get(profile).unwrap().absorb_count();
-        let fire_count_before = e.subs.get(sub).unwrap().fire_history().unwrap().fire_count;
+        let absorb_count_before = engine.profiles.get(profile).unwrap().absorb_count();
+        let fire_count_before = engine.subs.get(sub).unwrap().fire_history().unwrap().fire_count;
 
         // Drive the restarted burst to its verdict over `a.rs` grown in place — a move its event
         // announced, over a tree the rebase pinned without it — so it folds.
-        let _ = e.step(
+        let _ = engine.step(
             Input::TimerExpired { profile, kind: TimerKind::Settle, id: settle_timer },
             restart_at + SETTLE,
         );
         let fold_out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             proven(dir_snapshot_nested(&[(
                 "a.rs",
-                ChildEntry::Leaf(file_tree_snap(EntryKind::File, 1, UNIX_EPOCH, 1)),
+                ChildEntry::Leaf(leaf_entry(EntryKind::File, 1, UNIX_EPOCH, 1)),
             )])),
             restart_at + SETTLE + Duration::from_millis(1),
         );
@@ -6356,30 +6482,31 @@ mod tests {
             "the residual-restart fold emits QuiescenceAbsorbed",
         );
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_count(),
+            engine.profiles.get(profile).unwrap().absorb_count(),
             absorb_count_before + 1,
             "the residual-restart fold bumps absorb_count",
         );
         assert_eq!(
-            e.subs.get(sub).unwrap().fire_history().unwrap().fire_count,
+            engine.subs.get(sub).unwrap().fire_history().unwrap().fire_count,
             fire_count_before,
             "the fold did not fire — fire_count unchanged across the restart fold",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     /// `on_arm_absorb` window math, asserted via `Profile::absorb_window()` and the `AbsorbArmed`
-    /// diagnostic. `None` ⇒ `(now + settle, ConsumeOnFirst)`; `Some(d)` ⇒ `(now + d, PersistUntil)`.
+    /// diagnostic. `None` ⇒ `(now + settle, ConsumeOnFirst)`; `Some(duration)` ⇒ `(now + duration,
+    /// PersistUntil)`.
     #[test]
     fn on_arm_absorb_derives_window_from_duration() {
-        let (mut e, profile, sub, _root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut e, profile);
+        let (mut engine, profile, sub, _root, _now) = engine_with_attached_sub();
+        complete_seed_burst(&mut engine, profile);
         let now = Instant::now();
 
         // None ⇒ default one-shot, expiry = now + settle.
-        let none_out = e.step(Input::ArmAbsorb { sub, duration: None }, now);
+        let none_out = engine.step(Input::ArmAbsorb { sub, duration: None }, now);
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_window(),
+            engine.profiles.get(profile).unwrap().absorb_window(),
             Some(&specter_core::AbsorbWindow {
                 expiry: now + SETTLE,
                 mode: specter_core::AbsorbMode::ConsumeOnFirst,
@@ -6396,12 +6523,12 @@ mod tests {
         );
 
         // Some(d) ⇒ time-boxed, expiry = now + d, PersistUntil (last-writer-wins).
-        let d = Duration::from_secs(30);
-        let some_out = e.step(Input::ArmAbsorb { sub, duration: Some(d) }, now);
+        let duration = Duration::from_secs(30);
+        let some_out = engine.step(Input::ArmAbsorb { sub, duration: Some(duration) }, now);
         assert_eq!(
-            e.profiles.get(profile).unwrap().absorb_window(),
+            engine.profiles.get(profile).unwrap().absorb_window(),
             Some(&specter_core::AbsorbWindow {
-                expiry: now + d,
+                expiry: now + duration,
                 mode: specter_core::AbsorbMode::PersistUntil,
             }),
             "Some(d) ⇒ (now + d, PersistUntil)",
@@ -6422,37 +6549,38 @@ mod tests {
     /// Profiles — so the window is armed here through the core edge.
     #[test]
     fn absorb_window_is_inert_for_discovery() {
-        let mut e = Engine::new();
-        let data = crate::testkit::pre_place_dir(&mut e, &["data"]);
+        let mut engine = Engine::new();
+        let data = crate::testkit::pre_place_dir(&mut engine, &["data"]);
         let now = Instant::now();
-        let (sub, profile) = crate::testkit::attach_discovery(&mut e, "disc", "/data/*", now);
+        let (sub, profile) = crate::testkit::attach_discovery(&mut engine, "disc", "/data/*", now);
         let t1 = crate::testkit::seed_to_idle(
-            &mut e,
+            &mut engine,
             profile,
             &specter_core::testkit::dir_snapshot(&[]),
             now,
         );
-        e.profiles
+        engine
+            .profiles
             .get_mut(profile)
             .unwrap()
             .arm_absorb(t1 + Duration::from_mins(1), specter_core::AbsorbMode::PersistUntil);
 
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             t1,
         );
         assert!(
-            e.profiles.get(profile).unwrap().state().is_fold_latched(),
+            engine.profiles.get(profile).unwrap().state().is_fold_latched(),
             "premise: the burst is born fold-latched under the window",
         );
         // `x`, seen for the first time, reopens the pass; the read a `DISCOVERY_SETTLE` on mints it.
         let verified = crate::testkit::conclude_with(
-            &mut e,
+            &mut engine,
             profile,
             || proven(specter_core::testkit::dir_snapshot(&[("x", EntryKind::Dir, 1)])),
             t1,
         );
-        assert_eq!(e.subs.minted(sub).len(), 1, "the pass mints under the window");
+        assert_eq!(engine.subs.minted(sub).len(), 1, "the pass mints under the window");
         assert!(
             !verified
                 .out
@@ -6461,7 +6589,7 @@ mod tests {
                 .any(|d| matches!(d, Diagnostic::QuiescenceAbsorbed { .. })),
             "a chain verdict folds nothing",
         );
-        let _ = e.cancel_all_probes();
+        let _ = engine.cancel_all_probes();
     }
 
     // ---------- Property tests ----------
@@ -6514,17 +6642,17 @@ mod tests {
         /// Apply `action` to a freshly-attached single-Profile engine; collect the `StepOutput` from
         /// each step, and note in `last` what it emitted for the next action to answer.
         fn run_action(
-            e: &mut Engine, sub: specter_core::SubId, resource: ResourceId, action: Action,
+            engine: &mut Engine, sub: specter_core::SubId, resource: ResourceId, action: Action,
             t: &mut Instant, last: &mut Last,
         ) -> StepOutput {
-            let profile = e.subs.get(sub).unwrap().profile();
+            let profile = engine.subs.get(sub).unwrap().profile();
             let out = match action {
-                Action::FsEvent(event) => e.step(Input::FsEvent { resource, event }, *t),
-                Action::AdvanceTime(ms) => {
-                    *t += Duration::from_millis(u64::from(ms));
+                Action::FsEvent(event) => engine.step(Input::FsEvent { resource, event }, *t),
+                Action::AdvanceTime(millis) => {
+                    *t += Duration::from_millis(u64::from(millis));
                     let mut combined = StepOutput::default();
-                    while let Some(entry) = e.pop_expired(*t) {
-                        let s = e.step(
+                    while let Some(entry) = engine.pop_expired(*t) {
+                        let timer_out = engine.step(
                             Input::TimerExpired {
                                 profile: entry.profile,
                                 kind: entry.kind,
@@ -6532,20 +6660,20 @@ mod tests {
                             },
                             *t,
                         );
-                        last.probe = first_probe_correlation(&s).or(last.probe);
-                        combined.extend([s]);
+                        last.probe = first_probe_correlation(&timer_out).or(last.probe);
+                        combined.extend([timer_out]);
                     }
                     combined
                 }
                 Action::Probe => {
-                    let snap = dir_snapshot(&[]);
-                    let corr = last.probe.unwrap_or_default();
-                    e.step(
+                    let snapshot = dir_snapshot(&[]);
+                    let correlation = last.probe.unwrap_or_default();
+                    engine.step(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
-                            correlation: corr,
+                            correlation,
                             outcome: ProbeOutcome::SubtreeProven {
-                                snapshot: snap,
+                                snapshot,
                                 authority: ProofAuthority::Authoritative,
                             },
                         }),
@@ -6553,22 +6681,22 @@ mod tests {
                     )
                 }
                 Action::ProbeVanished => {
-                    let corr = last.probe.unwrap_or_default();
-                    e.step(
+                    let correlation = last.probe.unwrap_or_default();
+                    engine.step(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
-                            correlation: corr,
+                            correlation,
                             outcome: ProbeOutcome::Vanished,
                         }),
                         *t,
                     )
                 }
                 Action::ProbeFailed(errno) => {
-                    let corr = last.probe.unwrap_or_default();
-                    e.step(
+                    let correlation = last.probe.unwrap_or_default();
+                    engine.step(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
-                            correlation: corr,
+                            correlation,
                             outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno }),
                         }),
                         *t,
@@ -6584,7 +6712,7 @@ mod tests {
                             outcome: EffectOutcome::Ok,
                         },
                     };
-                    e.step(Input::EffectComplete(completion), *t)
+                    engine.step(Input::EffectComplete(completion), *t)
                 }
             };
 
@@ -6597,12 +6725,12 @@ mod tests {
         }
 
         fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {
-            let mut e = Engine::new();
-            let resource = e.tree.ensure_root("anchor", ResourceRole::User);
-            e.tree.set_kind(resource, ResourceKind::Dir);
+            let mut engine = Engine::new();
+            let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
+            engine.tree.set_kind(resource, ResourceKind::Dir);
             let now = Instant::now();
             let (sub, _, out) = attach_returning(
-                &mut e,
+                &mut engine,
                 "test",
                 SubAttachAnchor::Resource(resource),
                 SubtreeScan::builder().build(),
@@ -6611,7 +6739,7 @@ mod tests {
                 now,
             );
             let probe = first_probe_correlation(&out);
-            (e, sub, resource, now, Last { probe, effect: None })
+            (engine, sub, resource, now, Last { probe, effect: None })
         }
 
         proptest! {
@@ -6626,11 +6754,11 @@ mod tests {
             fn prop_step_output_sorted_after_every_step(
                 actions in prop::collection::vec(arb_action(), 0..16),
             ) {
-                let (mut e, sub, resource, mut t, mut last) =
+                let (mut engine, sub, resource, mut t, mut last) =
                     fresh_engine_with_sub();
 
                 for action in actions {
-                    let out = run_action(&mut e, sub, resource, action, &mut t, &mut last);
+                    let out = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
 
                     // watch_ops sorted by ResourceId.
                     let watch_keys: Vec<_> = out
@@ -6652,7 +6780,7 @@ mod tests {
                     sorted_p.sort();
                     prop_assert_eq!(probe_keys, sorted_p);
                 }
-                let _ = e.cancel_all_probes();
+                let _ = engine.cancel_all_probes();
             }
 
             /// At most one outstanding ProbeRequest per Profile. Track outstanding probes via
@@ -6661,9 +6789,9 @@ mod tests {
             fn prop_at_most_one_outstanding_probe(
                 actions in prop::collection::vec(arb_action(), 0..16),
             ) {
-                let (mut e, sub, resource, mut t, mut last) =
+                let (mut engine, sub, resource, mut t, mut last) =
                     fresh_engine_with_sub();
-                let profile = e.subs.get(sub).unwrap().profile();
+                let profile = engine.subs.get(sub).unwrap().profile();
 
                 // attach_sub's Seed reads at its birth: its probe is outstanding before any action.
                 let mut outstanding = u32::from(last.probe.is_some());
@@ -6673,7 +6801,7 @@ mod tests {
                         action,
                         Action::Probe | Action::ProbeVanished | Action::ProbeFailed(_)
                     );
-                    let out = run_action(&mut e, sub, resource, action, &mut t, &mut last);
+                    let out = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
 
                     // Each Probe op increments; each Cancel and each accepted ProbeResponse
                     // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
@@ -6693,8 +6821,8 @@ mod tests {
                     // If a ProbeResponse action was injected and didn't cause a stale-diagnostic,
                     // the outstanding probe is consumed.
                     if was_probe {
-                        let stale = out.diagnostics.iter().any(|d| {
-                            matches!(d, Diagnostic::StaleProbeResponse { .. })
+                        let stale = out.diagnostics.iter().any(|diagnostic| {
+                            matches!(diagnostic, Diagnostic::StaleProbeResponse { .. })
                         });
                         if !stale {
                             outstanding = outstanding.saturating_sub(1);
@@ -6712,14 +6840,14 @@ mod tests {
                     // returns `Option<ProbeCorrelation>` so `<= 1` is trivially true; the assertion
                     // is a regression guard against a future widening of the per-owner slot shape.
                     let probing_count =
-                        u32::from(e.pending_probe_for(profile).is_some());
+                        u32::from(engine.pending_probe_for(profile).is_some());
                     prop_assert!(
                         probing_count <= 1,
                         "representability: a Profile's single state-resident ProbeSlot \
                          carries at most one in-flight probe",
                     );
                 }
-                let _ = e.cancel_all_probes();
+                let _ = engine.cancel_all_probes();
             }
 
             /// `prop_seed_burst_without_activity_emits_no_effects`: from a fresh attach with **no
@@ -6733,11 +6861,11 @@ mod tests {
                     Just(2),  // Failed
                 ],
             ) {
-                let (mut e, sub, _resource, now, _last) =
+                let (mut engine, sub, _resource, now, _last) =
                     fresh_engine_with_sub();
-                let profile = e.subs.get(sub).unwrap().profile();
+                let profile = engine.subs.get(sub).unwrap().profile();
                 // The Seed's read at its birth is in flight; answer it with the random outcome.
-                assert_seed_verifying(&e);
+                assert_seed_verifying(&engine);
                 let outcome = match seed_outcome {
                     0 => ProbeOutcome::SubtreeProven {
                         snapshot: dir_snapshot(&[]),
@@ -6746,7 +6874,7 @@ mod tests {
                     1 => ProbeOutcome::Vanished,
                     _ => ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
                 };
-                let out = answer_probe(&mut e, profile, outcome, now + SETTLE);
+                let out = answer_probe(&mut engine, profile, outcome, now + SETTLE);
                 prop_assert!(
                     out.effects().is_empty(),
                     "a fresh Seed that witnessed no activity emits no Effects"
@@ -6762,21 +6890,21 @@ mod tests {
             fn prop_single_profile_never_has_holding_descendant(
                 actions in prop::collection::vec(arb_action(), 0..16),
             ) {
-                let (mut e, sub, resource, mut t, mut last) =
+                let (mut engine, sub, resource, mut t, mut last) =
                     fresh_engine_with_sub();
-                let profile = e.subs.get(sub).unwrap().profile();
+                let profile = engine.subs.get(sub).unwrap().profile();
                 for action in actions {
-                    let _ = run_action(&mut e, sub, resource, action, &mut t, &mut last);
-                    if e.profiles.get(profile).is_some() {
+                    let _ = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
+                    if engine.profiles.get(profile).is_some() {
                         prop_assert!(!crate::coverage::has_holding_descendant(
-                            &e.tree,
-                            &e.profiles,
+                            &engine.tree,
+                            &engine.profiles,
                             profile,
                             &mut specter_core::ScanPath::default(),
                         ));
                     }
                 }
-                let _ = e.cancel_all_probes();
+                let _ = engine.cancel_all_probes();
             }
 
             /// `prop_step_is_total` — for any input sequence on a fresh engine, no panic in release.
@@ -6785,13 +6913,13 @@ mod tests {
             fn prop_step_is_total(
                 actions in prop::collection::vec(arb_action(), 0..32),
             ) {
-                let (mut e, sub, resource, mut t, mut last) =
+                let (mut engine, sub, resource, mut t, mut last) =
                     fresh_engine_with_sub();
                 for action in actions {
-                    let _ = run_action(&mut e, sub, resource, action, &mut t, &mut last);
+                    let _ = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
                 }
                 prop_assert!(true);
-                let _ = e.cancel_all_probes();
+                let _ = engine.cancel_all_probes();
             }
         }
     }

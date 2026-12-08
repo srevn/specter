@@ -163,69 +163,69 @@ mod tests {
     use super::{PathError, canonicalize_lenient};
     use std::path::{Path, PathBuf};
 
-    fn canon_tempdir(td: &tempfile::TempDir) -> PathBuf {
-        td.path().canonicalize().expect("tempdir canonicalizes")
+    fn canonical_temp_dir(temp_dir: &tempfile::TempDir) -> PathBuf {
+        temp_dir.path().canonicalize().expect("tempdir canonicalizes")
     }
 
     #[test]
     fn relative_path_rejected() {
-        let err = canonicalize_lenient(Path::new("relative/path")).unwrap_err();
-        assert!(matches!(err, PathError::NonAbsolute));
+        let error = canonicalize_lenient(Path::new("relative/path")).unwrap_err();
+        assert!(matches!(error, PathError::NonAbsolute));
     }
 
     #[test]
     fn empty_path_rejected() {
-        let err = canonicalize_lenient(Path::new("")).unwrap_err();
-        assert!(matches!(err, PathError::Empty));
+        let error = canonicalize_lenient(Path::new("")).unwrap_err();
+        assert!(matches!(error, PathError::Empty));
     }
 
     #[test]
     fn tilde_path_rejected_as_non_absolute() {
-        let err = canonicalize_lenient(Path::new("~/foo")).unwrap_err();
-        assert!(matches!(err, PathError::NonAbsolute));
+        let error = canonicalize_lenient(Path::new("~/foo")).unwrap_err();
+        assert!(matches!(error, PathError::NonAbsolute));
     }
 
     #[test]
     fn parent_dir_component_rejected() {
-        let err = canonicalize_lenient(Path::new("/srv/missing/..")).unwrap_err();
-        assert!(matches!(err, PathError::ContainsParentDir), "got {err:?}");
+        let error = canonicalize_lenient(Path::new("/srv/missing/..")).unwrap_err();
+        assert!(matches!(error, PathError::ContainsParentDir), "got {error:?}");
     }
 
     /// `.` is intentionally accepted by pre-norm because `Path::components` normalises it away in
     /// every non-leading position. The kernel canonicalises the input as if the `.` were absent.
     #[test]
     fn cur_dir_component_silently_normalized() {
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let with_dot = td.path().join(".").join("missing-leaf");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let with_dot = temp_dir.path().join(".").join("missing-leaf");
         let result = canonicalize_lenient(&with_dot).unwrap();
-        assert_eq!(result, canon.join("missing-leaf"));
+        assert_eq!(result, canonical.join("missing-leaf"));
     }
 
     #[test]
     fn existing_directory_canonicalizes() {
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let result = canonicalize_lenient(td.path()).unwrap();
-        assert_eq!(result, canon);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let result = canonicalize_lenient(temp_dir.path()).unwrap();
+        assert_eq!(result, canonical);
     }
 
     #[test]
     fn missing_leaf_in_existing_parent() {
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let leaf = td.path().join("does-not-exist");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let leaf = temp_dir.path().join("does-not-exist");
         let result = canonicalize_lenient(&leaf).unwrap();
-        assert_eq!(result, canon.join("does-not-exist"));
+        assert_eq!(result, canonical.join("does-not-exist"));
     }
 
     #[test]
     fn deeply_pending_path_walks_up_to_existing_ancestor() {
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let pending = td.path().join("a").join("b").join("c").join("leaf.txt");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let pending = temp_dir.path().join("a").join("b").join("c").join("leaf.txt");
         let result = canonicalize_lenient(&pending).unwrap();
-        assert_eq!(result, canon.join("a").join("b").join("c").join("leaf.txt"));
+        assert_eq!(result, canonical.join("a").join("b").join("c").join("leaf.txt"));
     }
 
     #[test]
@@ -244,11 +244,11 @@ mod tests {
     fn symlinked_existing_prefix_resolves_through() {
         use std::os::unix::fs::symlink;
 
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let target_dir = canon.join("real");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let target_dir = canonical.join("real");
         std::fs::create_dir(&target_dir).unwrap();
-        let link = canon.join("link");
+        let link = canonical.join("link");
         symlink(&target_dir, &link).unwrap();
 
         let pending = link.join("nope").join("leaf");
@@ -260,23 +260,23 @@ mod tests {
     fn broken_symlink_leaf_treated_as_pending() {
         use std::os::unix::fs::symlink;
 
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let link = canon.join("dangling");
-        symlink(canon.join("missing-target"), &link).unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let link = canonical.join("dangling");
+        symlink(canonical.join("missing-target"), &link).unwrap();
 
         let result = canonicalize_lenient(&link).unwrap();
-        assert_eq!(result, canon.join("dangling"));
+        assert_eq!(result, canonical.join("dangling"));
     }
 
     #[test]
     fn dangling_symlink_midpath_treated_as_pending() {
         use std::os::unix::fs::symlink;
 
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let dangling = canon.join("dangling");
-        symlink(canon.join("never-exists"), &dangling).unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let dangling = canonical.join("dangling");
+        symlink(canonical.join("never-exists"), &dangling).unwrap();
         let pending = dangling.join("leaf");
 
         // Walk-up pops past the dangling symlink (which fails NotFound because its target doesn't
@@ -292,14 +292,14 @@ mod tests {
         // to `Inaccessible`. Exercises the arm that maps any non-`NotFound` I/O error to
         // `Inaccessible`, without root-skip gymnastics. EACCES via `chmod 0` follows the same code
         // path; verified manually (we can't drop privileges inside a test process).
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
-        let file = canon.join("regular-file");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
+        let file = canonical.join("regular-file");
         std::fs::write(&file, b"hi").unwrap();
         let bad = file.join("nonexistent-child");
 
-        let err = canonicalize_lenient(&bad).unwrap_err();
-        assert!(matches!(err, PathError::Inaccessible { .. }), "got {err:?}");
+        let error = canonicalize_lenient(&bad).unwrap_err();
+        assert!(matches!(error, PathError::Inaccessible { .. }), "got {error:?}");
     }
 
     /// Non-UTF-8 must surface via the `enforce_utf8` arm. Linux-only: ext4 / tmpfs accept raw bytes
@@ -311,15 +311,15 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::symlink;
 
-        let td = tempfile::tempdir().unwrap();
-        let canon = canon_tempdir(&td);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let canonical = canonical_temp_dir(&temp_dir);
         let bad_name = std::ffi::OsStr::from_bytes(b"non\xffutf8");
-        let bad_dir = canon.join(bad_name);
+        let bad_dir = canonical.join(bad_name);
         std::fs::create_dir(&bad_dir).expect("non-UTF-8 dir create");
-        let link = canon.join("link");
+        let link = canonical.join("link");
         symlink(&bad_dir, &link).expect("symlink to non-UTF-8 target");
 
-        let err = canonicalize_lenient(&link).unwrap_err();
-        assert!(matches!(err, PathError::NonUtf8 { .. }), "got {err:?}");
+        let error = canonicalize_lenient(&link).unwrap_err();
+        assert!(matches!(error, PathError::NonUtf8 { .. }), "got {error:?}");
     }
 }

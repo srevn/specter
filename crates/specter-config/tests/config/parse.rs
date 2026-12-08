@@ -10,33 +10,33 @@ use std::time::Duration;
 
 #[test]
 fn minimal_fixture_round_trips() {
-    let cfg = load("minimal.toml").unwrap();
-    assert_eq!(cfg.watches.len(), 1);
-    assert_eq!(cfg.watches[0].name, "build");
+    let config = load("minimal.toml").unwrap();
+    assert_eq!(config.watches.len(), 1);
+    assert_eq!(config.watches[0].name, "build");
 }
 
 #[test]
 fn full_fixture_round_trips_every_field() {
-    let cfg = load("full.toml").unwrap();
-    assert_eq!(cfg.log.level, specter_config::LogLevel::Debug);
-    assert_eq!(cfg.log.destination, specter_config::LogDestination::Stderr);
-    assert_eq!(cfg.watches.len(), 1);
-    let w = &cfg.watches[0];
-    assert_eq!(w.name, "build");
-    assert_eq!(w.scope, EffectScope::SubtreeRoot);
-    assert_eq!(w.settle, Duration::from_millis(500));
-    assert_eq!(w.max_settle, Duration::from_secs(30));
+    let config = load("full.toml").unwrap();
+    assert_eq!(config.log.level, specter_config::LogLevel::Debug);
+    assert_eq!(config.log.destination, specter_config::LogDestination::Stderr);
+    assert_eq!(config.watches.len(), 1);
+    let watch = &config.watches[0];
+    assert_eq!(watch.name, "build");
+    assert_eq!(watch.scope, EffectScope::SubtreeRoot);
+    assert_eq!(watch.settle, Duration::from_millis(500));
+    assert_eq!(watch.max_settle, Duration::from_secs(30));
     let glob = |source| GlobPattern::compile(source).expect("fixture glob compiles");
     assert_eq!(
-        w.scan,
+        watch.scan,
         SubtreeScan::builder()
             .pattern(glob("**/*.{c,h,rs}"))
             .excludes([glob("target/**"), glob("**/node_modules/**")])
             .max_depth(NonZeroU32::new(5))
             .build()
     );
-    assert_eq!(w.events, ClassSet::STRUCTURE | ClassSet::CONTENT);
-    let SpawnBody::Exec(exec) = &w.program.ops()[0].body() else {
+    assert_eq!(watch.events, ClassSet::STRUCTURE | ClassSet::CONTENT);
+    let SpawnBody::Exec(exec) = &watch.program.ops()[0].body() else {
         panic!("expected SpawnBody::Exec");
     };
     assert_eq!(exec.argv().len(), 3);
@@ -48,73 +48,73 @@ fn full_fixture_round_trips_every_field() {
 
 #[test]
 fn three_watches_preserves_source_order() {
-    let cfg = load("three-watches.toml").unwrap();
-    let names: Vec<&str> = cfg.watches.iter().map(|w| w.name.as_str()).collect();
+    let config = load("three-watches.toml").unwrap();
+    let names: Vec<&str> = config.watches.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(names, vec!["build", "lint", "fmt"]);
-    assert_eq!(cfg.watches[2].scope, EffectScope::PerStableFile);
-    assert_eq!(cfg.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
-    assert_eq!(cfg.watches[1].events, ClassSet::DEFAULT_SUBTREE_ROOT);
-    assert_eq!(cfg.watches[2].events, ClassSet::DEFAULT_PER_FILE);
+    assert_eq!(config.watches[2].scope, EffectScope::PerStableFile);
+    assert_eq!(config.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
+    assert_eq!(config.watches[1].events, ClassSet::DEFAULT_SUBTREE_ROOT);
+    assert_eq!(config.watches[2].events, ClassSet::DEFAULT_PER_FILE);
 }
 
 #[test]
 fn unicode_name_preserved_byte_equal() {
-    let cfg = load("unicode-name.toml").unwrap();
-    assert_eq!(cfg.watches[0].name, "build-🚀");
+    let config = load("unicode-name.toml").unwrap();
+    assert_eq!(config.watches[0].name, "build-🚀");
 }
 
 #[test]
 fn pending_path_round_trips_via_lenient_canonicalization() {
-    let td = tempfile::tempdir().unwrap();
-    let pending = td.path().join("missing").join("leaf.txt");
+    let temp_dir = tempfile::tempdir().unwrap();
+    let pending = temp_dir.path().join("missing").join("leaf.txt");
     let toml = format!(
         "[[watch]]\nname = \"p\"\npath = \"{}\"\nactions = [{{ exec = [\"echo\"] }}]",
         pending.display(),
     );
-    let cfg = Config::from_str(&toml).unwrap();
-    let canon_td = td.path().canonicalize().unwrap();
+    let config = Config::from_str(&toml).unwrap();
+    let canonical_temp_dir = temp_dir.path().canonicalize().unwrap();
     assert_eq!(
-        cfg.watches[0].target,
-        WatchTarget::Static(canon_td.join("missing").join("leaf.txt")),
+        config.watches[0].target,
+        WatchTarget::Static(canonical_temp_dir.join("missing").join("leaf.txt")),
     );
 }
 
 #[test]
 fn invalid_glob_fixture_yields_validate_error() {
-    let err = load("invalid-glob.toml").unwrap_err();
-    let errors = validation_errors(err);
+    let error = load("invalid-glob.toml").unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::InvalidGlob));
 }
 
 #[test]
 fn unknown_placeholder_fixture_yields_validate_error() {
-    let err = load("unknown-placeholder.toml").unwrap_err();
-    let errors = validation_errors(err);
+    let error = load("unknown-placeholder.toml").unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::UnknownPlaceholder));
 }
 
 #[test]
 fn unknown_field_fixture_yields_parse_error() {
-    let err = load("unknown-field.toml").unwrap_err();
-    assert!(matches!(err, ConfigError::Parse { .. }));
+    let error = load("unknown-field.toml").unwrap_err();
+    assert!(matches!(error, ConfigError::Parse { .. }));
 }
 
 #[test]
 fn duplicate_name_fixture_yields_validate_error() {
-    let err = load("duplicate-name.toml").unwrap_err();
-    let errors = validation_errors(err);
+    let error = load("duplicate-name.toml").unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::DuplicateName));
 }
 
 #[test]
 fn all_defaults_fixture_applies_documented_defaults() {
-    let cfg = load("all-defaults.toml").unwrap();
-    let w = &cfg.watches[0];
-    assert_eq!(w.scan, SubtreeScan::builder().build());
-    assert_eq!(w.scope, EffectScope::SubtreeRoot);
-    assert_eq!(w.settle, Duration::from_millis(200));
-    assert_eq!(w.max_settle, Duration::from_hours(1));
-    assert_eq!(w.events, ClassSet::DEFAULT_SUBTREE_ROOT);
+    let config = load("all-defaults.toml").unwrap();
+    let watch = &config.watches[0];
+    assert_eq!(watch.scan, SubtreeScan::builder().build());
+    assert_eq!(watch.scope, EffectScope::SubtreeRoot);
+    assert_eq!(watch.settle, Duration::from_millis(200));
+    assert_eq!(watch.max_settle, Duration::from_hours(1));
+    assert_eq!(watch.events, ClassSet::DEFAULT_SUBTREE_ROOT);
 }
 
 /// `enabled` is typed as `Option<bool>` in `RawWatch`; toml's standard type-check rejects non-bool
@@ -124,8 +124,8 @@ fn all_defaults_fixture_applies_documented_defaults() {
 fn enabled_string_value_yields_parse_error() {
     let toml = "[[watch]]\nname = \"a\"\npath = \"/\"\n\
                 actions = [{ exec = [\"echo\"] }]\nenabled = \"true\"";
-    let err = Config::from_str(toml).unwrap_err();
-    assert!(matches!(err, ConfigError::Parse { .. }), "got {err:?}");
+    let error = Config::from_str(toml).unwrap_err();
+    assert!(matches!(error, ConfigError::Parse { .. }), "got {error:?}");
 }
 
 /// Per-action `timeout` (a duration string at the TOML layer) round-trips through validation into
@@ -139,8 +139,8 @@ fn exec_timeout_threads_per_action() {
                   { exec = [\"b\"] },\n\
                   { exec = [\"c\"], timeout = \"30s\" },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let timeouts: Vec<Duration> = cfg.watches[0]
+    let config = Config::from_str(toml).unwrap();
+    let timeouts: Vec<Duration> = config.watches[0]
         .program
         .ops()
         .iter()
@@ -161,8 +161,8 @@ fn exec_timeout_threads_per_action() {
 fn exec_zero_timeout_is_validation_error() {
     let toml = "[[watch]]\nname = \"t\"\npath = \"/\"\n\
                 actions = [{ exec = [\"echo\"], timeout = \"0s\" }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutZero), "got {errors:?}");
 }
 
@@ -173,8 +173,8 @@ fn exec_zero_timeout_is_validation_error() {
 fn exec_env_placeholder_lowers_into_program() {
     let toml = "[[watch]]\nname = \"e\"\npath = \"/\"\n\
                 actions = [{ exec = [\"echo\", \"${env.HOME:-/tmp}\"] }]";
-    let cfg = Config::from_str(toml).unwrap();
-    let exec = match cfg.watches[0].program.ops()[0].body() {
+    let config = Config::from_str(toml).unwrap();
+    let exec = match config.watches[0].program.ops()[0].body() {
         SpawnBody::Exec(e) => e,
         other @ SpawnBody::Pipe(_) => panic!("expected SpawnBody::Exec, got {other:?}"),
     };
@@ -195,8 +195,8 @@ fn exec_env_placeholder_lowers_into_program() {
 fn exec_env_invalid_name_yields_validation_error() {
     let toml = "[[watch]]\nname = \"e\"\npath = \"/\"\n\
                 actions = [{ exec = [\"echo\", \"${env.1HOME}\"] }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(
         errors
             .iter()
@@ -217,22 +217,22 @@ fn conditional_when_then_lowers_to_predicate_plus_then() {
                 actions = [\n\
                   { when = { exec = [\"check\"] }, then = [{ exec = [\"yes\"] }] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let p = &cfg.watches[0].program;
-    assert_eq!(p.ops().len(), 2);
+    let config = Config::from_str(toml).unwrap();
+    let program = &config.watches[0].program;
+    assert_eq!(program.ops().len(), 2);
     // Predicate op (cursor 0): Exec body; on_ok continues to then-branch (op 1); on_failed = Escape
     // (no-else: terminate Ok without propagation).
-    assert!(matches!(p.ops()[0].body(), SpawnBody::Exec(_)));
-    match p.ops()[0].on_ok() {
-        BranchTarget::Continue(idx) => assert_eq!(idx.get(), 1, "predicate Ok enters then"),
+    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
+    match program.ops()[0].on_ok() {
+        BranchTarget::Continue(index) => assert_eq!(index.get(), 1, "predicate Ok enters then"),
         other => panic!("expected Continue(1), got {other:?}"),
     }
-    assert_eq!(p.ops()[0].on_failed(), BranchTarget::Escape);
+    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Escape);
     // Then-exec (cursor 1): on_ok = Escape (top-level natural completion); on_failed = Terminate
     // (stop-on-failure, outcome propagates).
-    assert!(matches!(p.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(p.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[1].on_failed(), BranchTarget::Terminate);
+    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
+    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
 }
 
 /// Conditional with `when` + `then` + `else` lowers to a three-op program whose skip past the
@@ -250,27 +250,27 @@ fn conditional_with_else_lowers_to_predicate_then_else_via_edges() {
                     then = [{ exec = [\"yes\"] }], \
                     else = [{ exec = [\"no\"] }] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let p = &cfg.watches[0].program;
-    assert_eq!(p.ops().len(), 3);
+    let config = Config::from_str(toml).unwrap();
+    let program = &config.watches[0].program;
+    assert_eq!(program.ops().len(), 3);
     // op 0: predicate
-    assert!(matches!(p.ops()[0].body(), SpawnBody::Exec(_)));
-    match p.ops()[0].on_ok() {
-        BranchTarget::Continue(idx) => assert_eq!(idx.get(), 1),
+    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
+    match program.ops()[0].on_ok() {
+        BranchTarget::Continue(index) => assert_eq!(index.get(), 1),
         other => panic!("expected Continue(1), got {other:?}"),
     }
-    match p.ops()[0].on_failed() {
-        BranchTarget::Continue(idx) => assert_eq!(idx.get(), 2),
+    match program.ops()[0].on_failed() {
+        BranchTarget::Continue(index) => assert_eq!(index.get(), 2),
         other => panic!("expected Continue(2), got {other:?}"),
     }
     // op 1: then-Exec; on_ok = Escape skips past else.
-    assert!(matches!(p.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(p.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[1].on_failed(), BranchTarget::Terminate);
+    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
+    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
     // op 2: else-Exec
-    assert!(matches!(p.ops()[2].body(), SpawnBody::Exec(_)));
-    assert_eq!(p.ops()[2].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[2].on_failed(), BranchTarget::Terminate);
+    assert!(matches!(program.ops()[2].body(), SpawnBody::Exec(_)));
+    assert_eq!(program.ops()[2].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[2].on_failed(), BranchTarget::Terminate);
 }
 
 /// `when` carries its own per-step `timeout` inside the nested `RawExec`. Confirms the predicate's
@@ -283,11 +283,11 @@ fn conditional_predicate_carries_per_step_timeout() {
                   { when = { exec = [\"check\"], timeout = \"2s\" }, \
                     then = [{ exec = [\"yes\"] }] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
+    let config = Config::from_str(toml).unwrap();
     // The predicate op (cursor 0) carries an Exec body whose timeout round-trips from TOML through
     // validation into ExecAction.timeout.
-    let p = &cfg.watches[0].program;
-    let SpawnBody::Exec(exec) = &p.ops()[0].body() else {
+    let program = &config.watches[0].program;
+    let SpawnBody::Exec(exec) = &program.ops()[0].body() else {
         panic!("expected SpawnBody::Exec for predicate");
     };
     assert_eq!(exec.timeout(), Duration::from_secs(2));
@@ -300,8 +300,8 @@ fn conditional_predicate_carries_per_step_timeout() {
 fn conditional_when_without_then_is_rejected() {
     let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
                 actions = [{ when = { exec = [\"check\"] } }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::ConditionalIncomplete), "got {errors:?}");
 }
 
@@ -311,8 +311,8 @@ fn conditional_when_without_then_is_rejected() {
 fn conditional_then_without_when_is_rejected() {
     let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
                 actions = [{ then = [{ exec = [\"y\"] }] }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::ConditionalIncomplete), "got {errors:?}");
 }
 
@@ -322,8 +322,8 @@ fn conditional_then_without_when_is_rejected() {
 fn conditional_empty_then_and_no_else_is_rejected() {
     let toml = "[[watch]]\nname = \"c\"\npath = \"/\"\n\
                 actions = [{ when = { exec = [\"check\"] }, then = [] }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::EmptyConditional), "got {errors:?}");
 }
 
@@ -337,24 +337,24 @@ fn conditional_empty_then_nonempty_else_is_allowed() {
                 actions = [\n\
                   { when = { exec = [\"check\"] }, then = [], else = [{ exec = [\"no\"] }] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let p = &cfg.watches[0].program;
-    assert_eq!(p.ops().len(), 2);
+    let config = Config::from_str(toml).unwrap();
+    let program = &config.watches[0].program;
+    assert_eq!(program.ops().len(), 2);
     // op 0: predicate
-    assert!(matches!(p.ops()[0].body(), SpawnBody::Exec(_)));
+    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
     // The empty then-block has no ops — predicate on_ok resolves to Escape (skip past else on the
     // Ok path).
-    assert_eq!(p.ops()[0].on_ok(), BranchTarget::Escape);
-    match p.ops()[0].on_failed() {
-        BranchTarget::Continue(idx) => {
-            assert_eq!(idx.get(), 1, "predicate Failed enters else-branch");
+    assert_eq!(program.ops()[0].on_ok(), BranchTarget::Escape);
+    match program.ops()[0].on_failed() {
+        BranchTarget::Continue(index) => {
+            assert_eq!(index.get(), 1, "predicate Failed enters else-branch");
         }
         other => panic!("expected Continue(1), got {other:?}"),
     }
     // op 1: else-Exec
-    assert!(matches!(p.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(p.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[1].on_failed(), BranchTarget::Terminate);
+    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
+    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
 }
 
 /// Conditional with both `exec` and `when` set is ambiguous — flagged as
@@ -366,8 +366,8 @@ fn exec_and_conditional_together_is_rejected() {
                 actions = [\n\
                   { exec = [\"a\"], when = { exec = [\"b\"] }, then = [{ exec = [\"c\"] }] },\n\
                 ]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::ActionAmbiguousVariant), "got {errors:?}");
 }
 
@@ -381,8 +381,8 @@ fn conditional_top_level_timeout_is_rejected() {
                   { when = { exec = [\"check\"] }, \
                     then = [{ exec = [\"y\"] }], timeout = \"5s\" },\n\
                 ]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(errors.iter().any(|e| e.kind == IssueKind::TimeoutNotApplicable), "got {errors:?}");
 }
 
@@ -405,27 +405,27 @@ fn nested_conditional_inside_then_lowers_recursively() {
                     then = [{ when = { exec = [\"inner\"] }, \
                               then = [{ exec = [\"y\"] }] }] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let p = &cfg.watches[0].program;
-    assert_eq!(p.ops().len(), 3);
-    for op in p.ops() {
+    let config = Config::from_str(toml).unwrap();
+    let program = &config.watches[0].program;
+    assert_eq!(program.ops().len(), 3);
+    for op in program.ops() {
         assert!(matches!(op.body(), SpawnBody::Exec(_)));
     }
     // Outer predicate's on_failed is Escape (no-else "branch, not guard").
-    assert_eq!(p.ops()[0].on_failed(), BranchTarget::Escape);
-    match p.ops()[0].on_ok() {
-        BranchTarget::Continue(idx) => assert_eq!(idx.get(), 1),
+    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Escape);
+    match program.ops()[0].on_ok() {
+        BranchTarget::Continue(index) => assert_eq!(index.get(), 1),
         other => panic!("op 0 on_ok: expected Continue(1), got {other:?}"),
     }
     // Inner predicate's on_failed is also Escape (its own no-else branch).
-    assert_eq!(p.ops()[1].on_failed(), BranchTarget::Escape);
-    match p.ops()[1].on_ok() {
-        BranchTarget::Continue(idx) => assert_eq!(idx.get(), 2),
+    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Escape);
+    match program.ops()[1].on_ok() {
+        BranchTarget::Continue(index) => assert_eq!(index.get(), 2),
         other => panic!("op 1 on_ok: expected Continue(2), got {other:?}"),
     }
     // Inner-then Exec terminates the plan.
-    assert_eq!(p.ops()[2].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[2].on_failed(), BranchTarget::Terminate);
+    assert_eq!(program.ops()[2].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[2].on_failed(), BranchTarget::Terminate);
 }
 
 /// Empty `else` array (explicit `else = []`) is normalised to "no else" — the lowered shape is
@@ -437,19 +437,19 @@ fn conditional_explicit_empty_else_normalises_to_no_else() {
                   { when = { exec = [\"check\"] }, \
                     then = [{ exec = [\"y\"] }], else = [] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let p = &cfg.watches[0].program;
-    assert_eq!(p.ops().len(), 2);
-    assert!(matches!(p.ops()[0].body(), SpawnBody::Exec(_)));
+    let config = Config::from_str(toml).unwrap();
+    let program = &config.watches[0].program;
+    assert_eq!(program.ops().len(), 2);
+    assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
     // Predicate on_failed escapes (no-else "branch, not guard").
-    assert_eq!(p.ops()[0].on_failed(), BranchTarget::Escape);
-    match p.ops()[0].on_ok() {
-        BranchTarget::Continue(idx) => assert_eq!(idx.get(), 1),
+    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Escape);
+    match program.ops()[0].on_ok() {
+        BranchTarget::Continue(index) => assert_eq!(index.get(), 1),
         other => panic!("expected Continue(1), got {other:?}"),
     }
-    assert!(matches!(p.ops()[1].body(), SpawnBody::Exec(_)));
-    assert_eq!(p.ops()[1].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[1].on_failed(), BranchTarget::Terminate);
+    assert!(matches!(program.ops()[1].body(), SpawnBody::Exec(_)));
+    assert_eq!(program.ops()[1].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[1].on_failed(), BranchTarget::Terminate);
 }
 
 /// Two-stage pipe lowers to a single op with `SpawnBody::Pipe` carrying every stage. Each stage's
@@ -463,10 +463,10 @@ fn pipe_two_stages_lowers_to_single_op() {
                     { exec = [\"sort\"] },\n\
                   ] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let p = &cfg.watches[0].program;
-    assert_eq!(p.ops().len(), 1);
-    match &p.ops()[0].body() {
+    let config = Config::from_str(toml).unwrap();
+    let program = &config.watches[0].program;
+    assert_eq!(program.ops().len(), 1);
+    match &program.ops()[0].body() {
         SpawnBody::Pipe(stages) => {
             assert_eq!(stages.stages().len(), 2);
             assert_eq!(stages.stages()[0].argv().len(), 2);
@@ -477,8 +477,8 @@ fn pipe_two_stages_lowers_to_single_op() {
         other @ SpawnBody::Exec(_) => panic!("expected SpawnBody::Pipe; got {other:?}"),
     }
     // Top-level pipe is the only op — on_ok escapes, on_failed terminates.
-    assert_eq!(p.ops()[0].on_ok(), BranchTarget::Escape);
-    assert_eq!(p.ops()[0].on_failed(), BranchTarget::Terminate);
+    assert_eq!(program.ops()[0].on_ok(), BranchTarget::Escape);
+    assert_eq!(program.ops()[0].on_failed(), BranchTarget::Terminate);
 }
 
 /// Each pipe stage carries its own per-stage `timeout`. Validation threads the Duration onto the
@@ -494,8 +494,8 @@ fn pipe_stage_timeouts_threaded_per_stage() {
                     { exec = [\"c\"], timeout = \"2s\" },\n\
                   ] },\n\
                 ]";
-    let cfg = Config::from_str(toml).unwrap();
-    let SpawnBody::Pipe(stages) = &cfg.watches[0].program.ops()[0].body() else {
+    let config = Config::from_str(toml).unwrap();
+    let SpawnBody::Pipe(stages) = &config.watches[0].program.ops()[0].body() else {
         panic!("expected SpawnBody::Pipe");
     };
     assert_eq!(stages.stages()[0].timeout(), Duration::from_millis(500));
@@ -508,8 +508,8 @@ fn pipe_stage_timeouts_threaded_per_stage() {
 fn pipe_empty_rejected() {
     let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
                 actions = [{ pipe = [] }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(
         errors.iter().any(|e| e.kind == IssueKind::EmptyPipe),
         "expected EmptyPipe; got {errors:?}",
@@ -522,8 +522,8 @@ fn pipe_empty_rejected() {
 fn pipe_single_stage_rejected() {
     let toml = "[[watch]]\nname = \"p\"\npath = \"/data\"\n\
                 actions = [{ pipe = [{ exec = [\"solo\"] }] }]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(
         errors.iter().any(|e| e.kind == IssueKind::SingleStagePipe),
         "expected SingleStagePipe; got {errors:?}",
@@ -541,8 +541,8 @@ fn pipe_top_level_timeout_rejected() {
                     { exec = [\"b\"] },\n\
                   ], timeout = \"5s\" },\n\
                 ]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(
         errors.iter().any(|e| e.kind == IssueKind::TimeoutNotApplicable),
         "expected TimeoutNotApplicable; got {errors:?}",
@@ -559,8 +559,8 @@ fn pipe_with_exec_simultaneously_rejected() {
                     { exec = [\"c\"] },\n\
                   ] },\n\
                 ]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(
         errors.iter().any(|e| e.kind == IssueKind::ActionAmbiguousVariant),
         "expected ActionAmbiguousVariant; got {errors:?}",
@@ -579,8 +579,8 @@ fn pipe_stage_with_empty_argv_rejected() {
                     { exec = [] },\n\
                   ] },\n\
                 ]";
-    let err = Config::from_str(toml).unwrap_err();
-    let errors = validation_errors(err);
+    let error = Config::from_str(toml).unwrap_err();
+    let errors = validation_errors(error);
     assert!(
         errors.iter().any(|e| e.kind == IssueKind::EmptyArgv),
         "expected EmptyArgv on stage 1; got {errors:?}",

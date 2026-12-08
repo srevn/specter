@@ -56,7 +56,7 @@ impl Case {
 /// A file made in `dir` under each of `names`, the first watched under `events` as slot `slot`, whose
 /// key it returns.
 fn watched(
-    w: &mut InotifyWatcher, slot: u64, dir: &Path, names: &[&str], events: ClassSet,
+    watcher: &mut InotifyWatcher, slot: u64, dir: &Path, names: &[&str], events: ClassSet,
 ) -> ResourceId {
     fs::create_dir(dir).unwrap();
     fs::write(dir.join(names[0]), "x").unwrap();
@@ -64,7 +64,7 @@ fn watched(
         fs::hard_link(dir.join(names[0]), dir.join(name)).unwrap();
     }
     let resource = key(slot);
-    let placed = w.watch(resource, &Arc::from(dir.join(names[0])), events);
+    let placed = watcher.watch(resource, &Arc::from(dir.join(names[0])), events);
     assert!(matches!(placed, WatchOutcome::Placed(_)), "{}: {placed:?}", dir.display());
     resource
 }
@@ -86,29 +86,29 @@ fn run_the_cases(events: ClassSet, column: usize) {
         (Case::RemovedAndMadeAgain, [removed; 2]),
         (Case::DirectoryRenamed, [None; 2]),
     ];
-    let tmp = tempfile::tempdir().unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
-    let watched: Vec<_> = (0..)
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let staged: Vec<_> = (0..)
         .zip(&cases)
-        .map(|(i, &(case, expected))| {
-            let dir = tmp.path().join(format!("d{i}"));
+        .map(|(index, &(case, expected))| {
+            let dir = temp_dir.path().join(format!("d{index}"));
             let names: &[&str] =
                 if matches!(case, Case::SecondNameRenamed) { &["f", "g"] } else { &["f"] };
-            let resource = watched(&mut w, i + 1, &dir, names, events);
+            let resource = watched(&mut watcher, index + 1, &dir, names, events);
             (case, dir, resource, expected[column])
         })
         .collect();
     // A clock tick past the watches' stats: a link made and removed moves only the status change
     // time, which a kernel that stamps by the tick moves no sooner.
-    let quiet = drain_for(&mut w, Duration::from_millis(100));
+    let quiet = drain_for(&mut watcher, Duration::from_millis(100));
     assert!(quiet.is_empty(), "the watches alone raised {quiet:?}");
 
-    let _held: Vec<File> = watched
+    let _held: Vec<File> = staged
         .iter()
         .filter_map(|(case, dir, ..)| case.apply(dir).unwrap_or_else(|e| panic!("{case:?}: {e}")))
         .collect();
-    let drawn = drain_for(&mut w, Duration::from_millis(300));
-    let wrong: Vec<_> = watched
+    let drawn = drain_for(&mut watcher, Duration::from_millis(300));
+    let wrong: Vec<_> = staged
         .iter()
         .filter_map(|&(case, _, resource, expected)| {
             let got: Vec<FsEvent> =
@@ -134,20 +134,20 @@ fn a_departure_is_told_only_where_the_name_no_longer_holds_the_file_under_conten
 /// name's move, its move-self is its departure.
 #[test]
 fn a_record_whose_look_fails_keeps_its_word() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let both = ClassSet::CONTENT | ClassSet::METADATA;
-    let [chmodded, moved] = [tmp.path().join("chmodded"), tmp.path().join("moved")];
-    let chmodded_resource = watched(&mut w, 1, &chmodded, &["f"], both);
-    let moved_resource = watched(&mut w, 2, &moved, &["f", "g"], both);
-    let _ = drain_for(&mut w, Duration::from_millis(100));
+    let [chmodded, moved] = [temp_dir.path().join("chmodded"), temp_dir.path().join("moved")];
+    let chmodded_resource = watched(&mut watcher, 1, &chmodded, &["f"], both);
+    let moved_resource = watched(&mut watcher, 2, &moved, &["f", "g"], both);
+    let _ = drain_for(&mut watcher, Duration::from_millis(100));
 
     fs::set_permissions(chmodded.join("f"), fs::Permissions::from_mode(0o600)).unwrap();
     fs::rename(moved.join("g"), moved.join("h")).unwrap();
     for dir in [&chmodded, &moved] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
     }
-    let mut drawn = drain_for(&mut w, Duration::from_millis(300));
+    let mut drawn = drain_for(&mut watcher, Duration::from_millis(300));
     for dir in [&chmodded, &moved] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }

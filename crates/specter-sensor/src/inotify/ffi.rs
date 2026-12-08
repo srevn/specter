@@ -227,9 +227,9 @@ mod tests {
         let fd = inotify_init().expect("inotify_init");
         let mut buf = [0u8; 1024];
         let start = Instant::now();
-        let n = read_inotify(&fd, &mut buf).expect("read ok");
+        let filled = read_inotify(&fd, &mut buf).expect("read ok");
         let elapsed = start.elapsed();
-        assert_eq!(n, 0, "no events were registered");
+        assert_eq!(filled, 0, "no events were registered");
         assert!(
             elapsed < Duration::from_millis(100),
             "non-blocking read must return promptly; took {elapsed:?}"

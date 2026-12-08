@@ -22,13 +22,13 @@ use tempfile::TempDir;
 
 #[test]
 fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
-    let tmp = TempDir::new().unwrap();
-    std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
-    std::fs::write(tmp.path().join("a/b/f"), b"x").unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(temp_dir.path().join("a/b")).unwrap();
+    std::fs::write(temp_dir.path().join("a/b/f"), b"x").unwrap();
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let owner = key(1);
-    let root: Arc<Path> = Arc::from(tmp.path());
+    let root: Arc<Path> = Arc::from(temp_dir.path());
 
     // Lower the soft limit; each walk is made with every descriptor it leaves held but `free`.
     let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");

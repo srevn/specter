@@ -66,13 +66,13 @@ mod tests {
     #[test]
     fn status_empty_engine_zero_counters() {
         let engine = Engine::new();
-        let ds = fresh_state();
+        let driver_state = fresh_state();
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn status_uptime_advances() {
         let engine = Engine::new();
-        let ds = fresh_state();
+        let driver_state = fresh_state();
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
@@ -122,7 +122,7 @@ mod tests {
         sleep(Duration::from_millis(5));
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),
@@ -137,14 +137,14 @@ mod tests {
     #[test]
     fn status_post_reload_carries_attribution() {
         let engine = Engine::new();
-        let mut ds = fresh_state();
-        ds.record_reload(ReloadTrigger::Sighup);
+        let mut driver_state = fresh_state();
+        driver_state.record_reload(ReloadTrigger::Sighup);
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),
@@ -155,34 +155,34 @@ mod tests {
         // `WireReloadTrigger::from(ReloadTrigger::Sighup) == Sighup` — the projection is the
         // structural mapping, not a string. The single `last_reload` field carries both halves
         // together; partial (Some(at), None) is unconstructable.
-        let lr = resource.last_reload.expect("record_reload populated the pair");
-        assert_eq!(lr.via, crate::ipc::wire::WireReloadTrigger::Sighup);
+        let last_reload = resource.last_reload.expect("record_reload populated the pair");
+        assert_eq!(last_reload.via, crate::ipc::wire::WireReloadTrigger::Sighup);
     }
 
     #[test]
     fn status_post_ipc_reload_carries_ipc_trigger() {
         let engine = Engine::new();
-        let mut ds = fresh_state();
-        ds.record_reload(ReloadTrigger::Ipc);
+        let mut driver_state = fresh_state();
+        driver_state.record_reload(ReloadTrigger::Ipc);
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
         );
-        let lr = resource.last_reload.expect("record_reload populated the pair");
-        assert_eq!(lr.via, crate::ipc::wire::WireReloadTrigger::Ipc);
+        let last_reload = resource.last_reload.expect("record_reload populated the pair");
+        assert_eq!(last_reload.via, crate::ipc::wire::WireReloadTrigger::Ipc);
     }
 
     #[test]
     fn status_disabled_runtime_count_from_set() {
         let engine = Engine::new();
-        let ds = fresh_state();
+        let driver_state = fresh_state();
         let mut disabled = BTreeSet::<CompactString>::new();
         disabled.insert(CompactString::const_new("foo"));
         disabled.insert(CompactString::const_new("bar"));
@@ -190,7 +190,7 @@ mod tests {
 
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),
@@ -202,13 +202,13 @@ mod tests {
     #[test]
     fn status_disabled_toml_from_config() {
         let engine = Engine::new();
-        let ds = fresh_state();
+        let driver_state = fresh_state();
         let disabled = BTreeSet::<CompactString>::new();
         let config = config_from_watches(&[("off_one", "/tmp", false), ("on_one", "/tmp", true)]);
 
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),
@@ -244,13 +244,13 @@ mod tests {
     #[test]
     fn status_socket_path_from_driver_state() {
         let engine = Engine::new();
-        let ds = DriverState::new(PathBuf::from("/run/user/1000/custom.sock"));
+        let driver_state = DriverState::new(PathBuf::from("/run/user/1000/custom.sock"));
         let disabled = BTreeSet::<CompactString>::new();
         let config = Config::from_str("").expect("empty config parses");
 
         let resource = status(
             &engine,
-            &ds,
+            &driver_state,
             &disabled,
             &config,
             &PathBuf::from("/etc/specter.toml"),

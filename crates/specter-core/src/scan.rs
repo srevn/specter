@@ -693,10 +693,10 @@ mod tests {
     }
 
     /// Where the entry at `path` lies, each of its names pushed in turn; the anchor is `""`.
-    fn rel(path: &str) -> ScanPath {
-        let mut rel = ScanPath::default();
-        path.split_terminator('/').for_each(|name| rel.push(name));
-        rel
+    fn relative(path: &str) -> ScanPath {
+        let mut relative = ScanPath::default();
+        path.split_terminator('/').for_each(|name| relative.push(name));
+        relative
     }
 
     const SETTLE: Duration = Duration::from_secs(6);
@@ -709,9 +709,9 @@ mod tests {
 
     #[test]
     fn glob_compile_failure_returns_invalid_glob() {
-        let err = GlobPattern::compile("[invalid").expect_err("malformed glob must fail");
-        let GlobError::Invalid { source, message } = err else {
-            panic!("expected Invalid, got {err:?}");
+        let error = GlobPattern::compile("[invalid").expect_err("malformed glob must fail");
+        let GlobError::Invalid { source, message } = error else {
+            panic!("expected Invalid, got {error:?}");
         };
         assert_eq!(source, "[invalid");
         assert_ne!(message, "");
@@ -719,17 +719,17 @@ mod tests {
 
     #[test]
     fn glob_eq_over_source_only() {
-        let a = glob("*.rs");
-        let b = glob("*.rs");
-        assert_eq!(a, b);
-        assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+        let first = glob("*.rs");
+        let second = glob("*.rs");
+        assert_eq!(first, second);
+        assert_eq!(first.cmp(&second), std::cmp::Ordering::Equal);
     }
 
     #[test]
     fn glob_matches_path() {
-        let g = glob("*.rs");
-        assert!(g.matches_path(std::path::Path::new("foo.rs")));
-        assert!(!g.matches_path(std::path::Path::new("foo.txt")));
+        let glob = glob("*.rs");
+        assert!(glob.matches_path(std::path::Path::new("foo.rs")));
+        assert!(!glob.matches_path(std::path::Path::new("foo.txt")));
     }
 
     #[test]
@@ -756,11 +756,11 @@ mod tests {
 
     #[test]
     fn hash_canonical_excludes() {
-        let a =
+        let first =
             SubtreeScan::builder().exclude(glob("a")).exclude(glob("z")).exclude(glob("m")).build();
-        let b =
+        let second =
             SubtreeScan::builder().exclude(glob("z")).exclude(glob("m")).exclude(glob("a")).build();
-        assert_eq!(hash(a), hash(b));
+        assert_eq!(hash(first), hash(second));
     }
 
     /// Duplicate excludes collapse at `build()`: `["a", "a", "z"]` and `["a", "z"]` are the same
@@ -785,10 +785,10 @@ mod tests {
 
     #[test]
     fn hash_distinguishes_max_settle() {
-        let cfg = ScanConfig::from(SubtreeScan::builder().build());
+        let config = ScanConfig::from(SubtreeScan::builder().build());
         assert_ne!(
-            hash_config(&cfg, Duration::from_secs(1), NO_EVENTS),
-            hash_config(&cfg, Duration::from_secs(2), NO_EVENTS),
+            hash_config(&config, Duration::from_secs(1), NO_EVENTS),
+            hash_config(&config, Duration::from_secs(2), NO_EVENTS),
         );
     }
 
@@ -829,28 +829,31 @@ mod tests {
     /// separate Profiles ("Profile-union infection" defence).
     #[test]
     fn hash_distinguishes_events_mask() {
-        let cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let empty = hash_config(&cfg, SETTLE, ClassSet::EMPTY);
-        let content = hash_config(&cfg, SETTLE, ClassSet::CONTENT);
-        let metadata = hash_config(&cfg, SETTLE, ClassSet::METADATA);
-        let content_meta = hash_config(&cfg, SETTLE, ClassSet::CONTENT | ClassSet::METADATA);
+        let config = ScanConfig::from(SubtreeScan::builder().build());
+        let empty = hash_config(&config, SETTLE, ClassSet::EMPTY);
+        let content = hash_config(&config, SETTLE, ClassSet::CONTENT);
+        let metadata = hash_config(&config, SETTLE, ClassSet::METADATA);
+        let content_metadata = hash_config(&config, SETTLE, ClassSet::CONTENT | ClassSet::METADATA);
         // Pairwise distinct — every distinct mask produces a distinct hash.
         assert_ne!(empty, content);
         assert_ne!(empty, metadata);
-        assert_ne!(empty, content_meta);
+        assert_ne!(empty, content_metadata);
         assert_ne!(content, metadata);
-        assert_ne!(content, content_meta);
-        assert_ne!(metadata, content_meta);
+        assert_ne!(content, content_metadata);
+        assert_ne!(metadata, content_metadata);
     }
 
     /// `hash_config` is order-stable across `events` mask: the canonical bit representation
     /// determines the fold, not call order.
     #[test]
     fn hash_events_is_canonical_over_or_order() {
-        let cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let a = ClassSet::CONTENT | ClassSet::METADATA;
-        let b = ClassSet::METADATA | ClassSet::CONTENT;
-        assert_eq!(hash_config(&cfg, SETTLE, a), hash_config(&cfg, SETTLE, b));
+        let config = ScanConfig::from(SubtreeScan::builder().build());
+        let content_first = ClassSet::CONTENT | ClassSet::METADATA;
+        let metadata_first = ClassSet::METADATA | ClassSet::CONTENT;
+        assert_eq!(
+            hash_config(&config, SETTLE, content_first),
+            hash_config(&config, SETTLE, metadata_first)
+        );
     }
 
     /// Discrimination complement to the fold-completeness ratchets: the compile errors at the fold
@@ -889,29 +892,29 @@ mod tests {
             ProfileIdentity::new(scan, BASE_MAX_SETTLE, base_events()).config_hash()
         }
 
-        let h0 =
+        let base_hash =
             ProfileIdentity::new(populated_scan(), BASE_MAX_SETTLE, base_events()).config_hash();
 
-        assert_ne!(h0, rehash_scan(|scan| scan.hidden = false), "hidden must discriminate");
+        assert_ne!(base_hash, rehash_scan(|scan| scan.hidden = false), "hidden must discriminate");
         assert_ne!(
-            h0,
+            base_hash,
             rehash_scan(|scan| scan.exclude.push(glob("c"))),
             "exclude must discriminate"
         );
-        assert_ne!(h0, rehash_scan(|scan| scan.pattern = None), "pattern must discriminate");
+        assert_ne!(base_hash, rehash_scan(|scan| scan.pattern = None), "pattern must discriminate");
         assert_ne!(
-            h0,
+            base_hash,
             rehash_scan(|scan| scan.max_depth = NonZeroU32::new(8)),
             "max_depth must discriminate"
         );
         assert_ne!(
-            h0,
+            base_hash,
             ProfileIdentity::new(populated_scan(), Duration::from_secs(8), base_events())
                 .config_hash(),
             "max_settle must discriminate"
         );
         assert_ne!(
-            h0,
+            base_hash,
             ProfileIdentity::new(populated_scan(), BASE_MAX_SETTLE, ClassSet::CONTENT)
                 .config_hash(),
             "events must discriminate"
@@ -923,8 +926,8 @@ mod tests {
     /// its own pairs.
     #[test]
     fn hash_distinguishes_scan_shape() {
-        let chain_h = hash_config(&chain("/srv/*/log"), SETTLE, NO_EVENTS);
-        assert_ne!(hash(SubtreeScan::builder().build()), chain_h);
+        let chain_hash = hash_config(&chain("/srv/*/log"), SETTLE, NO_EVENTS);
+        assert_ne!(hash(SubtreeScan::builder().build()), chain_hash);
     }
 
     /// Two positional sources digest apart — `source` is `MatchChain`'s complete encoding (parse
@@ -958,33 +961,33 @@ mod tests {
     /// depth 0 bypasses both predicate halves.
     #[test]
     fn match_chain_accepts_positional_grid() {
-        let cfg = chain("/srv/*/data/*/log");
+        let match_chain = chain("/srv/*/data/*/log");
 
         // The matching chain, Dir-kinded, at every depth.
-        assert!(cfg.accepts(&rel("app1"), ResourceKind::Dir));
-        assert!(cfg.accepts(&rel("app1/data"), ResourceKind::Dir));
-        assert!(cfg.accepts(&rel("app1/data/box1"), ResourceKind::Dir));
-        assert!(cfg.accepts(&rel("app1/data/box1/log"), ResourceKind::Dir));
+        assert!(match_chain.accepts(&relative("app1"), ResourceKind::Dir));
+        assert!(match_chain.accepts(&relative("app1/data"), ResourceKind::Dir));
+        assert!(match_chain.accepts(&relative("app1/data/box1"), ResourceKind::Dir));
+        assert!(match_chain.accepts(&relative("app1/data/box1/log"), ResourceKind::Dir));
         // The terminus admits any kind — a match terminates there regardless.
-        assert!(cfg.accepts(&rel("app1/data/box1/log"), ResourceKind::File));
+        assert!(match_chain.accepts(&relative("app1/data/box1/log"), ResourceKind::File));
 
         // A non-matching segment rejects at its position.
-        assert!(!cfg.accepts(&rel("app1/etc"), ResourceKind::Dir));
-        assert!(!cfg.accepts(&rel("app1/data/box1/current"), ResourceKind::File));
+        assert!(!match_chain.accepts(&relative("app1/etc"), ResourceKind::Dir));
+        assert!(!match_chain.accepts(&relative("app1/data/box1/current"), ResourceKind::File));
 
         // Beyond the terminus is out of scope for every kind.
-        assert!(!cfg.accepts(&rel("app1/data/box1/log/below"), ResourceKind::Dir));
-        assert!(!cfg.accepts(&rel("app1/data/box1/log/below"), ResourceKind::File));
+        assert!(!match_chain.accepts(&relative("app1/data/box1/log/below"), ResourceKind::Dir));
+        assert!(!match_chain.accepts(&relative("app1/data/box1/log/below"), ResourceKind::File));
 
         // Mid-chain non-dir: an intermediate position names a directory the chain descends through;
         // a file there leads nowhere.
-        assert!(!cfg.accepts(&rel("app1"), ResourceKind::File));
-        assert!(!cfg.accepts(&rel("app1/data"), ResourceKind::File));
+        assert!(!match_chain.accepts(&relative("app1"), ResourceKind::File));
+        assert!(!match_chain.accepts(&relative("app1/data"), ResourceKind::File));
 
         // Depth 0 bypasses both halves — the anchor is in scope by construction, even File-kinded
         // (the kinded bypass; the structural bypass alone would still reject this).
-        assert!(cfg.accepts(&rel(""), ResourceKind::Dir));
-        assert!(cfg.accepts(&rel(""), ResourceKind::File));
+        assert!(match_chain.accepts(&relative(""), ResourceKind::Dir));
+        assert!(match_chain.accepts(&relative(""), ResourceKind::File));
     }
 
     /// The recursion edge is shape policy over the walker's device observation: `MatchChain` is
@@ -993,10 +996,10 @@ mod tests {
     /// cross-filesystem refusal — the widened signature must not invert that gate's polarity.
     #[test]
     fn descends_into_is_terminus_bounded_and_device_blind_for_match_chain() {
-        let cfg = chain("/srv/*/data/*/log");
-        assert!(cfg.descends_into(0, false));
-        assert!(cfg.descends_into(3, false));
-        assert!(!cfg.descends_into(4, true), "the terminus depth never descends");
+        let match_chain = chain("/srv/*/data/*/log");
+        assert!(match_chain.descends_into(0, false));
+        assert!(match_chain.descends_into(3, false));
+        assert!(!match_chain.descends_into(4, true), "the terminus depth never descends");
 
         let subtree = ScanConfig::from(SubtreeScan::builder().build());
         assert!(subtree.descends_into(1, true));
@@ -1010,9 +1013,9 @@ mod tests {
     /// `config_hash` this binary computes; update only this constant after a deliberate review.
     #[test]
     fn hash_known_good() {
-        let cfg = ScanConfig::from(SubtreeScan::builder().build());
-        let h = hash_config(&cfg, Duration::from_secs(1), ClassSet::EMPTY);
-        assert_eq!(h, GOLDEN_HASH);
+        let config = ScanConfig::from(SubtreeScan::builder().build());
+        let hash = hash_config(&config, Duration::from_secs(1), ClassSet::EMPTY);
+        assert_eq!(hash, GOLDEN_HASH);
     }
 
     /// The public route (`ProfileIdentity::config_hash`) and the sealed kernel agree bit-for-bit on
@@ -1053,8 +1056,8 @@ mod tests {
         }
 
         fn verdicts(scan: SubtreeScan, probes: &[(&str, ResourceKind)]) -> Vec<bool> {
-            let cfg = ScanConfig::from(scan);
-            probes.iter().map(|(path, kind)| cfg.accepts(&rel(path), *kind)).collect()
+            let config = ScanConfig::from(scan);
+            probes.iter().map(|(path, kind)| config.accepts(&relative(path), *kind)).collect()
         }
 
         // Grid of probes: (path, kind). Each probe is chosen so a *single* field toggle shifts its
@@ -1067,11 +1070,11 @@ mod tests {
             ("excluded", ResourceKind::Dir),
             ("foo.txt", ResourceKind::File),
         ];
-        let base_v = verdicts(populated(), probes);
+        let base_verdicts = verdicts(populated(), probes);
         let shifted = |mutate: fn(&mut SubtreeScan)| {
             let mut scan = populated();
             mutate(&mut scan);
-            verdicts(scan, probes) != base_v
+            verdicts(scan, probes) != base_verdicts
         };
 
         assert!(shifted(|scan| scan.hidden = false), "hidden must discriminate");
@@ -1083,7 +1086,7 @@ mod tests {
         // "anchor is in scope by construction" property at the predicate's first line, so a future
         // structural rewrite that drops the short-circuit surfaces as a localised failure here.
         assert!(
-            ScanConfig::from(populated()).accepts(&rel(""), ResourceKind::Dir),
+            ScanConfig::from(populated()).accepts(&relative(""), ResourceKind::Dir),
             "depth 0 must accept regardless of filters"
         );
     }
@@ -1092,21 +1095,21 @@ mod tests {
     /// moving together; the anchor has nothing above it.
     #[test]
     fn a_scan_path_steps_down_and_back_up_a_name_at_a_time() {
-        fn read(rel: &ScanPath) -> (&Path, &str, u32) {
-            (rel.as_path(), rel.name(), rel.depth())
+        fn read(relative: &ScanPath) -> (&Path, &str, u32) {
+            (relative.as_path(), relative.name(), relative.depth())
         }
 
-        let mut rel = ScanPath::default();
-        assert_eq!(read(&rel), (Path::new(""), "", 0));
+        let mut relative = ScanPath::default();
+        assert_eq!(read(&relative), (Path::new(""), "", 0));
 
-        rel.push("src");
-        rel.push("lib.rs");
-        assert_eq!(read(&rel), (Path::new("src/lib.rs"), "lib.rs", 2));
-        rel.pop();
-        assert_eq!(read(&rel), (Path::new("src"), "src", 1));
+        relative.push("src");
+        relative.push("lib.rs");
+        assert_eq!(read(&relative), (Path::new("src/lib.rs"), "lib.rs", 2));
+        relative.pop();
+        assert_eq!(read(&relative), (Path::new("src"), "src", 1));
 
-        rel.pop();
-        rel.pop();
-        assert_eq!(read(&rel), (Path::new(""), "", 0), "the anchor has nothing above it");
+        relative.pop();
+        relative.pop();
+        assert_eq!(read(&relative), (Path::new(""), "", 0), "the anchor has nothing above it");
     }
 }

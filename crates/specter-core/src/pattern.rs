@@ -495,9 +495,9 @@ mod tests {
     /// `PatternSpec`s.
     #[test]
     fn equality_routes_through_source() {
-        let a = PatternSpec::parse("/srv/*/data").expect("valid");
-        let b = PatternSpec::parse("/srv/*/data").expect("valid");
-        assert_eq!(a, b);
+        let first = PatternSpec::parse("/srv/*/data").expect("valid");
+        let second = PatternSpec::parse("/srv/*/data").expect("valid");
+        assert_eq!(first, second);
     }
 
     /// Post-condition contract: a pure-literal source (no glob discriminator) is rejected with
@@ -587,7 +587,7 @@ mod tests {
     /// so a regression in wording would silently degrade error UX.
     #[test]
     fn pattern_error_display_is_human_readable() {
-        for (err, needle) in [
+        for (error, needle) in [
             (PatternError::GlobstarUnsupported, "recursive glob"),
             (PatternError::EmptyPattern, "must not be empty"),
             (PatternError::NonAbsolute, "absolute"),
@@ -596,16 +596,19 @@ mod tests {
             (PatternError::WindowsPrefix, "Windows"),
             (PatternError::NotDynamic, "pure-literal"),
         ] {
-            let s = err.to_string();
-            assert!(s.contains(needle), "expected `{needle}` in display of {err:?}, got `{s}`");
+            let message = error.to_string();
+            assert!(
+                message.contains(needle),
+                "expected `{needle}` in display of {error:?}, got `{message}`"
+            );
         }
         let invalid = PatternError::InvalidGlob {
             source: "[bad".to_owned(),
             message: "unbalanced `[`".to_owned(),
         };
-        let s = invalid.to_string();
-        assert!(s.contains("[bad"), "got `{s}`");
-        assert!(s.contains("unbalanced"), "got `{s}`");
+        let message = invalid.to_string();
+        assert!(message.contains("[bad"), "got `{message}`");
+        assert!(message.contains("unbalanced"), "got `{message}`");
     }
 
     /// `reanchor` replaces the literal prefix with the resolved path and leaves the glob tail
@@ -614,22 +617,22 @@ mod tests {
     #[test]
     fn reanchor_resites_prefix_and_preserves_tail() {
         let spec = PatternSpec::parse("/srv/*/log").expect("valid pattern");
-        let re = spec.reanchor(std::path::Path::new("/private/srv"));
+        let reanchored = spec.reanchor(std::path::Path::new("/private/srv"));
 
-        assert_eq!(re.source(), "/private/srv/*/log");
-        assert_eq!(re.literal_prefix_path(), std::path::PathBuf::from("/private/srv"));
+        assert_eq!(reanchored.source(), "/private/srv/*/log");
+        assert_eq!(reanchored.literal_prefix_path(), std::path::PathBuf::from("/private/srv"));
         // Chain length below the (new) anchor is unchanged — only the prefix moved.
-        assert_eq!(re.terminus_depth(), 2);
-        assert!(re.matches_at(1, "anything")); // depth-1 glob still matches any segment
-        assert!(re.matches_at(2, "log"));
-        assert!(!re.matches_at(2, "other"));
+        assert_eq!(reanchored.terminus_depth(), 2);
+        assert!(reanchored.matches_at(1, "anything")); // depth-1 glob still matches any segment
+        assert!(reanchored.matches_at(2, "log"));
+        assert!(!reanchored.matches_at(2, "other"));
         // The decomposition is consistent with the rebuilt source: prefix all-`Literal`, tail starts
         // at the glob.
         assert!(matches!(
-            re.components[1],
+            reanchored.components[1],
             PatternComponent::Literal(ref s) if s == "private",
         ));
-        assert!(matches!(re.components[3], PatternComponent::Glob(_)));
+        assert!(matches!(reanchored.components[3], PatternComponent::Glob(_)));
     }
 
     /// The single `if !source.ends_with('/')` separator rule absorbs the root case: re-anchoring
@@ -637,10 +640,10 @@ mod tests {
     #[test]
     fn reanchor_root_prefix_has_no_double_slash() {
         let spec = PatternSpec::parse("/*").expect("valid pattern");
-        let re = spec.reanchor(std::path::Path::new("/"));
-        assert_eq!(re.source(), "/*");
-        assert_eq!(re.literal_prefix_path(), std::path::PathBuf::from("/"));
-        assert_eq!(re.terminus_depth(), 1);
+        let reanchored = spec.reanchor(std::path::Path::new("/"));
+        assert_eq!(reanchored.source(), "/*");
+        assert_eq!(reanchored.literal_prefix_path(), std::path::PathBuf::from("/"));
+        assert_eq!(reanchored.terminus_depth(), 1);
     }
 
     /// The glob-in-canonical-segment wrinkle: a resolved prefix segment that literally contains a
@@ -651,23 +654,23 @@ mod tests {
     #[test]
     fn reanchor_canonical_glob_metachar_segment_stays_literal() {
         let spec = PatternSpec::parse("/link/*.log").expect("valid pattern");
-        let re = spec.reanchor(std::path::Path::new("/weird[x]/real"));
+        let reanchored = spec.reanchor(std::path::Path::new("/weird[x]/real"));
 
-        assert_eq!(re.source(), "/weird[x]/real/*.log");
+        assert_eq!(reanchored.source(), "/weird[x]/real/*.log");
         // Anchor is the full canonical prefix — the `[x]` segment did not become a glob boundary.
-        assert_eq!(re.literal_prefix_path(), std::path::PathBuf::from("/weird[x]/real"));
-        assert_eq!(re.terminus_depth(), 1);
+        assert_eq!(reanchored.literal_prefix_path(), std::path::PathBuf::from("/weird[x]/real"));
+        assert_eq!(reanchored.terminus_depth(), 1);
         assert!(matches!(
-            re.components[1],
+            reanchored.components[1],
             PatternComponent::Literal(ref s) if s == "weird[x]",
         ));
         assert!(matches!(
-            re.components[2],
+            reanchored.components[2],
             PatternComponent::Literal(ref s) if s == "real",
         ));
         // The one tail component is still the glob; it matches `*.log` termini.
-        assert!(re.matches_at(1, "access.log"));
-        assert!(!re.matches_at(1, "access.txt"));
+        assert!(reanchored.matches_at(1, "access.log"));
+        assert!(!reanchored.matches_at(1, "access.txt"));
     }
 
     /// A literal segment *after* a glob lives in the tail (not the literal prefix), so `reanchor`
@@ -676,12 +679,12 @@ mod tests {
     fn reanchor_preserves_literal_after_glob_in_tail() {
         let spec = PatternSpec::parse("/data/*/build/*/out").expect("valid pattern");
         assert_eq!(spec.literal_prefix_len, 2);
-        let re = spec.reanchor(std::path::Path::new("/mnt/data"));
+        let reanchored = spec.reanchor(std::path::Path::new("/mnt/data"));
 
-        assert_eq!(re.source(), "/mnt/data/*/build/*/out");
-        assert_eq!(re.literal_prefix_len, 3); // `/`, `mnt`, `data`
-        assert_eq!(re.terminus_depth(), 4);
-        assert!(re.matches_at(2, "build"));
-        assert!(re.matches_at(4, "out"));
+        assert_eq!(reanchored.source(), "/mnt/data/*/build/*/out");
+        assert_eq!(reanchored.literal_prefix_len, 3); // `/`, `mnt`, `data`
+        assert_eq!(reanchored.terminus_depth(), 4);
+        assert!(reanchored.matches_at(2, "build"));
+        assert!(reanchored.matches_at(4, "out"));
     }
 }

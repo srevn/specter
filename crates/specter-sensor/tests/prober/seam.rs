@@ -40,8 +40,8 @@ fn recv_snapshot(
 
 #[test]
 fn whole_subtree_reads_find_an_offchain_inplace_write() {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path();
     std::fs::create_dir(root.join("data")).unwrap();
     std::fs::write(root.join("data/blob.bin"), b"AAAA").unwrap();
     std::fs::create_dir(root.join("incoming")).unwrap();
@@ -55,16 +55,17 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     // The shape the engine emits for every closing read of a mask that misses a class, and for a
     // Seed's: anchor-rooted, WholeSubtree-obligated. Only the view varies — the Seed's read has none;
     // each later read carries the one the answer before it committed.
-    let whole = |corr: u64, prior: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
-        owner: profile,
-        correlation: ProbeCorrelation::from(corr),
-        target_path: Arc::clone(&target),
-        anchor_path: Arc::clone(&target),
-        scan_config: Arc::clone(&scan_config),
-        captured_with: 0,
-        prior,
-        obligation: ProofObligation::WholeSubtree,
-    };
+    let whole =
+        |correlation: u64, prior: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
+            owner: profile,
+            correlation: ProbeCorrelation::from(correlation),
+            target_path: Arc::clone(&target),
+            anchor_path: Arc::clone(&target),
+            scan_config: Arc::clone(&scan_config),
+            captured_with: 0,
+            prior,
+            obligation: ProofObligation::WholeSubtree,
+        };
     // What a commit of `answer` over `prior` reopens, the burst told `told`.
     let sorted = |prior: &Arc<specter_core::DirSnapshot>,
                   answer: &Arc<specter_core::DirSnapshot>,
@@ -82,19 +83,19 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
 
     // The Seed's read of the resting tree.
     prober.submit(whole(1, None));
-    let (s0, a0) = recv_snapshot(&rx);
-    assert_eq!(a0, ProofAuthority::Authoritative);
+    let (snapshot0, authority0) = recv_snapshot(&rx);
+    assert_eq!(authority0, ProofAuthority::Authoritative);
 
     // The point event that opens the Standard burst: `incoming`'s listing moved.
     std::fs::write(root.join("incoming/x"), b"x").unwrap();
     let mut told = EntryNotes::default();
     told.note(EntryNote::Listing(Arc::from(root.join("incoming"))));
 
-    prober.submit(whole(2, Some(Arc::clone(&s0))));
-    let (s1, a1) = recv_snapshot(&rx);
-    assert_eq!(a1, ProofAuthority::Authoritative);
+    prober.submit(whole(2, Some(Arc::clone(&snapshot0))));
+    let (snapshot1, authority1) = recv_snapshot(&rx);
+    assert_eq!(authority1, ProofAuthority::Authoritative);
     assert_eq!(
-        sorted(&s0, &s1, &told),
+        sorted(&snapshot0, &snapshot1, &told),
         Some(WindowReopening {
             by: WindowTrigger::Event,
             owed: specter_core::PathSet::new(),
@@ -109,12 +110,12 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     // The size change keeps the leaf distinct even inside one mtime-granularity window.
     std::fs::write(root.join("data/blob.bin"), b"BBBBBBBB").unwrap();
 
-    prober.submit(whole(3, Some(Arc::clone(&s1))));
-    let (s2, a2) = recv_snapshot(&rx);
-    assert_eq!(a2, ProofAuthority::Authoritative);
+    prober.submit(whole(3, Some(Arc::clone(&snapshot1))));
+    let (snapshot2, authority2) = recv_snapshot(&rx);
+    assert_eq!(authority2, ProofAuthority::Authoritative);
     let blob: Arc<Path> = Arc::from(root.join("data/blob.bin"));
     assert_eq!(
-        sorted(&s1, &s2, &told),
+        sorted(&snapshot1, &snapshot2, &told),
         Some(WindowReopening {
             by: WindowTrigger::Surprise,
             owed: std::iter::once(Arc::clone(&blob)).collect(),
@@ -124,10 +125,10 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     );
 
     // Writer stopped: the next read shows nothing new.
-    prober.submit(whole(4, Some(Arc::clone(&s2))));
-    let (s3, a3) = recv_snapshot(&rx);
-    assert_eq!(a3, ProofAuthority::Authoritative);
-    assert_eq!(sorted(&s2, &s3, &told), None, "a quiet tree reopens nothing");
+    prober.submit(whole(4, Some(Arc::clone(&snapshot2))));
+    let (snapshot3, authority3) = recv_snapshot(&rx);
+    assert_eq!(authority3, ProofAuthority::Authoritative);
+    assert_eq!(sorted(&snapshot2, &snapshot3, &told), None, "a quiet tree reopens nothing");
 
     let _ = prober.shutdown();
 }

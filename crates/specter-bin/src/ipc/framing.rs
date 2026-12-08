@@ -242,12 +242,12 @@ mod tests {
     fn maps_serde_error_to_invalid_data_kind() {
         struct AlwaysFails;
         impl Serialize for AlwaysFails {
-            fn serialize<S: Serializer>(&self, _ser: S) -> Result<S::Ok, S::Error> {
+            fn serialize<S: Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
                 Err(S::Error::custom("intentional test-driven failure"))
             }
         }
-        let err = serialize_line(&AlwaysFails).expect_err("Serialize impl errors");
-        assert_eq!(err.kind(), ErrorKind::InvalidData);
+        let error = serialize_line(&AlwaysFails).expect_err("Serialize impl errors");
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
     /// `parse_strict` accepts a well-formed object whose every key is recognised by the target's
@@ -273,10 +273,10 @@ mod tests {
         struct Carrier {
             x: u32,
         }
-        let err = parse_strict::<Carrier>(br#"{"x":7,"y":8}"#).expect_err("extra key");
+        let error = parse_strict::<Carrier>(br#"{"x":7,"y":8}"#).expect_err("extra key");
         assert!(
-            err.to_string().contains("unknown field `y`"),
-            "error names the unknown key; got {err}",
+            error.to_string().contains("unknown field `y`"),
+            "error names the unknown key; got {error}",
         );
     }
 
@@ -293,15 +293,15 @@ mod tests {
         struct Wrap {
             rows: Vec<Row>,
         }
-        let err = parse_strict::<Wrap>(br#"{"rows":[{"name":"a","extra":1}]}"#)
+        let error = parse_strict::<Wrap>(br#"{"rows":[{"name":"a","extra":1}]}"#)
             .expect_err("extra key in row");
         assert!(
-            err.to_string().contains("unknown field `extra`"),
-            "error names the unknown key; got {err}",
+            error.to_string().contains("unknown field `extra`"),
+            "error names the unknown key; got {error}",
         );
         assert!(
-            err.to_string().contains(".rows[0]"),
-            "error path locates the nested element; got {err}",
+            error.to_string().contains(".rows[0]"),
+            "error path locates the nested element; got {error}",
         );
     }
 

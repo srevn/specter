@@ -143,9 +143,9 @@ mod tests {
 
     #[test]
     fn structure_on_dir_adds_create_delete_moved_from_to() {
-        let m = class_set_to_mask(ClassSet::STRUCTURE, WatchKind::Dir);
+        let mask = class_set_to_mask(ClassSet::STRUCTURE, WatchKind::Dir);
         assert_eq!(
-            m,
+            mask,
             IDENTITY_FLOOR
                 | ADD_WATCH_DEFENCE
                 | IN_CREATE
@@ -169,8 +169,11 @@ mod tests {
 
     #[test]
     fn content_on_file_adds_modify_close_write() {
-        let m = class_set_to_mask(ClassSet::CONTENT, WatchKind::File);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
+        let mask = class_set_to_mask(ClassSet::CONTENT, WatchKind::File);
+        assert_eq!(
+            mask,
+            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB
+        );
     }
 
     #[test]
@@ -187,24 +190,24 @@ mod tests {
     /// A directory registers no attribute record under any mask.
     #[test]
     fn metadata_on_dir_is_noop() {
-        let m = class_set_to_mask(ClassSet::METADATA, WatchKind::Dir);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE);
+        let mask = class_set_to_mask(ClassSet::METADATA, WatchKind::Dir);
+        assert_eq!(mask, IDENTITY_FLOOR | ADD_WATCH_DEFENCE);
     }
 
     /// A file's metadata is heard by the attribute record every file watch registers.
     #[test]
     fn metadata_on_file_adds_nothing_more() {
-        let m = class_set_to_mask(ClassSet::METADATA, WatchKind::File);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB);
+        let mask = class_set_to_mask(ClassSet::METADATA, WatchKind::File);
+        assert_eq!(mask, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_ATTRIB);
     }
 
     // ── Combinations ──────────────────────────────────────────────────
 
     #[test]
     fn structure_and_content_on_dir_only_structure_applies() {
-        let m = class_set_to_mask(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
+        let mask = class_set_to_mask(ClassSet::STRUCTURE | ClassSet::CONTENT, WatchKind::Dir);
         assert_eq!(
-            m,
+            mask,
             IDENTITY_FLOOR
                 | ADD_WATCH_DEFENCE
                 | IN_CREATE
@@ -217,17 +220,20 @@ mod tests {
     #[test]
     fn default_subtree_root_on_file_yields_content_only() {
         // STRUCTURE | CONTENT × File = CONTENT (STRUCTURE no-op on File).
-        let m = class_set_to_mask(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
+        let mask = class_set_to_mask(ClassSet::DEFAULT_SUBTREE_ROOT, WatchKind::File);
+        assert_eq!(
+            mask,
+            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB
+        );
     }
 
     #[test]
     fn all_classes_on_dir_yields_full_dir_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let m = class_set_to_mask(all, WatchKind::Dir);
+        let mask = class_set_to_mask(all, WatchKind::Dir);
         // Dir gets STRUCTURE (CREATE | DELETE | MOVED_*); CONTENT and METADATA are no-ops on Dir.
         assert_eq!(
-            m,
+            mask,
             IDENTITY_FLOOR
                 | ADD_WATCH_DEFENCE
                 | IN_CREATE
@@ -240,9 +246,12 @@ mod tests {
     #[test]
     fn all_classes_on_file_yields_full_file_mask() {
         let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-        let m = class_set_to_mask(all, WatchKind::File);
+        let mask = class_set_to_mask(all, WatchKind::File);
         // File gets ATTRIB + CONTENT (MODIFY | CLOSE_WRITE); STRUCTURE and METADATA add nothing.
-        assert_eq!(m, IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
+        assert_eq!(
+            mask,
+            IDENTITY_FLOOR | ADD_WATCH_DEFENCE | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB
+        );
     }
 
     /// Re-translation determinism: pure function ⇒ same input always yields the same mask. Protects
@@ -259,9 +268,9 @@ mod tests {
             ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
         ] {
             for kind in [WatchKind::Dir, WatchKind::File] {
-                let a = class_set_to_mask(events, kind);
-                let b = class_set_to_mask(events, kind);
-                assert_eq!(a, b, "{events:?} × {kind:?} not deterministic");
+                let first = class_set_to_mask(events, kind);
+                let second = class_set_to_mask(events, kind);
+                assert_eq!(first, second, "{events:?} × {kind:?} not deterministic");
             }
         }
     }

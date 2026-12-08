@@ -236,18 +236,20 @@ mod tests {
         );
         assert!(!anchor_only.references_diff_derived());
 
-        for p in [
+        for placeholder in [
             Placeholder::Created,
             Placeholder::Deleted,
             Placeholder::Modified,
             Placeholder::RenamedFrom,
             Placeholder::RenamedTo,
         ] {
-            let exec =
-                ExecAction::new([ArgTemplate::new([ArgPart::Placeholder(p)])], Duration::MAX);
+            let exec = ExecAction::new(
+                [ArgTemplate::new([ArgPart::Placeholder(placeholder)])],
+                Duration::MAX,
+            );
             assert!(
                 exec.references_diff_derived(),
-                "references_diff_derived must be true for argv containing {p:?}"
+                "references_diff_derived must be true for argv containing {placeholder:?}"
             );
         }
     }
@@ -256,7 +258,7 @@ mod tests {
     /// variants stay outside the set.
     #[test]
     fn placeholder_is_multivalue_includes_excluded() {
-        for p in [
+        for placeholder in [
             Placeholder::Created,
             Placeholder::Deleted,
             Placeholder::Modified,
@@ -264,9 +266,9 @@ mod tests {
             Placeholder::RenamedTo,
             Placeholder::Excluded,
         ] {
-            assert!(p.is_multivalue(), "{p:?}: must be multi-value");
+            assert!(placeholder.is_multivalue(), "{placeholder:?}: must be multi-value");
         }
-        for p in [
+        for placeholder in [
             Placeholder::Path,
             Placeholder::Relative,
             Placeholder::Anchor,
@@ -274,7 +276,7 @@ mod tests {
             Placeholder::Parent,
             Placeholder::Time,
         ] {
-            assert!(!p.is_multivalue(), "{p:?}: must not be multi-value");
+            assert!(!placeholder.is_multivalue(), "{placeholder:?}: must not be multi-value");
         }
     }
 
@@ -283,16 +285,16 @@ mod tests {
     /// predicate prevents the `Sub.needs_diff` derivation from falsely ratcheting.
     #[test]
     fn placeholder_is_diff_derived_excludes_excluded() {
-        for p in [
+        for placeholder in [
             Placeholder::Created,
             Placeholder::Deleted,
             Placeholder::Modified,
             Placeholder::RenamedFrom,
             Placeholder::RenamedTo,
         ] {
-            assert!(p.is_diff_derived(), "{p:?}: must be diff-derived");
+            assert!(placeholder.is_diff_derived(), "{placeholder:?}: must be diff-derived");
         }
-        for p in [
+        for placeholder in [
             Placeholder::Path,
             Placeholder::Relative,
             Placeholder::Anchor,
@@ -301,7 +303,7 @@ mod tests {
             Placeholder::Time,
             Placeholder::Excluded,
         ] {
-            assert!(!p.is_diff_derived(), "{p:?}: must not be diff-derived");
+            assert!(!placeholder.is_diff_derived(), "{placeholder:?}: must not be diff-derived");
         }
     }
 }

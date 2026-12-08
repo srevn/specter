@@ -12,14 +12,14 @@ fn beside_a_file(watch: Watch) -> Sandbox {
 /// A FIFO made in the tree after the attach, then `a.txt` appended: the FIFO's making runs the watch,
 /// and it is never opened — a writer finds no reader.
 fn fifo_made_then_an_append(watch: Watch) -> Daemon {
-    let d = beside_a_file(watch).start();
-    d.settles();
-    d.make(&Op::fifo("w/p"));
-    d.settles();
-    d.make(&Op::append("w/a.txt", 1));
-    d.settles();
-    assert!(!has_reader(&d.path("w/p")), "the daemon holds the FIFO open");
-    d
+    let daemon = beside_a_file(watch).start();
+    daemon.settles();
+    daemon.make(&Op::fifo("w/p"));
+    daemon.settles();
+    daemon.make(&Op::append("w/a.txt", 1));
+    daemon.settles();
+    assert!(!has_reader(&daemon.path("w/p")), "the daemon holds the FIFO open");
+    daemon
 }
 
 #[test]
@@ -45,10 +45,10 @@ fn a_fifo_made_in_the_watched_tree_structure_only() {
 
 #[test]
 fn a_fifo_in_the_watched_tree_at_the_attach() {
-    let d = beside_a_file(Watch::at("w")).with(&Op::fifo("w/p")).start();
-    d.settles();
-    assert!(!has_reader(&d.path("w/p")), "the daemon holds the FIFO open");
-    d.stop().pins("end: idle; fired 0");
+    let daemon = beside_a_file(Watch::at("w")).with(&Op::fifo("w/p")).start();
+    daemon.settles();
+    assert!(!has_reader(&daemon.path("w/p")), "the daemon holds the FIFO open");
+    daemon.stop().pins("end: idle; fired 0");
 }
 
 /// A watch named at a FIFO waits for a file or a directory at its name, holding no reader of the
@@ -56,17 +56,17 @@ fn a_fifo_in_the_watched_tree_at_the_attach() {
 /// making runs it, and a file made in it runs it again.
 #[test]
 fn a_watch_named_at_a_fifo() {
-    let d = Sandbox::new().with(&Op::fifo("p")).watch(Watch::at("p")).start();
-    d.settles();
-    assert_eq!(d.until("p", Shown::rests).state, "pending");
-    assert!(!has_reader(&d.path("p")), "the daemon holds the FIFO open");
-    d.make(&Op::remove("p"));
-    d.settles();
-    d.make(&Op::mkdir("p"));
-    d.settles();
-    d.make(&Op::write("p/x", 1));
-    d.settles();
-    d.stop().pins(
+    let daemon = Sandbox::new().with(&Op::fifo("p")).watch(Watch::at("p")).start();
+    daemon.settles();
+    assert_eq!(daemon.until("p", Shown::rests).state, "pending");
+    assert!(!has_reader(&daemon.path("p")), "the daemon holds the FIFO open");
+    daemon.make(&Op::remove("p"));
+    daemon.settles();
+    daemon.make(&Op::mkdir("p"));
+    daemon.settles();
+    daemon.make(&Op::write("p/x", 1));
+    daemon.settles();
+    daemon.stop().pins(
         "
         #1 held {}
         #2 held {x=1}

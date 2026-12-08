@@ -543,7 +543,7 @@ mod tests {
     /// by two spaces.
     #[test]
     fn show_human_active_renders_program_lines_indented() {
-        let d = details(
+        let details = details(
             "foo",
             Some(WirePath::from(std::path::Path::new("/etc/specter"))),
             vec![
@@ -552,7 +552,7 @@ mod tests {
             ],
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         assert!(out.contains("program (2 ops):"), "program header missing: {out}");
         assert!(
             out.contains("\n  [0] exec /bin/build"),
@@ -573,12 +573,12 @@ mod tests {
     /// fires an Effect.
     #[test]
     fn show_human_mint_renders_template_block_without_fire_lines() {
-        let d = mint_details(
+        let details = mint_details(
             "disc",
             vec!["[0] exec /bin/rotate  ok→escape fail→terminate".to_string()],
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         assert!(
             out.lines().any(|l| l.starts_with("reaction") && l.ends_with("mint")),
             "mint arm carries the reaction line: {out}",
@@ -611,8 +611,9 @@ mod tests {
     #[test]
     fn show_human_mint_renders_its_matches_absorbing() {
         let absorbing = |live: usize, armed: usize| {
-            let mut d = mint_details("disc", vec![]);
-            let WireReaction::Mint { minted_live, minted_absorbing, .. } = &mut d.reaction else {
+            let mut details = mint_details("disc", vec![]);
+            let WireReaction::Mint { minted_live, minted_absorbing, .. } = &mut details.reaction
+            else {
                 unreachable!("mint_details builds a mint row")
             };
             *minted_live = live;
@@ -624,7 +625,7 @@ mod tests {
                 },
             });
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             out.lines().find(|l| l.starts_with("absorbing")).map(str::to_owned)
         };
         assert_eq!(
@@ -642,13 +643,13 @@ mod tests {
     #[test]
     fn show_human_says_how_the_last_run_ended() {
         let line = |last_run| {
-            let mut d = details("foo", None, vec![]);
-            let WireReaction::Spawn { last_run: shown, .. } = &mut d.reaction else {
+            let mut details = details("foo", None, vec![]);
+            let WireReaction::Spawn { last_run: shown, .. } = &mut details.reaction else {
                 unreachable!("details builds a spawn row")
             };
             *shown = last_run;
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             out.lines().find(|l| l.starts_with("last run")).map(str::to_owned)
         };
         let ended = |commands, failures| {
@@ -688,20 +689,24 @@ mod tests {
             count,
             first: first.iter().map(|p| path(p)).collect(),
         };
-        let opened = |quiet_ms, opened_by, opened_path: Option<&str>| {
-            Some(WireWindowOpening { quiet_ms, opened_by, opened_path: opened_path.map(path) })
+        let opened = |quiet_millis, opened_by, opened_path: Option<&str>| {
+            Some(WireWindowOpening {
+                quiet_ms: quiet_millis,
+                opened_by,
+                opened_path: opened_path.map(path),
+            })
         };
-        let burst = |opened, window_ms, deadline_in_ms, unread| WireBurst {
+        let burst = |opened, window_millis, deadline_in_millis, unread| WireBurst {
             opened,
-            window_ms,
-            deadline_in_ms,
+            window_ms: window_millis,
+            deadline_in_ms: deadline_in_millis,
             unread,
         };
         let lines = |state| {
-            let mut d = details("foo", None, vec![]);
-            d.state = Some(state);
+            let mut details = details("foo", None, vec![]);
+            details.state = Some(state);
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             let block: Vec<&str> =
                 out.lines().skip(2).take_while(|line| !line.starts_with("anchor")).collect();
             block.join("\n")
@@ -845,11 +850,11 @@ mod tests {
     #[test]
     fn show_human_says_a_mask_and_what_holds_no_kernel_watch() {
         let path = |p: &str| WirePath::from(std::path::Path::new(p));
-        let lines = |max_settle_ms, events, unannounced, count, first: &[&str]| {
-            let mut d = details("foo", None, vec![]);
-            d.reaction = WireReaction::Spawn {
+        let lines = |max_settle_millis, events, unannounced, count, first: &[&str]| {
+            let mut details = details("foo", None, vec![]);
+            details.reaction = WireReaction::Spawn {
                 scope: WireEffectScope::SubtreeRoot,
-                max_settle_ms,
+                max_settle_ms: max_settle_millis,
                 events: WireClassSet(events),
                 unwatched: WireUnwatchedEntries {
                     unannounced: WireClassSet(unannounced),
@@ -864,7 +869,7 @@ mod tests {
                 absorb_count: 0,
             };
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             let block: Vec<&str> = out
                 .lines()
                 .skip_while(|line| !line.starts_with("max_settle"))
@@ -911,13 +916,14 @@ mod tests {
     /// watch's says its own.
     #[test]
     fn show_human_mint_says_the_mask_its_matches_take() {
-        let mut d = mint_details("disc", vec![]);
-        let WireReaction::Mint { minted_max_settle_ms, minted_events, .. } = &mut d.reaction else {
+        let mut details = mint_details("disc", vec![]);
+        let WireReaction::Mint { minted_max_settle_ms, minted_events, .. } = &mut details.reaction
+        else {
             unreachable!("mint_details builds a mint row")
         };
         (*minted_max_settle_ms, *minted_events) = (60_000, WireClassSet(ClassSet::CONTENT));
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         let block: Vec<&str> = out
             .lines()
             .filter(|line| {
@@ -931,9 +937,9 @@ mod tests {
     /// matches take.
     #[test]
     fn show_human_prints_a_settle_as_it_is_set() {
-        let line = |d: SubDetails, label: &str| {
+        let line = |details: SubDetails, label: &str| {
             let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             out.lines().find(|line| line.starts_with(label)).map(str::to_owned)
         };
         let mut spawn = details("foo", None, vec![]);
@@ -951,9 +957,9 @@ mod tests {
     /// carry the same `Option<WirePath>` semantics on the wire.
     #[test]
     fn show_human_active_anchor_none_renders_dash() {
-        let d = details("foo", None, vec![]);
+        let details = details("foo", None, vec![]);
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         let anchor_line =
             out.lines().find(|l| l.starts_with("anchor")).expect("anchor line present");
         assert!(anchor_line.contains('-'), "anchor=None must render as '-': {anchor_line:?}");
@@ -964,10 +970,10 @@ mod tests {
     /// `None → "-"` arm; pinning it on `show` keeps the two verbs' vocabulary aligned.
     #[test]
     fn show_human_active_state_none_renders_dash() {
-        let mut d = details("foo", None, vec![]);
-        d.state = None;
+        let mut details = details("foo", None, vec![]);
+        details.state = None;
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         let state_line = out.lines().find(|l| l.starts_with("state")).expect("state line present");
         assert!(state_line.contains('-'), "state=None must render as '-': {state_line:?}");
     }
@@ -978,7 +984,7 @@ mod tests {
     /// so a present `Some` is always operator-meaningful).
     #[test]
     fn show_human_active_renders_absorb_window_and_count() {
-        let d = details_full(
+        let details = details_full(
             "foo",
             None,
             vec![],
@@ -989,7 +995,7 @@ mod tests {
             4,
         );
         let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(d)), Styler::Plain);
+        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         let absorbing = out
             .lines()
             .find(|l| l.starts_with("absorbing"))
@@ -1085,11 +1091,11 @@ mod tests {
         let disabled_arm =
             ShowResponse::Disabled { name: "paused".into(), source: DisabledSource::Runtime };
         let unknown_arm = ShowResponse::Unknown { name: "ghost".into() };
-        for resp in [&active_arm, &mint_arm, &disabled_arm, &unknown_arm] {
+        for response in [&active_arm, &mint_arm, &disabled_arm, &unknown_arm] {
             let mut active = String::new();
-            render(&mut active, resp, Styler::Active);
+            render(&mut active, response, Styler::Active);
             let mut plain = String::new();
-            render(&mut plain, resp, Styler::Plain);
+            render(&mut plain, response, Styler::Plain);
             assert!(active.contains('\x1b'), "Active emits SGR: {active:?}");
             assert_eq!(strip_ansi(&active), plain, "stripping Active yields Plain");
         }

@@ -31,15 +31,15 @@ use tempfile::TempDir;
 
 #[test]
 fn delete_self_then_in_ignored_clears_per_resource_state() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("vanishing.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("vanishing.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
 
     // EMPTY events suffice: `IN_DELETE_SELF` is in the identity floor.
-    let first = w.watch(resource, &path, ClassSet::EMPTY);
+    let first = watcher.watch(resource, &path, ClassSet::EMPTY);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
 
     // Delete the file. The kernel queues `IN_DELETE_SELF` then `IN_IGNORED` on the wd in FIFO order.
@@ -47,23 +47,23 @@ fn delete_self_then_in_ignored_clears_per_resource_state() {
 
     // Drain the `Removed` event. The drain also reads the `IN_IGNORED`, which takes the watch from
     // the slot.
-    drain_until(&mut w, |(r, e)| *r == resource && *e == FsEvent::Gone(Departure::Removed))
+    drain_until(&mut watcher, |(r, e)| *r == resource && *e == FsEvent::Gone(Departure::Removed))
         .expect("expected Removed before IN_IGNORED cleanup");
 
     // Recreate the file at the same path and re-watch the same ResourceId: the slot holds no watch,
     // so one is placed anew, and a subsequent write fires a `content` change.
     std::fs::write(&path, "y").unwrap();
-    let rewatch = w.watch(resource, &path, ClassSet::CONTENT);
+    let rewatch = watcher.watch(resource, &path, ClassSet::CONTENT);
     assert!(
         matches!(rewatch, WatchOutcome::Placed(_)),
         "post-spontaneous-reap watch must succeed via fresh-watch path: {rewatch:?}"
     );
 
     std::fs::write(&path, "z").unwrap();
-    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
+    drain_until(&mut watcher, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("post-cleanup watch must deliver a content change");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
@@ -71,32 +71,32 @@ fn unwatch_then_redrain_clears_draining_flag() {
     // Watcher-initiated path: `unwatch(resource)` releases the wd, the kernel queues its `IN_IGNORED`
     // at once, and the next drain reads it, ending the release. After it, the same ResourceId is
     // watched again at a fresh path, and its records reach it.
-    let tmp = TempDir::new().unwrap();
-    let p1: Arc<Path> = Arc::from(tmp.path().join("a.txt"));
-    let p2: Arc<Path> = Arc::from(tmp.path().join("b.txt"));
-    std::fs::write(&p1, "x").unwrap();
-    std::fs::write(&p2, "x").unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    let path1: Arc<Path> = Arc::from(temp_dir.path().join("a.txt"));
+    let path2: Arc<Path> = Arc::from(temp_dir.path().join("b.txt"));
+    std::fs::write(&path1, "x").unwrap();
+    std::fs::write(&path2, "x").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
 
-    let first = w.watch(resource, &p1, ClassSet::CONTENT);
+    let first = watcher.watch(resource, &path1, ClassSet::CONTENT);
     assert!(matches!(first, WatchOutcome::Placed(_)), "{first:?}");
-    w.unwatch(resource);
+    watcher.unwatch(resource);
 
     // Allow the drain loop to consume the `IN_IGNORED` for the prior wd. A small deadline is enough;
     // the kernel queues `IN_IGNORED` synchronously at `rm_watch`.
-    let _ = drain_for(&mut w, Duration::from_millis(100));
+    let _ = drain_for(&mut watcher, Duration::from_millis(100));
 
     // Fresh watch on a different path: its records reach the slot, none dropped as the released
     // watch's.
-    let fresh = w.watch(resource, &p2, ClassSet::CONTENT);
+    let fresh = watcher.watch(resource, &path2, ClassSet::CONTENT);
     assert!(matches!(fresh, WatchOutcome::Placed(_)), "{fresh:?}");
-    std::fs::write(&p2, "y").unwrap();
-    drain_until(&mut w, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
+    std::fs::write(&path2, "y").unwrap();
+    drain_until(&mut watcher, |(r, e)| *r == resource && changed_in(*e, ClassSet::CONTENT))
         .expect("post-IN_IGNORED-drain re-watch must deliver a content change");
 
-    drop(w);
+    drop(watcher);
 }
 
 /// Four threads make and remove files in a directory without pause while its watch is placed and
@@ -104,17 +104,17 @@ fn unwatch_then_redrain_clears_draining_flag() {
 /// the drain as a wd the watcher no longer maps; nothing of the released slot is delivered.
 #[test]
 fn a_record_queued_after_a_released_watchs_ignored_is_dropped() {
-    let tmp = TempDir::new().unwrap();
+    let temp_dir = TempDir::new().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let churners: Vec<_> = (0..4)
         .map(|thread| {
-            let (dir, stop) = (tmp.path().to_path_buf(), Arc::clone(&stop));
+            let (dir, stop) = (temp_dir.path().to_path_buf(), Arc::clone(&stop));
             std::thread::spawn(move || {
-                for n in (0..64).cycle() {
+                for index in (0..64).cycle() {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let path = dir.join(format!("c{thread}-{n}"));
+                    let path = dir.join(format!("c{thread}-{index}"));
                     let _ = std::fs::write(&path, "");
                     let _ = std::fs::remove_file(&path);
                 }
@@ -122,19 +122,19 @@ fn a_record_queued_after_a_released_watchs_ignored_is_dropped() {
         })
         .collect();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let mut delivered = Vec::new();
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    for n in 1..=200 {
-        let resource = key(n);
-        let outcome = w.watch(resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    for number in 1..=200 {
+        let resource = key(number);
+        let outcome = watcher.watch(resource, &dir, ClassSet::STRUCTURE);
         assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
         std::thread::sleep(Duration::from_micros(50));
-        w.unwatch(resource);
+        watcher.unwatch(resource);
         let mut buf = Vec::new();
         let deadline = Instant::now() + Duration::from_millis(2);
         while Instant::now() < deadline {
-            w.drain_ready(&mut buf).unwrap();
+            watcher.drain_ready(&mut buf).unwrap();
             buf.retain(
                 |note| matches!(note, WatcherEvent::Fs { resource: r, .. } if *r == resource),
             );

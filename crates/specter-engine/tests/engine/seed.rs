@@ -18,22 +18,22 @@ use std::time::Instant;
 /// [`seed_to_idle`] asserts internally that one Authoritative read pins to Idle.
 #[test]
 fn cold_seed_on_structure_only_pins_on_one_read() {
-    let mut e = Engine::new();
-    let resource = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let resource = anchor_dir(&mut engine, "src");
     let now = Instant::now();
-    let (_sub, profile) = attach_structure_only(&mut e, resource, now);
+    let (_sub, profile) = attach_structure_only(&mut engine, resource, now);
     assert_eq!(
-        e.profiles().get(profile).unwrap().unannounced(),
+        engine.profiles().get(profile).unwrap().unannounced(),
         ClassSet::CONTENT,
         "fixture sanity: a structure-only Profile leaves content unannounced \
          (so a burst's closing reads read the whole subtree)",
     );
 
-    let snap = dir_snapshot(&[]);
-    let done = seed_to_idle(&mut e, profile, &snap, now);
+    let snapshot = dir_snapshot(&[]);
+    let done = seed_to_idle(&mut engine, profile, &snapshot, now);
     assert_eq!(done, now + SETTLE, "cold-Seed bypass: one Authoritative read (no retry loop)");
     assert!(
-        matches!(e.profiles().get(profile).unwrap().baseline(), Baseline::Snapshot(_)),
+        matches!(engine.profiles().get(profile).unwrap().baseline(), Baseline::Snapshot(_)),
         "cold-Seed bypass establishes the baseline on the first read",
     );
 }

@@ -555,9 +555,9 @@ mod tests {
     #[test]
     fn ensure_root_distinct_segments_distinct_ids() {
         let mut tree = Tree::new();
-        let a = tree.ensure_root("/alpha", ResourceRole::User);
-        let b = tree.ensure_root("/beta", ResourceRole::User);
-        assert_ne!(a, b);
+        let resource1 = tree.ensure_root("/alpha", ResourceRole::User);
+        let resource2 = tree.ensure_root("/beta", ResourceRole::User);
+        assert_ne!(resource1, resource2);
         assert_eq!(tree.roots().len(), 2);
     }
 
@@ -588,8 +588,8 @@ mod tests {
         let mut tree = Tree::new();
         let parent = tree.ensure_root("/p", ResourceRole::User);
         assert!(tree.try_reap(parent));
-        let err = tree.ensure_child(parent, "child", ResourceRole::User);
-        assert_eq!(err, Err(StaleIdError::StaleParent(parent)));
+        let error = tree.ensure_child(parent, "child", ResourceRole::User);
+        assert_eq!(error, Err(StaleIdError::StaleParent(parent)));
     }
 
     /// The slotmap null key collides with reaped-id semantics — surface the disjointness hazard a
@@ -598,8 +598,8 @@ mod tests {
     fn ensure_child_returns_stale_parent_for_default_id() {
         let mut tree = Tree::new();
         let null = ResourceId::default();
-        let err = tree.ensure_child(null, "child", ResourceRole::User);
-        assert_eq!(err, Err(StaleIdError::StaleParent(null)));
+        let error = tree.ensure_child(null, "child", ResourceRole::User);
+        assert_eq!(error, Err(StaleIdError::StaleParent(null)));
     }
 
     /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
@@ -791,45 +791,53 @@ mod tests {
 
     proptest! {
         #[test]
-        fn prop_ensure_idempotent(seg in any_segment(), role_a in any_role(), role_b in any_role()) {
+        fn prop_ensure_idempotent(
+            segment in any_segment(),
+            role_a in any_role(),
+            role_b in any_role(),
+        ) {
             let mut tree = Tree::new();
-            let resource1 = tree.ensure_root(&seg, role_a);
-            let resource2 = tree.ensure_root(&seg, role_b);
+            let resource1 = tree.ensure_root(&segment, role_a);
+            let resource2 = tree.ensure_root(&segment, role_b);
             prop_assert_eq!(resource1, resource2);
             prop_assert_eq!(tree.len(), 1);
         }
 
         #[test]
-        fn prop_find_round_trip(seg in any_segment()) {
+        fn prop_find_round_trip(segment in any_segment()) {
             let mut tree = Tree::new();
-            prop_assert!(tree.find(None, &seg).is_none());
-            let id = tree.ensure_root(&seg, ResourceRole::User);
-            prop_assert_eq!(tree.find(None, &seg), Some(id));
+            prop_assert!(tree.find(None, &segment).is_none());
+            let id = tree.ensure_root(&segment, ResourceRole::User);
+            prop_assert_eq!(tree.find(None, &segment), Some(id));
         }
 
         #[test]
-        fn prop_reap_invalidates(seg in any_segment()) {
+        fn prop_reap_invalidates(segment in any_segment()) {
             let mut tree = Tree::new();
-            let id = tree.ensure_root(&seg, ResourceRole::User);
+            let id = tree.ensure_root(&segment, ResourceRole::User);
             prop_assert!(tree.try_reap(id));
             prop_assert!(tree.get(id).is_none());
-            prop_assert!(tree.find(None, &seg).is_none());
+            prop_assert!(tree.find(None, &segment).is_none());
             prop_assert!(tree.is_empty());
         }
 
         #[test]
         fn prop_rename_invalidates_id(
-            s_old in any_segment(),
-            s_new in any_segment(),
+            old_segment in any_segment(),
+            new_segment in any_segment(),
         ) {
-            prop_assume!(s_old != s_new);
-            prop_assume!(s_old != "sibling" && s_new != "sibling");
+            prop_assume!(old_segment != new_segment);
+            prop_assume!(old_segment != "sibling" && new_segment != "sibling");
             let mut tree = Tree::new();
             let parent = tree.ensure_root("p", ResourceRole::User);
             let _sibling = tree.ensure_child(parent, "sibling", ResourceRole::User).expect("test live parent");
-            let old_resource = tree.ensure_child(parent, &s_old, ResourceRole::User).expect("test live parent");
+            let old_resource = tree
+                .ensure_child(parent, &old_segment, ResourceRole::User)
+                .expect("test live parent");
             prop_assert!(tree.try_reap(old_resource));
-            let new_resource = tree.ensure_child(parent, &s_new, ResourceRole::User).expect("test live parent");
+            let new_resource = tree
+                .ensure_child(parent, &new_segment, ResourceRole::User)
+                .expect("test live parent");
             prop_assert_ne!(old_resource, new_resource);
         }
 
@@ -840,11 +848,11 @@ mod tests {
             let mut tree = Tree::new();
             let mut parent: Option<ResourceId> = None;
             let mut last = None;
-            for seg in &segments {
+            for segment in &segments {
                 let id = match parent {
-                    None => tree.ensure_root(seg, ResourceRole::User),
+                    None => tree.ensure_root(segment, ResourceRole::User),
                     Some(parent) => tree
-                        .ensure_child(parent, seg, ResourceRole::User)
+                        .ensure_child(parent, segment, ResourceRole::User)
                         .expect("test live parent"),
                 };
                 parent = Some(id);
@@ -852,8 +860,8 @@ mod tests {
             }
             let id = last.unwrap();
             let mut expected = PathBuf::new();
-            for seg in &segments {
-                expected.push(seg);
+            for segment in &segments {
+                expected.push(segment);
             }
             let actual = tree.path_of(id);
             prop_assert_eq!(actual.as_deref(), Some(expected.as_path()));
@@ -872,9 +880,9 @@ mod tests {
         ) {
             // `ensure_child` is idempotent on segment; dedup so the population count is exactly the
             // distinct-segment count.
-            let mut segs: Vec<String> = raw;
-            segs.sort();
-            segs.dedup();
+            let mut segments: Vec<String> = raw;
+            segments.sort();
+            segments.dedup();
 
             let mut tree = Tree::new();
             let parent = tree.ensure_root("anchor-root", ResourceRole::User);
@@ -885,15 +893,15 @@ mod tests {
             );
             let base_len = tree.len(); // parent only
 
-            for seg in &segs {
-                tree.ensure_child(parent, seg, ResourceRole::User)
+            for segment in &segments {
+                tree.ensure_child(parent, segment, ResourceRole::User)
                     .expect("parent is anchored, never stale");
             }
-            prop_assert_eq!(tree.len(), base_len + segs.len());
-            prop_assert_eq!(tree.get(parent).unwrap().children().len(), segs.len());
+            prop_assert_eq!(tree.len(), base_len + segments.len());
+            prop_assert_eq!(tree.get(parent).unwrap().children().len(), segments.len());
 
-            for seg in &segs {
-                let id = tree.find(Some(parent), seg).expect("just created");
+            for segment in &segments {
+                let id = tree.find(Some(parent), segment).expect("just created");
                 prop_assert!(tree.try_reap(id));
             }
 
@@ -1108,14 +1116,14 @@ mod tests {
 
     #[test]
     fn parse_attach_path_deep_path_preserves_each_segment() {
-        let p = Tree::parse_attach_path(Path::new("/var/log/myapp")).expect("absolute parses");
-        assert_eq!(p.segments(), ["var", "log", "myapp"]);
+        let path = Tree::parse_attach_path(Path::new("/var/log/myapp")).expect("absolute parses");
+        assert_eq!(path.segments(), ["var", "log", "myapp"]);
     }
 
     #[test]
     fn parse_attach_path_root_only_path_holds_no_segment() {
-        let p = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
-        assert_eq!(p.segments(), [] as [&str; 0]);
+        let path = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
+        assert_eq!(path.segments(), [] as [&str; 0]);
     }
 
     #[test]
@@ -1146,9 +1154,9 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         use std::path::PathBuf;
 
-        let bad_seg = OsStr::from_bytes(&[0xFF, 0xFE]);
+        let bad_segment = OsStr::from_bytes(&[0xFF, 0xFE]);
         let mut path = PathBuf::from("/foo");
-        path.push(bad_seg);
+        path.push(bad_segment);
         path.push("bar");
 
         assert_eq!(Tree::parse_attach_path(&path), Err(AttachPathError::NonUtf8));

@@ -149,8 +149,8 @@ mod tests {
     /// on another kind, the object the bind found has left the name.
     #[test]
     fn a_registration_is_placed_only_where_its_name_still_holds_its_object() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("f");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("f");
         fs::write(&path, "x").unwrap();
         let file = File::open(&path).unwrap();
 
@@ -160,7 +160,7 @@ mod tests {
         let other_kind = placed(WatchKind::Dir);
         assert_eq!(other_kind, Err(WatchOutcome::Vanished), "flags picked for another kind");
 
-        fs::rename(&path, tmp.path().join("g")).unwrap();
+        fs::rename(&path, temp_dir.path().join("g")).unwrap();
         assert_eq!(placed(WatchKind::File), Err(WatchOutcome::Vanished), "nothing at the name");
 
         fs::write(&path, "y").unwrap();
@@ -175,8 +175,8 @@ mod tests {
     /// object, so it does not say the object left.
     #[test]
     fn a_closing_look_the_name_refuses_fails_with_what_it_met() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("d");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir = temp_dir.path().join("d");
         fs::create_dir(&dir).unwrap();
         let path = dir.join("f");
         fs::write(&path, "x").unwrap();

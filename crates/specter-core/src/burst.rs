@@ -1485,21 +1485,21 @@ mod tests {
 
     const SETTLE: Duration = Duration::from_millis(100);
 
-    fn nz(n: u32) -> NonZeroU32 {
-        NonZeroU32::new(n).expect("a count of commands is never zero")
+    fn non_zero(count: u32) -> NonZeroU32 {
+        NonZeroU32::new(count).expect("a count of commands is never zero")
     }
 
     /// Settle on Batching returns the carried token.
     #[test]
     fn timer_token_settle_on_batching_returns_its_timer() {
-        let pre = batching_burst(timer(7), timer(99));
-        assert_eq!(pre.timer_token(TimerKind::Settle), Some(timer(7)));
+        let burst = batching_burst(timer(7), timer(99));
+        assert_eq!(burst.timer_token(TimerKind::Settle), Some(timer(7)));
     }
 
     /// `BurstDeadline` on any pre-fire phase returns the burst's deadline while it is armed, and
     /// nothing once it is reached.
     #[test]
-    fn timer_token_burst_deadline_lives_on_every_prefire_phase_until_reached() {
+    fn timer_token_burst_deadline_lives_on_every_pre_fire_phase_until_reached() {
         let mut tree = Tree::new();
         let resource = tree.ensure_root("anchor", ResourceRole::User);
         let sent = Instant::now();
@@ -1515,10 +1515,10 @@ mod tests {
             },
             PreFirePhase::Draining,
         ] {
-            let mut pre = unit_pre(phase, timer(42));
-            assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(timer(42)));
-            pre.deadline = Deadline::Reached;
-            assert_eq!(pre.timer_token(TimerKind::BurstDeadline), None);
+            let mut burst = unit_pre(phase, timer(42));
+            assert_eq!(burst.timer_token(TimerKind::BurstDeadline), Some(timer(42)));
+            burst.deadline = Deadline::Reached;
+            assert_eq!(burst.timer_token(TimerKind::BurstDeadline), None);
         }
     }
 
@@ -1538,8 +1538,8 @@ mod tests {
             },
             PreFirePhase::Draining,
         ] {
-            let pre = unit_pre(phase, timer(42));
-            assert!(pre.timer_token(TimerKind::Settle).is_none());
+            let burst = unit_pre(phase, timer(42));
+            assert!(burst.timer_token(TimerKind::Settle).is_none());
         }
     }
 
@@ -1578,13 +1578,13 @@ mod tests {
     /// A pre-fire burst answers for the timers it holds, and a post-fire one holds none.
     #[test]
     fn active_burst_timer_token_dispatches_by_lifecycle() {
-        let pre = ActiveBurst::PreFire(Box::new(batching_burst(timer(3), timer(4))));
-        assert_eq!(pre.timer_token(TimerKind::Settle), Some(timer(3)));
-        assert_eq!(pre.timer_token(TimerKind::BurstDeadline), Some(timer(4)));
+        let batching = ActiveBurst::PreFire(Box::new(batching_burst(timer(3), timer(4))));
+        assert_eq!(batching.timer_token(TimerKind::Settle), Some(timer(3)));
+        assert_eq!(batching.timer_token(TimerKind::BurstDeadline), Some(timer(4)));
 
-        let post = ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 1))));
-        assert!(post.timer_token(TimerKind::Settle).is_none());
-        assert!(post.timer_token(TimerKind::BurstDeadline).is_none());
+        let awaiting = ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 1))));
+        assert!(awaiting.timer_token(TimerKind::Settle).is_none());
+        assert!(awaiting.timer_token(TimerKind::BurstDeadline).is_none());
     }
 
     /// A run counts each completion toward the Sub's share holding it, down to that share's end,
@@ -1595,22 +1595,22 @@ mod tests {
     #[test]
     fn a_run_counts_each_subs_share_to_its_end() {
         let run = Run::new(smallvec![share(1, 5, 3), share(2, 8, 1)]).expect("a run holds a share");
-        assert_eq!((run.len(), run.outstanding()), (nz(4), 4));
+        assert_eq!((run.len(), run.outstanding()), (non_zero(4), 4));
         assert_eq!(run.subs().collect::<Vec<_>>(), [&sub_ref(1), &sub_ref(2)]);
-        let mut post = awaiting_post(run);
-        let mut complete = |n, failed: Option<Termination>| {
+        let mut burst = awaiting_post(run);
+        let mut complete = |number, failed: Option<Termination>| {
             let failure = failed.map(|ended| (ended, PathScope::Whole));
-            post.note_effect_completion(CorrelationId::from(n), failure)
+            burst.note_effect_completion(CorrelationId::from(number), failure)
         };
         assert_eq!(complete(4, None), AwaitVerdict::Unawaited, "before its first");
         assert_eq!(complete(9, None), AwaitVerdict::Unawaited, "past its last");
         assert_eq!(complete(5, Some(Termination::Exit(1))), AwaitVerdict::Decremented);
-        let clean = RunEnd { commands: nz(1), failures: None };
+        let clean = RunEnd { commands: non_zero(1), failures: None };
         assert_eq!(complete(8, None), AwaitVerdict::SubRunEnded(sub_ref(2), clean));
         assert_eq!(complete(8, None), AwaitVerdict::Unawaited, "its share has ended");
         assert_eq!(complete(6, None), AwaitVerdict::Decremented);
-        let failures = Failures { count: nz(2), last: Termination::Signal(15) };
-        let end = RunEnd { commands: nz(3), failures: Some(failures) };
+        let failures = Failures { count: non_zero(2), last: Termination::Signal(15) };
+        let end = RunEnd { commands: non_zero(3), failures: Some(failures) };
         assert_eq!(
             complete(7, Some(Termination::Signal(15))),
             AwaitVerdict::LastReached(sub_ref(1), end),
@@ -1621,28 +1621,30 @@ mod tests {
     /// What a completion failed joins what the run failed only where the run counts it.
     #[test]
     fn note_effect_completion_joins_what_failed_where_its_run_counts_it() {
-        let c = CorrelationId::from;
+        let correlation = CorrelationId::from;
         let failed = |owed| Some((Termination::Exit(1), owed));
-        let mut post = awaiting_post(run(5, 3));
-        let _ = post.note_effect_completion(c(5), failed(PathScope::Paths(path_set(&["/w/a"]))));
-        let _ =
-            post.note_effect_completion(c(9), failed(PathScope::Paths(path_set(&["/w/stray"]))));
-        let _ = post.note_effect_completion(c(6), None);
-        assert!(
-            matches!(&post.failed, PathScope::Paths(failed) if held(failed) == [Path::new("/w/a")]),
-            "one no run awaits joins nothing: {:?}",
-            post.failed,
+        let mut burst = awaiting_post(run(5, 3));
+        let _ = burst
+            .note_effect_completion(correlation(5), failed(PathScope::Paths(path_set(&["/w/a"]))));
+        let _ = burst.note_effect_completion(
+            correlation(9),
+            failed(PathScope::Paths(path_set(&["/w/stray"]))),
         );
-        let _ = post.note_effect_completion(c(7), failed(PathScope::Whole));
-        assert!(matches!(post.failed, PathScope::Whole));
+        let _ = burst.note_effect_completion(correlation(6), None);
+        let PathScope::Paths(paths) = &burst.failed else {
+            panic!("one no run awaits joins nothing: {:?}", burst.failed);
+        };
+        assert_eq!(held(paths), [Path::new("/w/a")], "one no run awaits joins nothing");
+        let _ = burst.note_effect_completion(correlation(7), failed(PathScope::Whole));
+        assert!(matches!(burst.failed, PathScope::Whole));
     }
 
     /// `Rebasing` awaits no run, so a completion there counts nothing.
     #[test]
     fn note_effect_completion_on_rebasing_is_unawaited() {
-        let mut post = PostFireBurst::new(rebasing(), Residual::default());
+        let mut burst = PostFireBurst::new(rebasing(), Residual::default());
         assert_eq!(
-            post.note_effect_completion(CorrelationId::from(1), None),
+            burst.note_effect_completion(CorrelationId::from(1), None),
             AwaitVerdict::Unawaited
         );
     }
@@ -1652,16 +1654,16 @@ mod tests {
     #[test]
     fn a_run_absorbs_what_is_said_as_the_chain_a_walk_reads_for_it() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut post = awaiting_post(run(1, 1));
-        post.absorb(&EntryNote::Listing(at("/w/d")));
-        post.absorb(&EntryNote::File(at("/w/f")));
-        post.absorb(&EntryNote::Gone(at("/w/g/gone")));
+        let mut burst = awaiting_post(run(1, 1));
+        burst.absorb(&EntryNote::Listing(at("/w/d")));
+        burst.absorb(&EntryNote::File(at("/w/f")));
+        burst.absorb(&EntryNote::Gone(at("/w/g/gone")));
         let chains = ["/w/d", "/w/f", "/w/g"].map(Path::new);
-        assert!(matches!(&post.absorbed, PathScope::Paths(absorbed) if held(absorbed) == chains));
+        assert!(matches!(&burst.absorbed, PathScope::Paths(absorbed) if held(absorbed) == chains));
 
-        post.absorbed = PathScope::Whole;
-        post.absorb(&EntryNote::File(at("/w/f")));
-        assert!(matches!(post.absorbed, PathScope::Whole));
+        burst.absorbed = PathScope::Whole;
+        burst.absorb(&EntryNote::File(at("/w/f")));
+        assert!(matches!(burst.absorbed, PathScope::Whole));
     }
 
     /// The rebase reads what the run absorbed, all the residual owes and what no watch speaks for.
@@ -1669,13 +1671,13 @@ mod tests {
     /// nothing.
     #[test]
     fn the_rebase_reads_what_was_absorbed_what_the_residual_owes_and_what_is_unwatched() {
-        let mut post = awaiting_post(run(1, 1));
-        post.residual.named = files_said(&["named"]);
-        assert!(post.rebase(PathScope::default).is_empty(), "what the residual names is not read");
+        let mut burst = awaiting_post(run(1, 1));
+        burst.residual.named = files_said(&["named"]);
+        assert!(burst.rebase(PathScope::default).is_empty(), "what the residual names is not read");
 
-        post.absorb(&EntryNote::File(Arc::from(Path::new("/w/absorbed"))));
-        post.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
-        let read = post.rebase(|| PathScope::Paths(path_set(&["/w/unwatched"])));
+        burst.absorb(&EntryNote::File(Arc::from(Path::new("/w/absorbed"))));
+        burst.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
+        let read = burst.rebase(|| PathScope::Paths(path_set(&["/w/unwatched"])));
         let all = ["/w/absorbed", "/w/owed", "/w/unwatched"].map(Path::new);
         assert!(matches!(&read, PathScope::Paths(read) if held(read) == all), "{read:?}");
     }
@@ -1730,17 +1732,17 @@ mod tests {
     #[test]
     fn rest_takes_a_look_where_one_is_owed_before_the_close() {
         let born = Instant::now();
-        let mut pre = batching_burst(timer(1), timer(2));
-        pre.next_read = born;
-        pre.opened = Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None });
-        assert_eq!(pre.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
+        let mut burst = batching_burst(timer(1), timer(2));
+        burst.next_read = born;
+        burst.opened = Some(WindowOpening { at: born, by: WindowTrigger::Event, path: None });
+        assert_eq!(burst.rest(SETTLE), (Reach::Close, born + SETTLE), "no look owed: the close");
 
-        pre.named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
-        assert_eq!(pre.rest(SETTLE), (Reach::Look, born), "a look owed, before the close");
+        burst.named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
+        assert_eq!(burst.rest(SETTLE), (Reach::Look, born), "a look owed, before the close");
 
-        pre.next_read = born + SETTLE * 2;
+        burst.next_read = born + SETTLE * 2;
         assert_eq!(
-            pre.rest(SETTLE),
+            burst.rest(SETTLE),
             (Reach::Close, born + SETTLE * 2),
             "a look the pace holds past the close is the close's, at the pace",
         );
@@ -1754,7 +1756,7 @@ mod tests {
         named.note(EntryNote::Listing(Arc::from(Path::new("/w"))));
         let mut armed = None;
 
-        let pre = PreFireBurst::new(
+        let burst = PreFireBurst::new(
             timer(1),
             named,
             PathScope::default(),
@@ -1769,7 +1771,7 @@ mod tests {
         );
 
         assert!(matches!(
-            pre.phase,
+            burst.phase,
             PreFirePhase::Batching { reach: Reach::Look, timer: t } if t == timer(2)
         ));
         assert_eq!(armed, Some(born));
@@ -1782,21 +1784,21 @@ mod tests {
     fn a_restart_from_what_was_said_opens_at_its_birth() {
         let now = Instant::now();
         let mut armed = None;
-        let pre = Residual { named: files_said(&["c1", "c2"]), ..Residual::default() }
+        let burst = Residual { named: files_said(&["c1", "c2"]), ..Residual::default() }
             .into_pre_fire(PathScope::default(), timer(7), now, false, SETTLE, |at| {
                 armed = Some(at);
                 timer(8)
             });
-        assert_eq!(pre.deadline, Deadline::Armed(timer(7)));
+        assert_eq!(burst.deadline, Deadline::Armed(timer(7)));
         assert!(matches!(
-            pre.phase,
+            burst.phase,
             PreFirePhase::Batching { reach: Reach::Close, timer: t } if t == timer(8)
         ));
         assert_eq!(armed, Some(now + SETTLE), "the close, a settle after its birth");
-        assert_eq!(held(&pre.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
-        assert!(pre.owed.is_empty());
+        assert_eq!(held(&burst.named.files), [Path::new("/w/c1"), Path::new("/w/c2")]);
+        assert!(burst.owed.is_empty());
         assert_eq!(
-            pre.opened,
+            burst.opened,
             Some(WindowOpening { at: now, by: WindowTrigger::Event, path: None })
         );
     }
@@ -1813,7 +1815,7 @@ mod tests {
         };
         let now = born + SETTLE / 2;
         let mut armed = None;
-        let pre = Residual {
+        let burst = Residual {
             named: files_said(&["c1"]),
             opened: Some(said.clone()),
             ..Residual::default()
@@ -1822,7 +1824,7 @@ mod tests {
             armed = Some(at);
             timer(2)
         });
-        assert_eq!(pre.opened, Some(said));
+        assert_eq!(burst.opened, Some(said));
         assert_eq!(armed, Some(born + SETTLE));
     }
 
@@ -1872,30 +1874,30 @@ mod tests {
             (StableReason::Forced(WindowTrigger::Event), false),
             (StableReason::Forced(WindowTrigger::Surprise), true),
         ] {
-            let mut pre = batching_burst(timer(1), timer(2));
-            pre.named = files_said(&["c1"]);
-            pre.owed = PathScope::Paths(path_set(&["/w/c0"]));
-            pre.discharge(reason);
-            assert_eq!(!pre.owed.is_empty(), still_owed, "{reason:?}");
-            assert_eq!(held(&pre.named.files), [Path::new("/w/c1")], "{reason:?}");
+            let mut burst = batching_burst(timer(1), timer(2));
+            burst.named = files_said(&["c1"]);
+            burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
+            burst.discharge(reason);
+            assert_eq!(!burst.owed.is_empty(), still_owed, "{reason:?}");
+            assert_eq!(held(&burst.named.files), [Path::new("/w/c1")], "{reason:?}");
         }
     }
 
     /// The fire carries what the burst holds as the residual, and no window.
     #[test]
     fn the_fire_carries_what_the_burst_holds_and_no_window() {
-        let mut pre = batching_burst(timer(1), timer(2));
-        pre.named = files_said(&["c1"]);
-        pre.owed = PathScope::Paths(path_set(&["/w/c0"]));
-        pre.opened =
+        let mut burst = batching_burst(timer(1), timer(2));
+        burst.named = files_said(&["c1"]);
+        burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
+        burst.opened =
             Some(WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None });
-        let post = pre.into_post_fire(run(1, 1));
-        assert_eq!(held(&post.residual.named.files), [Path::new("/w/c1")]);
+        let fired = burst.into_post_fire(run(1, 1));
+        assert_eq!(held(&fired.residual.named.files), [Path::new("/w/c1")]);
         assert!(matches!(
-            &post.residual.owed,
+            &fired.residual.owed,
             PathScope::Paths(owed) if held(owed) == [Path::new("/w/c0")]
         ));
-        assert_eq!(post.residual.opened, None, "no window crosses a run");
+        assert_eq!(fired.residual.opened, None, "no window crosses a run");
     }
 
     /// The baseline keeps what the run failed at its last completion, and at the rebase's answer
@@ -1903,25 +1905,25 @@ mod tests {
     #[test]
     fn the_rebase_keeps_what_failed_and_every_path_the_residual_holds() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut post = awaiting_post(run(1, 1));
-        post.failed = PathScope::Paths(path_set(&["/w/failed"]));
-        post.residual.named.note(EntryNote::Listing(at("/w/d")));
-        post.residual.named.note(EntryNote::File(at("/w/f")));
-        post.residual.named.note(EntryNote::Gone(at("/w/d/gone")));
-        post.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
+        let mut burst = awaiting_post(run(1, 1));
+        burst.failed = PathScope::Paths(path_set(&["/w/failed"]));
+        burst.residual.named.note(EntryNote::Listing(at("/w/d")));
+        burst.residual.named.note(EntryNote::File(at("/w/f")));
+        burst.residual.named.note(EntryNote::Gone(at("/w/d/gone")));
+        burst.residual.owed = PathScope::Paths(path_set(&["/w/owed"]));
         assert!(
             matches!(
-                &*post.kept(),
+                &*burst.kept(),
                 PathScope::Paths(kept) if held(kept) == [Path::new("/w/failed")]
             ),
             "the run's last completion keeps what failed alone",
         );
-        post.phase = rebasing();
+        burst.phase = rebasing();
         let at_the_rebase = ["/w/d", "/w/d/gone", "/w/f", "/w/failed", "/w/owed"].map(Path::new);
-        assert!(matches!(&*post.kept(), PathScope::Paths(kept) if held(kept) == at_the_rebase));
-        post.residual.owed = PathScope::Whole;
+        assert!(matches!(&*burst.kept(), PathScope::Paths(kept) if held(kept) == at_the_rebase));
+        burst.residual.owed = PathScope::Whole;
         assert!(
-            matches!(*post.kept(), PathScope::Whole),
+            matches!(*burst.kept(), PathScope::Whole),
             "a residual owing the whole subtree keeps it"
         );
     }
@@ -1934,16 +1936,16 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "fold-latched burst must not fire")]
     fn into_post_fire_panics_on_latched_burst_in_debug() {
-        let mut pre = batching_burst(timer(7), timer(99));
-        pre.latch_fold();
-        let _ = pre.into_post_fire(run(1, 1));
+        let mut burst = batching_burst(timer(7), timer(99));
+        burst.latch_fold();
+        let _ = burst.into_post_fire(run(1, 1));
     }
 
     /// A restart threads the `absorb` window's birth consult: a window still live folds the burst
     /// it restarts.
     #[test]
     fn a_restart_threads_the_fold_latch() {
-        let pre = Residual { named: files_said(&["c1"]), ..Residual::default() }.into_pre_fire(
+        let burst = Residual { named: files_said(&["c1"]), ..Residual::default() }.into_pre_fire(
             PathScope::default(),
             timer(1),
             Instant::now(),
@@ -1951,7 +1953,7 @@ mod tests {
             SETTLE,
             |_| timer(2),
         );
-        assert!(pre.fold_latched.is_latched());
+        assert!(burst.fold_latched.is_latched());
     }
 
     /// [`super::reopens`]' table, row by row, over the diffs `diff_dir_pair` makes of two listings
@@ -1998,9 +2000,9 @@ mod tests {
             ))
         }
 
-        /// The path of `rel` under `/w`; the empty `rel` is `/w`.
-        fn at(rel: &str) -> Arc<Path> {
-            Arc::from(Path::new("/w").join(rel).as_path())
+        /// The path of `relative` under `/w`; the empty `relative` is `/w`.
+        fn at(relative: &str) -> Arc<Path> {
+            Arc::from(Path::new("/w").join(relative).as_path())
         }
 
         /// What `reopens` makes of `/w` read as `prior` and then as `answer`, the walk told `told`,
@@ -2033,21 +2035,21 @@ mod tests {
             sorted_on(ClassSet::SUBTREE_CHANGES, &PathScope::default(), prior, answer, told)
         }
 
-        /// Reopened by an event, at the entry `rel`.
-        fn by_an_event(rel: &str) -> WindowReopening {
+        /// Reopened by an event, at the entry `relative`.
+        fn by_an_event(relative: &str) -> WindowReopening {
             WindowReopening {
                 by: WindowTrigger::Event,
                 owed: super::PathSet::new(),
-                path: Some(at(rel)),
+                path: Some(at(relative)),
             }
         }
 
-        /// Reopened by a surprise, at the entry `rel`, owing `owed`.
-        fn by_a_surprise(rel: &str, owed: &[&str]) -> WindowReopening {
+        /// Reopened by a surprise, at the entry `relative`, owing `owed`.
+        fn by_a_surprise(relative: &str, owed: &[&str]) -> WindowReopening {
             WindowReopening {
                 by: WindowTrigger::Surprise,
-                owed: owed.iter().map(|rel| at(rel)).collect(),
-                path: Some(at(rel)),
+                owed: owed.iter().map(|owed_relative| at(owed_relative)).collect(),
+                path: Some(at(relative)),
             }
         }
 
@@ -2055,10 +2057,10 @@ mod tests {
         /// not, and the file is owed.
         #[test]
         fn a_modified_file_is_announced_by_its_own_event() {
-            let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
-            assert_eq!(sorted(&before, &after, [EntryNote::File(at("f"))]), None);
+            let (prior, answer) = ([("f", file(2, 1))], [("f", file(2, 2))]);
+            assert_eq!(sorted(&prior, &answer, [EntryNote::File(at("f"))]), None);
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at(""))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at(""))]),
                 Some(by_a_surprise("f", &["f"]))
             );
         }
@@ -2067,19 +2069,19 @@ mod tests {
         /// to what took the name, seen for the first time.
         #[test]
         fn a_modified_file_whose_name_was_left_is_first_seen() {
-            let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
-            assert_eq!(sorted(&before, &after, [EntryNote::Gone(at("f"))]), Some(by_an_event("f")));
+            let (prior, answer) = ([("f", file(2, 1))], [("f", file(2, 2))]);
+            assert_eq!(sorted(&prior, &answer, [EntryNote::Gone(at("f"))]), Some(by_an_event("f")));
         }
 
         /// A known entry gone: its own departure, or its directory's event, announces it; another
         /// directory's event does not, and its own directory is owed.
         #[test]
         fn a_deleted_entry_is_announced_by_its_departure_or_its_directory() {
-            let (before, after) = ([("d", dir(3, &[("f", file(2, 1))]))], [("d", dir(3, &[]))]);
-            assert_eq!(sorted(&before, &after, [EntryNote::Gone(at("d/f"))]), None);
-            assert_eq!(sorted(&before, &after, [EntryNote::Listing(at("d"))]), None);
+            let (prior, answer) = ([("d", dir(3, &[("f", file(2, 1))]))], [("d", dir(3, &[]))]);
+            assert_eq!(sorted(&prior, &answer, [EntryNote::Gone(at("d/f"))]), None);
+            assert_eq!(sorted(&prior, &answer, [EntryNote::Listing(at("d"))]), None);
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at(""))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at(""))]),
                 Some(by_a_surprise("d/f", &["d"]))
             );
         }
@@ -2088,13 +2090,13 @@ mod tests {
         /// directory needs its own event, and one that had none is owed.
         #[test]
         fn a_renamed_entry_is_announced_by_its_departure_or_both_directories() {
-            let before = [("a", dir(3, &[("f", file(2, 1))])), ("b", dir(4, &[]))];
-            let after = [("a", dir(3, &[])), ("b", dir(4, &[("f", file(2, 1))]))];
-            assert_eq!(sorted(&before, &after, [EntryNote::Gone(at("a/f"))]), None);
+            let prior = [("a", dir(3, &[("f", file(2, 1))])), ("b", dir(4, &[]))];
+            let answer = [("a", dir(3, &[])), ("b", dir(4, &[("f", file(2, 1))]))];
+            assert_eq!(sorted(&prior, &answer, [EntryNote::Gone(at("a/f"))]), None);
             let both = [EntryNote::Listing(at("a")), EntryNote::Listing(at("b"))];
-            assert_eq!(sorted(&before, &after, both), None);
+            assert_eq!(sorted(&prior, &answer, both), None);
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at("a"))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at("a"))]),
                 Some(by_a_surprise("b/f", &["b"]))
             );
         }
@@ -2103,11 +2105,11 @@ mod tests {
         /// the bytes; its departure does not, and its new name is owed.
         #[test]
         fn a_renamed_file_that_grew_is_announced_at_either_name() {
-            let (before, after) = ([("f.part", file(2, 1))], [("f", file(2, 5))]);
+            let (prior, answer) = ([("f.part", file(2, 1))], [("f", file(2, 5))]);
             let left = || EntryNote::Gone(at("f.part"));
-            assert_eq!(sorted(&before, &after, [left(), EntryNote::File(at("f.part"))]), None);
-            assert_eq!(sorted(&before, &after, [left(), EntryNote::File(at("f"))]), None);
-            assert_eq!(sorted(&before, &after, [left()]), Some(by_a_surprise("f", &["f"])));
+            assert_eq!(sorted(&prior, &answer, [left(), EntryNote::File(at("f.part"))]), None);
+            assert_eq!(sorted(&prior, &answer, [left(), EntryNote::File(at("f"))]), None);
+            assert_eq!(sorted(&prior, &answer, [left()]), Some(by_a_surprise("f", &["f"])));
         }
 
         /// An entry seen for the first time always reopens: by an event where its directory's event,
@@ -2115,29 +2117,29 @@ mod tests {
         /// nothing did.
         #[test]
         fn a_first_seen_entry_always_reopens() {
-            let (before, after) = ([("d", dir(3, &[]))], [("d", dir(3, &[("f", file(2, 1))]))]);
+            let (prior, answer) = ([("d", dir(3, &[]))], [("d", dir(3, &[("f", file(2, 1))]))]);
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at("d"))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at("d"))]),
                 Some(by_an_event("d/f"))
             );
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Gone(at("d/f"))]),
+                sorted(&prior, &answer, [EntryNote::Gone(at("d/f"))]),
                 Some(by_an_event("d/f"))
             );
-            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise("d/f", &["d"])));
+            assert_eq!(sorted(&prior, &answer, []), Some(by_a_surprise("d/f", &["d"])));
         }
 
         /// The window reopens at the entry of the first difference of the kind the sort settles on:
         /// the first an event announced, until a difference nothing announced takes it.
         #[test]
         fn a_reopened_window_is_at_the_first_entry_of_its_kind() {
-            let before = [("d", dir(3, &[])), ("x", file(2, 1))];
+            let prior = [("d", dir(3, &[])), ("x", file(2, 1))];
             let two_new =
                 [("d", dir(3, &[("f", file(4, 1)), ("g", file(5, 1))])), ("x", file(2, 1))];
             let told = || [EntryNote::Listing(at("d"))];
-            assert_eq!(sorted(&before, &two_new, told()), Some(by_an_event("d/f")));
+            assert_eq!(sorted(&prior, &two_new, told()), Some(by_an_event("d/f")));
             let new_and_grown = [("d", dir(3, &[("f", file(4, 1))])), ("x", file(2, 2))];
-            assert_eq!(sorted(&before, &new_and_grown, told()), Some(by_a_surprise("x", &["x"])));
+            assert_eq!(sorted(&prior, &new_and_grown, told()), Some(by_a_surprise("x", &["x"])));
         }
 
         /// What a directory held went, came or moved with it: a directory gone, first seen or renamed
@@ -2160,13 +2162,13 @@ mod tests {
         /// alone, by its own departure or both its directories' events.
         #[test]
         fn a_directory_moved_out_of_a_renamed_one_is_sorted_alone() {
-            let before =
-                [("d", dir(3, &[("s", dir(4, &[("g", file(5, 1))]))])), ("x", dir(6, &[]))];
-            let after = [("e", dir(3, &[])), ("x", dir(6, &[("s", dir(4, &[("g", file(5, 1))]))]))];
+            let prior = [("d", dir(3, &[("s", dir(4, &[("g", file(5, 1))]))])), ("x", dir(6, &[]))];
+            let answer =
+                [("e", dir(3, &[])), ("x", dir(6, &[("s", dir(4, &[("g", file(5, 1))]))]))];
             let renamed = || EntryNote::Gone(at("d"));
-            assert_eq!(sorted(&before, &after, [renamed(), EntryNote::Gone(at("d/s"))]), None);
+            assert_eq!(sorted(&prior, &answer, [renamed(), EntryNote::Gone(at("d/s"))]), None);
             assert_eq!(
-                sorted(&before, &after, [renamed()]),
+                sorted(&prior, &answer, [renamed()]),
                 Some(by_a_surprise("x/s", &["d", "x"]))
             );
         }
@@ -2175,18 +2177,18 @@ mod tests {
         /// event heard there announces what arrived in it, and a departure heard there what left.
         #[test]
         fn a_renamed_directory_is_heard_under_its_old_name() {
-            let before = [("d", dir(3, &[("f", file(2, 1))]))];
+            let prior = [("d", dir(3, &[("f", file(2, 1))]))];
             let added = [("e", dir(3, &[("f", file(2, 1)), ("g", file(7, 1))]))];
             let renamed = || EntryNote::Gone(at("d"));
             assert_eq!(
-                sorted(&before, &added, [renamed(), EntryNote::Listing(at("d"))]),
+                sorted(&prior, &added, [renamed(), EntryNote::Listing(at("d"))]),
                 Some(by_an_event("e/g"))
             );
-            assert_eq!(sorted(&before, &added, [renamed()]), Some(by_a_surprise("e/g", &["e"])));
+            assert_eq!(sorted(&prior, &added, [renamed()]), Some(by_a_surprise("e/g", &["e"])));
 
             let replaced = [("e", dir(3, &[("f", file(9, 1))]))];
             let left = [renamed(), EntryNote::Gone(at("d/f"))];
-            assert_eq!(sorted(&before, &replaced, left), Some(by_an_event("e/f")));
+            assert_eq!(sorted(&prior, &replaced, left), Some(by_an_event("e/f")));
         }
 
         /// A rename into a directory first seen is half that directory's: nothing watched where it
@@ -2194,24 +2196,24 @@ mod tests {
         /// directory the view held, both halves are sorted.
         #[test]
         fn a_rename_into_a_first_seen_directory_sorts_its_departure_alone() {
-            let (before, after) = ([("f", file(2, 1))], [("n", dir(3, &[("f", file(2, 1))]))]);
+            let (prior, answer) = ([("f", file(2, 1))], [("n", dir(3, &[("f", file(2, 1))]))]);
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at(""))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at(""))]),
                 Some(by_an_event("n"))
             );
-            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise("n", &[""])));
+            assert_eq!(sorted(&prior, &answer, []), Some(by_a_surprise("n", &[""])));
 
-            let before = [("d", dir(4, &[("f", file(2, 1))]))];
-            let after = [("d", dir(4, &[("n", dir(3, &[("f", file(2, 1))]))]))];
+            let prior = [("d", dir(4, &[("f", file(2, 1))]))];
+            let answer = [("d", dir(4, &[("n", dir(3, &[("f", file(2, 1))]))]))];
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at("d"))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at("d"))]),
                 Some(by_an_event("d/n"))
             );
 
-            let before = [("f", file(2, 1)), ("n", dir(3, &[]))];
-            let after = [("n", dir(3, &[("f", file(2, 1))]))];
+            let prior = [("f", file(2, 1)), ("n", dir(3, &[]))];
+            let answer = [("n", dir(3, &[("f", file(2, 1))]))];
             assert_eq!(
-                sorted(&before, &after, [EntryNote::Listing(at(""))]),
+                sorted(&prior, &answer, [EntryNote::Listing(at(""))]),
                 Some(by_a_surprise("n/f", &["n"]))
             );
         }
@@ -2220,15 +2222,15 @@ mod tests {
         /// went.
         #[test]
         fn a_rename_out_of_a_gone_directory_is_sorted_whole() {
-            let before = [("d", dir(3, &[("f", file(2, 1))])), ("x", dir(4, &[]))];
-            let after = [("x", dir(4, &[("f", file(2, 1))]))];
+            let prior = [("d", dir(3, &[("f", file(2, 1))])), ("x", dir(4, &[]))];
+            let answer = [("x", dir(4, &[("f", file(2, 1))]))];
             let (gone, joined) = (|| EntryNote::Gone(at("d")), || EntryNote::Listing(at("x")));
             assert_eq!(
-                sorted(&before, &after, [gone(), EntryNote::Listing(at("d")), joined()]),
+                sorted(&prior, &answer, [gone(), EntryNote::Listing(at("d")), joined()]),
                 None
             );
             assert_eq!(
-                sorted(&before, &after, [gone(), joined()]),
+                sorted(&prior, &answer, [gone(), joined()]),
                 Some(by_a_surprise("x/f", &["d"]))
             );
         }
@@ -2239,23 +2241,23 @@ mod tests {
         #[test]
         fn the_carry_holds_only_what_kept_its_name_under_the_renamed_directory() {
             let renamed = || EntryNote::Gone(at("d"));
-            let before = [("d", dir(3, &[("a", file(2, 1))]))];
-            let after = [("e", dir(3, &[("b", file(2, 1))]))];
-            assert_eq!(sorted(&before, &after, [renamed(), EntryNote::Listing(at("d"))]), None);
+            let prior = [("d", dir(3, &[("a", file(2, 1))]))];
+            let answer = [("e", dir(3, &[("b", file(2, 1))]))];
+            assert_eq!(sorted(&prior, &answer, [renamed(), EntryNote::Listing(at("d"))]), None);
             assert_eq!(
-                sorted(&before, &after, [renamed()]),
+                sorted(&prior, &answer, [renamed()]),
                 Some(by_a_surprise("e/b", &["d", "e"]))
             );
 
-            let before = [("d", dir(3, &[])), ("f", file(2, 1))];
-            let after = [("e", dir(3, &[("f", file(2, 1))]))];
+            let prior = [("d", dir(3, &[])), ("f", file(2, 1))];
+            let answer = [("e", dir(3, &[("f", file(2, 1))]))];
             let left = || EntryNote::Listing(at(""));
             assert_eq!(
-                sorted(&before, &after, [renamed(), left(), EntryNote::Listing(at("d"))]),
+                sorted(&prior, &answer, [renamed(), left(), EntryNote::Listing(at("d"))]),
                 None
             );
             assert_eq!(
-                sorted(&before, &after, [renamed(), left()]),
+                sorted(&prior, &answer, [renamed(), left()]),
                 Some(by_a_surprise("e/f", &["e"]))
             );
         }
@@ -2264,12 +2266,12 @@ mod tests {
         /// moves nothing of a match set.
         #[test]
         fn a_match_sets_proof_holds_no_files_bytes() {
-            let (before, after) = ([("f", file(2, 1))], [("f", file(2, 2))]);
+            let (prior, answer) = ([("f", file(2, 1))], [("f", file(2, 2))]);
             assert_eq!(
-                sorted_on(ClassSet::MEMBERSHIP_CHANGES, &PathScope::default(), &before, &after, []),
+                sorted_on(ClassSet::MEMBERSHIP_CHANGES, &PathScope::default(), &prior, &answer, []),
                 None
             );
-            assert_eq!(sorted(&before, &after, []), Some(by_a_surprise("f", &["f"])));
+            assert_eq!(sorted(&prior, &answer, []), Some(by_a_surprise("f", &["f"])));
         }
 
         /// A burst that owes the whole subtree reads every entry at each close: what nothing
@@ -2277,10 +2279,10 @@ mod tests {
         /// paths owes each.
         #[test]
         fn a_burst_owing_the_whole_subtree_is_owed_no_path() {
-            let before = [("f", file(2, 1)), ("g", file(3, 1))];
-            let after = [("f", file(2, 2)), ("g", file(3, 2))];
+            let prior = [("f", file(2, 1)), ("g", file(3, 1))];
+            let answer = [("f", file(2, 2)), ("g", file(3, 2))];
             let owing =
-                |owed: &PathScope| sorted_on(ClassSet::SUBTREE_CHANGES, owed, &before, &after, []);
+                |owed: &PathScope| sorted_on(ClassSet::SUBTREE_CHANGES, owed, &prior, &answer, []);
             assert_eq!(owing(&PathScope::default()), Some(by_a_surprise("f", &["f", "g"])));
             assert_eq!(owing(&PathScope::Whole), Some(by_a_surprise("f", &[])));
         }

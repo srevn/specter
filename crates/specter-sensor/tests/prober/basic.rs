@@ -38,8 +38,8 @@ fn recv_response(rx: &crossbeam::channel::Receiver<Input>) -> specter_core::Prob
 
 #[test]
 fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("foo.c");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("foo.c");
     std::fs::write(&path, b"hello").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
@@ -48,11 +48,11 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     let profile = key(1);
     prober.submit(anchor_request(profile, path, 1));
 
-    let resp = recv_response(&rx);
-    assert_eq!(resp.owner, profile);
-    assert_eq!(resp.correlation, ProbeCorrelation::from(1));
-    let ProbeOutcome::AnchorOk(leaf) = resp.outcome else {
-        panic!("expected AnchorOk, got {:?}", resp.outcome);
+    let response = recv_response(&rx);
+    assert_eq!(response.owner, profile);
+    assert_eq!(response.correlation, ProbeCorrelation::from(1));
+    let ProbeOutcome::AnchorOk(leaf) = response.outcome else {
+        panic!("expected AnchorOk, got {:?}", response.outcome);
     };
     assert_eq!(leaf.kind(), EntryKind::File);
     assert_eq!(leaf.stamp().map(Stamp::size), Some(5));
@@ -62,26 +62,27 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
 
 #[test]
 fn subtree_round_trip_emits_subtree_ok_with_children() {
-    let tmp = TempDir::new().unwrap();
-    std::fs::write(tmp.path().join("a.c"), b"x").unwrap();
-    std::fs::create_dir(tmp.path().join("sub")).unwrap();
-    std::fs::write(tmp.path().join("sub/b.c"), b"x").unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
+    std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
+    std::fs::write(temp_dir.path().join("sub/b.c"), b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
 
     let profile = key(1);
-    prober.submit(subtree_request(profile, tmp.path().to_path_buf(), 7));
+    prober.submit(subtree_request(profile, temp_dir.path().to_path_buf(), 7));
 
-    let resp = recv_response(&rx);
-    assert_eq!(resp.correlation, ProbeCorrelation::from(7));
-    let ProbeOutcome::SubtreeProven { snapshot: arc, .. } = resp.outcome else {
+    let response = recv_response(&rx);
+    assert_eq!(response.correlation, ProbeCorrelation::from(7));
+    let ProbeOutcome::SubtreeProven { snapshot, .. } = response.outcome else {
         panic!("expected SubtreeProven");
     };
-    let names: Vec<&str> = arc.entries().keys().map(compact_str::CompactString::as_str).collect();
+    let names: Vec<&str> =
+        snapshot.entries().keys().map(compact_str::CompactString::as_str).collect();
     assert!(names.contains(&"a.c"));
     assert!(names.contains(&"sub"));
-    let sub_arc = arc.find_covered_dir("sub").expect("recursive subtree present");
+    let sub_arc = snapshot.find_covered_dir("sub").expect("recursive subtree present");
     assert!(sub_arc.entries().contains_key("b.c"));
 
     let _ = prober.shutdown();
@@ -89,55 +90,55 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
 
 #[test]
 fn anchor_file_missing_yields_vanished() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("nope");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("nope");
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(anchor_request(profile, path, 1));
 
-    let resp = recv_response(&rx);
-    assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
+    let response = recv_response(&rx);
+    assert!(matches!(response.outcome, ProbeOutcome::Vanished));
 
     let _ = prober.shutdown();
 }
 
 #[test]
 fn subtree_missing_yields_vanished() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("nope");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("nope");
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
     prober.submit(subtree_request(profile, path, 1));
 
-    let resp = recv_response(&rx);
-    assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
+    let response = recv_response(&rx);
+    assert!(matches!(response.outcome, ProbeOutcome::Vanished));
 
     let _ = prober.shutdown();
 }
 
 #[test]
 fn anchor_file_on_directory_yields_vanished() {
-    let tmp = TempDir::new().unwrap();
+    let temp_dir = TempDir::new().unwrap();
 
     let (tx, rx) = unbounded::<Input>();
     let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
     let profile = key(1);
-    prober.submit(anchor_request(profile, tmp.path().to_path_buf(), 1));
+    prober.submit(anchor_request(profile, temp_dir.path().to_path_buf(), 1));
 
-    let resp = recv_response(&rx);
-    assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
+    let response = recv_response(&rx);
+    assert!(matches!(response.outcome, ProbeOutcome::Vanished));
 
     let _ = prober.shutdown();
 }
 
 #[test]
 fn subtree_on_file_yields_vanished() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("file.txt");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("file.txt");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
@@ -145,16 +146,16 @@ fn subtree_on_file_yields_vanished() {
     let profile = key(1);
     prober.submit(subtree_request(profile, path, 1));
 
-    let resp = recv_response(&rx);
-    assert!(matches!(resp.outcome, ProbeOutcome::Vanished));
+    let response = recv_response(&rx);
+    assert!(matches!(response.outcome, ProbeOutcome::Vanished));
 
     let _ = prober.shutdown();
 }
 
 #[test]
 fn correlation_is_echoed_unchanged() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
@@ -162,9 +163,9 @@ fn correlation_is_echoed_unchanged() {
     let profile = key(1);
     prober.submit(anchor_request(profile, path, 99));
 
-    let resp = recv_response(&rx);
-    assert_eq!(resp.correlation, ProbeCorrelation::from(99));
-    assert_eq!(resp.owner, profile);
+    let response = recv_response(&rx);
+    assert_eq!(response.correlation, ProbeCorrelation::from(99));
+    assert_eq!(response.owner, profile);
 
     let _ = prober.shutdown();
 }

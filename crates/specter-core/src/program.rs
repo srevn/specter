@@ -76,11 +76,11 @@ mod tests {
     use std::time::Duration;
 
     fn build_one_op_program(body: SpawnBody) -> ActionProgram {
-        let mut b = ProgramBuilder::new();
-        let h = b.emit(body);
-        b.patch_on_ok(h, BranchTarget::Escape).unwrap();
-        b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-        b.build().unwrap()
+        let mut builder = ProgramBuilder::new();
+        let handle = builder.emit(body);
+        builder.patch_on_ok(handle, BranchTarget::Escape).unwrap();
+        builder.patch_on_failed(handle, BranchTarget::Terminate).unwrap();
+        builder.build().unwrap()
     }
 
     #[test]
@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn references_diff_derived_true_for_diff_placeholder_program() {
-        for p in [
+        for placeholder in [
             Placeholder::Created,
             Placeholder::Deleted,
             Placeholder::Modified,
@@ -106,13 +106,13 @@ mod tests {
             Placeholder::RenamedTo,
         ] {
             let body = SpawnBody::Exec(ExecAction::new(
-                [ArgTemplate::new([ArgPart::Placeholder(p)])],
+                [ArgTemplate::new([ArgPart::Placeholder(placeholder)])],
                 Duration::MAX,
             ));
             let program = build_one_op_program(body);
             assert!(
                 program.references_diff_derived(),
-                "ActionProgram::references_diff_derived must propagate from {p:?}"
+                "ActionProgram::references_diff_derived must propagate from {placeholder:?}"
             );
         }
     }
@@ -122,25 +122,25 @@ mod tests {
     #[test]
     fn action_program_structural_equality() {
         let make = || {
-            let mut b = ProgramBuilder::new();
-            let h0 = b.emit(SpawnBody::Exec(ExecAction::new(
+            let mut builder = ProgramBuilder::new();
+            let handle0 = builder.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/true")])],
                 Duration::MAX,
             )));
-            let h1 = b.emit(SpawnBody::Exec(ExecAction::new(
+            let handle1 = builder.emit(SpawnBody::Exec(ExecAction::new(
                 [ArgTemplate::new([ArgPart::literal("/bin/false")])],
                 Duration::MAX,
             )));
-            b.patch_on_ok(h0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
-            b.patch_on_failed(h0, BranchTarget::Terminate).unwrap();
-            b.patch_on_ok(h1, BranchTarget::Escape).unwrap();
-            b.patch_on_failed(h1, BranchTarget::Terminate).unwrap();
-            b.build().unwrap()
+            builder.patch_on_ok(handle0, BranchTarget::Continue(BranchIndex::new(1))).unwrap();
+            builder.patch_on_failed(handle0, BranchTarget::Terminate).unwrap();
+            builder.patch_on_ok(handle1, BranchTarget::Escape).unwrap();
+            builder.patch_on_failed(handle1, BranchTarget::Terminate).unwrap();
+            builder.build().unwrap()
         };
 
-        let a = make();
-        let b = make();
-        assert_eq!(a, b);
+        let first = make();
+        let second = make();
+        assert_eq!(first, second);
     }
 
     /// `ProgramOp` is exposed as a pure-`Clone` value (the inner `Pipe(Arc<[ExecAction]>)` body

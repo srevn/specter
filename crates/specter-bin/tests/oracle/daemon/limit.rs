@@ -9,16 +9,16 @@ use std::time::Duration;
 
 /// `w` holding 400 files, before the daemon starts. On kqueue every watched file holds a descriptor.
 fn four_hundred_files() -> Sandbox {
-    (0..400).fold(Sandbox::new().with(&Op::mkdir("w")), |s, i| {
-        s.with(&Op::write(format!("w/f{i:03}"), 1))
+    (0..400).fold(Sandbox::new().with(&Op::mkdir("w")), |sandbox, index| {
+        sandbox.with(&Op::write(format!("w/f{index:03}"), 1))
     })
 }
 
 /// An early file and a late one appended, a second apart.
-fn append_early_and_late(d: &super::Daemon) {
-    d.make(&Op::append("w/f010", 1));
+fn append_early_and_late(daemon: &super::Daemon) {
+    daemon.make(&Op::append("w/f010", 1));
     thread::sleep(Duration::from_secs(1));
-    d.make(&Op::append("w/f390", 1));
+    daemon.make(&Op::append("w/f390", 1));
     thread::sleep(Duration::from_secs(1));
 }
 
@@ -28,24 +28,24 @@ fn append_early_and_late(d: &super::Daemon) {
 /// run.
 #[test]
 fn more_entries_than_the_open_file_limit() {
-    let mut d = four_hundred_files().watch(Watch::at("w")).limit(256).start();
-    d.settles();
-    append_early_and_late(&d);
-    d.settles();
-    assert_eq!(d.runs("w").len(), per_watcher(1, 2), "the runs: {:?}", d.runs("w"));
-    assert!(d.terminate().success(), "the daemon stops cleanly");
+    let mut daemon = four_hundred_files().watch(Watch::at("w")).limit(256).start();
+    daemon.settles();
+    append_early_and_late(&daemon);
+    daemon.settles();
+    assert_eq!(daemon.runs("w").len(), per_watcher(1, 2), "the runs: {:?}", daemon.runs("w"));
+    assert!(daemon.terminate().success(), "the daemon stops cleanly");
 }
 
 /// `more_entries_than_the_open_file_limit`'s control: the same tree under an ample limit runs each
 /// append.
 #[test]
 fn more_entries_than_the_open_file_limit_under_an_ample_limit() {
-    let mut d = four_hundred_files().watch(Watch::at("w")).limit(4096).start();
-    d.settles();
-    append_early_and_late(&d);
-    d.settles();
-    assert_eq!(d.runs("w").len(), 2, "the runs: {:?}", d.runs("w"));
-    assert!(d.terminate().success(), "the daemon stops cleanly");
+    let mut daemon = four_hundred_files().watch(Watch::at("w")).limit(4096).start();
+    daemon.settles();
+    append_early_and_late(&daemon);
+    daemon.settles();
+    assert_eq!(daemon.runs("w").len(), 2, "the runs: {:?}", daemon.runs("w"));
+    assert!(daemon.terminate().success(), "the daemon stops cleanly");
 }
 
 /// Under a soft limit alone: the daemon raises it to the hard one, every file is watched and each
@@ -53,14 +53,14 @@ fn more_entries_than_the_open_file_limit_under_an_ample_limit() {
 #[test]
 fn more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
     let watch = Watch::at("w").then(r#"ulimit -n >> "$RUNS.limit""#);
-    let mut d = four_hundred_files().watch(watch).soft_limit(256).start();
-    d.settles();
-    append_early_and_late(&d);
-    d.settles();
-    assert_eq!(d.runs("w").len(), 2, "the runs: {:?}", d.runs("w"));
-    let limits = fs::read_to_string(d.kept("w", "limit")).expect("each run says its limit");
+    let mut daemon = four_hundred_files().watch(watch).soft_limit(256).start();
+    daemon.settles();
+    append_early_and_late(&daemon);
+    daemon.settles();
+    assert_eq!(daemon.runs("w").len(), 2, "the runs: {:?}", daemon.runs("w"));
+    let limits = fs::read_to_string(daemon.kept("w", "limit")).expect("each run says its limit");
     assert_eq!(limits, "256\n256\n", "the command's limit");
-    assert!(d.terminate().success(), "the daemon stops cleanly");
+    assert!(daemon.terminate().success(), "the daemon stops cleanly");
 }
 
 /// Under a limit of 64, the Seed's binds of 120 files would take every descriptor the daemon has on
@@ -68,12 +68,12 @@ fn more_entries_than_the_open_file_limit_under_a_soft_limit_alone() {
 /// inotify's watches take none.
 #[test]
 fn descriptors_exhausted_then_a_client() {
-    let mut d = (0..120)
-        .fold(Sandbox::new().with(&Op::mkdir("w")), |s, i| {
-            s.with(&Op::write(format!("w/f{i:03}"), 0))
+    let mut daemon = (0..120)
+        .fold(Sandbox::new().with(&Op::mkdir("w")), |sandbox, index| {
+            sandbox.with(&Op::write(format!("w/f{index:03}"), 0))
         })
         .watch(Watch::at("w"))
         .limit(64)
         .start();
-    assert_eq!(d.idles_or_exits(), "idle");
+    assert_eq!(daemon.idles_or_exits(), "idle");
 }

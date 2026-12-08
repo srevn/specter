@@ -426,14 +426,14 @@ mod tests {
     /// through the test's lifetime. The wrapping reflects that every `ConnState` needs a real fd to
     /// construct (mio's accepted-stream requirement), even when the tests don't exercise the IO path.
     fn fresh_conn() -> (ConnState, mio::net::UnixStream) {
-        let (a, b) = mio::net::UnixStream::pair().expect("socketpair");
-        (ConnState::new(a, mio::Token(0x100)), b)
+        let (stream, peer) = mio::net::UnixStream::pair().expect("socketpair");
+        (ConnState::new(stream, mio::Token(0x100)), peer)
     }
 
     /// A fresh conn lands in `Requests` with empty buffers and no pending close — the structural
     /// floor every other test builds on.
     #[test]
-    fn new_conn_starts_in_reqs_with_empty_buffers() {
+    fn new_conn_starts_in_requests_with_empty_buffers() {
         let (conn, _peer) = fresh_conn();
         assert!(matches!(conn.role, ConnRole::Requests));
         assert_eq!(conn.read_buf, [] as [u8; 0]);
@@ -472,7 +472,7 @@ mod tests {
     /// `try_dispatch_diagnostic` returns `Skipped` when the conn is armed for close — closing conns
     /// drain their existing residue then terminate; no fresh diags accumulate on the way out.
     #[test]
-    fn try_dispatch_diag_skips_on_close_after_flush() {
+    fn try_dispatch_diagnostic_skips_on_close_after_flush() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.arm_close_after_flush();
@@ -485,7 +485,7 @@ mod tests {
     /// `try_dispatch_diagnostic` returns `Skipped` when the conn is still in `Requests` role —
     /// pre-subscribe conns don't receive diags.
     #[test]
-    fn try_dispatch_diag_skips_on_reqs_role() {
+    fn try_dispatch_diagnostic_skips_on_requests_role() {
         let (mut conn, _peer) = fresh_conn();
         let line = b"{\"diag\":\"placeholder\"}\n";
         let outcome = conn.try_dispatch_diagnostic(line, None, &at(0));
@@ -495,9 +495,9 @@ mod tests {
 
     /// `try_dispatch_diagnostic` returns `Skipped` when the filter is on another Sub than the line
     /// is about. The unfiltered-tail (filter=None) path is covered by
-    /// `try_dispatch_diag_pushes_on_unfiltered_sub`.
+    /// `try_dispatch_diagnostic_pushes_on_unfiltered_sub`.
     #[test]
-    fn try_dispatch_diag_skips_on_filter_mismatch() {
+    fn try_dispatch_diagnostic_skips_on_filter_mismatch() {
         let (mut conn, _peer) = fresh_conn();
         let want = key(0x42);
         conn.transition_to_sub(Some(want));
@@ -511,7 +511,7 @@ mod tests {
     /// A conn filtered on a template takes a line about a Sub it minted — the dynamic watch's stream
     /// — and skips one about a Sub another template minted.
     #[test]
-    fn try_dispatch_diag_filtered_on_a_template_takes_what_it_minted() {
+    fn try_dispatch_diagnostic_filtered_on_a_template_takes_what_it_minted() {
         let (mut conn, _peer) = fresh_conn();
         let template = key(0x42);
         conn.transition_to_sub(Some(template));
@@ -533,7 +533,7 @@ mod tests {
     /// Happy path: an unfiltered Sub-mode conn under the capacity cap accepts the diag bytes verbatim
     /// into the `write_queue`.
     #[test]
-    fn try_dispatch_diag_pushes_on_unfiltered_sub() {
+    fn try_dispatch_diagnostic_pushes_on_unfiltered_sub() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
@@ -546,7 +546,7 @@ mod tests {
     /// Capacity gate: a diag whose projected queue length crosses [`ACCEPT_CAP`] drops, bumping
     /// `missed` to 1. No bytes leak into the queue.
     #[test]
-    fn try_dispatch_diag_drops_and_bumps_missed_on_capacity_overflow() {
+    fn try_dispatch_diagnostic_drops_and_bumps_missed_on_capacity_overflow() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         // Pre-fill near the soft cap so a small diag overflows.
@@ -570,7 +570,7 @@ mod tests {
     /// same window do NOT re-capture, so the marker carries the start-of-window timestamp (operators
     /// see when drops began, not when the system got around to mentioning them).
     #[test]
-    fn try_dispatch_diag_keeps_since_across_subsequent_drops() {
+    fn try_dispatch_diagnostic_keeps_since_across_subsequent_drops() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
@@ -598,7 +598,7 @@ mod tests {
     /// BEFORE the diag bytes so operators see "lost N events" preceding the next reachable diag on
     /// the wire.
     #[test]
-    fn try_dispatch_diag_flushes_missed_marker_before_diag_in_causal_order() {
+    fn try_dispatch_diagnostic_flushes_missed_marker_before_diagnostic_in_causal_order() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         // Drive one drop to open a missed window.
@@ -617,19 +617,19 @@ mod tests {
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let lines: Vec<&[u8]> = queued.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 2, "marker then diag");
-        let first_v: serde_json::Value =
+        let first_value: serde_json::Value =
             serde_json::from_slice(lines[0]).expect("marker is valid JSON");
-        assert_eq!(first_v["diag"], "_missed");
-        let second_v: serde_json::Value =
+        assert_eq!(first_value["diag"], "_missed");
+        let second_value: serde_json::Value =
             serde_json::from_slice(lines[1]).expect("diag is valid JSON");
-        assert_eq!(second_v["diag"], "placeholder");
+        assert_eq!(second_value["diag"], "placeholder");
     }
 
     /// Wire-level pin for the marker's `at`: it is the first dropped line's, not the flush's.
     /// Operators reading a `_missed` marker see when drops began, not when the system got around to
     /// mentioning them.
     #[test]
-    fn try_dispatch_diag_marker_carries_since_not_the_flush_time() {
+    fn try_dispatch_diagnostic_marker_carries_since_not_the_flush_time() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
@@ -646,10 +646,10 @@ mod tests {
         let queued: Vec<u8> = conn.write_queue.iter().copied().collect();
         let marker_line: &[u8] =
             queued.split(|&b| b == b'\n').find(|l| !l.is_empty()).expect("marker first");
-        let marker_v: serde_json::Value = serde_json::from_slice(marker_line).expect("marker JSON");
+        let marker: serde_json::Value = serde_json::from_slice(marker_line).expect("marker JSON");
         // `at_drop` is epoch + 100 s; the flush instant (epoch + 500 s) would read `00:08:20`.
         assert_eq!(
-            marker_v["at"].as_str().expect("at is a string"),
+            marker["at"].as_str().expect("at is a string"),
             "1970-01-01T00:01:40Z",
             "marker carries first-drop time, not flush time",
         );
@@ -659,7 +659,7 @@ mod tests {
     /// dispatch drops without pushing the marker. `missed` re-accumulates; the marker tries again
     /// on the next dispatch.
     #[test]
-    fn try_dispatch_diag_drops_when_marker_plus_diag_does_not_fit() {
+    fn try_dispatch_diagnostic_drops_when_marker_plus_diagnostic_does_not_fit() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         // Drive one drop to open the marker window.
@@ -694,7 +694,7 @@ mod tests {
 
     /// A successful marker flush closes the window.
     #[test]
-    fn try_dispatch_diag_closes_the_window_on_flush() {
+    fn try_dispatch_diagnostic_closes_the_window_on_flush() {
         let (mut conn, _peer) = fresh_conn();
         conn.transition_to_sub(None);
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP - 5));
@@ -765,20 +765,21 @@ mod tests {
     /// invariant `ACCEPT_CAP + RESPONSE_TOO_BIG_RESERVE = WRITE_QUEUE_HIGH_WATER` makes refusal
     /// unrepresentable).
     #[test]
-    fn push_err_in_reserve_extends_queue_unconditionally() {
+    fn push_error_in_reserve_extends_queue_unconditionally() {
         let (mut conn, _peer) = fresh_conn();
-        // Pre-fill at exactly the soft cap — push_err_in_reserve must still succeed because the
+        // Pre-fill at exactly the soft cap — push_error_in_reserve must still succeed because the
         // reserve sits above ACCEPT_CAP.
         conn.write_queue.extend(std::iter::repeat_n(b'x', ACCEPT_CAP));
-        let err_line: &[u8] = b"{\"kind\":\"err\",\"code\":\"response_too_big\",\"error\":\"x\"}\n";
+        let error_line: &[u8] =
+            b"{\"kind\":\"err\",\"code\":\"response_too_big\",\"error\":\"x\"}\n";
         assert!(
-            err_line.len() <= RESPONSE_TOO_BIG_RESERVE,
+            error_line.len() <= RESPONSE_TOO_BIG_RESERVE,
             "sample Err line fits the reserve invariant",
         );
-        conn.push_error_in_reserve(err_line);
+        conn.push_error_in_reserve(error_line);
         assert_eq!(
             conn.write_queue.len(),
-            ACCEPT_CAP + err_line.len(),
+            ACCEPT_CAP + error_line.len(),
             "Err line appended verbatim past the soft cap into the reserve",
         );
     }
@@ -792,7 +793,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "exceeds RESPONSE_TOO_BIG_RESERVE")]
-    fn push_err_in_reserve_oversize_panics_in_debug() {
+    fn push_error_in_reserve_oversize_panics_in_debug() {
         let (mut conn, _peer) = fresh_conn();
         let oversize = vec![b'x'; RESPONSE_TOO_BIG_RESERVE + 1];
         conn.push_error_in_reserve(&oversize);

@@ -45,12 +45,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[test]
 fn default_subtree_root_emits_per_file_watch_on_leaves() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let t0 = Instant::now();
     let (_sub, profile, _attach_out) = attach_returning(
-        &mut e,
+        &mut engine,
         "build",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -61,19 +61,19 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
 
     // Default for SubtreeRoot ⇒ has_per_file_fds = true.
     assert!(
-        e.profiles().get(profile).unwrap().has_per_file_fds(),
+        engine.profiles().get(profile).unwrap().has_per_file_fds(),
         "default subtree-root mask (STRUCTURE|CONTENT) sets has_per_file_fds",
     );
 
     // Answer the cold Seed's walk with one File child. The commit grafts against prior=None ⇒
     // `Diff::all_created` pure-create path: with has_per_file_fds=true the File child gets a Watch
     // op on this very (first) response.
-    assert_seed_verifying(&e, profile);
-    let snap = dir_snapshot(&[("file.txt", EntryKind::File, 1)]);
-    let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
+    assert_seed_verifying(&engine, profile);
+    let snapshot = dir_snapshot(&[("file.txt", EntryKind::File, 1)]);
+    let seed_out = answer_probe(&mut engine, profile, proven(snapshot), t0);
 
     // Resource was materialized.
-    let file = e.tree().find(Some(root), "file.txt").expect("file slot");
+    let file = engine.tree().find(Some(root), "file.txt").expect("file slot");
 
     // The seed response emits a Watch op for the per-file FD.
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
@@ -93,12 +93,12 @@ fn default_subtree_root_emits_per_file_watch_on_leaves() {
 fn structure_only_subtree_does_not_emit_per_file_watch() {
     // Negative case: a Sub explicitly requesting STRUCTURE only does NOT get per-file FDs. Confirms
     // `has_per_file_fds` is mask-driven, not scope-driven.
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let t0 = Instant::now();
     let (_sub, profile, _attach_out) = attach_returning(
-        &mut e,
+        &mut engine,
         "ls-only",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -108,16 +108,16 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
     );
 
     assert!(
-        !e.profiles().get(profile).unwrap().has_per_file_fds(),
+        !engine.profiles().get(profile).unwrap().has_per_file_fds(),
         "STRUCTURE-only mask leaves has_per_file_fds = false",
     );
 
     // The first Seed probe fires one settle window after attach.
-    assert_seed_verifying(&e, profile);
-    let snap = dir_snapshot(&[("file.txt", EntryKind::File, 1)]);
-    let seed_out = answer_probe(&mut e, profile, proven(snap), t0);
+    assert_seed_verifying(&engine, profile);
+    let snapshot = dir_snapshot(&[("file.txt", EntryKind::File, 1)]);
+    let seed_out = answer_probe(&mut engine, profile, proven(snapshot), t0);
 
-    let file = e.tree().find(Some(root), "file.txt").expect("file slot");
+    let file = engine.tree().find(Some(root), "file.txt").expect("file slot");
     let saw_per_file_watch = seed_out.watch_ops.iter().any(|op| match op {
         WatchOp::Watch { resource, .. } => *resource == file,
         WatchOp::Unwatch { .. } => false,
@@ -136,11 +136,11 @@ fn structure_only_subtree_does_not_emit_per_file_watch() {
 
 #[test]
 fn two_subs_different_masks_fork_separate_profiles() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "build");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "build");
 
     let (_sub_a, profile_a) = attach(
-        &mut e,
+        &mut engine,
         "make",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -149,7 +149,7 @@ fn two_subs_different_masks_fork_separate_profiles() {
         Instant::now(),
     );
     let (_sub_b, profile_b) = attach(
-        &mut e,
+        &mut engine,
         "audit",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -162,14 +162,14 @@ fn two_subs_different_masks_fork_separate_profiles() {
 
     // Both Profiles record their own mask; the per-resource union contains both bits because both
     // contribute to the anchor.
-    assert_eq!(e.profiles().get(profile_a).unwrap().events(), ClassSet::CONTENT);
-    assert_eq!(e.profiles().get(profile_b).unwrap().events(), ClassSet::METADATA);
+    assert_eq!(engine.profiles().get(profile_a).unwrap().events(), ClassSet::CONTENT);
+    assert_eq!(engine.profiles().get(profile_b).unwrap().events(), ClassSet::METADATA);
     assert_eq!(
-        e.tree().get(root).unwrap().events_union(),
+        engine.tree().get(root).unwrap().events_union(),
         ClassSet::CONTENT | ClassSet::METADATA,
         "anchor's per-Resource union ORs both Profiles' contributions",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -183,52 +183,52 @@ fn two_subs_different_masks_fork_separate_profiles() {
 
 #[test]
 fn profile_events_invariant_across_sub_attach_detach() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let mask = ClassSet::CONTENT | ClassSet::METADATA;
-    let cfg = || SubtreeScan::builder().build();
+    let scan = || SubtreeScan::builder().build();
 
     let (sub_a, profile_a) = attach(
-        &mut e,
+        &mut engine,
         "a",
         SubAttachAnchor::Resource(root),
-        cfg(),
+        scan(),
         mask,
         MAX_SETTLE,
         Instant::now(),
     );
     assert_eq!(
-        e.profiles().get(profile_a).unwrap().events(),
+        engine.profiles().get(profile_a).unwrap().events(),
         mask,
         "fresh Profile records the attaching Sub's mask",
     );
 
     // A sibling with identical identity joins the SAME Profile.
     let (sub_b, profile_b) = attach(
-        &mut e,
+        &mut engine,
         "b",
         SubAttachAnchor::Resource(root),
-        cfg(),
+        scan(),
         mask,
         MAX_SETTLE,
         Instant::now(),
     );
     assert_eq!(profile_a, profile_b, "identical identity ⇒ one shared Profile");
     assert_eq!(
-        e.profiles().get(profile_a).unwrap().events(),
+        engine.profiles().get(profile_a).unwrap().events(),
         mask,
         "the join does not re-derive events()",
     );
 
     // Detaching one sibling leaves the Profile alive (b still attached) with its mask unchanged.
-    let _ = e.step(Input::DetachSub(sub_a), Instant::now());
-    let p = e.profiles().get(profile_a).expect("Profile lives while ≥1 Sub remains");
-    assert_eq!(p.events(), mask, "events() is invariant across a sibling detach");
+    let _ = engine.step(Input::DetachSub(sub_a), Instant::now());
+    let live = engine.profiles().get(profile_a).expect("Profile lives while ≥1 Sub remains");
+    assert_eq!(live.events(), mask, "events() is invariant across a sibling detach");
 
     // The surviving Sub still belongs to that same Profile.
-    assert_eq!(e.subs().get(sub_b).unwrap().profile(), profile_a);
-    let _ = e.cancel_all_probes();
+    assert_eq!(engine.subs().get(sub_b).unwrap().profile(), profile_a);
+    let _ = engine.cancel_all_probes();
 }
 
 /// Two watches on one file, of a `content` and a `metadata` mask, share its slot, whose watch
@@ -237,21 +237,26 @@ fn profile_events_invariant_across_sub_attach_detach() {
 /// (`two_profiles_on_a_shared_slot_each_hear_their_own_classes`).
 #[test]
 fn chmod_only_fires_metadata_profile_not_content_profile() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "build.log");
-    e.tree_mut().set_kind(root, ResourceKind::File);
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "build.log");
+    engine.tree_mut().set_kind(root, ResourceKind::File);
     let t0 = Instant::now();
     let [make, audit] =
         [("make", ClassSet::CONTENT), ("audit", ClassSet::METADATA)].map(|(name, mask)| {
             let at = SubAttachAnchor::Resource(root);
             let scan = SubtreeScan::builder().build();
-            let (_, profile, _) = attach_returning(&mut e, name, at, scan, mask, MAX_SETTLE, t0);
-            let _ =
-                seed_to_idle_with(&mut e, profile, anchor_ok(file_leaf(EntryKind::File, 1)), t0);
+            let (_, profile, _) =
+                attach_returning(&mut engine, name, at, scan, mask, MAX_SETTLE, t0);
+            let _ = seed_to_idle_with(
+                &mut engine,
+                profile,
+                anchor_ok(file_leaf(EntryKind::File, 1)),
+                t0,
+            );
             profile
         });
 
-    let out = e.step(
+    let out = engine.step(
         Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::METADATA) },
         t0 + SETTLE,
     );
@@ -262,12 +267,12 @@ fn chmod_only_fires_metadata_profile_not_content_profile() {
         "the content watch drops the chmod at its own anchor: {:?}",
         out.diagnostics,
     );
-    assert!(matches!(e.profiles().get(make).unwrap().state(), ProfileState::Idle));
+    assert!(matches!(engine.profiles().get(make).unwrap().state(), ProfileState::Idle));
     assert!(
-        matches!(e.profiles().get(audit).unwrap().state(), ProfileState::Active(_, _)),
+        matches!(engine.profiles().get(audit).unwrap().state(), ProfileState::Active(_, _)),
         "the metadata watch drives a burst",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -282,12 +287,12 @@ fn chmod_only_fires_metadata_profile_not_content_profile() {
 
 #[test]
 fn descent_prefix_contributes_structure_only() {
-    let mut e = Engine::new();
+    let mut engine = Engine::new();
     // Pre-existing /tmp; the Sub's anchor /tmp/build/leaf doesn't exist.
-    let tmp = pre_place_dir(&mut e, &["tmp"]);
+    let tmp = pre_place_dir(&mut engine, &["tmp"]);
 
     let (_sub, profile, _attach_out) = attach_returning(
-        &mut e,
+        &mut engine,
         "watch",
         SubAttachAnchor::Path(PathBuf::from("/tmp/build/leaf")),
         SubtreeScan::builder().build(),
@@ -298,7 +303,7 @@ fn descent_prefix_contributes_structure_only() {
 
     // Profile is Pending; current_prefix is /tmp. Extract the `Copy` ResourceId directly — the
     // descent's probe slot is linear and must not be cloned (nor borrowed-cloned to a no-op).
-    let current_prefix = match e.profiles().get(profile).unwrap().state() {
+    let current_prefix = match engine.profiles().get(profile).unwrap().state() {
         ProfileState::Pending(d) => d.current_prefix(),
         s => panic!("expected Pending, got {s:?}"),
     };
@@ -307,14 +312,14 @@ fn descent_prefix_contributes_structure_only() {
     // /tmp's events_union is STRUCTURE — NOT the Sub's CONTENT mask. The Sub's mask only contributes
     // to its own anchor's union; the prefix is engine infrastructure.
     assert_eq!(
-        e.tree().get(tmp).unwrap().events_union(),
+        engine.tree().get(tmp).unwrap().events_union(),
         ClassSet::STRUCTURE,
         "descent prefix mask is STRUCTURE regardless of Sub's events",
     );
     // Profile's events_union still records the user's mask (drives mask on the eventual anchor
     // materialization).
-    assert_eq!(e.profiles().get(profile).unwrap().events(), ClassSet::CONTENT);
-    let _ = e.cancel_all_probes();
+    assert_eq!(engine.profiles().get(profile).unwrap().events(), ClassSet::CONTENT);
+    let _ = engine.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -332,19 +337,19 @@ fn descent_prefix_contributes_structure_only() {
 
 #[test]
 fn anchor_terminal_bypasses_filter_for_narrow_mask() {
-    let mut e = Engine::new();
-    let parent = anchor_dir(&mut e, "p");
-    let anchor = e
+    let mut engine = Engine::new();
+    let parent = anchor_dir(&mut engine, "p");
+    let anchor = engine
         .tree_mut()
         .ensure_child(parent, "watched-dir", ResourceRole::User)
         .expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::Dir);
+    engine.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     // CONTENT-only mask on a Dir anchor — note: CONTENT registers no bits on a Dir, but the class
     // routing still uses Profile.events for filtering.
     let t0 = Instant::now();
     let (_sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "watch",
         SubAttachAnchor::Resource(anchor),
         SubtreeScan::builder().build(),
@@ -352,19 +357,19 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
+    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), t0);
 
     assert_eq!(
-        e.profiles().get(profile).unwrap().anchor_claim(),
+        engine.profiles().get(profile).unwrap().anchor_claim(),
         AnchorClaim::Held,
         "post-Seed: anchor_claim = Held",
     );
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
+    assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
 
     // `Removed` on the anchor (a Dir) folds to STRUCTURE — not in mask. Without the anchor-bypass,
     // this event would drop with EventClassDropped. With the anchor-bypass, it routes through
     // depart_anchor.
-    let out = e.step(
+    let out = engine.step(
         Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) },
         Instant::now(),
     );
@@ -373,26 +378,30 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
         "anchor terminal events bypass the class filter",
     );
 
-    let p = e.profiles().get(profile).unwrap();
-    assert_eq!(p.anchor_claim(), AnchorClaim::None, "anchor_claim cleared by the loss");
+    let live = engine.profiles().get(profile).unwrap();
+    assert_eq!(live.anchor_claim(), AnchorClaim::None, "anchor_claim cleared by the loss");
     assert_eq!(
-        p.baseline(),
+        live.baseline(),
         &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
         "baseline kept across the loss",
     );
-    assert!(p.view().is_none());
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 0, "anchor's watch_demand released");
+    assert!(live.view().is_none());
+    assert_eq!(
+        engine.tree().get(anchor).unwrap().watch_demand(),
+        0,
+        "anchor's watch_demand released"
+    );
     // watch_root_parent is intact, and the loss step re-entered descent against it.
-    assert_eq!(p.watch_root_parent(), Some(parent));
+    assert_eq!(live.watch_root_parent(), Some(parent));
     assert!(
-        matches!(p.state(), ProfileState::Pending(_)),
+        matches!(live.state(), ProfileState::Pending(_)),
         "observed loss re-enters descent in the loss step itself",
     );
     assert!(
-        e.tree().get(parent).unwrap().watch_demand() >= 1,
+        engine.tree().get(parent).unwrap().watch_demand() >= 1,
         "watch_root_parent contribution survives anchor terminal",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -405,12 +414,12 @@ fn anchor_terminal_bypasses_filter_for_narrow_mask() {
 
 #[test]
 fn descendant_metadata_drops_on_content_only_sub() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let t0 = Instant::now();
     let (_sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "build",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -418,18 +427,23 @@ fn descendant_metadata_drops_on_content_only_sub() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
+    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), t0);
 
     // Materialize a covered descendant File. Claim its watch so the event passes the
     // EventOnUnwatchedResource head guard.
-    let child =
-        e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(child, ResourceKind::File);
-    let _ =
-        e.tree_mut().claim(child, specter_core::ContribKey::Descendant(profile), ClassSet::CONTENT);
+    let child = engine
+        .tree_mut()
+        .ensure_child(root, "file.txt", ResourceRole::User)
+        .expect("test live parent");
+    engine.tree_mut().set_kind(child, ResourceKind::File);
+    let _ = engine.tree_mut().claim(
+        child,
+        specter_core::ContribKey::Descendant(profile),
+        ClassSet::CONTENT,
+    );
 
     // chmod on the descendant file → a metadata change.
-    let out = e.step(
+    let out = engine.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
         Instant::now(),
     );
@@ -449,7 +463,7 @@ fn descendant_metadata_drops_on_content_only_sub() {
 
     // No state mutation: Profile remains Idle; no probe queued, no Effect.
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "drop happens before drive_burst — Profile stays Idle",
     );
     assert!(out.probe_ops().is_empty(), "no probe queued");
@@ -460,12 +474,12 @@ fn descendant_metadata_drops_on_content_only_sub() {
 fn descendant_content_changed_drives_burst_on_content_sub() {
     // Positive control: a content change on a descendant of a CONTENT-only Sub DOES drive the burst
     // (CONTENT class matches mask).
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let t0 = Instant::now();
     let (_sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "build",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -473,20 +487,25 @@ fn descendant_content_changed_drives_burst_on_content_sub() {
         MAX_SETTLE,
         t0,
     );
-    let _ = seed_to_idle(&mut e, profile, &dir_snapshot(&[]), t0);
+    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), t0);
 
-    let child =
-        e.tree_mut().ensure_child(root, "file.txt", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(child, ResourceKind::File);
-    let _ =
-        e.tree_mut().claim(child, specter_core::ContribKey::Descendant(profile), ClassSet::CONTENT);
+    let child = engine
+        .tree_mut()
+        .ensure_child(root, "file.txt", ResourceRole::User)
+        .expect("test live parent");
+    engine.tree_mut().set_kind(child, ResourceKind::File);
+    let _ = engine.tree_mut().claim(
+        child,
+        specter_core::ContribKey::Descendant(profile),
+        ClassSet::CONTENT,
+    );
 
-    let _ = e.step(
+    let _ = engine.step(
         Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
         Instant::now(),
     );
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)),
         "a content change on a CONTENT-class child drives a burst",
     );
 }
@@ -497,28 +516,31 @@ fn descendant_content_changed_drives_burst_on_content_sub() {
 #[test]
 fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
     let heard = |event: FsEvent| {
-        let mut e = Engine::new();
-        let root = anchor_dir(&mut e, "src");
+        let mut engine = Engine::new();
+        let root = anchor_dir(&mut engine, "src");
         let t0 = Instant::now();
         let scan = SubtreeScan::builder().build();
-        let snap = dir_snapshot(&[("f", EntryKind::File, 1)]);
+        let snapshot = dir_snapshot(&[("f", EntryKind::File, 1)]);
         let profiles = [("content", ClassSet::CONTENT), ("metadata", ClassSet::METADATA)].map(
             |(name, mask)| {
                 let at = SubAttachAnchor::Resource(root);
                 let (_, profile, _) =
-                    attach_returning(&mut e, name, at, scan.clone(), mask, MAX_SETTLE, t0);
-                let _ = seed_to_idle(&mut e, profile, &snap, t0);
+                    attach_returning(&mut engine, name, at, scan.clone(), mask, MAX_SETTLE, t0);
+                let _ = seed_to_idle(&mut engine, profile, &snapshot, t0);
                 profile
             },
         );
-        let f = e.tree().find(Some(root), "f").expect("the file's slot, the two Profiles' own");
-        let out = e.step(Input::FsEvent { resource: f, event }, t0 + SETTLE);
+        let f =
+            engine.tree().find(Some(root), "f").expect("the file's slot, the two Profiles' own");
+        let out = engine.step(Input::FsEvent { resource: f, event }, t0 + SETTLE);
         profiles.map(|profile| {
             let dropped = out.diagnostics.iter().any(
                 |d| matches!(d, Diagnostic::EventClassDropped { profile: p, .. } if *p == profile),
             );
-            let driven =
-                matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _));
+            let driven = matches!(
+                engine.profiles().get(profile).unwrap().state(),
+                ProfileState::Active(_, _)
+            );
             assert_ne!(dropped, driven, "{profile:?} neither drops nor drives {event:?}");
             driven
         })
@@ -542,11 +564,11 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
     // surfaces there is a second Profile's own anchor demand. The event must then route by class
     // per Profile: the anchor Profile drives its own burst; the outer Profile — for whom the slot
     // is a boundary — drops it.
-    let mut e = Engine::new();
-    let x = pre_place_dir(&mut e, &["x"]);
+    let mut engine = Engine::new();
+    let x = pre_place_dir(&mut engine, &["x"]);
     let now = Instant::now();
     let (_outer_sub, outer) = attach(
-        &mut e,
+        &mut engine,
         "outer",
         SubAttachAnchor::Resource(x),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
@@ -555,11 +577,11 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
         now,
     );
     let seed = dir_snapshot(&[("sub", EntryKind::Dir, 10)]);
-    let outer_seeded = seed_to_idle(&mut e, outer, &seed, now);
-    let sub = e.tree().find(Some(x), "sub").expect("boundary slot staged by the seed graft");
+    let outer_seeded = seed_to_idle(&mut engine, outer, &seed, now);
+    let sub = engine.tree().find(Some(x), "sub").expect("boundary slot staged by the seed graft");
 
     let (_inner_sub, inner) = attach(
-        &mut e,
+        &mut engine,
         "inner",
         SubAttachAnchor::Resource(sub),
         SubtreeScan::builder().build(),
@@ -567,9 +589,9 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
         MAX_SETTLE,
         outer_seeded,
     );
-    let inner_seeded = seed_to_idle(&mut e, inner, &dir_snapshot(&[]), outer_seeded);
+    let inner_seeded = seed_to_idle(&mut engine, inner, &dir_snapshot(&[]), outer_seeded);
 
-    let out = e.step(
+    let out = engine.step(
         Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         inner_seeded + SETTLE,
     );
@@ -582,11 +604,11 @@ fn boundary_dir_structure_drops_for_outer_profile_via_co_located_demand() {
         out.diagnostics,
     );
     assert!(
-        matches!(e.profiles().get(outer).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(outer).unwrap().state(), ProfileState::Idle),
         "boundary churn never drives the outer Profile",
     );
     assert!(
-        matches!(e.profiles().get(inner).unwrap().state(), ProfileState::Active(_, _)),
+        matches!(engine.profiles().get(inner).unwrap().state(), ProfileState::Active(_, _)),
         "the co-located anchor Profile drives its own burst from the same event",
     );
 }
@@ -597,11 +619,11 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
     // without any watch contribution, so the kernel FD never exists and boundary events are
     // structurally undeliverable. An injected event drops at the head guard
     // (`EventOnUnwatchedResource`) — the routing guard is only reachable via co-located demand.
-    let mut e = Engine::new();
-    let x = pre_place_dir(&mut e, &["x"]);
+    let mut engine = Engine::new();
+    let x = pre_place_dir(&mut engine, &["x"]);
     let now = Instant::now();
     let (_sub, profile) = attach(
-        &mut e,
+        &mut engine,
         "w",
         SubAttachAnchor::Resource(x),
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
@@ -610,15 +632,15 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
         now,
     );
     let seed = dir_snapshot(&[("sub", EntryKind::Dir, 10)]);
-    let seeded_at = seed_to_idle(&mut e, profile, &seed, now);
-    let sub = e.tree().find(Some(x), "sub").expect("slot materialized by the seed graft");
+    let seeded_at = seed_to_idle(&mut engine, profile, &seed, now);
+    let sub = engine.tree().find(Some(x), "sub").expect("slot materialized by the seed graft");
     assert_eq!(
-        e.tree().get(sub).unwrap().watch_demand(),
+        engine.tree().get(sub).unwrap().watch_demand(),
         0,
         "covered-but-undescended Dir gets no watch contribution",
     );
 
-    let out = e.step(
+    let out = engine.step(
         Input::FsEvent { resource: sub, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         seeded_at + SETTLE,
     );
@@ -628,7 +650,10 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
         ),
         "the head guard drops the event — there is no FD to deliver it in production",
     );
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle), "no burst");
+    assert!(
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        "no burst"
+    );
     assert!(out.effects().is_empty(), "no effects");
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SpliceCrossedUncovered { .. })),
@@ -652,16 +677,16 @@ fn boundary_dir_holds_no_fd_and_events_drop_at_head_guard() {
 
 #[test]
 fn second_profile_widens_mask_emits_fresh_watch() {
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "root");
-    let cfg = SubtreeScan::builder().build();
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "root");
+    let scan = SubtreeScan::builder().build();
 
     // Profile A: events = CONTENT only.
     let (_sub_a, _profile_a, attach_a) = attach_returning(
-        &mut e,
+        &mut engine,
         "A",
         SubAttachAnchor::Resource(root),
-        cfg.clone(),
+        scan.clone(),
         ClassSet::CONTENT,
         MAX_SETTLE,
         Instant::now(),
@@ -677,7 +702,7 @@ fn second_profile_widens_mask_emits_fresh_watch() {
         .expect("Profile A's attach emits a Watch on root");
     assert_eq!(watch_after_a, ClassSet::CONTENT, "Profile A's Watch carries CONTENT only");
     assert_eq!(
-        e.tree().get(root).unwrap().events_union(),
+        engine.tree().get(root).unwrap().events_union(),
         ClassSet::CONTENT,
         "per-Resource union after A = CONTENT",
     );
@@ -685,10 +710,10 @@ fn second_profile_widens_mask_emits_fresh_watch() {
     // Profile B: events = METADATA on the same anchor (different mask ⇒ different config_hash ⇒
     // separate Profile).
     let (_sub_b, _profile_b, attach_b) = attach_returning(
-        &mut e,
+        &mut engine,
         "B",
         SubAttachAnchor::Resource(root),
-        cfg,
+        scan,
         ClassSet::METADATA,
         MAX_SETTLE,
         Instant::now(),
@@ -709,16 +734,16 @@ fn second_profile_widens_mask_emits_fresh_watch() {
         "Profile B's attach widens the union; Watch carries CONTENT|METADATA",
     );
     assert_eq!(
-        e.tree().get(root).unwrap().events_union(),
+        engine.tree().get(root).unwrap().events_union(),
         ClassSet::CONTENT | ClassSet::METADATA,
         "per-Resource union after B = CONTENT | METADATA",
     );
     assert_eq!(
-        e.tree().get(root).unwrap().watch_demand(),
+        engine.tree().get(root).unwrap().watch_demand(),
         2,
         "watch_demand bumped 1→2 on second attach (union changes drive Watch even off the 0↔1 edge)",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -732,15 +757,15 @@ fn second_profile_widens_mask_emits_fresh_watch() {
 
 #[test]
 fn seed_vanished_releases_anchor_claim_for_recovery() {
-    let mut e = Engine::new();
-    let parent = anchor_dir(&mut e, "p");
+    let mut engine = Engine::new();
+    let parent = anchor_dir(&mut engine, "p");
     let anchor =
-        e.tree_mut().ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::Dir);
+        engine.tree_mut().ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
     let (_sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "watch",
         SubAttachAnchor::Resource(anchor),
         SubtreeScan::builder().build(),
@@ -748,23 +773,27 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
         MAX_SETTLE,
         t0,
     );
-    assert_eq!(e.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 1);
+    assert_eq!(engine.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
+    assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
 
     // Seed Vanished: anchor was found at attach but disappeared before the (settle-deferred) probe
     // could read. Drive the first Seed probe out, then answer Vanished — terminal on the first
     // response (the failure helper runs immediately).
-    assert_seed_verifying(&e, profile);
-    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t0);
+    assert_seed_verifying(&engine, profile);
+    let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, t0);
 
     // Anchor's contribution is released, and the loss step re-entered descent at the parent — the
     // trichotomy invariant is exercised by the `Pending` flip in the same step.
     assert_eq!(
-        e.profiles().get(profile).unwrap().anchor_claim(),
+        engine.profiles().get(profile).unwrap().anchor_claim(),
         AnchorClaim::None,
         "Seed Vanished releases anchor_claim",
     );
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 0, "anchor's watch_demand released");
+    assert_eq!(
+        engine.tree().get(anchor).unwrap().watch_demand(),
+        0,
+        "anchor's watch_demand released"
+    );
     assert!(
         out.watch_ops
             .iter()
@@ -772,24 +801,24 @@ fn seed_vanished_releases_anchor_claim_for_recovery() {
         "Unwatch emitted for the anchor; got {:?}",
         out.watch_ops,
     );
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
     // watch_root_parent kept; it is the descent prefix now.
-    assert_eq!(e.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
-    let _ = e.cancel_all_probes();
+    assert_eq!(engine.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
+    let _ = engine.cancel_all_probes();
 }
 
 #[test]
 fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
     // Step 1: attach_sub: anchor_claim = Held
-    let mut e = Engine::new();
-    let parent = anchor_dir(&mut e, "p");
+    let mut engine = Engine::new();
+    let parent = anchor_dir(&mut engine, "p");
     let anchor =
-        e.tree_mut().ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::Dir);
+        engine.tree_mut().ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
     let (sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "watch",
         SubAttachAnchor::Resource(anchor),
         SubtreeScan::builder().build(),
@@ -800,30 +829,30 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
 
     // Step 2: Seed Vanished (the probe fires one settle window after attach; Vanished is terminal
     // on the first response).
-    assert_seed_verifying(&e, profile);
-    answer_probe(&mut e, profile, ProbeOutcome::Vanished, t0);
+    assert_seed_verifying(&engine, profile);
+    answer_probe(&mut engine, profile, ProbeOutcome::Vanished, t0);
 
     // Step 3: a structure change at watch_root_parent triggers recovery.
-    e.step(
+    engine.step(
         Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
         Instant::now(),
     );
 
     // Profile is Pending now. anchor_claim must be None (the trichotomy invariant).
-    let p = e.profiles().get(profile).expect("Profile alive");
+    let live = engine.profiles().get(profile).expect("Profile alive");
     assert!(
-        matches!(p.state(), ProfileState::Pending(_)),
+        matches!(live.state(), ProfileState::Pending(_)),
         "recovery transitions Profile → Pending",
     );
     assert_eq!(
-        p.anchor_claim(),
+        live.anchor_claim(),
         AnchorClaim::None,
         "post-fix: anchor_claim = None during Pending — trichotomy holds",
     );
 
     // Step 4: detach. reap_profile must NOT debug_assert and must NOT leak the anchor's watch_demand.
-    let out = e.step(Input::DetachSub(sub), Instant::now());
-    assert!(e.profiles().get(profile).is_none(), "Profile reaped without panic");
+    let out = engine.step(Input::DetachSub(sub), Instant::now());
+    assert!(engine.profiles().get(profile).is_none(), "Profile reaped without panic");
     // The descent prefix's contribution is released cleanly.
     let unwatch_count =
         out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Unwatch { .. })).count();
@@ -833,15 +862,15 @@ fn seed_vanished_then_recovery_does_not_violate_trichotomy() {
 #[test]
 fn seed_failed_releases_anchor_claim() {
     // Symmetric regression for dispatch_pre_fire_failed (a Seed's walk).
-    let mut e = Engine::new();
-    let parent = anchor_dir(&mut e, "p");
+    let mut engine = Engine::new();
+    let parent = anchor_dir(&mut engine, "p");
     let anchor =
-        e.tree_mut().ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
-    e.tree_mut().set_kind(anchor, ResourceKind::Dir);
+        engine.tree_mut().ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
+    engine.tree_mut().set_kind(anchor, ResourceKind::Dir);
 
     let t0 = Instant::now();
     let (_sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "watch",
         SubAttachAnchor::Resource(anchor),
         SubtreeScan::builder().build(),
@@ -851,16 +880,24 @@ fn seed_failed_releases_anchor_claim() {
     );
 
     // The Seed probe fires one settle window after attach. Failed is terminal on the first response.
-    assert_seed_verifying(&e, profile);
-    let _out =
-        answer_probe(&mut e, profile, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t0);
+    assert_seed_verifying(&engine, profile);
+    let _out = answer_probe(
+        &mut engine,
+        profile,
+        ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
+        t0,
+    );
 
     assert_eq!(
-        e.profiles().get(profile).unwrap().anchor_claim(),
+        engine.profiles().get(profile).unwrap().anchor_claim(),
         AnchorClaim::None,
         "Seed Failed releases anchor_claim (post-fix, symmetric with Seed Vanished)",
     );
-    assert_eq!(e.tree().get(anchor).unwrap().watch_demand(), 0, "anchor's watch_demand released");
+    assert_eq!(
+        engine.tree().get(anchor).unwrap().watch_demand(),
+        0,
+        "anchor's watch_demand released"
+    );
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -873,13 +910,13 @@ fn seed_failed_releases_anchor_claim() {
 /// child's existence keeps the slot alive). Returns (root, child, sub, profile). The Seed burst is
 /// driven to a pinned `Idle` via the quiescence proof ([`seed_to_idle`]).
 fn setup_with_surviving_child(
-    e: &mut Engine,
+    engine: &mut Engine,
 ) -> (ResourceId, ResourceId, specter_core::SubId, ProfileId) {
-    let root = anchor_dir(e, "src");
+    let root = anchor_dir(engine, "src");
 
     let t0 = Instant::now();
     let (sub, profile, _) = attach_returning(
-        e,
+        engine,
         "build",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -891,12 +928,13 @@ fn setup_with_surviving_child(
     // Seed with a Dir child — its slot will outlive the Profile reap (the dir's `watch_demand`
     // survives until the Profile's release walks `release_deleted`, which graft does not reach on
     // Vanished — the failure helper releases via `release_descendant_claim` instead).
-    let snap = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(e, profile, &snap, t0);
+    let snapshot = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(engine, profile, &snapshot, t0);
 
-    let child = e.tree().find(Some(root), "subdir").expect("Dir child materialized by Seed graft");
+    let child =
+        engine.tree().find(Some(root), "subdir").expect("Dir child materialized by Seed graft");
     assert!(
-        e.tree().get(child).unwrap().watch_demand() >= 1,
+        engine.tree().get(child).unwrap().watch_demand() >= 1,
         "covered Dir child carries watch_demand",
     );
 
@@ -905,27 +943,27 @@ fn setup_with_surviving_child(
 
 #[test]
 fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
-    let mut e = Engine::new();
-    let (root, _child, sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (root, _child, sub, profile) = setup_with_surviving_child(&mut engine);
 
     // Drive a Standard burst.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     // Detach mid-burst to set reap_pending.
-    let _ = e.step(Input::DetachSub(sub), Instant::now());
+    let _ = engine.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state().burst_finish(),
+        engine.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
     // Drain the settle timer to advance to Probing.
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
     // Inject Vanished
-    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t2);
-    assert!(e.profiles().get(profile).is_none(), "Profile reaped without panic");
+    let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, t2);
+    assert!(engine.profiles().get(profile).is_none(), "Profile reaped without panic");
     let unwatch_count = out
         .watch_ops
         .iter()
@@ -941,23 +979,27 @@ fn standard_vanished_with_reap_pending_does_not_double_release_anchor() {
 #[test]
 fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
     // Symmetric regression for dispatch_pre_fire_failed (a Standard burst's walk).
-    let mut e = Engine::new();
-    let (root, _child, sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (root, _child, sub, profile) = setup_with_surviving_child(&mut engine);
 
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sub), Instant::now());
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    let _ = engine.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state().burst_finish(),
+        engine.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
-    let out =
-        answer_probe(&mut e, profile, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }), t2);
-    assert!(e.profiles().get(profile).is_none(), "Profile reaped without panic on Failed");
+    let out = answer_probe(
+        &mut engine,
+        profile,
+        ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
+        t2,
+    );
+    assert!(engine.profiles().get(profile).is_none(), "Profile reaped without panic on Failed");
     let unwatch_count = out
         .watch_ops
         .iter()
@@ -972,28 +1014,28 @@ fn standard_failed_with_reap_pending_does_not_double_release_anchor() {
 /// alive past `reap_profile`'s `try_reap`, exposing any post-finish refcount mistake on a still-live
 /// counter.
 fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceId, ProfileId) {
-    let mut e = Engine::new();
-    let (root, _child, sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (root, _child, sub, profile) = setup_with_surviving_child(&mut engine);
 
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sub), Instant::now());
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    let _ = engine.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state().burst_finish(),
+        engine.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state(),
-        ProfileState::Active(specter_core::ActiveBurst::PreFire(pre), _)
-            if matches!(pre.phase, specter_core::PreFirePhase::Verifying { .. })
+        engine.profiles().get(profile).unwrap().state(),
+        ProfileState::Active(specter_core::ActiveBurst::PreFire(burst), _)
+            if matches!(burst.phase, specter_core::PreFirePhase::Verifying { .. })
     ));
 
-    let out = e.step(Input::FsEvent { resource: root, event }, t2);
+    let out = engine.step(Input::FsEvent { resource: root, event }, t2);
     assert!(
-        e.profiles().get(profile).is_none(),
+        engine.profiles().get(profile).is_none(),
         "Profile reaped after anchor terminal event ({event:?}) without panic",
     );
     let unwatch_count = out
@@ -1006,7 +1048,7 @@ fn drive_anchor_terminal_with_reap_pending(event: FsEvent) -> (Engine, ResourceI
         "exactly one Unwatch on anchor for {event:?} — no double release; got {:?}",
         out.watch_ops,
     );
-    (e, root, profile)
+    (engine, root, profile)
 }
 
 #[test]
@@ -1028,14 +1070,14 @@ fn anchor_terminal_revoked_with_reap_pending_active_burst_no_double_release() {
 fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     // Two Profiles co-anchored at the same Resource (different config_hash). P has reap_pending +
     // Active(Probing); Q is Idle.
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     // Two Subs at the same anchor with different config_hash — different max_settle yields a fresh
     // Profile.
     let t0_p = Instant::now();
     let (sub_p, profile_p, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "P",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1045,7 +1087,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
     );
     let t0_q = Instant::now();
     let (_sub_q, _profile_q, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "Q",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1053,7 +1095,7 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
         MAX_SETTLE + Duration::from_secs(1),
         t0_q,
     );
-    let profile_q = e
+    let profile_q = engine
         .profiles()
         .iter()
         .find(|(profile, _)| *profile != profile_p)
@@ -1061,48 +1103,52 @@ fn anchor_terminal_with_reap_pending_multi_profile_each_released_once() {
         .expect("Q profile minted");
 
     // Each Profile contributed +1 to root.watch_demand().
-    assert_eq!(e.tree().get(root).unwrap().watch_demand(), 2);
+    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 2);
 
     // Drive both to Idle via a Seed burst so the surviving-child invariant holds.
-    let snap_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
-    let snap_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
+    let snapshot_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(&mut engine, profile_p, &snapshot_p, t0_p);
+    let snapshot_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(&mut engine, profile_q, &snapshot_q, t0_q);
 
     // Kick off a Standard burst on P.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     // Detach P to set reap_pending. Q stays alive.
-    let _ = e.step(Input::DetachSub(sub_p), Instant::now());
+    let _ = engine.step(Input::DetachSub(sub_p), Instant::now());
     assert!(matches!(
-        e.profiles().get(profile_p).unwrap().state().burst_finish(),
+        engine.profiles().get(profile_p).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
     assert!(!matches!(
-        e.profiles().get(profile_q).unwrap().state().burst_finish(),
+        engine.profiles().get(profile_q).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
     // Advance P to Probing.
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
     // A `Removed` departure at root: covering_profiles returns [P, Q], each routes through
     // lose_anchor.
-    let out =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, t2);
+    let out = engine
+        .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, t2);
 
     // P reaped; Q survives with anchor_claim cleared. Q's anchor is a root (no parent), so the loss
     // wrapper's fallback parks it.
-    assert!(e.profiles().get(profile_p).is_none(), "P reaped");
-    let q = e.profiles().get(profile_q).expect("Q survives");
-    assert_eq!(q.anchor_claim(), AnchorClaim::None, "Q's anchor_claim cleared by terminal event");
-    assert!(matches!(q.state(), ProfileState::Parked));
+    assert!(engine.profiles().get(profile_p).is_none(), "P reaped");
+    let live_q = engine.profiles().get(profile_q).expect("Q survives");
+    assert_eq!(
+        live_q.anchor_claim(),
+        AnchorClaim::None,
+        "Q's anchor_claim cleared by terminal event"
+    );
+    assert!(matches!(live_q.state(), ProfileState::Parked));
 
     // Counter walked 2 → 1 → 0 cleanly. Anchor slot is reaped because the surviving-child only kept
     // it alive while P+Q were attached; Q's anchor_claim = None leaves only the child anchor, which
     // does keep root alive — confirm via watch_demand counter.
-    let final_counter = e.tree().get(root).map_or(0, specter_core::Resource::watch_demand);
+    let final_counter = engine.tree().get(root).map_or(0, specter_core::Resource::watch_demand);
     assert_eq!(final_counter, 0, "root.watch_demand() zeroed by both Profiles' terminal events");
     let unwatch_count = out
         .watch_ops
@@ -1137,18 +1183,18 @@ fn release_descendant_claim_idle_detach_reaps_covered_dir() {
     // `reap_profile` immediately (Idle ⇒ ReapNow). `release_descendant_claim` walks `Profile::view`
     // and releases `subdir`'s `watch_demand` contribution; the slot reaps, so the descendant does
     // not leak.
-    let mut e = Engine::new();
-    let (_root, child, sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (_root, child, sub, profile) = setup_with_surviving_child(&mut engine);
 
     // Pre-conditions: Profile is Idle, child has watch_demand >= 1.
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle));
-    assert!(e.tree().get(child).is_some());
-    assert!(e.tree().get(child).unwrap().watch_demand() >= 1);
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    assert!(engine.tree().get(child).is_some());
+    assert!(engine.tree().get(child).unwrap().watch_demand() >= 1);
 
-    let out = e.step(Input::DetachSub(sub), Instant::now());
-    assert!(e.profiles().get(profile).is_none(), "Idle Profile reaped on last-Sub detach");
+    let out = engine.step(Input::DetachSub(sub), Instant::now());
+    assert!(engine.profiles().get(profile).is_none(), "Idle Profile reaped on last-Sub detach");
     assert!(
-        e.tree().get(child).is_none(),
+        engine.tree().get(child).is_none(),
         "covered Dir descendant reaped — release_descendant_claim released its slot",
     );
     let unwatch_for_child = out
@@ -1167,12 +1213,12 @@ fn release_descendant_claim_idle_detach_reaps_covered_dir() {
 fn release_descendant_claim_idle_detach_reaps_covered_leaf() {
     // PerStableFile / has_per_file_fds=true Profile: covered Leaves also carry per-file FDs. Detach
     // must release the leaf's contribution as well as the Dir's.
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let t0 = Instant::now();
     let (sub, profile, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "build",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1180,17 +1226,20 @@ fn release_descendant_claim_idle_detach_reaps_covered_leaf() {
         MAX_SETTLE,
         t0,
     );
-    assert!(e.profiles().get(profile).unwrap().has_per_file_fds());
+    assert!(engine.profiles().get(profile).unwrap().has_per_file_fds());
 
     // Seed with one File leaf — has_per_file_fds=true ⇒ leaf gets FD.
-    let snap = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let _ = seed_to_idle(&mut e, profile, &snap, t0);
-    let leaf = e.tree().find(Some(root), "a.rs").expect("leaf seeded");
-    assert!(e.tree().get(leaf).unwrap().watch_demand() >= 1);
+    let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+    let _ = seed_to_idle(&mut engine, profile, &snapshot, t0);
+    let leaf = engine.tree().find(Some(root), "a.rs").expect("leaf seeded");
+    assert!(engine.tree().get(leaf).unwrap().watch_demand() >= 1);
 
-    let out = e.step(Input::DetachSub(sub), Instant::now());
-    assert!(e.profiles().get(profile).is_none());
-    assert!(e.tree().get(leaf).is_none(), "covered Leaf with per-file FD reaped on Idle detach");
+    let out = engine.step(Input::DetachSub(sub), Instant::now());
+    assert!(engine.profiles().get(profile).is_none());
+    assert!(
+        engine.tree().get(leaf).is_none(),
+        "covered Leaf with per-file FD reaped on Idle detach"
+    );
     let unwatch_for_leaf = out
         .watch_ops
         .iter()
@@ -1204,26 +1253,26 @@ fn release_descendant_claim_dispatch_pre_fire_vanished_releases_descendants() {
     // dispatch_pre_fire_vanished path (Standard route): an anchor that disappears mid-burst must
     // release the per-descendant contributions alongside the anchor's — the descendants must not
     // leak when the anchor is released.
-    let mut e = Engine::new();
-    let (root, child, sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (root, child, sub, profile) = setup_with_surviving_child(&mut engine);
 
     // Drive a Standard burst.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sub), Instant::now());
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    let _ = engine.step(Input::DetachSub(sub), Instant::now());
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state().burst_finish(),
+        engine.profiles().get(profile).unwrap().state().burst_finish(),
         Some(BurstFinish::Reap { .. })
     ));
 
     // Drain the settle timer to advance to Verifying.
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
-    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, t2);
+    let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, t2);
 
-    assert!(e.profiles().get(profile).is_none(), "Profile reaped");
-    assert!(e.tree().get(child).is_none(), "subdir reaped via release_descendant_claim");
+    assert!(engine.profiles().get(profile).is_none(), "Profile reaped");
+    assert!(engine.tree().get(child).is_none(), "subdir reaped via release_descendant_claim");
     let unwatch_for_child = out
         .watch_ops
         .iter()
@@ -1241,10 +1290,10 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     // lose_anchor path: anchor-terminal events (Removed / Renamed / Revoked) at the anchor must
     // release the per-descendant contributions. Same shape as the dispatch_*_vanished path but driven
     // through `depart_anchor`.
-    let mut e = Engine::new();
-    let (root, child, _sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (root, child, _sub, profile) = setup_with_surviving_child(&mut engine);
 
-    let out = e.step(
+    let out = engine.step(
         Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
         Instant::now(),
     );
@@ -1252,12 +1301,12 @@ fn release_descendant_claim_anchor_terminal_event_releases_descendants() {
     // After Removed at the root anchor: no recovery parent, so the loss wrapper's fallback parks
     // the Profile; anchor_claim cleared to None, view taken by release_descendant_claim, child
     // reaped.
-    let p = e.profiles().get(profile).expect("Profile survives anchor loss");
-    assert!(matches!(p.state(), ProfileState::Parked));
-    assert_eq!(p.anchor_claim(), AnchorClaim::None);
-    assert!(p.view().is_none(), "view taken by release_descendant_claim");
+    let live = engine.profiles().get(profile).expect("Profile survives anchor loss");
+    assert!(matches!(live.state(), ProfileState::Parked));
+    assert_eq!(live.anchor_claim(), AnchorClaim::None);
+    assert!(live.view().is_none(), "view taken by release_descendant_claim");
     assert!(
-        e.tree().get(child).is_none(),
+        engine.tree().get(child).is_none(),
         "subdir reaped via release_descendant_claim on anchor terminal",
     );
     let unwatch_for_child = out
@@ -1280,47 +1329,47 @@ fn release_descendant_claim_dispatch_rebase_vanished_releases_descendants() {
     // directly (probe-first; the rebase probe, rooted at the anchor whose listing the run's change
     // named, is minted in that step) → ProbeResponse::Vanished → dispatch_rebase_vanished. The
     // release_descendant_claim wire-up walks Profile::view and reaps subdir.
-    let mut e = Engine::new();
-    let (root, child, _sub, profile) = setup_with_surviving_child(&mut e);
+    let mut engine = Engine::new();
+    let (root, child, _sub, profile) = setup_with_surviving_child(&mut engine);
 
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
 
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
     // The first read shows `a.rs` for the first time, which reopens the window; the read a settle
     // on folds to `Stable`. No covered descendant holds it, so the burst fires one Effect for the
     // SubtreeRoot Sub → transition_to_awaiting.
     let changed =
         dir_snapshot_nested(&[("subdir", covered_at(99, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
-    let v = conclude_with(&mut e, profile, || proven(Arc::clone(&changed)), t2);
+    let fired = conclude_with(&mut engine, profile, || proven(Arc::clone(&changed)), t2);
     let effect =
-        v.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
+        fired.out.effects().first().cloned().expect("Standard-Ok stable verdict fires one Effect");
     assert!(matches!(
-        e.profiles().get(profile).unwrap().state(),
-        ProfileState::Active(specter_core::ActiveBurst::PostFire(post), _)
-            if matches!(post.phase, specter_core::PostFirePhase::Awaiting(_)),
+        engine.profiles().get(profile).unwrap().state(),
+        ProfileState::Active(specter_core::ActiveBurst::PostFire(burst), _)
+            if matches!(burst.phase, specter_core::PostFirePhase::Awaiting(_)),
     ));
 
     // EffectComplete::Ok drives Awaiting → Rebasing directly (probe-first): the rebase probe, rooted
     // at the anchor, is minted in this very step. Read its correlation straight off the in-flight
     // probe for the Vanished response below.
-    let _ = complete_effect_to_rebasing(&mut e, &effect, v.at);
+    let _ = complete_effect_to_rebasing(&mut engine, &effect, fired.at);
 
     // Pre-condition: descendant claim still intact going into Rebasing.
     assert!(
-        e.tree().get(child).is_some_and(|r| r.watch_demand() >= 1),
+        engine.tree().get(child).is_some_and(|r| r.watch_demand() >= 1),
         "subdir.watch_demand() still held going into Rebasing",
     );
 
     // Inject Rebase Vanished.
-    let out = answer_probe(&mut e, profile, ProbeOutcome::Vanished, v.at + SETTLE);
+    let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, fired.at + SETTLE);
 
     // Root anchor — the rebase-Vanished loss has no recovery parent, so the wrapper's fallback parks.
-    assert!(matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Parked));
+    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Parked));
     assert!(
-        e.tree().get(child).is_none(),
+        engine.tree().get(child).is_none(),
         "subdir reaped via release_descendant_claim in dispatch_rebase_vanished",
     );
     let unwatch_for_child = out
@@ -1340,14 +1389,14 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     // Two Profiles co-anchor at root with the same recursive scan, both observing the same descendant
     // `subdir`. Profile P loses its anchor (Vanished); Profile Q stays Idle. P's release walks its
     // view and decrements subdir 2 → 1 — no leak — while Q's contribution survives at 1.
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     // Two Profiles at the same anchor with different config_hash (different max_settle ⇒ different
     // Profile).
     let t0_p = Instant::now();
     let (sub_p, profile_p, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "P",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1357,7 +1406,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     );
     let t0_q = Instant::now();
     let (_sub_q, _profile_q, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "Q",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1365,7 +1414,7 @@ fn release_descendant_claim_multi_profile_preserves_others() {
         MAX_SETTLE + Duration::from_secs(1),
         t0_q,
     );
-    let profile_q = e
+    let profile_q = engine
         .profiles()
         .iter()
         .find(|(profile, _)| *profile != profile_p)
@@ -1374,14 +1423,14 @@ fn release_descendant_claim_multi_profile_preserves_others() {
 
     // Drive both to Idle with a shared seeded Dir descendant. Each Profile's create_child contributed
     // +1 to subdir.watch_demand().
-    let snap_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
-    let snap_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
+    let snapshot_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(&mut engine, profile_p, &snapshot_p, t0_p);
+    let snapshot_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(&mut engine, profile_q, &snapshot_q, t0_q);
 
-    let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
+    let subdir = engine.tree().find(Some(root), "subdir").expect("subdir seeded");
     assert_eq!(
-        e.tree().get(subdir).unwrap().watch_demand(),
+        engine.tree().get(subdir).unwrap().watch_demand(),
         2,
         "two Profiles each contributed +1 to subdir.watch_demand()",
     );
@@ -1390,30 +1439,30 @@ fn release_descendant_claim_multi_profile_preserves_others() {
     // is gone, but Q's stays. P's release_descendant_claim walks P's view and decrements subdir's
     // contribution; Q's contribution is preserved.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let _ = e.step(Input::DetachSub(sub_p), Instant::now());
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    let _ = engine.step(Input::DetachSub(sub_p), Instant::now());
 
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
-    let _out = answer_probe(&mut e, profile_p, ProbeOutcome::Vanished, t2);
+    let _out = answer_probe(&mut engine, profile_p, ProbeOutcome::Vanished, t2);
 
     // P reaped; Q survives.
-    assert!(e.profiles().get(profile_p).is_none(), "P reaped");
-    assert!(e.profiles().get(profile_q).is_some(), "Q survives P's teardown");
+    assert!(engine.profiles().get(profile_p).is_none(), "P reaped");
+    assert!(engine.profiles().get(profile_q).is_some(), "Q survives P's teardown");
     // Q's descendant claim is intact.
-    assert!(e.tree().get(subdir).is_some(), "subdir slot survives — Q still contributes");
+    assert!(engine.tree().get(subdir).is_some(), "subdir slot survives — Q still contributes");
     assert_eq!(
-        e.tree().get(subdir).unwrap().watch_demand(),
+        engine.tree().get(subdir).unwrap().watch_demand(),
         1,
         "subdir.watch_demand() decremented from 2 to 1 by P's release",
     );
     assert_eq!(
-        e.profiles().get(profile_q).unwrap().events(),
+        engine.profiles().get(profile_q).unwrap().events(),
         ClassSet::CONTENT,
         "Q's contribution intact",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 #[test]
@@ -1428,12 +1477,12 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     // seed with `subdir` as a covered Dir. subdir.watch_demand = 2; subdir.events_union = CONTENT |
     // METADATA. P's probe response says `subdir` is gone — `Engine::commit` → `graft` →
     // `release_deleted` for `subdir`. The recompute must yield Q's mask only, not the union.
-    let mut e = Engine::new();
-    let root = anchor_dir(&mut e, "src");
+    let mut engine = Engine::new();
+    let root = anchor_dir(&mut engine, "src");
 
     let t0_p = Instant::now();
     let (_sub_p, profile_p, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "P",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1443,7 +1492,7 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     );
     let t0_q = Instant::now();
     let (_sub_q, _profile_q, _) = attach_returning(
-        &mut e,
+        &mut engine,
         "Q",
         SubAttachAnchor::Resource(root),
         SubtreeScan::builder().build(),
@@ -1451,31 +1500,31 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         MAX_SETTLE + Duration::from_secs(1),
         t0_q,
     );
-    let profile_q = e
+    let profile_q = engine
         .profiles()
         .iter()
         .find(|(profile, _)| *profile != profile_p)
         .map(|(profile, _)| profile)
         .expect("Q profile minted");
 
-    let snap_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, profile_p, &snap_p, t0_p);
-    let snap_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
-    let _ = seed_to_idle(&mut e, profile_q, &snap_q, t0_q);
+    let snapshot_p = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(&mut engine, profile_p, &snapshot_p, t0_p);
+    let snapshot_q = dir_snapshot_nested(&[("subdir", covered_at(99, &[]))]);
+    let _ = seed_to_idle(&mut engine, profile_q, &snapshot_q, t0_q);
 
-    let subdir = e.tree().find(Some(root), "subdir").expect("subdir seeded");
-    assert_eq!(e.tree().get(subdir).unwrap().watch_demand(), 2);
+    let subdir = engine.tree().find(Some(root), "subdir").expect("subdir seeded");
+    assert_eq!(engine.tree().get(subdir).unwrap().watch_demand(), 2);
     assert_eq!(
-        e.tree().get(subdir).unwrap().events_union(),
+        engine.tree().get(subdir).unwrap().events_union(),
         ClassSet::CONTENT | ClassSet::METADATA,
         "two contributors, union of masks",
     );
 
     // Drive P's Standard burst to Verifying.
     let t1 = Instant::now();
-    e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
+    engine.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
 
     // Probe response: subdir is GONE (P sees a tree where it's been deleted). `Engine::commit` →
     // graft → `release_deleted` fires `release_watch` for subdir keyed by
@@ -1485,31 +1534,31 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
         0,
         BTreeMap::new(),
     ));
-    let _out = answer_probe(&mut e, profile_p, proven(response), t2);
+    let _out = answer_probe(&mut engine, profile_p, proven(response), t2);
 
     // After the graft delete pass:
     // - subdir.watch_demand() goes 2 → 1 (P's Descendant entry removed).
     // - Remaining contributor Q's mask defines events_union = METADATA.
     // - Without the contribution-map move (lazy-derivation era): the recompute could have over-masked
     //   at CONTENT|METADATA.
-    assert!(e.tree().get(subdir).is_some(), "subdir survives, Q anchors it");
+    assert!(engine.tree().get(subdir).is_some(), "subdir survives, Q anchors it");
     assert_eq!(
-        e.tree().get(subdir).unwrap().watch_demand(),
+        engine.tree().get(subdir).unwrap().watch_demand(),
         1,
         "subdir.watch_demand() decremented to 1 (P released, Q remains)",
     );
     assert_eq!(
-        e.tree().get(subdir).unwrap().events_union(),
+        engine.tree().get(subdir).unwrap().events_union(),
         ClassSet::METADATA,
         "events_union narrows to Q's mask only — the per-Resource \
          contributions map removes P's contribution by explicit key",
     );
     assert_ne!(
-        e.tree().get(subdir).unwrap().events_union(),
+        engine.tree().get(subdir).unwrap().events_union(),
         ClassSet::CONTENT | ClassSet::METADATA,
         "over-mask check: must NOT include P's contribution",
     );
     // Q is alive — its descendant claim on subdir is intact.
-    assert!(e.profiles().get(profile_q).is_some(), "Q survives P's graft");
-    let _ = e.cancel_all_probes();
+    assert!(engine.profiles().get(profile_q).is_some(), "Q survives P's graft");
+    let _ = engine.cancel_all_probes();
 }

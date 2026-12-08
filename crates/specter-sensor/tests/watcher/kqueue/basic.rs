@@ -25,132 +25,132 @@ use tempfile::TempDir;
 
 #[test]
 fn watch_dir_observes_structure_changed_on_create() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let dir_resource = key(1);
 
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
-    std::fs::write(tmp.path().join("foo.c"), "x").unwrap();
+    std::fs::write(temp_dir.path().join("foo.c"), "x").unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == dir_resource && changed_in(*e, ClassSet::STRUCTURE)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == dir_resource && changed_in(*event, ClassSet::STRUCTURE)
     })
     .expect("expected a structure change on dir");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_content_changed_on_write() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
     std::fs::write(&path, "initial").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let file_resource = key(1);
-    let outcome = w.watch(file_resource, &path, ClassSet::CONTENT);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::write(&path, "updated more bytes here").unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && changed_in(*e, ClassSet::CONTENT)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && changed_in(*event, ClassSet::CONTENT)
     })
     .expect("expected a content change on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_removed_on_unlink() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("doomed.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("doomed.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let file_resource = key(1);
     // EMPTY events suffice: NOTE_DELETE is in the identity floor.
-    let outcome = w.watch(file_resource, &path, ClassSet::EMPTY);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch file ok: {outcome:?}");
 
     std::fs::remove_file(&path).unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && *e == FsEvent::Gone(Departure::Removed)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && *event == FsEvent::Gone(Departure::Removed)
     })
     .expect("expected Removed on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_renamed_on_rename() {
-    let tmp = TempDir::new().unwrap();
-    let src: Arc<Path> = Arc::from(tmp.path().join("src.txt"));
-    let dst = tmp.path().join("dst.txt");
+    let temp_dir = TempDir::new().unwrap();
+    let src: Arc<Path> = Arc::from(temp_dir.path().join("src.txt"));
+    let dst = temp_dir.path().join("dst.txt");
     std::fs::write(&src, "x").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let file_resource = key(1);
     // EMPTY events suffice: NOTE_RENAME is in the identity floor.
-    let outcome = w.watch(file_resource, &src, ClassSet::EMPTY);
+    let outcome = watcher.watch(file_resource, &src, ClassSet::EMPTY);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::rename(&src, &dst).unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && *e == FsEvent::Gone(Departure::Renamed)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && *event == FsEvent::Gone(Departure::Renamed)
     })
     .expect("expected Renamed on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_file_observes_metadata_changed_on_chmod() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("perm.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("perm.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let file_resource = key(1);
-    let outcome = w.watch(file_resource, &path, ClassSet::METADATA);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::METADATA);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(0o600);
-    std::fs::set_permissions(&path, perms).unwrap();
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o600);
+    std::fs::set_permissions(&path, permissions).unwrap();
 
-    drain_until(&mut w, |(resource, e)| {
-        *resource == file_resource && changed_in(*e, ClassSet::METADATA)
+    drain_until(&mut watcher, |(resource, event)| {
+        *resource == file_resource && changed_in(*event, ClassSet::METADATA)
     })
     .expect("expected a metadata change on file");
 
-    drop(w);
+    drop(watcher);
 }
 
 #[test]
 fn watch_path_with_nul_byte_returns_error() {
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let resource = key(1);
 
     let bad: &OsStr = OsStrExt::from_bytes(b"/tmp/has\0nul");
     let bad_path: Arc<Path> = Arc::from(Path::new(bad));
 
     // The open fails before fstat.
-    let res = w.watch(resource, &bad_path, ClassSet::EMPTY);
-    assert!(matches!(res, WatchOutcome::Failed(_)), "{res:?}");
+    let outcome = watcher.watch(resource, &bad_path, ClassSet::EMPTY);
+    assert!(matches!(outcome, WatchOutcome::Failed(_)), "{outcome:?}");
 }
 
 #[test]
 fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let resource = key(1);
     let missing: Arc<Path> = Arc::from(Path::new("/this/path/does/not/exist/specter"));
-    assert_eq!(w.watch(resource, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
+    assert_eq!(watcher.watch(resource, &missing, ClassSet::EMPTY), WatchOutcome::Vanished);
 }
 
 /// A symlink, a socket and a FIFO are refused before anything is opened: the watch looks at the name
@@ -158,17 +158,17 @@ fn watch_of_a_name_that_holds_nothing_finds_it_vanished() {
 /// the FIFO is left with no reader.
 #[test]
 fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
-    let tmp = TempDir::new().unwrap();
-    let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
-    let socket = tmp.path().join("socket");
+    let temp_dir = TempDir::new().unwrap();
+    let link = temp_dir.path().join("link");
+    std::os::unix::fs::symlink(temp_dir.path(), &link).unwrap();
+    let socket = temp_dir.path().join("socket");
     let _listener = UnixListener::bind(&socket).unwrap();
-    let fifo = tmp.path().join("fifo");
+    let fifo = temp_dir.path().join("fifo");
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    for (n, path) in (1..).zip([&link, &socket, &fifo]) {
-        let answer = w.watch(key(n), &Arc::from(path.as_path()), ClassSet::CONTENT);
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
+    for (number, path) in (1..).zip([&link, &socket, &fifo]) {
+        let answer = watcher.watch(key(number), &Arc::from(path.as_path()), ClassSet::CONTENT);
         let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::ENOTSUP });
         assert_eq!(answer, refused, "{path:?}");
     }
@@ -180,18 +180,18 @@ fn a_symlink_a_socket_and_a_fifo_are_refused_unopened() {
 /// never drained. The drain's lookup of a note's slot rests on it.
 #[test]
 fn a_note_queued_before_an_unwatch_is_never_drained() {
-    let tmp = TempDir::new().unwrap();
-    let path: Arc<Path> = Arc::from(tmp.path().join("file.txt"));
+    let temp_dir = TempDir::new().unwrap();
+    let path: Arc<Path> = Arc::from(temp_dir.path().join("file.txt"));
     std::fs::write(&path, "x").unwrap();
 
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let file_resource = key(1);
-    let outcome = w.watch(file_resource, &path, ClassSet::CONTENT);
+    let outcome = watcher.watch(file_resource, &path, ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "{outcome:?}");
 
     std::fs::write(&path, "changed").unwrap();
-    w.unwatch(file_resource);
+    watcher.unwatch(file_resource);
 
-    let late = drain_for(&mut w, Duration::from_millis(200));
+    let late = drain_for(&mut watcher, Duration::from_millis(200));
     assert!(late.is_empty(), "a closed descriptor's queued note was drained: {late:?}");
 }

@@ -272,8 +272,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    `dispatch_to_subscribers` call skips this conn — no diagnostic can interleave between the
     ///    ack enqueue and the role flip. The ack bytes are already in the `write_queue` when
     ///    [`ConnRole::Sub`] takes effect, so the wire-order contract (`SubscribeAck` precedes every
-    ///    future diagnostic) holds structurally. Pinned by the `subscribe_ack_precedes_diag_on_wire`
-    ///    regression test.
+    ///    future diagnostic) holds structurally. Pinned by the
+    ///    `subscribe_ack_precedes_diagnostic_on_wire` regression test.
     fn on_subscribe(&mut self, token: Token, name: Option<&CompactString>) -> ControlFlow<()> {
         // Gate 1: refuse a second Subscribe with a structured error. `is_some_and` consumes the
         // conn_ref borrow before the following `respond`'s `&mut self` reach.

@@ -20,10 +20,10 @@ use std::time::{Duration, Instant};
 /// Process-wide monotonic correlation counter for tests. Production correlations come from the
 /// engine; tests need their own unique stream so parallel tests within one binary don't collide on
 /// the actuator's `(pid, correlation)`-keyed tmp file path.
-static NEXT_CORR: AtomicU64 = AtomicU64::new(0xdead_0000);
+static NEXT_CORRELATION: AtomicU64 = AtomicU64::new(0xdead_0000);
 
-fn next_corr() -> u64 {
-    NEXT_CORR.fetch_add(1, Ordering::SeqCst)
+fn next_correlation() -> u64 {
+    NEXT_CORRELATION.fetch_add(1, Ordering::SeqCst)
 }
 
 struct Harness {
@@ -45,8 +45,8 @@ impl Harness {
         let join = thread::Builder::new()
             .name("test-actuator-controller".into())
             .spawn(move || {
-                let a = SubprocessActuator::new(concurrency, None);
-                a.run(
+                let actuator = SubprocessActuator::new(concurrency, None);
+                actuator.run(
                     RunWiring {
                         effects_rx,
                         shutdown_rx,
@@ -60,25 +60,25 @@ impl Harness {
         Self { effects_tx, shutdown_tx, engine_in: engine_rx, join: Some(join) }
     }
 
-    fn submit(&self, e: Effect) {
-        self.effects_tx.send(e).expect("submit");
+    fn submit(&self, effect: Effect) {
+        self.effects_tx.send(effect).expect("submit");
     }
 
     fn shutdown(&mut self) {
         let _ = self.shutdown_tx.send(());
-        if let Some(j) = self.join.take() {
-            j.join().expect("controller join");
+        if let Some(handle) = self.join.take() {
+            handle.join().expect("controller join");
         }
     }
 
-    fn wait_for_effect_completes(&self, n: usize, dur: Duration) -> Vec<Input> {
-        let deadline = Instant::now() + dur;
+    fn wait_for_effect_completes(&self, count: usize, duration: Duration) -> Vec<Input> {
+        let deadline = Instant::now() + duration;
         let mut received = Vec::new();
-        while received.len() < n {
+        while received.len() < count {
             match self.engine_in.recv_deadline(deadline) {
                 Ok(i) => received.push(i),
                 Err(RecvTimeoutError::Timeout) => {
-                    panic!("expected {n} EffectCompletes; saw {}", received.len())
+                    panic!("expected {count} EffectCompletes; saw {}", received.len())
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             }

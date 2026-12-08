@@ -167,8 +167,9 @@ mod tests {
 
     #[test]
     fn a_reopen_writes_the_lines_after_it_to_the_file_at_the_path() {
-        let tmp = TempDir::new().expect("tempdir");
-        let (path, rotated) = (tmp.path().join("specter.log"), tmp.path().join("specter.log.1"));
+        let temp_dir = TempDir::new().expect("tempdir");
+        let (path, rotated) =
+            (temp_dir.path().join("specter.log"), temp_dir.path().join("specter.log.1"));
         let (writer, queue) = spawn_writer(&path).expect("the log file opens");
         (&queue).write_all(b"before the reopen\n").expect("a line is taken");
         fs::rename(&path, &rotated).expect("the rotator moves the file");
@@ -181,8 +182,9 @@ mod tests {
 
     #[test]
     fn a_reopen_that_cannot_open_writes_on_to_the_file_it_had() {
-        let tmp = TempDir::new().expect("tempdir");
-        let (path, moved) = (tmp.path().join("specter.log"), tmp.path().join("specter.log.1"));
+        let temp_dir = TempDir::new().expect("tempdir");
+        let (path, moved) =
+            (temp_dir.path().join("specter.log"), temp_dir.path().join("specter.log.1"));
         let (writer, queue) = spawn_writer(&path).expect("the log file opens");
         fs::rename(&path, &moved).expect("the rotator moves the file");
         fs::create_dir(&path).expect("a directory takes its path");
@@ -194,8 +196,8 @@ mod tests {
 
     #[test]
     fn a_full_queue_drops_a_line_and_the_writer_says_how_many() {
-        let tmp = TempDir::new().expect("tempdir");
-        let path = tmp.path().join("specter.log");
+        let temp_dir = TempDir::new().expect("tempdir");
+        let path = temp_dir.path().join("specter.log");
         let (writer, orders) = channel::bounded(1);
         let dropped = Arc::new(AtomicU64::new(0));
         let queue = LogQueue { writer, dropped: Arc::clone(&dropped) };

@@ -221,19 +221,19 @@ mod tests {
         ExecAction::new([ArgTemplate::new([ArgPart::literal(literal)])], Duration::MAX)
     }
 
-    /// Build a `Continue(idx)` for assertion ergonomics. The `BranchIndex::new` constructor is sealed
-    /// to `program::*`, so test assertions reach for the [`ProgramOp`]'s actual edge enum.
+    /// Build a `Continue(index)` for assertion ergonomics. The `BranchIndex::new` constructor is
+    /// sealed to `program::*`, so test assertions reach for the [`ProgramOp`]'s actual edge enum.
     fn ops(program: &Arc<ActionProgram>) -> &[ProgramOp] {
         program.ops()
     }
 
     fn assert_continue(target: BranchTarget, expected: u32) {
         match target {
-            BranchTarget::Continue(idx) => assert_eq!(
-                idx.get(),
+            BranchTarget::Continue(index) => assert_eq!(
+                index.get(),
                 expected,
                 "expected Continue({expected}), got Continue({})",
-                idx.get(),
+                index.get(),
             ),
             other => panic!("expected Continue({expected}), got {other:?}"),
         }
@@ -283,10 +283,10 @@ mod tests {
         let program = lower_to_program(&tree).expect("lowering succeeds");
         assert_eq!(program.ops().len(), 1);
         match ops(&program)[0].body() {
-            SpawnBody::Pipe(s) => {
-                assert_eq!(s.stages().len(), 2);
+            SpawnBody::Pipe(pipe) => {
+                assert_eq!(pipe.stages().len(), 2);
                 assert!(
-                    Arc::ptr_eq(s.shared(), &stages_for_assert),
+                    Arc::ptr_eq(pipe.shared(), &stages_for_assert),
                     "lowering must Arc::clone the stages slice, not re-allocate",
                 );
             }
@@ -429,9 +429,9 @@ mod tests {
         assert_continue(ops(&program)[1].on_failed(), 3);
 
         // 2-4: bodies, each escape on Ok, terminate on Failed.
-        for idx in 2..5 {
-            assert_eq!(ops(&program)[idx].on_ok(), BranchTarget::Escape);
-            assert_eq!(ops(&program)[idx].on_failed(), BranchTarget::Terminate);
+        for index in 2..5 {
+            assert_eq!(ops(&program)[index].on_ok(), BranchTarget::Escape);
+            assert_eq!(ops(&program)[index].on_failed(), BranchTarget::Terminate);
         }
     }
 
@@ -469,7 +469,7 @@ mod tests {
     /// contract test for the lowering primitive.
     #[test]
     fn empty_tree_returns_empty_program_error() {
-        let err = lower_to_program(&[]).expect_err("empty tree must error");
-        assert!(matches!(err, specter_core::program::ProgramError::EmptyProgram));
+        let error = lower_to_program(&[]).expect_err("empty tree must error");
+        assert!(matches!(error, specter_core::program::ProgramError::EmptyProgram));
     }
 }

@@ -10,12 +10,12 @@ use tempfile::TempDir;
 
 #[test]
 fn a_slot_asked_again_after_its_directory_became_a_file_is_placed_on_the_file() {
-    let tmp = TempDir::new().unwrap();
-    let anchor: Arc<Path> = Arc::from(tmp.path().join("anchor"));
+    let temp_dir = TempDir::new().unwrap();
+    let anchor: Arc<Path> = Arc::from(temp_dir.path().join("anchor"));
     std::fs::create_dir(&anchor).unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let resource = key(1);
-    let first = w.watch(resource, &anchor, ClassSet::STRUCTURE);
+    let first = watcher.watch(resource, &anchor, ClassSet::STRUCTURE);
     assert!(matches!(first, WatchOutcome::Placed(EntryStat::Dir(_))), "{first:?}");
 
     std::fs::remove_dir(&anchor).unwrap();
@@ -23,7 +23,7 @@ fn a_slot_asked_again_after_its_directory_became_a_file_is_placed_on_the_file() 
     let file = EntryStat::from_metadata(&std::fs::symlink_metadata(&anchor).unwrap());
 
     assert_eq!(
-        w.watch(resource, &anchor, ClassSet::STRUCTURE),
+        watcher.watch(resource, &anchor, ClassSet::STRUCTURE),
         WatchOutcome::Placed(file.unwrap())
     );
 }

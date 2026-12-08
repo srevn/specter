@@ -1,12 +1,14 @@
 //! From the command's exit to rest.
 
-use super::{DEFAULT, STRUCTURE, creates, hung, on, primed, replacing, running_for_two_seconds, w};
+use super::{
+    DEFAULT, STRUCTURE, creates, hung, on, primed, replacing, running_for_two_seconds, watch,
+};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
 /// `a` in the tree, and `trig` made at 1000: one run, at 2004.
 fn triggered(events: ClassSet) -> Scenario {
-    w(events).with(Op::write("w/a", 1)).at(1000, Op::write("w/trig", 1))
+    watch(events).with(Op::write("w/a", 1)).at(1000, Op::write("w/trig", 1))
 }
 
 /// A command that writes nothing.
@@ -63,8 +65,8 @@ fn the_command_makes_a_file_structure_only() {
 #[test]
 fn an_append_across_the_exit() {
     (0..20)
-        .fold(w(DEFAULT).with(Op::write("w/big.bin", 0)), |s, i| {
-            s.at(At::fire(1, 1000 + 200 * i), Op::append("w/big.bin", 1))
+        .fold(watch(DEFAULT).with(Op::write("w/big.bin", 0)), |scenario, index| {
+            scenario.at(At::fire(1, 1000 + 200 * index), Op::append("w/big.bin", 1))
         })
         .at(1000, Op::write("w/trigger.txt", 1))
         .command(1, Command::lasting(3000))
@@ -83,7 +85,7 @@ fn an_append_across_the_exit() {
 
 #[test]
 fn a_delete_after_the_exit() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
         .at(At::exit(1, 400), Op::remove("w/victim.txt"))
@@ -119,7 +121,7 @@ fn a_create_just_after_a_quiet_exit() {
 /// append lands 490 ms after the exit.
 #[test]
 fn a_change_after_a_directory_unreadable_across_a_quiet_exit() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::mkdir("w/locked"))
         .with(Op::write("w/big.bin", 1))
         .at(1000, Op::append("w/big.bin", 1))
@@ -141,7 +143,7 @@ fn a_change_after_a_directory_unreadable_across_a_quiet_exit() {
 
 #[test]
 fn a_delete_after_the_exit_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
         .at(At::exit(1, 400), Op::remove("w/victim.txt"))
@@ -176,7 +178,7 @@ fn a_create_half_a_settle_after_the_exit_structure_only() {
 /// appends to `a/f` 100 ms in; the exit's walk reads at exit + 1.
 fn writing_one_branch() -> Scenario {
     running_for_two_seconds(
-        w(DEFAULT)
+        watch(DEFAULT)
             .with(Op::mkdir("w/a"))
             .with(Op::write("w/a/f", 1))
             .with(Op::mkdir("w/b"))
@@ -334,7 +336,7 @@ fn an_append_the_exits_walk_does_not_read() {
 /// The delete lands at exit + 1003, after the exit's walk read: it runs.
 #[test]
 fn a_delete_the_exits_walk_does_not_read_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/victim.txt", 1))
         .at(1000, Op::write("w/trig", 1))
         .at(At::exit(1, 1003), Op::remove("w/victim.txt"))
@@ -455,8 +457,8 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
 fn a_writer_left_behind() {
     [200, 500, 800, 1100]
         .into_iter()
-        .fold(triggered(DEFAULT).with(Op::write("w/log", 1)), |s, after| {
-            s.at(At::exit(1, after), Op::append("w/log", 1))
+        .fold(triggered(DEFAULT).with(Op::write("w/log", 1)), |scenario, after| {
+            scenario.at(At::exit(1, after), Op::append("w/log", 1))
         })
         .at(At::fire(1, 50), Op::write("w/out", 1))
         .run()
@@ -533,7 +535,7 @@ fn a_failed_run_then_a_change() {
 
 #[test]
 fn a_failed_run_then_a_net_zero_change_structure_only() {
-    primed(w(STRUCTURE))
+    primed(watch(STRUCTURE))
         .command(1, Command::default().failed())
         .at(7000, Op::write("w/tmp", 1))
         .at(7400, Op::remove("w/tmp"))
@@ -584,7 +586,7 @@ fn a_run_failing_for_one_of_two_watches_of_one_mask() {
 fn a_failed_run_on_an_anchor_lost_and_restored() {
     replacing("w", &["n"])
         .into_iter()
-        .fold(primed(w(DEFAULT)).with(Op::write("later", 1)), |s, op| s.at(4000, op))
+        .fold(primed(watch(DEFAULT)).with(Op::write("later", 1)), |s, op| s.at(4000, op))
         .command(2, Command::default().failed())
         .at(9000, Op::rename("later", "w/later"))
         .run()
@@ -730,7 +732,7 @@ fn a_net_zero_change_before_the_exits_read() {
 /// stepped after the completion.
 #[test]
 fn the_commands_last_write_heard_after_its_exit() {
-    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)))
+    running_for_two_seconds(watch(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/f", 1)))
         .after_drain(At::fire(1, 2000), Op::append("w/d/f", 1))
         .run()
         .pins(
@@ -748,7 +750,7 @@ fn the_commands_last_write_heard_after_its_exit() {
 /// The command makes `out`; another program appends to it before the exit's read binds its watch.
 #[test]
 fn a_write_after_the_exit_into_a_file_the_run_made() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/trig", 1))
         .at(At::fire(1, 100), Op::write("w/out", 1))
@@ -767,7 +769,7 @@ fn a_write_after_the_exit_into_a_file_the_run_made() {
 /// The command makes `out/` with `o1`; another program makes `out/x` after the exit walk's read.
 #[test]
 fn a_create_after_the_exit_in_a_directory_the_run_made_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/trig", 1))
         .at(At::fire(1, 100), Op::mkdir("w/out"))
@@ -851,8 +853,8 @@ fn a_per_file_run_failing_for_one_file_of_a_new_directory() {
 }
 
 /// `f01` … made every 300 ms from 1000, under a deadline of 4 s.
-fn forced(events: ClassSet, n: usize) -> Scenario {
-    creates(on(Watch::at("w").events(events).max_settle(4000)), "f", 1000, 300, n)
+fn forced(events: ClassSet, count: usize) -> Scenario {
+    creates(on(Watch::at("w").events(events).max_settle(4000)), "f", 1000, 300, count)
 }
 
 #[test]

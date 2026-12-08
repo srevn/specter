@@ -362,8 +362,8 @@ mod tests {
             assert_eq!(level(quiet), Style::new(), "{quiet:?}");
         }
         let (error, warn) = (level(WireLevel::Error), level(WireLevel::Warn));
-        for s in [error, warn, FIRED] {
-            assert_ne!(s, Style::new());
+        for style in [error, warn, FIRED] {
+            assert_ne!(style, Style::new());
         }
         assert_ne!(error, warn);
         assert_ne!(error, FIRED);

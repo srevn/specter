@@ -47,26 +47,26 @@ fn read_max_queued_events() -> Option<usize> {
 /// A watcher whose watch at `resource`, on a fresh directory, has overflowed its queue: `queue_cap`
 /// and some more files made there with no drain, each raising an `IN_CREATE`. `None` ⇒ skip.
 fn overflowed(queue_cap: usize, resource: ResourceId) -> Option<(TempDir, InotifyWatcher)> {
-    let tmp = TempDir::new().unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(resource, &dir, ClassSet::STRUCTURE);
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir: {outcome:?}");
-    for i in 0..queue_cap + 2_000 {
+    for index in 0..queue_cap + 2_000 {
         // `OpenOptions::create_new` minimizes per-file overhead vs `std::fs::write`. The kernel only
         // sees `IN_CREATE`.
         if std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(tmp.path().join(format!("c{i}")))
+            .open(temp_dir.path().join(format!("c{index}")))
             .is_err()
         {
             // RLIMIT_NOFILE or disk pressure: bail and skip.
-            eprintln!("skipping inotify::overflow: file creation failed at i={i}");
+            eprintln!("skipping inotify::overflow: file creation failed at i={index}");
             return None;
         }
     }
-    Some((tmp, w))
+    Some((temp_dir, watcher))
 }
 
 #[test]
@@ -75,13 +75,14 @@ fn massive_event_burst_emits_overflow() {
         return;
     };
     let dir_resource = key(1);
-    let Some((_tmp, mut w)) = overflowed(queue_cap, dir_resource) else {
+    let Some((_temp_dir, mut watcher)) = overflowed(queue_cap, dir_resource) else {
         return;
     };
 
     let mut buf: Vec<WatcherEvent> = Vec::new();
-    w.drain_ready(&mut buf).expect("drain");
-    let overflows = buf.iter().filter(|ev| matches!(ev, WatcherEvent::Overflow { .. })).count();
+    watcher.drain_ready(&mut buf).expect("drain");
+    let overflows =
+        buf.iter().filter(|event| matches!(event, WatcherEvent::Overflow { .. })).count();
     assert_eq!(
         overflows,
         1,
@@ -102,27 +103,28 @@ fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
         return;
     };
     let (dir_resource, other_resource) = (key(1), key(2));
-    let Some((_tmp, mut w)) = overflowed(queue_cap, dir_resource) else {
+    let Some((_temp_dir, mut watcher)) = overflowed(queue_cap, dir_resource) else {
         return;
     };
     std::thread::sleep(InotifyWatcher::PACE);
     let other = TempDir::new().unwrap();
-    let outcome = w.watch(other_resource, &Arc::from(other.path()), ClassSet::STRUCTURE);
+    let outcome = watcher.watch(other_resource, &Arc::from(other.path()), ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch other: {outcome:?}");
-    assert!(w.owes(), "the ask read the queue, its overflow with it");
+    assert!(watcher.owes(), "the ask read the queue, its overflow with it");
 
     let mut buf: Vec<WatcherEvent> = Vec::new();
-    w.drain_ready(&mut buf).expect("drain");
-    let overflows = buf.iter().filter(|ev| matches!(ev, WatcherEvent::Overflow { .. })).count();
+    watcher.drain_ready(&mut buf).expect("drain");
+    let overflows =
+        buf.iter().filter(|event| matches!(event, WatcherEvent::Overflow { .. })).count();
     assert_eq!(overflows, 1, "told once: {buf:?}");
     assert!(
         matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
         "after the events read with it: {buf:?}"
     );
     buf.clear();
-    w.drain_ready(&mut buf).expect("drain");
+    watcher.drain_ready(&mut buf).expect("drain");
     assert!(
-        !buf.iter().any(|ev| matches!(ev, WatcherEvent::Overflow { .. })),
+        !buf.iter().any(|event| matches!(event, WatcherEvent::Overflow { .. })),
         "and by no drain after: {buf:?}"
     );
 }

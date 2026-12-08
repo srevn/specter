@@ -25,8 +25,8 @@ fn cancel_without_prior_submit_is_noop() {
 
 #[test]
 fn cancel_after_completion_is_noop() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
@@ -34,11 +34,11 @@ fn cancel_after_completion_is_noop() {
     let profile = key(1);
 
     prober.submit(anchor_request(profile, path, 1));
-    let resp = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {
+    let response = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {
         Input::ProbeResponse(r) => r,
         other => panic!("unexpected: {other:?}"),
     };
-    assert!(matches!(resp.outcome, ProbeOutcome::AnchorOk(_)));
+    assert!(matches!(response.outcome, ProbeOutcome::AnchorOk(_)));
 
     // Cancel after completion: no panic; no spurious second response.
     prober.cancel(profile);
@@ -49,8 +49,8 @@ fn cancel_after_completion_is_noop() {
 
 #[test]
 fn resubmit_after_cancel_runs_with_new_correlation() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
     let (tx, rx) = unbounded::<Input>();
@@ -65,8 +65,8 @@ fn resubmit_after_cancel_runs_with_new_correlation() {
     let mut got_c2 = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while std::time::Instant::now() < deadline && !got_c2 {
-        if let Ok(Input::ProbeResponse(r)) = rx.recv_timeout(Duration::from_millis(200))
-            && r.correlation == ProbeCorrelation::from(2)
+        if let Ok(Input::ProbeResponse(response)) = rx.recv_timeout(Duration::from_millis(200))
+            && response.correlation == ProbeCorrelation::from(2)
         {
             got_c2 = true;
         }

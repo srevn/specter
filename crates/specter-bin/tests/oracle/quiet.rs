@@ -1,12 +1,12 @@
 //! What a quiet window may be read as.
 
-use super::{DEFAULT, STRUCTURE, on, per_watcher, primed, w};
+use super::{DEFAULT, STRUCTURE, on, per_watcher, primed, watch};
 use specter_bin::testkit::world::{At, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
 #[test]
 fn a_file_created_whole() {
-    w(DEFAULT).at(1000, Op::write("w/new.txt", 11)).run().pins(
+    watch(DEFAULT).at(1000, Op::write("w/new.txt", 11)).run().pins(
         "
         4 idle
         2004 #1 held {new.txt=11} diff c:[new.txt]
@@ -18,7 +18,7 @@ fn a_file_created_whole() {
 
 #[test]
 fn an_atomic_save() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/target.txt", 10))
         .at(1000, Op::write("w/target.txt.tmp", 16))
         .at(1001, Op::rename("w/target.txt.tmp", "w/target.txt"))
@@ -37,11 +37,11 @@ fn an_atomic_save() {
 /// every 15 ms.
 #[test]
 fn an_archive_unpacked_progressively() {
-    let entries = (0..30).flat_map(|d| {
-        std::iter::once(Op::mkdir(format!("w/pkg/d{d:02}")))
-            .chain((0..10).map(move |f| Op::write(format!("w/pkg/d{d:02}/f{f:02}"), 100)))
+    let entries = (0..30).flat_map(|index| {
+        std::iter::once(Op::mkdir(format!("w/pkg/d{index:02}")))
+            .chain((0..10).map(move |f| Op::write(format!("w/pkg/d{index:02}/f{f:02}"), 100)))
     });
-    w(DEFAULT).at(1000, Op::mkdir("w/pkg")).each(1015, 15, entries).run().pins(
+    watch(DEFAULT).at(1000, Op::mkdir("w/pkg")).each(1015, 15, entries).run().pins(
         "
         4 idle
         6960 #1 held {pkg/{d00..d29/{f00..f09=100}}} diff c:[pkg,\
@@ -70,8 +70,8 @@ fn an_archive_unpacked_progressively() {
 #[test]
 fn three_thousand_files_into_one_directory() {
     (0..3000_u64)
-        .fold(w(DEFAULT).with(Op::mkdir("w/flat")), |s, i| {
-            s.at(1000 + i * 6 / 5, Op::write(format!("w/flat/f{i:04}"), 1))
+        .fold(watch(DEFAULT).with(Op::mkdir("w/flat")), |scenario, index| {
+            scenario.at(1000 + index * 6 / 5, Op::write(format!("w/flat/f{index:04}"), 1))
         })
         .run()
         .pins(
@@ -87,7 +87,7 @@ fn three_thousand_files_into_one_directory() {
 /// Fifty watched files, each appended forty times, a round every 50 ms.
 #[test]
 fn a_storm_on_watched_files() {
-    let files = (0..50).fold(w(DEFAULT), |s, i| s.with(Op::write(format!("w/s{i:02}.log"), 0)));
+    let files = (0..50).fold(watch(DEFAULT), |s, i| s.with(Op::write(format!("w/s{i:02}.log"), 0)));
     (0..40_u64)
         .flat_map(|round| (0..50).map(move |i| (1000 + 50 * round, i)))
         .fold(files, |s, (t, i)| s.at(t, Op::append(format!("w/s{i:02}.log"), 1)))
@@ -105,7 +105,7 @@ fn a_storm_on_watched_files() {
 /// `sub/wo.log` may not be opened (mode 0200), so its watch is refused at the Seed.
 #[test]
 fn a_file_whose_watch_was_refused_written_for_three_seconds() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::mkdir("w/sub"))
         .with(Op::write("w/sub/wo.log", 1))
         .with(Op::chmod("w/sub/wo.log", 0o200))
@@ -125,7 +125,7 @@ fn a_file_whose_watch_was_refused_written_for_three_seconds() {
 
 #[test]
 fn a_created_file_whose_watch_is_refused() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .at(1000, Op::write("w/ro", 1))
         .at(1000, Op::chmod("w/ro", 0o200))
         .every(1200, 4000, 200, &Op::append("w/ro", 1))
@@ -142,7 +142,7 @@ fn a_created_file_whose_watch_is_refused() {
 
 #[test]
 fn a_temporary_renamed_over_a_watched_file_then_written() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/t", 1))
         .at(1000, Op::write("w/tmp", 1))
         .at(1100, Op::rename("w/tmp", "w/t"))
@@ -161,7 +161,7 @@ fn a_temporary_renamed_over_a_watched_file_then_written() {
 /// One byte appended after the first walk that lists `new.bin` read it, before its answer binds the
 /// watch.
 fn written_between_the_read_and_the_watch(events: ClassSet) -> Scenario {
-    w(events)
+    watch(events)
         .at(1000, Op::write("w/new.bin", 1))
         .at(At::read("w/new.bin", 1), Op::append("w/new.bin", 1))
 }
@@ -193,7 +193,7 @@ fn a_write_between_the_walks_read_and_the_watch_structure_only() {
 /// A file the cold Seed reads, appended before its answer binds the file's watch.
 #[test]
 fn a_write_between_a_cold_seeds_read_and_the_watch() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/f", 1))
         .at(At::read("w/f", 1), Op::append("w/f", 1))
         .until(4000)
@@ -211,7 +211,7 @@ fn a_write_between_a_cold_seeds_read_and_the_watch() {
 /// the rest the first bought, twenty times what it cost, and the read a `settle` after it concludes.
 #[test]
 fn a_second_entry_inside_the_first_window() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/a", 1))
         .at(1000, Op::write("w/x", 1))
         .at(1002, Op::write("w/y", 1))
@@ -229,7 +229,7 @@ fn a_second_entry_inside_the_first_window() {
 /// An `O_TRUNC` open with no write.
 #[test]
 fn a_truncation_alone() {
-    w(DEFAULT).with(Op::write("w/a.txt", 13)).at(1000, Op::truncate("w/a.txt")).run().pins(
+    watch(DEFAULT).with(Op::write("w/a.txt", 13)).at(1000, Op::truncate("w/a.txt")).run().pins(
         "
         4 idle
         2002 #1 held {a.txt=0} diff m:[a.txt]
@@ -251,7 +251,7 @@ fn moved_across_directories(scenario: Scenario) -> Scenario {
 
 #[test]
 fn a_move_across_directories_content_only() {
-    moved_across_directories(w(ClassSet::CONTENT)).run().pins(
+    moved_across_directories(watch(ClassSet::CONTENT)).run().pins(
         "
         4 idle
         3004 #1 held {s1/{} s2/{a=1}} diff r:[s1/a>s2/a]
@@ -294,7 +294,10 @@ fn after_a_run(mask: Mask, op: Op) -> Scenario {
         Mask::Metadata => ClassSet::METADATA,
         Mask::Both => ClassSet::CONTENT | ClassSet::METADATA,
     };
-    primed(w(ClassSet::STRUCTURE | held)).with(Op::write("w/f.txt", 4)).at(6000, op).until(10_000)
+    primed(watch(ClassSet::STRUCTURE | held))
+        .with(Op::write("w/f.txt", 4))
+        .at(6000, op)
+        .until(10_000)
 }
 
 #[test]
@@ -584,7 +587,7 @@ fn renamed_while_written(scenario: Scenario) -> Scenario {
 
 #[test]
 fn a_renamed_log_whose_writer_goes_on() {
-    renamed_while_written(w(DEFAULT)).run().pins(
+    renamed_while_written(watch(DEFAULT)).run().pins(
         "
         4 idle
         4002 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
@@ -596,7 +599,7 @@ fn a_renamed_log_whose_writer_goes_on() {
 
 #[test]
 fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
-    renamed_while_written(w(DEFAULT).watch(Watch::at("w").named("w2").max_settle(9000)))
+    renamed_while_written(watch(DEFAULT).watch(Watch::at("w").named("w2").max_settle(9000)))
         .run()
         .pins(
             "
@@ -616,7 +619,7 @@ fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
 /// its cold Seed's answer is stepped in, so its read predates the rename.
 #[test]
 fn a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .watch(Watch::at("w").named("late").max_settle(9000).attached(1000))
         .with(Op::write("w/app.log", 1))
         .after_drain(At::read_by("late", "w/app.log", 1), Op::rename("w/app.log", "w/app.log.1"))
@@ -648,7 +651,7 @@ fn renamed_away_and_back(scenario: Scenario) -> Scenario {
 
 #[test]
 fn a_watched_file_renamed_away_and_back() {
-    renamed_away_and_back(w(DEFAULT)).run().pins(
+    renamed_away_and_back(watch(DEFAULT)).run().pins(
         "
         4 idle
         2502 idle

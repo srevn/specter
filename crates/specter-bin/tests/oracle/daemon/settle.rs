@@ -8,21 +8,21 @@ use std::time::{Duration, Instant};
 
 /// `w` holding `f`, empty, watched; `settle` 500 ms, and a deadline no writer here reaches.
 fn one_file() -> Daemon {
-    let d = Sandbox::new()
+    let daemon = Sandbox::new()
         .with(&Op::mkdir("w"))
         .with(&Op::write("w/f", 0))
         .watch(Watch::at("w").settle(500).max_settle(60_000))
         .start();
-    d.settles();
-    d
+    daemon.settles();
+    daemon
 }
 
 /// The watch's one run came a `settle` after `f`'s last write, give or take the stamps' tick, and
 /// what a busy daemon adds before it.
-fn runs_a_settle_after_the_last_write(d: &Daemon) {
+fn runs_a_settle_after_the_last_write(daemon: &Daemon) {
     stamped_after(
-        &d.path("w/f"),
-        &d.runs_file("w"),
+        &daemon.path("w/f"),
+        &daemon.runs_file("w"),
         Duration::from_millis(490)..Duration::from_millis(900),
     );
 }
@@ -31,8 +31,8 @@ fn runs_a_settle_after_the_last_write(d: &Daemon) {
 /// a `settle` after its last write.
 #[test]
 fn a_writer_that_never_pauses() {
-    let d = one_file();
-    let mut f = OpenOptions::new().append(true).open(d.path("w/f")).expect("f opens");
+    let daemon = one_file();
+    let mut f = OpenOptions::new().append(true).open(daemon.path("w/f")).expect("f opens");
     let until = Instant::now() + Duration::from_secs(2);
     let mut bytes = 0;
     while Instant::now() < until {
@@ -40,19 +40,19 @@ fn a_writer_that_never_pauses() {
         bytes += 1;
     }
     drop(f);
-    let _ = d.until("w", |shown| shown.fire_count == 1 && shown.rests());
-    runs_a_settle_after_the_last_write(&d);
-    d.stop().pins(&format!("#1 held {{f={bytes}}}\nend: idle; fired 1"));
+    let _ = daemon.until("w", |shown| shown.fire_count == 1 && shown.rests());
+    runs_a_settle_after_the_last_write(&daemon);
+    daemon.stop().pins(&format!("#1 held {{f={bytes}}}\nend: idle; fired 1"));
 }
 
 /// `a_writer_that_never_pauses`'s control: a lone write from rest runs a `settle` after it.
 #[test]
 fn a_lone_write_from_rest() {
-    let d = one_file();
-    d.make(&Op::append("w/f", 1));
-    let _ = d.until("w", |shown| shown.fire_count == 1 && shown.rests());
-    runs_a_settle_after_the_last_write(&d);
-    d.stop().pins(
+    let daemon = one_file();
+    daemon.make(&Op::append("w/f", 1));
+    let _ = daemon.until("w", |shown| shown.fire_count == 1 && shown.rests());
+    runs_a_settle_after_the_last_write(&daemon);
+    daemon.stop().pins(
         "
         #1 held {f=1}
         end: idle; fired 1

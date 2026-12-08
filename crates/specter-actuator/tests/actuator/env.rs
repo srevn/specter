@@ -1,6 +1,6 @@
 //! Integration: env vars + argv substitution + tmp diff file.
 
-use super::{Harness, next_corr};
+use super::{Harness, next_correlation};
 use compact_str::CompactString;
 use smallvec::smallvec;
 use specter_actuator::testkit::{per_file_effect, steps_program, subtree_effect};
@@ -14,14 +14,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Build a `setup` closure that rewrites a `PerFile` [`Effect`]'s segment so the resolver-derived
-/// `relative()` / `target_path()` reflect `seg`. `relative()` is the [`EffectTarget::PerFile`]
+/// `relative()` / `target_path()` reflect `relative`. `relative()` is the [`EffectTarget::PerFile`]
 /// segment, so the closure rebuilds the target in place, preserving the fixture's resource and
 /// (empty) diff.
-fn set_relative(seg: &'static str) -> impl FnOnce(&mut Effect) {
-    move |e: &mut Effect| {
-        let resource = e.sort_key().1;
-        let diff = Arc::clone(e.diff().expect("per_file_effect carries a diff"));
-        e.target = EffectTarget::PerFile { resource, relative: CompactString::from(seg), diff };
+fn set_relative(relative: &'static str) -> impl FnOnce(&mut Effect) {
+    move |effect: &mut Effect| {
+        let resource = effect.sort_key().1;
+        let diff = Arc::clone(effect.diff().expect("per_file_effect carries a diff"));
+        effect.target =
+            EffectTarget::PerFile { resource, relative: CompactString::from(relative), diff };
     }
 }
 
@@ -43,8 +44,8 @@ fn assert_env_var_received(
     let out_path = dir.path().join("out");
     let script =
         format!("printf '%s' \"${{{name}}}\" > {out}", name = name, out = out_path.display());
-    let mut h = Harness::new(non_zero(2));
-    let mut e = per_file_effect(
+    let mut harness = Harness::new(non_zero(2));
+    let mut effect = per_file_effect(
         1,
         1,
         1,
@@ -52,15 +53,15 @@ fn assert_env_var_received(
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
-    setup(&mut e);
+    setup(&mut effect);
     let expected = expected_for(dir.path());
-    h.submit(e);
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
+    harness.submit(effect);
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
         Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
         other => panic!("expected Ok; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, expected);
 }
@@ -82,7 +83,11 @@ fn child_receives_specter_anchor() {
     // against an arbitrary string (the prior helper's "/abs/proj" placeholder) would set `cwd =
     // /abs/proj` and the spawn would fail with ENOENT. The integration here verifies the cwd-anchor
     // coupling end-to-end.
-    assert_env_var_received("SPECTER_ANCHOR", |dir| dir.to_string_lossy().into_owned(), |_e| {});
+    assert_env_var_received(
+        "SPECTER_ANCHOR",
+        |dir| dir.to_string_lossy().into_owned(),
+        |_effect| {},
+    );
 }
 
 #[test]
@@ -119,7 +124,7 @@ fn child_receives_specter_created_newline_separated() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out_path = dir.path().join("out");
     let script = format!("printf '%s' \"$SPECTER_CREATED\" > {out}", out = out_path.display());
-    let mut h = Harness::new(non_zero(2));
+    let mut harness = Harness::new(non_zero(2));
     let diff = Arc::new(Diff {
         created: smallvec![
             EntryRef {
@@ -135,26 +140,26 @@ fn child_receives_specter_created_newline_separated() {
         ],
         ..Default::default()
     });
-    let mut e = per_file_effect(
+    let mut effect = per_file_effect(
         1,
         1,
         1,
-        next_corr(),
+        next_correlation(),
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
-    e.target = EffectTarget::PerFile {
-        resource: e.sort_key().1,
-        relative: CompactString::from(e.relative()),
+    effect.target = EffectTarget::PerFile {
+        resource: effect.sort_key().1,
+        relative: CompactString::from(effect.relative()),
         diff,
     };
-    h.submit(e);
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
+    harness.submit(effect);
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
         Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
         other => panic!("expected Ok; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "a.rs\nsrc/b.rs");
 }
@@ -163,16 +168,16 @@ fn child_receives_specter_created_newline_separated() {
 fn child_receives_specter_diff_path_when_diff_present() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out_path = dir.path().join("out");
-    let dbg_path = dir.path().join("out.dbg");
+    let debug_path = dir.path().join("out.dbg");
     // Script: record the path the child saw, then copy file contents.
     let script = format!(
         "printf 'path=%s\\nexists=' \"$SPECTER_DIFF_PATH\" > {dbg}; \
          [ -f \"$SPECTER_DIFF_PATH\" ] && printf 'yes' >> {dbg} || printf 'no' >> {dbg}; \
          cat \"$SPECTER_DIFF_PATH\" > {out}",
-        dbg = dbg_path.display(),
+        dbg = debug_path.display(),
         out = out_path.display(),
     );
-    let mut h = Harness::new(non_zero(2));
+    let mut harness = Harness::new(non_zero(2));
     let diff = Arc::new(Diff {
         created: smallvec![EntryRef {
             relative: CompactString::from("a.rs"),
@@ -183,30 +188,30 @@ fn child_receives_specter_diff_path_when_diff_present() {
     });
     // Use a per-test unique correlation to avoid colliding on the tmp file path with parallel-running
     // tests in the same binary (path = `specter-{pid}-{corr}.diff`; pid is shared per-binary).
-    let mut e = per_file_effect(
+    let mut effect = per_file_effect(
         1,
         1,
         1,
-        next_corr(),
+        next_correlation(),
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
-    e.target = EffectTarget::PerFile {
-        resource: e.sort_key().1,
-        relative: CompactString::from(e.relative()),
+    effect.target = EffectTarget::PerFile {
+        resource: effect.sort_key().1,
+        relative: CompactString::from(effect.relative()),
         diff,
     };
-    h.submit(e);
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
-    let dbg_content =
-        std::fs::read_to_string(&dbg_path).unwrap_or_else(|e| format!("read dbg: {e}"));
+    harness.submit(effect);
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
+    let debug_content =
+        std::fs::read_to_string(&debug_path).unwrap_or_else(|e| format!("read dbg: {e}"));
     match &completions[0] {
-        Input::EffectComplete(c) => {
-            assert_eq!(c.outcome, EffectOutcome::Ok, "dbg: {dbg_content}");
+        Input::EffectComplete(completion) => {
+            assert_eq!(completion.outcome, EffectOutcome::Ok, "dbg: {debug_content}");
         }
-        other => panic!("expected Ok; got {other:?}; dbg: {dbg_content}"),
+        other => panic!("expected Ok; got {other:?}; dbg: {debug_content}"),
     }
-    h.shutdown();
+    harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "created\ta.rs\t7\n");
 }
@@ -218,29 +223,29 @@ fn child_does_not_receive_specter_diff_path_without_diff() {
     // Script writes the variable's value (or an empty string if unset).
     let script =
         format!("printf '%s' \"${{SPECTER_DIFF_PATH-}}\" > {out}", out = out_path.display());
-    let mut h = Harness::new(non_zero(2));
+    let mut harness = Harness::new(non_zero(2));
     // Subtree is the only shape that can carry no diff: a PerFile effect's diff is mandatory, so
     // "no diff" is exercised here via a diff-less Subtree fire.
-    let e =
+    let effect =
         subtree_effect(1, 1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
-    h.submit(e);
-    let completions = h.wait_for_effect_completes(1, Duration::from_secs(5));
+    harness.submit(effect);
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
         Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
         other => panic!("expected Ok; got {other:?}"),
     }
-    h.shutdown();
+    harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "", "SPECTER_DIFF_PATH unset when the effect carries no diff");
 }
 
 #[test]
-fn tmp_diff_file_cleaned_up_after_completion() {
+fn temp_diff_file_cleaned_up_after_completion() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path_record = dir.path().join("path");
     // Echo the path so we can read it post-completion.
     let script = format!("printf '%s' \"$SPECTER_DIFF_PATH\" > {p}", p = path_record.display());
-    let mut h = Harness::new(non_zero(2));
+    let mut harness = Harness::new(non_zero(2));
     let diff = Arc::new(Diff {
         created: smallvec![EntryRef {
             relative: CompactString::from("a"),
@@ -249,27 +254,27 @@ fn tmp_diff_file_cleaned_up_after_completion() {
         }],
         ..Default::default()
     });
-    let mut e = per_file_effect(
+    let mut effect = per_file_effect(
         1,
         1,
         1,
-        next_corr(),
+        next_correlation(),
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
     );
-    e.target = EffectTarget::PerFile {
-        resource: e.sort_key().1,
-        relative: CompactString::from(e.relative()),
+    effect.target = EffectTarget::PerFile {
+        resource: effect.sort_key().1,
+        relative: CompactString::from(effect.relative()),
         diff,
     };
-    h.submit(e);
-    h.wait_for_effect_completes(1, Duration::from_secs(5));
-    h.shutdown();
+    harness.submit(effect);
+    harness.wait_for_effect_completes(1, Duration::from_secs(5));
+    harness.shutdown();
     let recorded_path = std::fs::read_to_string(&path_record).expect("read path");
     assert!(!recorded_path.is_empty(), "child captured a path");
     // Wait briefly for the wait thread's cleanup. The shutdown above joins the controller, but the
     // wait thread runs cleanup before sending Reaped, so by the time EffectComplete arrives the file
     // is gone.
-    let p = Path::new(&recorded_path);
-    assert!(!p.exists(), "tmp file removed after wait");
+    let path = Path::new(&recorded_path);
+    assert!(!path.exists(), "tmp file removed after wait");
 }

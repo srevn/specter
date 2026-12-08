@@ -88,35 +88,35 @@ mod tests {
 
     #[test]
     fn default_counter_starts_at_zero() {
-        let c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        assert_eq!(c.value, 0);
+        let counter: MonotonicCounter<StubId> = MonotonicCounter::default();
+        assert_eq!(counter.value, 0);
     }
 
     #[test]
     fn first_mint_returns_one() {
-        let mut c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        assert_eq!(c.next(), StubId(1));
-        assert_eq!(c.value, 1);
+        let mut counter: MonotonicCounter<StubId> = MonotonicCounter::default();
+        assert_eq!(counter.next(), StubId(1));
+        assert_eq!(counter.value, 1);
     }
 
     #[test]
     fn mints_advance_monotonically() {
-        let mut c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        let a = c.next();
-        let b = c.next();
-        let d = c.next();
-        assert_eq!(a, StubId(1));
-        assert_eq!(b, StubId(2));
-        assert_eq!(d, StubId(3));
+        let mut counter: MonotonicCounter<StubId> = MonotonicCounter::default();
+        let first = counter.next();
+        let second = counter.next();
+        let third = counter.next();
+        assert_eq!(first, StubId(1));
+        assert_eq!(second, StubId(2));
+        assert_eq!(third, StubId(3));
     }
 
     #[test]
     fn last_mint_succeeds_at_u64_max() {
         // From u64::MAX - 1, exactly one more mint succeeds, returning u64::MAX; the one after
         // panics.
-        let mut c = MonotonicCounter::<StubId> { value: u64::MAX - 1, _marker: PhantomData };
-        assert_eq!(c.next(), StubId(u64::MAX));
-        assert_eq!(c.value, u64::MAX);
+        let mut counter = MonotonicCounter::<StubId> { value: u64::MAX - 1, _marker: PhantomData };
+        assert_eq!(counter.next(), StubId(u64::MAX));
+        assert_eq!(counter.value, u64::MAX);
     }
 
     /// Release-runnable: no `cfg_attr(not(debug_assertions), ignore)` gate, since the `assert!` in
@@ -124,16 +124,16 @@ mod tests {
     #[test]
     #[should_panic(expected = "MonotonicCounter")]
     fn panics_when_already_at_u64_max() {
-        let mut c = MonotonicCounter::<StubId> { value: u64::MAX, _marker: PhantomData };
-        let _ = c.next();
+        let mut counter = MonotonicCounter::<StubId> { value: u64::MAX, _marker: PhantomData };
+        let _ = counter.next();
     }
 
     #[test]
     fn debug_carries_type_name_and_value() {
-        let mut c: MonotonicCounter<StubId> = MonotonicCounter::default();
-        let _ = c.next();
-        let s = format!("{c:?}");
-        assert!(s.contains("StubId"), "debug should mention type T: {s}");
-        assert!(s.ends_with("(1)"), "debug should mention value: {s}");
+        let mut counter: MonotonicCounter<StubId> = MonotonicCounter::default();
+        let _ = counter.next();
+        let debug = format!("{counter:?}");
+        assert!(debug.contains("StubId"), "debug should mention type T: {debug}");
+        assert!(debug.ends_with("(1)"), "debug should mention value: {debug}");
     }
 }

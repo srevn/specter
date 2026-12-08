@@ -1,13 +1,13 @@
 //! A note the watcher's queue lost.
 
-use super::{DEFAULT, on, primed, running_for_two_seconds, w};
+use super::{DEFAULT, on, primed, running_for_two_seconds, watch};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 
 /// `f` made at 1000, the watcher's queue overflowing at 1500 inside the window and losing nothing,
 /// and `f` appended at 1800.
 #[test]
 fn an_overflow_inside_the_window_then_an_append() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .at(1000, Op::write("w/f", 1))
         .overflow(1500)
         .at(1800, Op::append("w/f", 1))
@@ -26,7 +26,7 @@ fn an_overflow_inside_the_window_then_an_append() {
 /// `g` made and its note lost to an overflow.
 #[test]
 fn an_overflow_losing_a_change_made_after_the_closing_read_read() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .at(1000, Op::write("w/f", 1))
         .at(2004, Op::write("w/g", 1))
         .overflow(2004)
@@ -45,7 +45,7 @@ fn an_overflow_losing_a_change_made_after_the_closing_read_read() {
 /// its note lost to an overflow.
 #[test]
 fn an_overflow_losing_an_append_off_the_bursts_chains() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::mkdir("w/d1"))
         .with(Op::write("w/d1/f", 1))
         .with(Op::mkdir("w/d2"))
@@ -68,7 +68,7 @@ fn an_overflow_losing_an_append_off_the_bursts_chains() {
 /// before its answer, an overflow that loses nothing.
 #[test]
 fn an_overflow_after_the_closing_read_read_losing_nothing() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .at(1000, Op::write("w/f", 1))
         .at(1500, Op::append("w/f", 1))
         .overflow(2502)
@@ -86,7 +86,7 @@ fn an_overflow_after_the_closing_read_read_losing_nothing() {
 /// The command writes `out` 100 ms in; the watcher's queue overflows half a second into the run.
 #[test]
 fn an_overflow_while_the_command_runs() {
-    running_for_two_seconds(w(DEFAULT))
+    running_for_two_seconds(watch(DEFAULT))
         .at(At::fire(1, 100), Op::write("w/out", 1))
         .overflow(At::fire(1, 500))
         .run()
@@ -103,7 +103,7 @@ fn an_overflow_while_the_command_runs() {
 /// Half a second into the run the command makes `sub/new`, its note lost to an overflow.
 #[test]
 fn an_overflow_losing_a_create_in_a_subdirectory_while_the_command_runs() {
-    running_for_two_seconds(w(DEFAULT).with(Op::mkdir("w/sub")).with(Op::write("w/sub/a", 1)))
+    running_for_two_seconds(watch(DEFAULT).with(Op::mkdir("w/sub")).with(Op::write("w/sub/a", 1)))
         .at(At::fire(1, 500), Op::write("w/sub/new", 1))
         .overflow(At::fire(1, 500))
         .run()
@@ -122,7 +122,7 @@ fn an_overflow_losing_a_create_in_a_subdirectory_while_the_command_runs() {
 /// lists `new`.
 #[test]
 fn an_overflow_losing_a_create_at_the_top_level_while_the_command_runs() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::mkdir("w/d"))
         .with(Op::write("w/d/a", 1))
         .at(1000, Op::write("w/d/trig", 1))
@@ -144,7 +144,7 @@ fn an_overflow_losing_a_create_at_the_top_level_while_the_command_runs() {
 /// inside the exit's read.
 #[test]
 fn an_overflow_inside_the_exits_read() {
-    running_for_two_seconds(w(DEFAULT))
+    running_for_two_seconds(watch(DEFAULT))
         .at(At::fire(1, 100), Op::write("w/out", 1))
         .overflow(At::exit(1, 1))
         .run()
@@ -162,7 +162,7 @@ fn an_overflow_inside_the_exits_read() {
 /// `x` made at 1000 under a watch that has never run, and its note lost to an overflow.
 #[test]
 fn an_overflow_losing_a_change_on_a_watch_that_never_ran() {
-    w(DEFAULT).at(1000, Op::write("w/x", 1)).overflow(1000).run().pins(
+    watch(DEFAULT).at(1000, Op::write("w/x", 1)).overflow(1000).run().pins(
         "
         4 idle
         2004 #1 held {x=1} diff c:[x]

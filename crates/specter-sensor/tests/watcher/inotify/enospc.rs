@@ -49,24 +49,24 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
         return;
     }
 
-    let tmp = TempDir::new().unwrap();
+    let temp_dir = TempDir::new().unwrap();
     // Pre-create paths to watch. We need at least `max + 1` distinct inodes; create `max + 100` for
     // headroom.
     let count = max + 100;
     let mut paths: Vec<Arc<Path>> = Vec::with_capacity(count);
-    for i in 0..count {
-        let p: Arc<Path> = Arc::from(tmp.path().join(format!("f{i}")));
-        std::fs::write(&p, "").unwrap();
-        paths.push(p);
+    for index in 0..count {
+        let path: Arc<Path> = Arc::from(temp_dir.path().join(format!("f{index}")));
+        std::fs::write(&path, "").unwrap();
+        paths.push(path);
     }
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
 
     let mut pressure_seen = false;
     let mut installed = 0usize;
-    for (n, p) in (1..).zip(&paths) {
-        let resource = key(n);
-        match w.watch(resource, p, ClassSet::EMPTY) {
+    for (number, path) in (1..).zip(&paths) {
+        let resource = key(number);
+        match watcher.watch(resource, path, ClassSet::EMPTY) {
             WatchOutcome::Placed(_) => installed += 1,
             outcome => {
                 assert!(
@@ -89,5 +89,5 @@ fn watch_eventually_returns_pressure_under_low_max_user_watches() {
          has free capacity from concurrent processes? rerun in isolation."
     );
 
-    drop(w);
+    drop(watcher);
 }

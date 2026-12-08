@@ -286,12 +286,12 @@ mod tests {
     /// the operator is not left guessing whether the request succeeded.
     #[test]
     fn list_table_renders_empty_rows_as_no_watches() {
-        let resp = ListResponse { rows: vec![] };
+        let response = ListResponse { rows: vec![] };
         let mut buf = String::new();
-        render(&mut buf, &resp, false, Styler::Plain);
+        render(&mut buf, &response, false, Styler::Plain);
         assert_eq!(buf, "no watches declared\n");
         let mut buf = String::new();
-        render(&mut buf, &resp, true, Styler::Plain);
+        render(&mut buf, &response, true, Styler::Plain);
         assert_eq!(buf, "no watches declared\n", "wide mode also surfaces the no-watches signal");
     }
 
@@ -300,9 +300,9 @@ mod tests {
     /// `DEDUP_SUPPRESSED`, `SETTLE`).
     #[test]
     fn list_table_default_columns_excludes_wide_only() {
-        let resp = ListResponse { rows: vec![attached_row("foo")] };
+        let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
-        render(&mut out, &resp, false, Styler::Plain);
+        render(&mut out, &response, false, Styler::Plain);
         for label in
             ["NAME", "STATE", "ANCHOR", "LAST_FIRED", "FIRES", "LAST_RUN", "REACTION", "DISABLED"]
         {
@@ -317,9 +317,9 @@ mod tests {
     /// not replacing).
     #[test]
     fn list_table_wide_adds_profile_sub_dedup_settle() {
-        let resp = ListResponse { rows: vec![attached_row("foo")] };
+        let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
-        render(&mut out, &resp, true, Styler::Plain);
+        render(&mut out, &response, true, Styler::Plain);
         for label in [
             "NAME",
             "STATE",
@@ -342,9 +342,9 @@ mod tests {
     /// "not attached".
     #[test]
     fn list_table_mint_row_attributes_missing_fire_stats() {
-        let resp = ListResponse { rows: vec![mint_row("disc"), attached_row("plain")] };
+        let response = ListResponse { rows: vec![mint_row("disc"), attached_row("plain")] };
         let mut out = String::new();
-        render(&mut out, &resp, false, Styler::Plain);
+        render(&mut out, &response, false, Styler::Plain);
         let disc = out.lines().find(|l| l.starts_with("disc")).expect("template row present");
         assert!(disc.contains("mint"), "REACTION cell carries mint: {disc:?}");
         assert!(disc.contains('-'), "fire-stat cells render the `-` marker: {disc:?}");
@@ -356,9 +356,9 @@ mod tests {
     /// least as wide as the corresponding header — never empty (`"─".repeat(0)` would regress this).
     #[test]
     fn list_table_separator_repeats_per_column_width() {
-        let resp = ListResponse { rows: vec![attached_row("foo")] };
+        let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
-        render(&mut out, &resp, false, Styler::Plain);
+        render(&mut out, &response, false, Styler::Plain);
         let mut lines = out.lines();
         let header = lines.next().expect("header line");
         let separator = lines.next().expect("separator line");
@@ -386,7 +386,7 @@ mod tests {
         };
         let failed =
             WireFailures { failed: NonZeroU32::MIN, last: WireTermination::Exit { code: 3 } };
-        let resp = ListResponse {
+        let response = ListResponse {
             rows: vec![
                 ListRow { last_run: ended(None), ..attached_row("clean") },
                 ListRow { last_run: ended(Some(failed)), ..attached_row("failing") },
@@ -394,7 +394,7 @@ mod tests {
             ],
         };
         let mut out = String::new();
-        render(&mut out, &resp, false, Styler::Plain);
+        render(&mut out, &response, false, Styler::Plain);
         let column = out.lines().next().and_then(|header| header.find("LAST_RUN")).expect("header");
         let cell = |name: &str| {
             let row = out.lines().find(|line| line.starts_with(name)).expect("the watch's row");
@@ -410,14 +410,14 @@ mod tests {
     /// `snake_case` serde rename.
     #[test]
     fn list_table_disabled_renders_source_label() {
-        let resp = ListResponse {
+        let response = ListResponse {
             rows: vec![
                 disabled_row("on_runtime", DisabledSource::Runtime),
                 disabled_row("on_toml", DisabledSource::Toml),
             ],
         };
         let mut out = String::new();
-        render(&mut out, &resp, false, Styler::Plain);
+        render(&mut out, &response, false, Styler::Plain);
         assert!(out.contains("runtime"), "missing 'runtime' label: {out}");
         assert!(out.contains("toml"), "missing 'toml' label: {out}");
     }
@@ -430,7 +430,7 @@ mod tests {
     fn list_active_preserves_column_geometry() {
         use crate::testkit::strip_ansi;
 
-        let resp = ListResponse {
+        let response = ListResponse {
             rows: vec![
                 attached_row("alpha"),
                 disabled_row("bravo", DisabledSource::Runtime),
@@ -439,9 +439,9 @@ mod tests {
         };
         for wide in [false, true] {
             let mut active = String::new();
-            render(&mut active, &resp, wide, Styler::Active);
+            render(&mut active, &response, wide, Styler::Active);
             let mut plain = String::new();
-            render(&mut plain, &resp, wide, Styler::Plain);
+            render(&mut plain, &response, wide, Styler::Plain);
             assert!(active.contains('\x1b'), "Active emits SGR (wide={wide}): {active:?}");
             assert_eq!(
                 strip_ansi(&active),

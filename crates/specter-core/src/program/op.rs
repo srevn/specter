@@ -258,13 +258,13 @@ mod tests {
     #[test]
     fn multi_stage_new_accepts_two_or_more_stages() {
         let stages = exec_arc(&["/bin/a", "/bin/b"]);
-        let ms = MultiStage::new(Arc::clone(&stages)).expect(">=2 stages is valid");
-        assert_eq!(ms.stages().len(), 2);
-        assert_eq!(ms.stages(), &stages[..]);
+        let multi_stage = MultiStage::new(Arc::clone(&stages)).expect(">=2 stages is valid");
+        assert_eq!(multi_stage.stages().len(), 2);
+        assert_eq!(multi_stage.stages(), &stages[..]);
 
         let three = exec_arc(&["/bin/a", "/bin/b", "/bin/c"]);
-        let ms3 = MultiStage::new(three).expect(">=3 stages is valid");
-        assert_eq!(ms3.stages().len(), 3);
+        let multi_stage3 = MultiStage::new(three).expect(">=3 stages is valid");
+        assert_eq!(multi_stage3.stages().len(), 3);
     }
 
     /// `shared()` exposes the *same* backing allocation — the zero-cost wrapping that is the entire
@@ -273,9 +273,9 @@ mod tests {
     #[test]
     fn multi_stage_shared_preserves_the_backing_arc() {
         let stages = exec_arc(&["/bin/a", "/bin/b"]);
-        let ms = MultiStage::new(Arc::clone(&stages)).expect(">=2 stages is valid");
+        let multi_stage = MultiStage::new(Arc::clone(&stages)).expect(">=2 stages is valid");
         assert!(
-            Arc::ptr_eq(ms.shared(), &stages),
+            Arc::ptr_eq(multi_stage.shared(), &stages),
             "MultiStage must wrap the original Arc, not re-allocate",
         );
     }
@@ -354,8 +354,8 @@ mod tests {
     /// `BranchIndex` round-trips through `new` / `get`.
     #[test]
     fn branch_index_round_trip() {
-        for i in [0_u32, 1, 7, u32::MAX] {
-            assert_eq!(BranchIndex::new(i).get(), i);
+        for index in [0_u32, 1, 7, u32::MAX] {
+            assert_eq!(BranchIndex::new(index).get(), index);
         }
     }
 
@@ -364,24 +364,24 @@ mod tests {
     /// this.
     #[test]
     fn program_op_eq_is_structural() {
-        let a = op_with_edges(
+        let first = op_with_edges(
             SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
             BranchTarget::Continue(BranchIndex::new(2)),
             BranchTarget::Terminate,
         );
-        let b = op_with_edges(
+        let second = op_with_edges(
             SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
             BranchTarget::Continue(BranchIndex::new(2)),
             BranchTarget::Terminate,
         );
-        assert_eq!(a, b);
+        assert_eq!(first, second);
 
         // Mutate one edge → no longer equal.
-        let c = op_with_edges(
+        let mutated = op_with_edges(
             SpawnBody::Exec(exec_with(ArgPart::literal("/bin/true"))),
             BranchTarget::Continue(BranchIndex::new(2)),
             BranchTarget::Escape,
         );
-        assert_ne!(a, c);
+        assert_ne!(first, mutated);
     }
 }

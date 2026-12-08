@@ -167,21 +167,21 @@ mod tests {
     /// `write(&[u8])` core. The seam's contract is to be byte-identical to this — it owns the bytes,
     /// it never delegates to a width-specialized or native-endian `write_uXX`.
     fn raw128_le(image: &[u8]) -> u128 {
-        let mut h = RawSip128::new();
-        h.write(image);
-        u128::from(h.finish128())
+        let mut reference = RawSip128::new();
+        reference.write(image);
+        u128::from(reference.finish128())
     }
 
     /// Every primitive is the value's explicit little-endian image fed to the SipHash-2-4
     /// `write([u8])` core — proven against a raw hasher consuming the hand-built byte image.
     #[test]
     fn primitives_are_explicit_little_endian() {
-        let mut s = hasher_128();
-        s.put_u8(0xAB);
-        s.put_u32(0x1122_3344);
-        s.put_u64(0x0102_0304_0506_0708);
-        s.put_u128(0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100);
-        s.put_str("name");
+        let mut hasher = hasher_128();
+        hasher.put_u8(0xAB);
+        hasher.put_u32(0x1122_3344);
+        hasher.put_u64(0x0102_0304_0506_0708);
+        hasher.put_u128(0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100);
+        hasher.put_str("name");
 
         let mut image = vec![0xABu8];
         image.extend_from_slice(&0x1122_3344u32.to_le_bytes());
@@ -190,33 +190,34 @@ mod tests {
         image.extend_from_slice(b"name");
         image.push(0xFF); // str prefix-free terminator
 
-        assert_eq!(s.finish_u128(), raw128_le(&image));
+        assert_eq!(hasher.finish_u128(), raw128_le(&image));
     }
 
-    /// Load-bearing: `put_u128` is exactly `put_u64(lo); put_u64(hi)`. On a little-endian target
-    /// this reproduces today's native `write_u128` byte-for-byte while being correct on big-endian.
+    /// Load-bearing: `put_u128` is exactly `put_u64(lower); put_u64(higher)`. On a little-endian
+    /// target this reproduces today's native `write_u128` byte-for-byte while being correct on
+    /// big-endian.
     #[test]
     fn put_u128_equals_split_low_then_high() {
-        let v: u128 = 0xdead_beef_0bad_f00d_1357_9bdf_2468_ace0;
-        let lo = u64::try_from(v & u128::from(u64::MAX)).expect("low 64 bits fit u64");
-        let hi = u64::try_from(v >> 64).expect("high 64 bits fit u64 after shift");
-        let mut a = hasher_128();
-        a.put_u128(v);
-        let mut b = hasher_128();
-        b.put_u64(lo);
-        b.put_u64(hi);
-        assert_eq!(a.finish_u128(), b.finish_u128());
+        let value: u128 = 0xdead_beef_0bad_f00d_1357_9bdf_2468_ace0;
+        let lower = u64::try_from(value & u128::from(u64::MAX)).expect("low 64 bits fit u64");
+        let higher = u64::try_from(value >> 64).expect("high 64 bits fit u64 after shift");
+        let mut whole = hasher_128();
+        whole.put_u128(value);
+        let mut split = hasher_128();
+        split.put_u64(lower);
+        split.put_u64(higher);
+        assert_eq!(whole.finish_u128(), split.finish_u128());
     }
 
     /// `put_str` reproduces std `Hash for str` (the bytes followed by the `0xff` prefix-free
     /// terminator) so directory-name and glob-source folds are byte-identical to the pre-seam path.
     #[test]
     fn put_str_matches_std_str_hash() {
-        let mut s = hasher();
-        s.put_str("foo/bar.rs");
-        let mut r = RawSip64::new();
-        "foo/bar.rs".hash(&mut r);
-        assert_eq!(s.finish_u64(), r.finish());
+        let mut hasher = hasher();
+        hasher.put_str("foo/bar.rs");
+        let mut reference = RawSip64::new();
+        "foo/bar.rs".hash(&mut reference);
+        assert_eq!(hasher.finish_u64(), reference.finish());
     }
 
     #[test]
@@ -233,52 +234,52 @@ mod tests {
     /// via the primitive `u8`/`u64`/`u32` writes.
     #[test]
     fn put_systemtime_post_epoch_matches_legacy() {
-        let t = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
-        let mut s = hasher_128();
-        put_systemtime_into(t, &mut s);
+        let time = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        let mut hasher = hasher_128();
+        put_systemtime_into(time, &mut hasher);
 
-        let mut r = RawSip128::new();
-        1u8.hash(&mut r);
-        1_700_000_000u64.hash(&mut r);
-        123_456_789u32.hash(&mut r);
-        assert_eq!(s.finish_u128(), u128::from(r.finish128()));
+        let mut reference = RawSip128::new();
+        1u8.hash(&mut reference);
+        1_700_000_000u64.hash(&mut reference);
+        123_456_789u32.hash(&mut reference);
+        assert_eq!(hasher.finish_u128(), u128::from(reference.finish128()));
     }
 
     #[test]
     fn put_systemtime_pre_epoch_uses_zero_sign() {
-        let t = UNIX_EPOCH - Duration::new(5, 250);
-        let mut s = hasher_128();
-        put_systemtime_into(t, &mut s);
+        let time = UNIX_EPOCH - Duration::new(5, 250);
+        let mut hasher = hasher_128();
+        put_systemtime_into(time, &mut hasher);
 
-        let mut r = RawSip128::new();
-        0u8.hash(&mut r);
-        5u64.hash(&mut r);
-        250u32.hash(&mut r);
-        assert_eq!(s.finish_u128(), u128::from(r.finish128()));
+        let mut reference = RawSip128::new();
+        0u8.hash(&mut reference);
+        5u64.hash(&mut reference);
+        250u32.hash(&mut reference);
+        assert_eq!(hasher.finish_u128(), u128::from(reference.finish128()));
     }
 
     #[test]
     fn finish_is_deterministic_both_widths() {
-        let mut a = hasher();
-        let mut b = hasher();
-        a.put_str("specter");
-        b.put_str("specter");
-        assert_eq!(a.finish_u64(), b.finish_u64());
+        let mut narrow_first = hasher();
+        let mut narrow_second = hasher();
+        narrow_first.put_str("specter");
+        narrow_second.put_str("specter");
+        assert_eq!(narrow_first.finish_u64(), narrow_second.finish_u64());
 
-        let mut c = hasher_128();
-        let mut d = hasher_128();
-        c.put_str("specter");
-        d.put_str("specter");
-        assert_eq!(c.finish_u128(), d.finish_u128());
+        let mut wide_first = hasher_128();
+        let mut wide_second = hasher_128();
+        wide_first.put_str("specter");
+        wide_second.put_str("specter");
+        assert_eq!(wide_first.finish_u128(), wide_second.finish_u128());
     }
 
     #[test]
     fn distinct_inputs_distinct_digest() {
-        let mut a = hasher_128();
-        a.put_str("alpha");
-        let mut b = hasher_128();
-        b.put_str("beta");
-        assert_ne!(a.finish_u128(), b.finish_u128());
+        let mut alpha = hasher_128();
+        alpha.put_str("alpha");
+        let mut beta = hasher_128();
+        beta.put_str("beta");
+        assert_ne!(alpha.finish_u128(), beta.finish_u128());
     }
 
     /// The 64-bit and 128-bit widths are independent finalisations: the low 64 bits of the 128-bit
@@ -287,10 +288,10 @@ mod tests {
     fn widths_have_independent_finalisation() {
         let mut wide = hasher_128();
         wide.put_str("foo");
-        let lo =
+        let lower =
             u64::try_from(wide.finish_u128() & u128::from(u64::MAX)).expect("low 64 bits fit u64");
         let mut narrow = hasher();
         narrow.put_str("foo");
-        assert_ne!(lo, narrow.finish_u64());
+        assert_ne!(lower, narrow.finish_u64());
     }
 }

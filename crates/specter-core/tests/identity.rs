@@ -18,22 +18,22 @@ const SETTLE: Duration = Duration::from_millis(100);
 const MAX_SETTLE: Duration = Duration::from_secs(6);
 const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 
-fn bare_cfg() -> SubtreeScan {
+fn bare_scan() -> SubtreeScan {
     SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()
 }
 
 fn build_program() -> Arc<ActionProgram> {
-    let mut b = ProgramBuilder::new();
-    let h = b.emit(SpawnBody::Exec(ExecAction::new(
+    let mut builder = ProgramBuilder::new();
+    let handle = builder.emit(SpawnBody::Exec(ExecAction::new(
         [ArgTemplate::new([
             ArgPart::literal("/bin/build"),
             ArgPart::Placeholder(Placeholder::Path),
         ])],
         Duration::MAX,
     )));
-    b.patch_on_ok(h, BranchTarget::Escape).unwrap();
-    b.patch_on_failed(h, BranchTarget::Terminate).unwrap();
-    Arc::new(b.build().unwrap())
+    builder.patch_on_ok(handle, BranchTarget::Escape).unwrap();
+    builder.patch_on_failed(handle, BranchTarget::Terminate).unwrap();
+    Arc::new(builder.build().unwrap())
 }
 
 #[test]
@@ -43,14 +43,14 @@ fn shared_profile_via_config_hash() {
     let mut subs = SubRegistry::new();
 
     let resource = tree.ensure_root("/anchor", ResourceRole::User);
-    let cfg = bare_cfg();
-    let hash = ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS).config_hash();
+    let scan = bare_scan();
+    let hash = ProfileIdentity::new(scan.clone(), MAX_SETTLE, NO_EVENTS).config_hash();
 
     // Sub A: creates the Profile (find = None).
     let profile_a = tree.find_profile(resource, hash).unwrap_or_else(|| {
         profiles.attach(
             &mut tree,
-            Profile::new(resource, ProfileIdentity::new(cfg.clone(), MAX_SETTLE, NO_EVENTS), None),
+            Profile::new(resource, ProfileIdentity::new(scan.clone(), MAX_SETTLE, NO_EVENTS), None),
         )
     });
     let _sub_a = subs.insert(Sub::declared(
@@ -81,7 +81,7 @@ fn distinct_profile_for_distinct_max_settle() {
         &mut tree,
         Profile::new(
             resource,
-            ProfileIdentity::new(bare_cfg(), Duration::from_secs(6), NO_EVENTS),
+            ProfileIdentity::new(bare_scan(), Duration::from_secs(6), NO_EVENTS),
             None,
         ),
     );
@@ -89,7 +89,7 @@ fn distinct_profile_for_distinct_max_settle() {
         &mut tree,
         Profile::new(
             resource,
-            ProfileIdentity::new(bare_cfg(), Duration::from_secs(12), NO_EVENTS),
+            ProfileIdentity::new(bare_scan(), Duration::from_secs(12), NO_EVENTS),
             None,
         ),
     );
@@ -106,22 +106,22 @@ fn distinct_profile_for_distinct_pattern() {
 
     let resource = tree.ensure_root("/anchor", ResourceRole::User);
 
-    let cfg_rs = SubtreeScan::builder()
+    let rs_scan = SubtreeScan::builder()
         .pattern(GlobPattern::compile("*.rs").unwrap())
         .max_depth(NonZeroU32::new(1))
         .build();
-    let cfg_txt = SubtreeScan::builder()
+    let txt_scan = SubtreeScan::builder()
         .pattern(GlobPattern::compile("*.txt").unwrap())
         .max_depth(NonZeroU32::new(1))
         .build();
 
     let rs_profile = profiles.attach(
         &mut tree,
-        Profile::new(resource, ProfileIdentity::new(cfg_rs, MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(resource, ProfileIdentity::new(rs_scan, MAX_SETTLE, NO_EVENTS), None),
     );
     let txt_profile = profiles.attach(
         &mut tree,
-        Profile::new(resource, ProfileIdentity::new(cfg_txt, MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(resource, ProfileIdentity::new(txt_scan, MAX_SETTLE, NO_EVENTS), None),
     );
 
     assert_ne!(rs_profile, txt_profile);
@@ -135,7 +135,7 @@ fn detach_removes_the_profile_and_its_slots_record() {
     let resource = tree.ensure_root("/anchor", ResourceRole::User);
     let profile = profiles.attach(
         &mut tree,
-        Profile::new(resource, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(resource, ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS), None),
     );
 
     profiles.detach(&mut tree, profile);
@@ -144,7 +144,7 @@ fn detach_removes_the_profile_and_its_slots_record() {
     assert!(
         tree.find_profile(
             resource,
-            ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS).config_hash()
+            ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS).config_hash()
         )
         .is_none()
     );
@@ -165,7 +165,7 @@ fn rename_after_detach_yields_fresh_id() {
         tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
     let profile = profiles.attach(
         &mut tree,
-        Profile::new(old_resource, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(old_resource, ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS), None),
     );
 
     // Rename: engine detaches the Profile, then try_reaps the slot.
@@ -191,7 +191,7 @@ fn recreate_at_anchored_slot_keeps_id() {
     let id = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
     let _profile = profiles.attach(
         &mut tree,
-        Profile::new(id, ProfileIdentity::new(bare_cfg(), MAX_SETTLE, NO_EVENTS), None),
+        Profile::new(id, ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS), None),
     );
 
     // try_reap without detach: slot is anchored by Profile, refused.

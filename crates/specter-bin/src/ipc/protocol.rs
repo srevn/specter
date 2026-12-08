@@ -409,8 +409,8 @@ pub(crate) struct StatusResponse {
 /// `status.last_reload_via` continue to read the same byte shape on the `Some` side. The `None` side
 /// omits both keys entirely — the type-driven encoding of "never reloaded yet."
 ///
-/// Field renames keep the Rust ergonomics (`lr.at`, `lr.via`) without touching the JSON contract —
-/// see [`Self::at`] and [`Self::via`].
+/// Field renames keep the Rust ergonomics (`last_reload.at`, `last_reload.via`) without touching
+/// the JSON contract — see [`Self::at`] and [`Self::via`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireLastReload {
     /// Wall-clock of the most recent successful reload. Serializes as `last_reload_at` on the wire
@@ -825,10 +825,10 @@ mod tests {
             other => panic!("expected Subscribe, got {other:?}"),
         }
         // Boundary: strict parse rejects.
-        let err = parse_strict::<WireRequest>(bytes).expect_err("strict parse rejects typo");
+        let error = parse_strict::<WireRequest>(bytes).expect_err("strict parse rejects typo");
         assert!(
-            err.to_string().contains("unknown field `names`"),
-            "rejection names the typoed field; got {err}",
+            error.to_string().contains("unknown field `names`"),
+            "rejection names the typoed field; got {error}",
         );
     }
 
@@ -839,10 +839,11 @@ mod tests {
     #[test]
     fn parse_strict_rejects_unknown_field_on_response_payload() {
         let bytes = br#"{"kind":"ok","stray":1}"#;
-        let err = parse_strict::<ResponsePayload>(bytes).expect_err("strict parse rejects unknown");
+        let error =
+            parse_strict::<ResponsePayload>(bytes).expect_err("strict parse rejects unknown");
         assert!(
-            err.to_string().contains("unknown field `stray`"),
-            "rejection names the unknown field; got {err}",
+            error.to_string().contains("unknown field `stray`"),
+            "rejection names the unknown field; got {error}",
         );
     }
 
@@ -933,16 +934,20 @@ mod tests {
     /// Mirrors the per-enum drift tests in [`super::super::wire::tests`].
     #[test]
     fn disabled_source_round_trips_every_variant() {
-        for &src in &DisabledSource::ALL {
-            let json = serde_json::to_string(&src).expect("serialize");
+        for &source in &DisabledSource::ALL {
+            let json = serde_json::to_string(&source).expect("serialize");
             let stripped = json
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
                 .expect("JSON form is a bare quoted token");
-            assert_eq!(stripped, src.as_str(), "JSON form must equal as_str()");
-            assert_eq!(src.to_string(), src.as_str(), "Display must write as_str() for {src:?}");
+            assert_eq!(stripped, source.as_str(), "JSON form must equal as_str()");
+            assert_eq!(
+                source.to_string(),
+                source.as_str(),
+                "Display must write as_str() for {source:?}"
+            );
             let back: DisabledSource = serde_json::from_str(&json).expect("deserialize wire form");
-            assert_eq!(back, src);
+            assert_eq!(back, source);
         }
     }
 
@@ -983,9 +988,9 @@ mod tests {
         }));
         let json = serde_json::to_string(&original).expect("serialize");
         let parsed: StatusResponse = serde_json::from_str(&json).expect("deserialize");
-        let lr = parsed.last_reload.as_ref().expect("Some on the round-trip side too");
-        assert_eq!(lr.via, WireReloadTrigger::Ipc);
-        assert_eq!(lr, original.last_reload.as_ref().expect("Some originally"));
+        let last_reload = parsed.last_reload.as_ref().expect("Some on the round-trip side too");
+        assert_eq!(last_reload.via, WireReloadTrigger::Ipc);
+        assert_eq!(last_reload, original.last_reload.as_ref().expect("Some originally"));
     }
 
     /// A partial wire shape — one of the two `last_reload_*` keys present, the other absent — fails
@@ -1017,17 +1022,17 @@ mod tests {
         // Layer 2 — `parse_strict` catches it. The boundary gate every client response read routes
         // through reports the orphan key as `unknown field` because the parsed `StatusResponse`
         // round-trips without it.
-        let err = parse_strict::<StatusResponse>(&at_only)
+        let error = parse_strict::<StatusResponse>(&at_only)
             .expect_err("parse_strict catches partial last_reload_at");
         assert!(
-            err.to_string().contains("last_reload_at"),
-            "rejection names the orphan key; got {err}",
+            error.to_string().contains("last_reload_at"),
+            "rejection names the orphan key; got {error}",
         );
-        let err = parse_strict::<StatusResponse>(&via_only)
+        let error = parse_strict::<StatusResponse>(&via_only)
             .expect_err("parse_strict catches partial last_reload_via");
         assert!(
-            err.to_string().contains("last_reload_via"),
-            "rejection names the orphan key; got {err}",
+            error.to_string().contains("last_reload_via"),
+            "rejection names the orphan key; got {error}",
         );
     }
 
@@ -1325,11 +1330,11 @@ mod tests {
             .expect("SubDetails serializes as a JSON object")
             .insert("minted_live".to_string(), serde_json::Value::from(3));
         let bytes = serde_json::to_vec(&value).expect("re-serialize");
-        let err =
+        let error =
             parse_strict::<SubDetails>(&bytes).expect_err("strict parse rejects cross-variant key");
         assert!(
-            err.to_string().contains("unknown field `minted_live`"),
-            "rejection names the stray key; got {err}",
+            error.to_string().contains("unknown field `minted_live`"),
+            "rejection names the stray key; got {error}",
         );
     }
 

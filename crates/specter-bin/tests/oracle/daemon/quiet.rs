@@ -8,24 +8,25 @@ use std::time::Duration;
 /// `app.log` (10 bytes) under `watches`, each settling in 500 ms: appended once; rotated — renamed
 /// away, and a new file made at its name; then appended five times, 300 ms apart.
 fn rotated(watches: impl IntoIterator<Item = Watch>) -> Answer {
-    let d = watches
+    let daemon = watches
         .into_iter()
-        .fold(Sandbox::new().with(&Op::mkdir("w")).with(&Op::write("w/app.log", 10)), |s, w| {
-            s.watch(w.settle(500))
-        })
+        .fold(
+            Sandbox::new().with(&Op::mkdir("w")).with(&Op::write("w/app.log", 10)),
+            |sandbox, watch| sandbox.watch(watch.settle(500)),
+        )
         .start();
-    d.settles();
-    d.make(&Op::append("w/app.log", 1));
-    d.settles();
-    d.make(&Op::rename("w/app.log", "w/app.log.1"));
-    d.make(&Op::write("w/app.log", 3));
-    d.settles();
+    daemon.settles();
+    daemon.make(&Op::append("w/app.log", 1));
+    daemon.settles();
+    daemon.make(&Op::rename("w/app.log", "w/app.log.1"));
+    daemon.make(&Op::write("w/app.log", 3));
+    daemon.settles();
     for _ in 0..5 {
-        d.make(&Op::append("w/app.log", 1));
+        daemon.make(&Op::append("w/app.log", 1));
         thread::sleep(Duration::from_millis(300));
     }
-    d.settles();
-    d.stop()
+    daemon.settles();
+    daemon.stop()
 }
 
 /// The control: the rotated name under one watch.

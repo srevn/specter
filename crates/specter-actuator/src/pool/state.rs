@@ -564,9 +564,9 @@ mod tests {
             (ActuatorState::new(&self.actuator, &self.spawner, &self.engine, reap_tx), reap_rx)
         }
 
-        /// The pid of the `n`th process spawned, counting from 0.
-        fn pid(&self, n: usize) -> u32 {
-            self.spawner.spawns()[n].pid
+        /// The pid of the process spawned at `index`, counting from 0.
+        fn pid(&self, index: usize) -> u32 {
+            self.spawner.spawns()[index].pid
         }
 
         /// Ends process `pid` with `outcome`, and returns the report its step's wait thread sends.
@@ -682,8 +682,8 @@ mod tests {
         state.on_submit(per_file_effect(3, 3, 3, 3, empty_program(), Path::new("/")));
         assert_eq!(rig.started(), [1], "the submit starts nothing");
         state.on_reap(step0);
-        for n in 1..3 {
-            state.on_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
+        for index in 1..3 {
+            state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
 
         assert_eq!(rig.started(), [1, 1, 2, 3]);
@@ -752,12 +752,13 @@ mod tests {
     fn a_subs_effects_start_in_the_order_they_were_submitted() {
         let rig = Rig::new(4);
         let (mut state, reaped) = rig.state();
-        for (resource, corr) in [(3, 1), (1, 2), (2, 3)] {
-            let effect = per_file_effect(1, 1, resource, corr, empty_program(), Path::new("/"));
+        for (resource, correlation) in [(3, 1), (1, 2), (2, 3)] {
+            let effect =
+                per_file_effect(1, 1, resource, correlation, empty_program(), Path::new("/"));
             state.on_submit(effect);
         }
-        for n in 0..2 {
-            state.on_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
+        for index in 0..2 {
+            state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
 
         assert_eq!(rig.started(), [1, 2, 3]);
@@ -769,12 +770,19 @@ mod tests {
     fn subs_take_turns_where_permits_are_short() {
         let rig = Rig::new(1);
         let (mut state, reaped) = rig.state();
-        for corr in 1..=3 {
-            state.on_submit(per_file_effect(1, 1, corr, corr, empty_program(), Path::new("/")));
+        for correlation in 1..=3 {
+            state.on_submit(per_file_effect(
+                1,
+                1,
+                correlation,
+                correlation,
+                empty_program(),
+                Path::new("/"),
+            ));
         }
         state.on_submit(per_file_effect(2, 2, 9, 9, empty_program(), Path::new("/")));
-        for n in 0..3 {
-            state.on_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
+        for index in 0..3 {
+            state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
 
         assert_eq!(rig.started(), [1, 9, 2, 3]);
@@ -808,8 +816,8 @@ mod tests {
         state.on_submit(per_file_effect(1, 1, 1, 1, two_steps, Path::new("/")));
         state.on_submit(per_file_effect(1, 1, 1, 2, empty_program(), Path::new("/")));
         state.on_submit(per_file_effect(1, 1, 1, 3, empty_program(), Path::new("/")));
-        for n in 0..4 {
-            state.on_reap(rig.reap(&reaped, rig.pid(n), EffectOutcome::Ok));
+        for index in 0..4 {
+            state.on_reap(rig.reap(&reaped, rig.pid(index), EffectOutcome::Ok));
         }
 
         assert_eq!(rig.started(), [1, 1, 2, 3]);

@@ -293,9 +293,9 @@ mod tests {
             (NoteSet::LINK, links, METADATA),
             (NoteSet::LINK, held, METADATA),
         ];
-        for (i, (notes, now, classes)) in rows.into_iter().enumerate() {
+        for (index, (notes, now, classes)) in rows.into_iter().enumerate() {
             let judged = file(CONTENT | METADATA).judge(notes, || Some(now));
-            assert_eq!(judged, classes, "row {i}: {notes:?}");
+            assert_eq!(judged, classes, "row {index}: {notes:?}");
         }
     }
 

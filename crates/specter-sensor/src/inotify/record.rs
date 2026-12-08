@@ -116,12 +116,12 @@ mod tests {
     fn parses_single_record_with_no_name() {
         // IN_MOVE_SELF — slot-final, no name, len = 0.
         let buf = encode(5, 0x40, b"", 0);
-        let recs: Vec<_> = parse(&buf).collect();
-        assert_eq!(recs.len(), 1);
-        let r = &recs[0];
-        assert_eq!(r.wd, 5);
-        assert_eq!(r.mask, 0x40);
-        assert_eq!(r.name, []);
+        let records: Vec<_> = parse(&buf).collect();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.wd, 5);
+        assert_eq!(record.mask, 0x40);
+        assert_eq!(record.name, []);
     }
 
     #[test]
@@ -129,21 +129,21 @@ mod tests {
         let mut buf = encode(3, libc::IN_CREATE, b"hello", 3);
         buf.extend(encode(4, libc::IN_DELETE, b"x", 3));
 
-        let recs: Vec<_> = parse(&buf).collect();
-        assert_eq!(recs.len(), 2);
-        assert_eq!(recs[0].wd, 3);
-        assert_eq!(recs[0].name, b"hello");
-        assert_eq!(recs[1].wd, 4);
-        assert_eq!(recs[1].name, b"x");
+        let records: Vec<_> = parse(&buf).collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].wd, 3);
+        assert_eq!(records[0].name, b"hello");
+        assert_eq!(records[1].wd, 4);
+        assert_eq!(records[1].name, b"x");
     }
 
     #[test]
     fn name_with_no_padding_round_trips() {
         // len = name.len() exactly; no NUL padding; name has no NULs.
         let buf = encode(1, libc::IN_CREATE, b"abcd", 0);
-        let recs: Vec<_> = parse(&buf).collect();
-        assert_eq!(recs.len(), 1);
-        assert_eq!(recs[0].name, b"abcd");
+        let records: Vec<_> = parse(&buf).collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, b"abcd");
     }
 
     #[test]

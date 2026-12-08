@@ -169,9 +169,9 @@ mod tests {
     use smallvec::smallvec;
     use specter_core::{CorrelationId, Diff, EntryKind, EntryRef, FsIdentity, Rename};
 
-    fn entry(seg: &str, inode: u64) -> EntryRef {
+    fn entry(relative: &str, inode: u64) -> EntryRef {
         EntryRef {
-            relative: CompactString::from(seg),
+            relative: CompactString::from(relative),
             kind: EntryKind::File,
             fs_id: FsIdentity::synthetic(inode, 0),
         }

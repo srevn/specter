@@ -36,14 +36,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Open a Standard burst with a `structure` change at `resource` and answer each read of the pass
-/// with `snap` until it concludes: a read that shows a match or a chain directory for the first time
-/// reopens the pass, and the read a `DISCOVERY_SETTLE` on, finding nothing new, reconciles. Returns
-/// the concluding read's output and its instant.
+/// with `snapshot` until it concludes: a read that shows a match or a chain directory for the first
+/// time reopens the pass, and the read a `DISCOVERY_SETTLE` on, finding nothing new, reconciles.
+/// Returns the concluding read's output and its instant.
 fn burst_and_respond(
-    e: &mut Engine, profile: ProfileId, resource: ResourceId, snap: &Arc<DirSnapshot>, now: Instant,
+    engine: &mut Engine, profile: ProfileId, resource: ResourceId, snapshot: &Arc<DirSnapshot>,
+    now: Instant,
 ) -> (StepOutput, Instant) {
-    let _ = e.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let Verify { out, at } = conclude_with(e, profile, || proven(Arc::clone(snap)), now);
+    let _ =
+        engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    let Verify { out, at } = conclude_with(engine, profile, || proven(Arc::clone(snapshot)), now);
     (out, at)
 }
 
@@ -58,40 +60,43 @@ fn burst_and_respond(
 /// a clock advance; an appearance's opens its window, so the loop drains the window's close, then
 /// fires and rebases. Returns the instant the Profile rests at Idle.
 fn settle_minted(
-    e: &mut Engine, minted: SubId, kind: Option<EntryKind>, mut at: Instant,
+    engine: &mut Engine, minted: SubId, kind: Option<EntryKind>, mut at: Instant,
 ) -> Instant {
-    let profile = profile_of(e, minted);
+    let profile = profile_of(engine, minted);
     // A descent whose prefix departed has rewound: every segment above the terminus is a directory.
     while let ProfileState::Pending(descent) =
-        e.profiles().get(profile).expect("minted Profile live").state()
+        engine.profiles().get(profile).expect("minted Profile live").state()
     {
         let kind = if descent.remaining_segments().is_terminal() {
             kind.expect("a parked descent advances on the awaited segment's kind")
         } else {
             EntryKind::Dir
         };
-        let _ = answer_probe(e, profile, segment_observed(Some(kind)), at);
+        let _ = answer_probe(engine, profile, segment_observed(Some(kind)), at);
     }
     for _ in 0..10 {
-        if matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle) {
+        if matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle) {
             return at;
         }
-        if let Some(correlation) = e.pending_probe_for(profile) {
-            let outcome = match e.profiles().get(profile).expect("minted Profile live").kind() {
+        if let Some(correlation) = engine.pending_probe_for(profile) {
+            let outcome = match engine.profiles().get(profile).expect("minted Profile live").kind()
+            {
                 Some(ResourceKind::File) => anchor_ok(file_leaf(EntryKind::File, 1)),
                 _ => proven(dir_snapshot(&[])),
             };
-            let out = e.step(
+            let out = engine.step(
                 Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }),
                 at,
             );
-            for eff in out.effects().iter() {
-                let _ = e
-                    .step(Input::EffectComplete(EffectCompletion::new(eff, EffectOutcome::Ok)), at);
+            for effect in out.effects().iter() {
+                let _ = engine.step(
+                    Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
+                    at,
+                );
             }
         } else {
             at += SETTLE * 2;
-            drain_due(e, at);
+            drain_due(engine, at);
         }
     }
     panic!("minted Profile did not converge to Idle");
@@ -102,15 +107,16 @@ fn settle_minted(
 /// cold Seed pins on its single in-flight sample. Appearance mints, whose Seed opened its window,
 /// are deliberately *not* converged here: a test that needs one settled drives it through
 /// `settle_minted` at its own timeline position.
-fn settle_minted_seeds(e: &mut Engine, template: SubId, at: Instant) {
-    let minted: Vec<SubId> = minted_subs_of(e, template).into_values().collect();
+fn settle_minted_seeds(engine: &mut Engine, template: SubId, at: Instant) {
+    let minted: Vec<SubId> = minted_subs_of(engine, template).into_values().collect();
     for sub in minted {
-        if e.profiles()
-            .get(profile_of(e, sub))
+        if engine
+            .profiles()
+            .get(profile_of(engine, sub))
             .and_then(Profile::pre_fire_burst)
-            .is_some_and(|pre| pre.opened.is_none())
+            .is_some_and(|burst| burst.opened.is_none())
         {
-            let _ = settle_minted(e, sub, None, at);
+            let _ = settle_minted(engine, sub, None, at);
         }
     }
 }
@@ -147,29 +153,29 @@ fn unsupported_warns(out: &StepOutput) -> Vec<(SubId, String, UnwatchableKind)> 
 /// probes in the same `StepOutput`; a Standard re-reconcile over the same tree is a dedup no-op.
 #[test]
 fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
 
     // Pruned chain shape: `a/log` a Dir terminus (Uncovered), `b/log` a File terminus (Leaf).
     let chain = dir_snapshot_nested(&[
         ("a", covered(dir_snapshot_nested(&[("log", uncovered(10))]))),
         ("b", covered(dir_snapshot_nested(&[("log", leaf(EntryKind::File, 11))]))),
     ]);
-    let out = answer_probe(&mut e, profile, proven(Arc::clone(&chain)), now);
+    let out = answer_probe(&mut engine, profile, proven(Arc::clone(&chain)), now);
 
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "reconcile seals the discovery burst to Idle",
     );
     assert!(out.effects().is_empty(), "discovery never fires Effects");
 
-    let minted = minted_subs_of(&e, sub);
+    let minted = minted_subs_of(&engine, sub);
     assert_eq!(minted.len(), 2, "one mint per terminus");
     let names: BTreeSet<String> = minted
         .values()
-        .map(|&minted_sub| e.subs().get(minted_sub).unwrap().name.to_string())
+        .map(|&minted_sub| engine.subs().get(minted_sub).unwrap().name.to_string())
         .collect();
     assert_eq!(
         names,
@@ -197,14 +203,14 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 
     // Each minted Profile entered its own cold Seed in the same step — probe ops present.
     for &minted_sub in minted.values() {
-        let minted_profile = profile_of(&e, minted_sub);
+        let minted_profile = profile_of(&engine, minted_sub);
         assert!(
             probes(&out, minted_profile),
             "minted Profile {minted_profile:?} cold-Seed probe rides the reconcile step"
         );
-        let s = e.subs().get(minted_sub).unwrap();
-        assert_eq!(s.minted_by(), Some(sub), "a mint carries its template");
-        assert!(!s.is_template(), "minted Subs are never templates");
+        let live = engine.subs().get(minted_sub).unwrap();
+        assert_eq!(live.minted_by(), Some(sub), "a mint carries its template");
+        assert!(!live.is_template(), "minted Subs are never templates");
     }
     let attached = out
         .diagnostics
@@ -213,15 +219,19 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
         .count();
     assert_eq!(attached, 2, "one SubAttached per mint, naming its template");
 
-    settle_minted_seeds(&mut e, sub, now);
+    settle_minted_seeds(&mut engine, sub, now);
 
     // Standard re-reconcile over the same tree: dedup makes it a no-op.
     let (out2, _) =
-        burst_and_respond(&mut e, profile, srv, &chain, now + Duration::from_millis(10));
+        burst_and_respond(&mut engine, profile, srv, &chain, now + Duration::from_millis(10));
     assert!(minted_paths(&out2).is_empty(), "re-reconcile mints nothing");
-    assert_eq!(minted_subs_of(&e, sub), minted, "minted set unchanged — same SubIds, no churn");
+    assert_eq!(
+        minted_subs_of(&engine, sub),
+        minted,
+        "minted set unchanged — same SubIds, no churn"
+    );
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "re-reconcile seals back to Idle",
     );
 }
@@ -234,19 +244,24 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 /// carries the fire.
 #[test]
 fn witnessed_appearance_mints_sub_that_fires() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*", now);
     // First enumeration over an empty dir: a completed pass with nothing to mint — the template's
     // enumeration is established; every later dedup miss is a delta against it.
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
+    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
 
     // The atomic appearance: one STRUCTURE event at the anchor, certified listing carries the new
     // terminus, then silence.
     let t1 = now + Duration::from_millis(10);
-    let (out, t2) =
-        burst_and_respond(&mut e, profile, srv, &dir_snapshot(&[("app", EntryKind::Dir, 7)]), t1);
+    let (out, t2) = burst_and_respond(
+        &mut engine,
+        profile,
+        srv,
+        &dir_snapshot(&[("app", EntryKind::Dir, 7)]),
+        t1,
+    );
     assert_eq!(minted_paths(&out), vec![(sub, "/srv/app".to_string())], "the appearance mints");
     assert!(
         out.diagnostics.iter().any(|d| matches!(
@@ -255,16 +270,16 @@ fn witnessed_appearance_mints_sub_that_fires() {
         )),
         "the narration carries the appearance classification",
     );
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
 
     // Converge the minted Profile with no further input: the witness alone owes the fire.
-    let _ = settle_minted(&mut e, minted_sub, None, t2);
-    let s = e.subs().get(minted_sub).expect("minted Sub live");
+    let _ = settle_minted(&mut engine, minted_sub, None, t2);
+    let live = engine.subs().get(minted_sub).expect("minted Sub live");
     assert!(
-        s.fire_history().is_some_and(|h| h.fire_count > 0),
+        live.fire_history().is_some_and(|h| h.fire_count > 0),
         "a witnessed appearance owes its first fire — mv-then-quiet must react"
     );
-    assert_eq!(s.fire_history().map(|h| h.fire_count), Some(1), "exactly one first fire");
+    assert_eq!(live.fire_history().map(|h| h.fire_count), Some(1), "exactly one first fire");
 }
 
 /// The `DiscoveryMinted` narration in emission order, projected to `(path, entry)`.
@@ -281,11 +296,11 @@ fn minted_entries(out: &StepOutput) -> Vec<(String, MintEntry)> {
 }
 
 /// The Sub `sub` minted at the slot `segments` names under `srv`.
-fn minted_under(e: &Engine, sub: SubId, srv: ResourceId, segments: &[&str]) -> SubId {
+fn minted_under(engine: &Engine, sub: SubId, srv: ResourceId, segments: &[&str]) -> SubId {
     let resource = segments.iter().fold(srv, |parent, segment| {
-        e.tree().find(Some(parent), segment).expect("minted slot live")
+        engine.tree().find(Some(parent), segment).expect("minted slot live")
     });
-    minted_subs_of(e, sub)[&resource]
+    minted_subs_of(engine, sub)[&resource]
 }
 
 /// A branch that opens mints cold. The baseline holds `b` and `d` as directories the walk was denied;
@@ -296,13 +311,13 @@ fn minted_under(e: &Engine, sub: SubId, srv: ResourceId, segments: &[&str]) -> S
 /// feeds the witness and the line.
 #[test]
 fn opened_branch_mints_cold_beside_appearances() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
     let a = || covered(dir_snapshot_nested(&[("log", uncovered(10))]));
     let out = answer_probe(
-        &mut e,
+        &mut engine,
         profile,
         proven(dir_snapshot_nested(&[("a", a()), ("b", denied(20)), ("d", denied(40))])),
         now,
@@ -312,10 +327,10 @@ fn opened_branch_mints_cold_beside_appearances() {
         [("/srv/a/log".to_string(), MintEntry::Enumerated)],
         "the first enumeration mints what it could read, cold",
     );
-    settle_minted_seeds(&mut e, sub, now);
+    settle_minted_seeds(&mut engine, sub, now);
 
     let (out, _) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         srv,
         &dir_snapshot_nested(&[
@@ -336,15 +351,16 @@ fn opened_branch_mints_cold_beside_appearances() {
         "the opened branch is an enumeration; a new and a replaced branch are appearances",
     );
     let opened = |segments: &[&str]| {
-        e.profiles()
-            .get(profile_of(&e, minted_under(&e, sub, srv, segments)))
+        engine
+            .profiles()
+            .get(profile_of(&engine, minted_under(&engine, sub, srv, segments)))
             .and_then(Profile::pre_fire_burst)
-            .is_some_and(|pre| pre.opened.is_some())
+            .is_some_and(|burst| burst.opened.is_some())
     };
     assert!(!opened(&["b", "log"]), "an enumeration's Seed is cold");
     assert!(opened(&["c", "log"]), "an appearance opens its Seed's window");
     assert!(opened(&["d", "log"]), "an appearance opens its Seed's window");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Removal is certified absence. `b` is replaced by a directory the walk is denied: beneath it the
@@ -352,18 +368,18 @@ fn opened_branch_mints_cold_beside_appearances() {
 /// a listing answers for the match, and the Sub is reaped.
 #[test]
 fn minted_sub_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
     let _ = answer_probe(
-        &mut e,
+        &mut engine,
         profile,
         proven(dir_snapshot_nested(&[("b", covered_at(20, &[("log", uncovered(21))]))])),
         now,
     );
-    settle_minted_seeds(&mut e, sub, now);
-    let minted_sub = minted_under(&e, sub, srv, &["b", "log"]);
+    settle_minted_seeds(&mut engine, sub, now);
+    let minted_sub = minted_under(&engine, sub, srv, &["b", "log"]);
     let reaped = |out: &StepOutput| {
         out.diagnostics
             .iter()
@@ -371,38 +387,44 @@ fn minted_sub_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     };
 
     let t1 = now + Duration::from_millis(10);
-    let (out, t2) =
-        burst_and_respond(&mut e, profile, srv, &dir_snapshot_nested(&[("b", denied(22))]), t1);
+    let (out, t2) = burst_and_respond(
+        &mut engine,
+        profile,
+        srv,
+        &dir_snapshot_nested(&[("b", denied(22))]),
+        t1,
+    );
     assert!(!reaped(&out), "nothing is certified beneath a denied directory");
-    assert!(e.subs().get(minted_sub).is_some(), "the Sub stays as it is");
+    assert!(engine.subs().get(minted_sub).is_some(), "the Sub stays as it is");
 
     let (out, _) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         srv,
         &dir_snapshot_nested(&[("b", covered_at(22, &[]))]),
         t2 + Duration::from_millis(10),
     );
     assert!(reaped(&out), "a listing that lacks the match reaps it");
-    assert!(e.subs().get(minted_sub).is_none());
+    assert!(engine.subs().get(minted_sub).is_none());
 }
 
-/// Answer `profile`'s walks with `snap` under a certificate naming the directories `denied`, a settle
-/// window apart, until the burst's ceiling ends it. Returns every diagnostic the walks and the timers
-/// between them emitted, and the instant the burst ended.
+/// Answer `profile`'s walks with `snapshot` under a certificate naming the directories `denied`, a
+/// settle window apart, until the burst's ceiling ends it. Returns every diagnostic the walks and
+/// the timers between them emitted, and the instant the burst ended.
 fn walk_denied_to_ceiling(
-    e: &mut Engine, profile: ProfileId, snap: &Arc<DirSnapshot>, denied: &[&str], mut at: Instant,
+    engine: &mut Engine, profile: ProfileId, snapshot: &Arc<DirSnapshot>, denied: &[&str],
+    mut at: Instant,
 ) -> (Vec<Diagnostic>, Instant) {
     let deadline = at + MAX_SETTLE * 2;
     let mut diagnostics = Vec::new();
     while at < deadline {
-        if let Some(correlation) = e.pending_probe_for(profile) {
-            let out = e.step(
+        if let Some(correlation) = engine.pending_probe_for(profile) {
+            let out = engine.step(
                 Input::ProbeResponse(ProbeResponse {
                     owner: profile,
                     correlation,
                     outcome: ProbeOutcome::SubtreeProven {
-                        snapshot: Arc::clone(snap),
+                        snapshot: Arc::clone(snapshot),
                         authority: ProofAuthority::certify(
                             denied.iter().map(|p| Arc::from(Path::new(p))).collect(),
                         ),
@@ -412,14 +434,14 @@ fn walk_denied_to_ceiling(
             );
             diagnostics.extend(out.diagnostics);
             if !matches!(
-                e.profiles().get(profile).expect("discovery Profile live").state(),
+                engine.profiles().get(profile).expect("discovery Profile live").state(),
                 ProfileState::Active(..)
             ) {
                 return (diagnostics, at);
             }
         }
         at += SETTLE;
-        diagnostics.extend(drain_due(e, at));
+        diagnostics.extend(drain_due(engine, at));
     }
     panic!("the discovery burst never reached its ceiling");
 }
@@ -429,17 +451,17 @@ fn walk_denied_to_ceiling(
 /// directory, once, as it goes on without it.
 #[test]
 fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (_, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
-    let _ =
-        e.step(Input::FsEvent { resource: srv, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    drain_due(&mut e, now);
-    let deadline = deadline_timer(&e, profile);
-    let _ =
-        e.step(Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline }, now);
+    let (_, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
+    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+    let _ = engine
+        .step(Input::FsEvent { resource: srv, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+    drain_due(&mut engine, now);
+    let deadline = deadline_timer(&engine, profile);
+    let _ = engine
+        .step(Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline }, now);
     let denied_x = || ProbeOutcome::SubtreeProven {
         snapshot: dir_snapshot_nested(&[("x", denied(20))]),
         authority: ProofAuthority::certify(BTreeSet::from([Arc::from(Path::new("/srv/x"))])),
@@ -448,11 +470,11 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
         out.diagnostics.iter().filter(|d| matches!(d, Diagnostic::DiscoveryDenied { .. })).count()
     };
 
-    let look = answer_probe(&mut e, profile, denied_x(), now);
+    let look = answer_probe(&mut engine, profile, denied_x(), now);
     assert_eq!(named(&look), 0, "a look's answer is not lowered");
-    let close = answer_probe(&mut e, profile, denied_x(), now);
+    let close = answer_probe(&mut engine, profile, denied_x(), now);
     assert_eq!(named(&close), 1, "the closing read's is, once");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A pattern goes on without the directories its walk was denied. Each walk names them; until the
@@ -460,21 +482,21 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
 /// precedes the pass, which mints what was read, cold, and commits the directories as denied.
 #[test]
 fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
-    let mut e = Engine::new();
-    pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
     let attach = |e: &mut Engine, name: &str| attach_discovery(e, name, "/srv/*/log", now);
-    let (first, profile) = attach(&mut e, "first");
-    let (second, joined) = attach(&mut e, "second");
+    let (first, profile) = attach(&mut engine, "first");
+    let (second, joined) = attach(&mut engine, "second");
     assert_eq!(profile, joined, "one pattern, one discovery Profile");
-    let snap = dir_snapshot_nested(&[
+    let snapshot = dir_snapshot_nested(&[
         ("a", covered_at(10, &[("log", uncovered(11))])),
         ("x", denied(20)),
         ("y", denied(30)),
     ]);
 
     let (diagnostics, _) =
-        walk_denied_to_ceiling(&mut e, profile, &snap, &["/srv/x", "/srv/y"], now);
+        walk_denied_to_ceiling(&mut engine, profile, &snapshot, &["/srv/x", "/srv/y"], now);
 
     let named: Vec<(SubId, String)> = diagnostics
         .iter()
@@ -522,14 +544,14 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
         !diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceCeilingUnreadable { .. })),
         "a pattern does not refuse at its ceiling",
     );
-    let view = e.profiles().get(profile).unwrap().view_dir().unwrap();
+    let view = engine.profiles().get(profile).unwrap().view_dir().unwrap();
     for name in ["x", "y"] {
         assert!(
             matches!(view.entries().get(name), Some(ChildEntry::Dir(DirChild::Denied(_)))),
             "{name} is committed as a directory the walk was denied",
         );
     }
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// An overflow reseed keeps the baseline the ceiling committed, denied directories included. When
@@ -538,17 +560,18 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
 /// not named again.
 #[test]
 fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
-    let mut e = Engine::new();
-    pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
     let a = || ("a", covered_at(10, &[("log", uncovered(11))]));
     let denied_x_y = dir_snapshot_nested(&[a(), ("x", denied(20)), ("y", denied(30))]);
-    let (_, at) = walk_denied_to_ceiling(&mut e, profile, &denied_x_y, &["/srv/x", "/srv/y"], now);
-    settle_minted_seeds(&mut e, sub, at);
+    let (_, at) =
+        walk_denied_to_ceiling(&mut engine, profile, &denied_x_y, &["/srv/x", "/srv/y"], now);
+    settle_minted_seeds(&mut engine, sub, at);
 
-    let t = at + Duration::from_secs(1);
-    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t);
+    let overflow_at = at + Duration::from_secs(1);
+    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, overflow_at);
     // The reseed's read is sorted against the view it kept: the matches no event announced reopen
     // the window, and the pass runs on the closing read a discovery settle on.
     let reseeded = dir_snapshot_nested(&[
@@ -557,8 +580,9 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
         ("x", covered_at(20, &[("log", uncovered(21))])),
         ("y", denied(30)),
     ]);
-    let first = answer_probe(&mut e, profile, proven(Arc::clone(&reseeded)), t);
-    let Verify { out, .. } = conclude_with(&mut e, profile, || proven(Arc::clone(&reseeded)), t);
+    let first = answer_probe(&mut engine, profile, proven(Arc::clone(&reseeded)), overflow_at);
+    let Verify { out, .. } =
+        conclude_with(&mut engine, profile, || proven(Arc::clone(&reseeded)), overflow_at);
     assert_eq!(
         minted_entries(&out),
         [
@@ -575,7 +599,7 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
             .any(|d| matches!(d, Diagnostic::DiscoveryDenied { .. })),
         "a pass over a committed denial is silent",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A storm of chain events inside one settle window coalesces into one window and one reconcile that
@@ -583,40 +607,40 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
 /// which reopens the pass; the read a `DISCOVERY_SETTLE` on reconciles.
 #[test]
 fn storm_coalesces_into_one_window_and_one_reconcile() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
 
     // Three events, 10ms apart — all inside the 100ms settle window.
     let mut at = now + Duration::from_millis(10);
     for _ in 0..3 {
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             at,
         );
         assert!(
-            e.pending_probe_for(profile).is_none(),
+            engine.pending_probe_for(profile).is_none(),
             "still Batching mid-storm — no probe until the window settles",
         );
         at += Duration::from_millis(10);
     }
     let drain_at = at + SETTLE * 2;
-    drain_due(&mut e, drain_at);
+    drain_due(&mut engine, drain_at);
     let untar = dir_snapshot(&[
         ("x", EntryKind::Dir, 1),
         ("y", EntryKind::Dir, 2),
         ("z.log", EntryKind::File, 3),
     ]);
-    let out = answer_probe(&mut e, profile, proven(Arc::clone(&untar)), drain_at);
+    let out = answer_probe(&mut engine, profile, proven(Arc::clone(&untar)), drain_at);
     assert!(minted_paths(&out).is_empty(), "the batch, first seen, reopens the pass");
     let drain_at = drain_at + SETTLE * 2;
-    drain_due(&mut e, drain_at);
-    let out = answer_probe(&mut e, profile, proven(untar), drain_at);
+    drain_due(&mut engine, drain_at);
+    let out = answer_probe(&mut engine, profile, proven(untar), drain_at);
     assert_eq!(minted_paths(&out).len(), 3, "one settle-debounced reconcile mints the whole batch");
-    assert_eq!(minted_subs_of(&e, sub).len(), 3);
-    let _ = e.cancel_all_probes();
+    assert_eq!(minted_subs_of(&engine, sub).len(), 3);
+    let _ = engine.cancel_all_probes();
 }
 
 /// Terminus-internal churn cannot move the discovery proof object — the terminus is the chain's
@@ -626,27 +650,27 @@ fn storm_coalesces_into_one_window_and_one_reconcile() {
 /// Profile's co-located anchor FD, and that Profile correctly drives its own burst from it.
 #[test]
 fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
     // A template whose mask hears a listing, so a minted Profile hears one at its own anchor.
     let template =
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*/log") };
-    let (sub, profile, _) = attach_request(&mut e, template, now);
+    let (sub, profile, _) = attach_request(&mut engine, template, now);
     let chain =
         dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut e, profile, proven(Arc::clone(&chain)), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let a = e.tree().find(Some(srv), "a").expect("chain dir slot");
-    let log = e.tree().find(Some(a), "log").expect("terminus slot");
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("one mint");
-    let minted_profile = profile_of(&e, minted_sub);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&chain)), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let a = engine.tree().find(Some(srv), "a").expect("chain dir slot");
+    let log = engine.tree().find(Some(a), "log").expect("terminus slot");
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("one mint");
+    let minted_profile = profile_of(&engine, minted_sub);
 
     // Churn inside the terminus surfaces as STRUCTURE at the terminus slot — the minted Profile's
     // anchor FD (the discovery Profile holds no contribution at its boundary).
     let t1 = now + Duration::from_millis(10);
-    let out =
-        e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    let out = engine
+        .step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,
@@ -657,11 +681,14 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
         out.diagnostics,
     );
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "terminus churn never drives the discovery Profile",
     );
     assert!(
-        matches!(e.profiles().get(minted_profile).unwrap().state(), ProfileState::Active(_, _)),
+        matches!(
+            engine.profiles().get(minted_profile).unwrap().state(),
+            ProfileState::Active(_, _)
+        ),
         "the minted Profile drives its own burst from the same event",
     );
     assert!(
@@ -670,12 +697,12 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
     );
 
     // The minted burst settles on its own; the registry converges with nothing re-minted.
-    let _ = settle_minted(&mut e, minted_sub, None, t1);
+    let _ = settle_minted(&mut engine, minted_sub, None, t1);
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "discovery Profile still Idle after the minted burst settles",
     );
-    assert_eq!(minted_subs_of(&e, sub).len(), 1, "minted set stable");
+    assert_eq!(minted_subs_of(&engine, sub).len(), 1, "minted set stable");
 }
 
 /// A terminus **delete** is an identity event at the chain's boundary slot — exempt from the
@@ -686,30 +713,31 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_profile() {
 /// the certified set.
 #[test]
 fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
     let chain =
         dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut e, profile, proven(Arc::clone(&chain)), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let a = e.tree().find(Some(srv), "a").expect("chain dir slot");
-    let log = e.tree().find(Some(a), "log").expect("terminus slot");
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("one mint");
-    let minted_profile = profile_of(&e, minted_sub);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&chain)), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let a = engine.tree().find(Some(srv), "a").expect("chain dir slot");
+    let log = engine.tree().find(Some(a), "log").expect("terminus slot");
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("one mint");
+    let minted_profile = profile_of(&engine, minted_sub);
 
     // `rmdir` of the Dir terminus: `Removed` on the minted Profile's anchor FD. Anchor-terminal for
     // the minted Profile (loss-step descent); identity-at-boundary for the discovery Profile (drives
     // the reconcile — removal authority stays with the reconcile, not the terminal).
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: log, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let _ =
+        engine.step(Input::FsEvent { resource: log, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
-        matches!(e.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
         "the minted Profile re-enters descent in the loss step",
     );
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)),
         "the identity exemption lets the terminus delete drive the discovery Profile",
     );
 
@@ -717,26 +745,29 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     // terminus — the descent stops above the boundary the listing holds.
     let t2 = t1 + SETTLE * 2;
     let mut probe_path = None;
-    while let Some(en) = e.pop_expired(t2) {
-        let out = e.step(Input::TimerExpired { profile: en.profile, kind: en.kind, id: en.id }, t2);
-        if let Some(p) = last_probe_path(&out) {
-            probe_path = Some(p);
+    while let Some(entry) = engine.pop_expired(t2) {
+        let out = engine.step(
+            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
+            t2,
+        );
+        if let Some(path) = last_probe_path(&out) {
+            probe_path = Some(path);
         }
     }
-    let a_path = e.tree().path_of(a).expect("chain dir live");
+    let path_a = engine.tree().path_of(a).expect("chain dir live");
     assert_eq!(
         probe_path.as_deref(),
-        Some(&*a_path),
+        Some(&*path_a),
         "verify probe targets the deepest directory the snapshot lists",
     );
 
     // The honest payload at the parent: `log` is gone from its enumeration, its own departure
     // announcing it. The closing read a settle on finds nothing new: clean graft — membership, not
     // content, is the proof — and the reconcile reaps the minted Sub.
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t2);
+    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t2);
     let t3 = t2 + SETTLE * 2;
-    drain_due(&mut e, t3);
-    let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), t3);
+    drain_due(&mut engine, t3);
+    let out = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t3);
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SpliceCrossedUncovered { .. })),
         "the clamped target grafts cleanly; got {:?}",
@@ -761,17 +792,17 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         )),
         "the minted Sub's lifecycle signal carries MatchVanished and its template",
     );
-    assert!(e.subs().get(minted_sub).is_none(), "minted Sub removed");
+    assert!(engine.subs().get(minted_sub).is_none(), "minted Sub removed");
     assert!(
-        e.profiles().get(minted_profile).is_none(),
+        engine.profiles().get(minted_profile).is_none(),
         "the Pending minted Profile reaped from the removal pass",
     );
-    assert!(minted_subs_of(&e, sub).is_empty());
+    assert!(minted_subs_of(&engine, sub).is_empty());
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "discovery Profile seals back to Idle",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A `Symlink` / `Special` chain terminus skips the mint wholesale — no minted Sub, no mint→reap
@@ -782,21 +813,21 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
 /// witnessed change, not a re-enumeration.
 #[test]
 fn unsupported_terminus_skips_mint_and_warns_once() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/current", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/current", now);
 
     // `a/current` carries the parameterised kind, `b/current` is a fifo-shaped `Special`, `c/current`
     // a regular file — the exact shape a symlink-farm pattern matches.
-    let chain = |a_kind: EntryKind| {
+    let chain = |kind_a: EntryKind| {
         dir_snapshot_nested(&[
-            ("a", covered(dir_snapshot_nested(&[("current", leaf(a_kind, 10))]))),
+            ("a", covered(dir_snapshot_nested(&[("current", leaf(kind_a, 10))]))),
             ("b", covered(dir_snapshot_nested(&[("current", leaf(EntryKind::Special, 11))]))),
             ("c", covered(dir_snapshot_nested(&[("current", leaf(EntryKind::File, 12))]))),
         ])
     };
-    let out = answer_probe(&mut e, profile, proven(chain(EntryKind::Symlink)), now);
+    let out = answer_probe(&mut engine, profile, proven(chain(EntryKind::Symlink)), now);
 
     assert_eq!(
         minted_paths(&out),
@@ -809,29 +840,29 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
         "one-shot narration naming what holds the name: the first unsupported terminus \
          (lexicographic) warns; the fifo sibling skips silently under the same latch",
     );
-    let a = e
+    let a = engine
         .tree()
         .find(Some(srv), "a")
         .expect("chain dir slot (the commit's, independent of minting)");
     // The commit makes a slot for every entry it creates, watched or not — the skip's claim lives
     // at the registry: nothing anchors there.
     let skipped =
-        e.tree().find(Some(a), "current").expect("the commit's slot for the skipped entry");
+        engine.tree().find(Some(a), "current").expect("the commit's slot for the skipped entry");
     assert!(
-        e.profiles().iter().all(|(_, p)| p.resource() != skipped),
+        engine.profiles().iter().all(|(_, p)| p.resource() != skipped),
         "no Profile anchored at a skipped terminus",
     );
     assert_eq!(
-        e.profiles().iter().count(),
+        engine.profiles().iter().count(),
         2,
         "discovery Profile + the one real-file mint — nothing for the skipped termini",
     );
-    settle_minted_seeds(&mut e, sub, now);
+    settle_minted_seeds(&mut engine, sub, now);
 
     // Same tree again: the latch silences the narration and nothing churns — the converged minted
     // set is exactly the real-file mint.
     let (out2, t2) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         srv,
         &chain(EntryKind::Symlink),
@@ -839,12 +870,12 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     );
     assert!(unsupported_warns(&out2).is_empty(), "latched: the second pass narrates nothing");
     assert!(minted_paths(&out2).is_empty(), "no re-mint, no churn");
-    assert_eq!(minted_subs_of(&e, sub).len(), 1, "minted set stable");
+    assert_eq!(minted_subs_of(&engine, sub).len(), 1, "minted set stable");
 
     // The symlink is replaced by a regular file at the same path: mints normally — and as an
     // appearance, since the skipped symlink was never part of the established enumeration.
     let (out3, t3) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         srv,
         &chain(EntryKind::File),
@@ -855,14 +886,14 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
         vec![(sub, "/srv/a/current".to_string())],
         "kind is read fresh — the latch gated only the diagnostic, never the mint",
     );
-    assert_eq!(minted_subs_of(&e, sub).len(), 2);
-    let replaced = e.subs().find_by_name("disc@/srv/a/current").expect("replacement minted");
-    let _ = settle_minted(&mut e, replaced, None, t3);
+    assert_eq!(minted_subs_of(&engine, sub).len(), 2);
+    let replaced = engine.subs().find_by_name("disc@/srv/a/current").expect("replacement minted");
+    let _ = settle_minted(&mut engine, replaced, None, t3);
     assert!(
-        e.subs().get(replaced).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+        engine.subs().get(replaced).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "symlink → real-file replacement fires: a latched miss is a witnessed change",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A match degraded to a symlink has left the set: its directory's listing answers for the name,
@@ -870,22 +901,22 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
 /// the match beside it keeps its Sub.
 #[test]
 fn a_match_degraded_to_a_symlink_reaps_its_sub_and_is_named() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*", now);
     let _ = answer_probe(
-        &mut e,
+        &mut engine,
         profile,
         proven(dir_snapshot(&[("a", EntryKind::Dir, 1), ("s", EntryKind::Dir, 2)])),
         now,
     );
-    settle_minted_seeds(&mut e, sub, now);
-    let kept = minted_under(&e, sub, srv, &["a"]);
-    let degraded = minted_under(&e, sub, srv, &["s"]);
+    settle_minted_seeds(&mut engine, sub, now);
+    let kept = minted_under(&engine, sub, srv, &["a"]);
+    let degraded = minted_under(&engine, sub, srv, &["s"]);
 
     let (out, _) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         srv,
         &dir_snapshot(&[("a", EntryKind::Dir, 1), ("s", EntryKind::Symlink, 3)]),
@@ -898,18 +929,18 @@ fn a_match_degraded_to_a_symlink_reaps_its_sub_and_is_named() {
         )),
         "the Sub at the degraded match is reaped",
     );
-    assert!(e.subs().get(degraded).is_none());
+    assert!(engine.subs().get(degraded).is_none());
     assert_eq!(
         unsupported_warns(&out),
         [(sub, "/srv/s".to_string(), UnwatchableKind::Symlink)],
         "the match the pass went on without is named",
     );
     assert_eq!(
-        minted_subs_of(&e, sub).into_values().collect::<Vec<_>>(),
+        minted_subs_of(&engine, sub).into_values().collect::<Vec<_>>(),
         [kept],
         "the match beside it keeps its Sub",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A vanished terminus reaps its minted Sub through the reconcile's removal pass
@@ -922,35 +953,39 @@ fn a_match_degraded_to_a_symlink_reaps_its_sub_and_is_named() {
 /// deliberately not preserved, so the fresh Sub owes its own first reaction.
 #[test]
 fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x.log", EntryKind::File, 5)])), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let minted = minted_subs_of(&e, sub);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ = answer_probe(
+        &mut engine,
+        profile,
+        proven(dir_snapshot(&[("x.log", EntryKind::File, 5)])),
+        now,
+    );
+    settle_minted_seeds(&mut engine, sub, now);
+    let minted = minted_subs_of(&engine, sub);
     let (&terminus, &old_sub) = minted.iter().next().expect("one mint");
-    let minted_profile = profile_of(&e, old_sub);
+    let minted_profile = profile_of(&engine, old_sub);
 
     // Kernel-faithful vanish pair: `Removed` on the terminus FD (anchor-terminal for the minted
     // Profile; class CONTENT for a File, so the discovery mask drops it as a descendant event) + a
     // `structure` change on the parent (drives the discovery reconcile).
     let t1 = now + Duration::from_millis(10);
-    let rm =
-        e.step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let rm = engine
+        .step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
-        matches!(e.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
         "the loss step re-enters descent — removal authority is the reconcile, not the terminal",
     );
-    assert!(e.subs().get(old_sub).is_some(), "the minted Sub survives its anchor terminal");
+    assert!(engine.subs().get(old_sub).is_some(), "the minted Sub survives its anchor terminal");
     assert!(
         !rm.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
         "no reap narration in the loss step; got {:?}",
         rm.diagnostics,
     );
 
-    let (gone, t2) = burst_and_respond(&mut e, profile, data, &dir_snapshot(&[]), t1);
+    let (gone, t2) = burst_and_respond(&mut engine, profile, data, &dir_snapshot(&[]), t1);
     assert!(
         gone.diagnostics.iter().any(|d| matches!(
             d,
@@ -969,42 +1004,42 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
         "the minted Sub's lifecycle signal carries MatchVanished",
     );
     assert!(minted_paths(&gone).is_empty(), "vanished match mints nothing");
-    assert!(e.subs().get(old_sub).is_none(), "minted Sub removed");
+    assert!(engine.subs().get(old_sub).is_none(), "minted Sub removed");
     assert!(
-        e.profiles().get(minted_profile).is_none(),
+        engine.profiles().get(minted_profile).is_none(),
         "the Pending minted Profile reaped from the removal pass",
     );
     assert!(
-        e.tree().find(Some(data), "x.log").is_none(),
+        engine.tree().find(Some(data), "x.log").is_none(),
         "the graft's refused try-reap resolves in the same step once the removal pass \
          drops the minted back-ref — no orphan slot",
     );
-    assert!(minted_subs_of(&e, sub).is_empty());
+    assert!(minted_subs_of(&engine, sub).is_empty());
 
     let (back, t3) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         data,
         &dir_snapshot(&[("x.log", EntryKind::File, 6)]),
         t2 + Duration::from_millis(10),
     );
     assert_eq!(minted_paths(&back).len(), 1, "reappearance re-mints");
-    let new_sub = *minted_subs_of(&e, sub).values().next().expect("re-minted");
+    let new_sub = *minted_subs_of(&engine, sub).values().next().expect("re-minted");
     assert_ne!(new_sub, old_sub, "a re-mint is a fresh Sub, not a revival");
     assert_eq!(
-        e.subs().get(new_sub).unwrap().name,
+        engine.subs().get(new_sub).unwrap().name,
         "disc@/data/x.log",
         "same path ⇒ same synthesised name (the old entry freed it)",
     );
 
     // The re-mint is an appearance — the template's enumeration predates the vanish — so the fresh
     // Sub converges through a triggered Seed and fires its own first reaction.
-    let _ = settle_minted(&mut e, new_sub, None, t3);
+    let _ = settle_minted(&mut engine, new_sub, None, t3);
     assert!(
-        e.subs().get(new_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+        engine.subs().get(new_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "vanish → reap → reappear fires: a new drop owes a reaction",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// An ancestor directory rename produces **no terminal at the minted anchor** (the terminus inode
@@ -1016,15 +1051,15 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
 /// alongside the double mint.
 #[test]
 fn ancestor_rename_reaps_old_minted_and_mints_new() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
     let chain_a =
         dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut e, profile, proven(chain_a), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let old_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
+    let _ = answer_probe(&mut engine, profile, proven(chain_a), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let old_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
 
     // mv /srv/a /srv/b — kernel-faithful for the minted FD: nothing at all (the minted Profile stays
     // Idle throughout; this is the no-terminal leak shape). Only the discovery anchor's STRUCTURE
@@ -1032,7 +1067,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     let chain_b =
         dir_snapshot_nested(&[("b", covered(dir_snapshot_nested(&[("log", uncovered(11))])))]);
     let t1 = now + Duration::from_millis(10);
-    let (moved, t2) = burst_and_respond(&mut e, profile, srv, &chain_b, t1);
+    let (moved, t2) = burst_and_respond(&mut engine, profile, srv, &chain_b, t1);
     assert!(
         moved.diagnostics.iter().any(|d| matches!(
             d,
@@ -1056,16 +1091,21 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
         vec![(sub, "/srv/b/log".to_string())],
         "the new path mints in the same pass",
     );
-    assert!(e.subs().get(old_sub).is_none(), "no zombie Sub at the old path");
-    let new_sub = *minted_subs_of(&e, sub).values().next().expect("re-minted");
+    assert!(engine.subs().get(old_sub).is_none(), "no zombie Sub at the old path");
+    let new_sub = *minted_subs_of(&engine, sub).values().next().expect("re-minted");
     assert_ne!(new_sub, old_sub, "path identity changed — fresh history is correct");
     // The rename's re-mint is an appearance (fresh path against an established enumeration) —
     // converge its triggered Seed so the second-half reconcile reaps from Idle.
-    let _ = settle_minted(&mut e, new_sub, None, t2);
+    let _ = settle_minted(&mut engine, new_sub, None, t2);
 
     // mv /srv/b out of the pattern: reap only, nothing mints.
-    let (gone, _) =
-        burst_and_respond(&mut e, profile, srv, &dir_snapshot(&[]), t2 + Duration::from_millis(10));
+    let (gone, _) = burst_and_respond(
+        &mut engine,
+        profile,
+        srv,
+        &dir_snapshot(&[]),
+        t2 + Duration::from_millis(10),
+    );
     assert!(
         gone.diagnostics.iter().any(|d| matches!(
             d,
@@ -1075,8 +1115,8 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
         "non-matching rename reaps without minting",
     );
     assert_eq!(minted_paths(&gone), [] as [(SubId, String); 0]);
-    assert!(minted_subs_of(&e, sub).is_empty());
-    let _ = e.cancel_all_probes();
+    assert!(minted_subs_of(&engine, sub).is_empty());
+    let _ = engine.cancel_all_probes();
 }
 
 /// An atomic replace of a matched terminus is identical to static: the terminal re-enters descent
@@ -1088,73 +1128,91 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
 /// the EMPTY-mask fixture template.
 #[test]
 fn terminus_replace_keeps_minted_sub_and_re_fires() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
 
     let mut template = discovery_request("disc", "/data/*");
     template.events = DEFAULT_EVENTS;
-    let (src, profile, _) = attach_request(&mut e, template, now);
+    let (sub, profile, _) = attach_request(&mut engine, template, now);
     // Discovery cold Seed: enumerate one terminus -> mint.
-    let out =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x.log", EntryKind::File, 5)])), now);
+    let out = answer_probe(
+        &mut engine,
+        profile,
+        proven(dir_snapshot(&[("x.log", EntryKind::File, 5)])),
+        now,
+    );
     assert!(out.effects().is_empty(), "discovery never fires");
-    let minted = minted_subs_of(&e, src);
+    let minted = minted_subs_of(&engine, sub);
     assert_eq!(minted.len(), 1);
     let (&terminus, &minted_sub) = minted.iter().next().unwrap();
-    let minted_profile = profile_of(&e, minted_sub);
+    let minted_profile = profile_of(&engine, minted_sub);
     assert!(
-        e.profiles().get(minted_profile).unwrap().watch_root_parent().is_some(),
+        engine.profiles().get(minted_profile).unwrap().watch_root_parent().is_some(),
         "minted Profile holds the watch_root_parent recovery channel from attach",
     );
     // Minted cold Seed pins silently.
-    let t0 =
-        seed_to_idle_with(&mut e, minted_profile, anchor_ok(file_leaf(EntryKind::File, 5)), now);
+    let t0 = seed_to_idle_with(
+        &mut engine,
+        minted_profile,
+        anchor_ok(file_leaf(EntryKind::File, 5)),
+        now,
+    );
 
     // The minted Sub fires once (in-place content change).
-    let t1 = fire_standard_once(&mut e, minted_sub, terminus, 6, t0 + SETTLE);
-    assert!(e.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0));
+    let t1 = fire_standard_once(&mut engine, minted_sub, terminus, 6, t0 + SETTLE);
+    assert!(
+        engine.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0)
+    );
 
     // Atomic replace: the terminal re-enters descent in the loss step — Sub and Profile survive.
     let t2 = t1 + Duration::from_millis(10);
-    let out =
-        e.step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t2);
+    let out = engine
+        .step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t2);
     assert!(out.effects().is_empty());
     assert!(
         !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
         "no reap on the terminal — reconcile is the removal authority",
     );
-    assert!(e.subs().get(minted_sub).is_some(), "minted Sub survives");
+    assert!(engine.subs().get(minted_sub).is_some(), "minted Sub survives");
     assert!(
-        matches!(e.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
         "the loss step re-enters descent",
     );
 
     // The rename's parent STRUCTURE event drives the discovery burst; the minted Profile's live
     // descent absorbs the same event (its probe is already in flight).
     let t3 = t2 + Duration::from_millis(1);
-    let _ =
-        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
+    let _ = engine
+        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
     // The minted descent finds the replacement (a fire-worthy change) and materializes into a Seed
     // told the appearance, its read in flight from its birth.
-    let out = answer_probe(&mut e, minted_profile, segment_observed(Some(EntryKind::File)), t3);
+    let out =
+        answer_probe(&mut engine, minted_profile, segment_observed(Some(EntryKind::File)), t3);
     assert!(out.effects().is_empty(), "descent itself never fires");
 
     // The discovery burst's window closes, and it reads.
     let t4 = t3 + SETTLE * 2;
-    drain_due(&mut e, t4);
-    let out =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x.log", EntryKind::File, 7)])), t4);
+    drain_due(&mut engine, t4);
+    let out = answer_probe(
+        &mut engine,
+        profile,
+        proven(dir_snapshot(&[("x.log", EntryKind::File, 7)])),
+        t4,
+    );
     assert!(out.effects().is_empty(), "reconcile never fires");
     assert!(
-        !out.diagnostics.iter().any(|d| {
-            matches!(d, Diagnostic::DiscoverySubReaped { .. } | Diagnostic::DiscoveryMinted { .. })
+        !out.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                Diagnostic::DiscoverySubReaped { .. } | Diagnostic::DiscoveryMinted { .. }
+            )
         }),
         "the replaced terminus kept its slot — no reap, no double-mint; got {:?}",
         out.diagnostics,
     );
     assert_eq!(
-        minted_subs_of(&e, src).into_values().collect::<Vec<_>>(),
+        minted_subs_of(&engine, sub).into_values().collect::<Vec<_>>(),
         vec![minted_sub],
         "same SubId across the replace",
     );
@@ -1162,44 +1220,47 @@ fn terminus_replace_keeps_minted_sub_and_re_fires() {
     // The minted Seed's first read is over no view, which reopens its window; the read a `settle`
     // on runs: the replacement differs from the baseline the loss kept. Full parity with the static
     // replace.
-    let out = answer_probe(&mut e, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
+    let out =
+        answer_probe(&mut engine, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
     assert!(out.effects().is_empty(), "a read over no view reopens the window");
     let t4 = t4 + SETTLE * 2;
-    drain_due(&mut e, t4);
-    let out = answer_probe(&mut e, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
+    drain_due(&mut engine, t4);
+    let out =
+        answer_probe(&mut engine, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
     assert_eq!(out.effects().len(), 1, "the replace re-fires through the surviving Sub");
     assert!(
-        e.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+        engine.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
         "the surviving Sub ran"
     );
     // Drain the fire cycle: effect Ok -> rebase -> Idle.
     let effect = &out.effects()[0];
-    let _ = complete_effect_to_rebasing(&mut e, effect, t4);
-    let _ = answer_probe(&mut e, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
-    assert!(matches!(e.profiles().get(minted_profile).unwrap().state(), ProfileState::Idle));
-    let _ = e.cancel_all_probes();
+    let _ = complete_effect_to_rebasing(&mut engine, effect, t4);
+    let _ = answer_probe(&mut engine, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
+    assert!(matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Idle));
+    let _ = engine.cancel_all_probes();
 }
 
 /// A minted Sub's per-file fire, and a completion of its Effect the engine no longer awaits, each
 /// name the template that minted it.
 #[test]
 fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let mut per_file = discovery_request("disc", "/data/*");
     per_file.events = DEFAULT_EVENTS;
     per_file.parameters.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
-    let (sub, profile, _) = attach_request(&mut e, per_file, now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let minted_profile = profile_of(&e, minted_sub);
-    let x = e.tree().find(Some(data), "x").expect("the match's slot");
+    let (sub, profile, _) = attach_request(&mut engine, per_file, now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let minted_profile = profile_of(&engine, minted_sub);
+    let x = engine.tree().find(Some(data), "x").expect("the match's slot");
 
     let t1 = now + Duration::from_millis(10);
     let grown = dir_snapshot(&[("f", EntryKind::File, 7)]);
-    let (fired, t2) = burst_and_respond(&mut e, minted_profile, x, &grown, t1);
+    let (fired, t2) = burst_and_respond(&mut engine, minted_profile, x, &grown, t1);
     assert!(
         fired.diagnostics.contains(&Diagnostic::SubFired {
             sub: SubRef { id: minted_sub, name: "disc@/data/x".into(), minted_by: Some(sub) },
@@ -1212,8 +1273,8 @@ fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
     );
     let effect = &fired.effects()[0];
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
-    let _ = e.step(completion(), t2);
-    let late = e.step(completion(), t2);
+    let _ = engine.step(completion(), t2);
+    let late = engine.step(completion(), t2);
     assert!(
         late.diagnostics.contains(&Diagnostic::EffectCompleteUnawaited {
             sub: SubRef { id: minted_sub, name: "disc@/data/x".into(), minted_by: Some(sub) },
@@ -1230,22 +1291,22 @@ fn a_minted_subs_per_file_fire_and_unawaited_completion_name_its_template() {
 /// minted Sub under `TemplateDetached`, and every Profile reaps.
 #[test]
 fn detach_discovery_template_cascades_to_minted_subs() {
-    let mut e = Engine::new();
-    pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
     let _ = answer_probe(
-        &mut e,
+        &mut engine,
         profile,
         proven(dir_snapshot(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
         now,
     );
-    settle_minted_seeds(&mut e, sub, now);
-    let minted = minted_subs_of(&e, sub);
+    settle_minted_seeds(&mut engine, sub, now);
+    let minted = minted_subs_of(&engine, sub);
     let minted_profiles: Vec<ProfileId> =
-        minted.values().map(|&minted_sub| profile_of(&e, minted_sub)).collect();
+        minted.values().map(|&minted_sub| profile_of(&engine, minted_sub)).collect();
 
-    let out = e.step(Input::DetachSub(sub), now + Duration::from_millis(10));
+    let out = engine.step(Input::DetachSub(sub), now + Duration::from_millis(10));
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,
@@ -1265,42 +1326,43 @@ fn detach_discovery_template_cascades_to_minted_subs() {
             )),
             "minted Sub {minted_sub:?} cascades under TemplateDetached, naming its template",
         );
-        assert!(e.subs().get(minted_sub).is_none());
+        assert!(engine.subs().get(minted_sub).is_none());
     }
-    assert!(e.profiles().get(profile).is_none(), "discovery Profile reaped");
+    assert!(engine.profiles().get(profile).is_none(), "discovery Profile reaped");
     for minted_profile in minted_profiles {
-        assert!(e.profiles().get(minted_profile).is_none(), "minted Profile reaped");
+        assert!(engine.profiles().get(minted_profile).is_none(), "minted Profile reaped");
     }
-    assert_eq!(e.subs().iter().count(), 0, "registry fully unwound");
+    assert_eq!(engine.subs().iter().count(), 0, "registry fully unwound");
 }
 
 /// Two templates on the same pattern share one discovery Profile and one walk; the reconcile mints
 /// per (terminus × template), and identical minted identities share minted Profiles.
 #[test]
 fn second_template_shares_profile_and_walk_mints_per_template() {
-    let mut e = Engine::new();
-    pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub1, profile) = attach_discovery(&mut e, "disc1", "/data/*", now);
-    let (sub2, profile2) = attach_discovery(&mut e, "disc2", "/data/*", now);
+    let (sub1, profile) = attach_discovery(&mut engine, "disc1", "/data/*", now);
+    let (sub2, profile2) = attach_discovery(&mut engine, "disc2", "/data/*", now);
     assert_eq!(profile, profile2, "same pattern ⇒ one discovery Profile");
 
-    let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    let out =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
     assert_eq!(
         minted_paths(&out),
         vec![(sub1, "/data/x".to_string()), (sub2, "/data/x".to_string())],
         "one terminus × two templates, template order sorted by SubId",
     );
-    let m1 = minted_subs_of(&e, sub1);
-    let m2 = minted_subs_of(&e, sub2);
-    assert_eq!((m1.len(), m2.len()), (1, 1));
-    let minted_profile1 = profile_of(&e, *m1.values().next().unwrap());
-    let minted_profile2 = profile_of(&e, *m2.values().next().unwrap());
+    let minted1 = minted_subs_of(&engine, sub1);
+    let minted2 = minted_subs_of(&engine, sub2);
+    assert_eq!((minted1.len(), minted2.len()), (1, 1));
+    let minted_profile1 = profile_of(&engine, *minted1.values().next().unwrap());
+    let minted_profile2 = profile_of(&engine, *minted2.values().next().unwrap());
     assert_eq!(
         minted_profile1, minted_profile2,
         "identical minted identity ⇒ the two minted Subs share one minted Profile"
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A mint founds its Profile kinded as the snapshot lists the match, even on a slot the Tree holds
@@ -1309,22 +1371,22 @@ fn second_template_shares_profile_and_walk_mints_per_template() {
 /// pass then mints at the slot it makes anew, unkinded.
 #[test]
 fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (alpha, profile) = attach_discovery(&mut e, "alpha", "/data/*", now);
+    let (alpha, profile) = attach_discovery(&mut engine, "alpha", "/data/*", now);
     let listing = dir_snapshot(&[("a", EntryKind::Dir, 1)]);
-    let _ = answer_probe(&mut e, profile, proven(Arc::clone(&listing)), now);
-    settle_minted_seeds(&mut e, alpha, now);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&listing)), now);
+    settle_minted_seeds(&mut engine, alpha, now);
 
     let t1 = now + Duration::from_millis(10);
     let mut flat = discovery_request("beta", "/data/*");
     flat.scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    let (beta, _, _) = attach_request(&mut e, flat, t1);
-    let _ = e.step(Input::DetachSub(alpha), t1);
-    assert_eq!(e.tree().find(Some(data), "a"), None, "premise: the reap took the slot");
+    let (beta, _, _) = attach_request(&mut engine, flat, t1);
+    let _ = engine.step(Input::DetachSub(alpha), t1);
+    assert_eq!(engine.tree().find(Some(data), "a"), None, "premise: the reap took the slot");
 
-    let out = answer_probe(&mut e, profile, proven(listing), t1);
+    let out = answer_probe(&mut engine, profile, proven(listing), t1);
     let narrated: Vec<ResourceKind> = out
         .diagnostics
         .iter()
@@ -1334,13 +1396,13 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
         })
         .collect();
     assert_eq!(narrated, [ResourceKind::Dir], "the mint narrates the listed kind");
-    let minted = profile_of(&e, minted_under(&e, beta, data, &["a"]));
+    let minted = profile_of(&engine, minted_under(&engine, beta, data, &["a"]));
     assert_eq!(
-        e.profiles().get(minted).and_then(Profile::kind),
+        engine.profiles().get(minted).and_then(Profile::kind),
         Some(ResourceKind::Dir),
         "the Profile it founds is kinded",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A template with the same pattern joining the **Idle** discovery Profile must not starve until
@@ -1349,27 +1411,29 @@ fn a_mint_at_a_slot_a_reap_took_founds_its_profile_kinded() {
 /// an existing tree is attach-over-existing — restart parity), so nothing fires.
 #[test]
 fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
-    let mut e = Engine::new();
-    pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub1, profile) = attach_discovery(&mut e, "disc1", "/data/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub1, now);
+    let (sub1, profile) = attach_discovery(&mut engine, "disc1", "/data/*", now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub1, now);
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "premise: the discovery Profile is sealed Idle before the join",
     );
 
     // disc2 joins post-seal — identical discovery identity, no tree event in sight.
     let t1 = now + Duration::from_millis(10);
-    let (sub2, profile2, join) = attach_discovery_returning(&mut e, "disc2", "/data/*", t1);
+    let (sub2, profile2, join) = attach_discovery_returning(&mut engine, "disc2", "/data/*", t1);
     assert_eq!(profile2, profile, "same pattern ⇒ one discovery Profile");
     assert!(
         probes(&join, profile),
         "the join itself reseeds — the Seed's read rides the attach step"
     );
 
-    let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), t1);
+    let out =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), t1);
     assert_eq!(
         minted_paths(&out),
         vec![(sub2, "/data/x".to_string())],
@@ -1384,18 +1448,18 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
         "a first-enumeration mint narrates cold",
     );
     assert_eq!(
-        e.subs().get(sub2).unwrap().mint_state().unwrap().miss(),
+        engine.subs().get(sub2).unwrap().mint_state().unwrap().miss(),
         MintEntry::Appeared,
         "the completed reseed pass closes the joiner's enumeration",
     );
-    let mid2 = *minted_subs_of(&e, sub2).values().next().expect("minted");
-    let t2 = settle_minted(&mut e, mid2, None, t1);
+    let mid2 = *minted_subs_of(&engine, sub2).values().next().expect("minted");
+    let t2 = settle_minted(&mut engine, mid2, None, t1);
     assert!(
-        e.subs().get(mid2).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
+        engine.subs().get(mid2).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
         "attach-over-existing pins silently — restart parity",
     );
     let _ = t2;
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Prefix `rm -rf` recovery: every Profile re-enters its own recovery descent (anchor loss is uniform
@@ -1404,41 +1468,44 @@ fn template_join_on_idle_discovery_profile_reseeds_and_mints_cold() {
 /// (slot identity) — no reap, no re-mint.
 #[test]
 fn prefix_rm_rf_recovery_preserves_minted_sub() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
-    let root = e.tree().parent(data).expect("FS root");
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
+    let root = engine.tree().parent(data).expect("FS root");
     let now = Instant::now();
     let mut per_file = discovery_request("disc", "/data/*");
     per_file.parameters.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
-    let (sub, profile, _) = attach_request(&mut e, per_file, now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let old_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let x = e.tree().find(Some(data), "x").expect("terminus slot");
+    let (sub, profile, _) = attach_request(&mut engine, per_file, now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let old_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let x = engine.tree().find(Some(data), "x").expect("terminus slot");
 
     // rm -rf bottom-up: terminus first (the minted Profile re-enters descent at its
     // watch_root_parent), then the anchor (same uniform loss path for the discovery Profile;
     // watch_root_parent is preserved either way).
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let _ = e.step(Input::FsEvent { resource: data, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let _ =
+        engine.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: data, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
-        e.subs().get(old_sub).is_some(),
+        engine.subs().get(old_sub).is_some(),
         "minted Sub survives the loss window — reconcile is the removal authority",
     );
-    assert!(e.subs().get(sub).is_some(), "template survives anchor loss");
+    assert!(engine.subs().get(sub).is_some(), "template survives anchor loss");
 
     // Reappearance: the parent's structure change re-enters descent; one hop materialises the anchor
     // and opens the recovery Seed.
     let t2 = t1 + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
-    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t2);
+    let _ = engine
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
+    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t2);
     // The witnessed loss re-entry materializes into a Seed told the appearance, its read in flight
     // from its birth.
     let t3 = t2 + SETTLE * 2;
     let recovered =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 9)])), t3);
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 9)])), t3);
     assert!(
         minted_paths(&recovered).is_empty(),
         "the reappeared terminus kept its slot — the still-attached Sub dedups the mint",
@@ -1447,9 +1514,9 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
         !recovered.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
         "a live terminus is never a removal victim",
     );
-    let survivor = *minted_subs_of(&e, sub).values().next().expect("minted");
+    let survivor = *minted_subs_of(&engine, sub).values().next().expect("minted");
     assert_eq!(survivor, old_sub, "same Sub across the rm -rf window — identity preserved");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Overflow force-reseeds the discovery Profile (Idle and mid-burst arms); the reseed's reconcile
@@ -1460,24 +1527,25 @@ fn prefix_rm_rf_recovery_preserves_minted_sub() {
 /// a discovery settle on.
 #[test]
 fn overflow_reseed_recovers_missed_mints() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub, now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub, now);
 
     // Idle arm: overflow reseeds; the Seed's read at its birth surfaces a match the lost events hid.
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t1);
+    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t1);
     assert!(
-        e.pending_probe_for(profile).is_some(),
+        engine.pending_probe_for(profile).is_some(),
         "Idle overflow arm reseeds with a fresh cold probe",
     );
     let reseeded = dir_snapshot(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]);
-    let _ = answer_probe(&mut e, profile, proven(Arc::clone(&reseeded)), t1);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&reseeded)), t1);
     let Verify { out, at: t1 } =
-        conclude_with(&mut e, profile, || proven(Arc::clone(&reseeded)), t1);
+        conclude_with(&mut engine, profile, || proven(Arc::clone(&reseeded)), t1);
     assert_eq!(
         minted_paths(&out),
         vec![(sub, "/data/y".to_string())],
@@ -1492,33 +1560,40 @@ fn overflow_reseed_recovers_missed_mints() {
 
     // Mid-burst arm: overflow lands while Batching — disarm, finish, reseed, same recovery.
     let t2 = t1 + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
-    assert!(e.pending_probe_for(profile).is_none());
-    let _ = e.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
-    assert!(e.pending_probe_for(profile).is_some(), "mid-burst overflow arm reseeds immediately");
+    let _ = engine
+        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
+    assert!(engine.pending_probe_for(profile).is_none());
+    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    assert!(
+        engine.pending_probe_for(profile).is_some(),
+        "mid-burst overflow arm reseeds immediately"
+    );
     let reseeded = dir_snapshot(&[
         ("x", EntryKind::Dir, 1),
         ("y", EntryKind::Dir, 2),
         ("z", EntryKind::Dir, 3),
     ]);
-    let _ = answer_probe(&mut e, profile, proven(Arc::clone(&reseeded)), t2);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&reseeded)), t2);
     let Verify { out: out2, at: t2 } =
-        conclude_with(&mut e, profile, || proven(Arc::clone(&reseeded)), t2);
+        conclude_with(&mut engine, profile, || proven(Arc::clone(&reseeded)), t2);
     assert_eq!(minted_paths(&out2), vec![(sub, "/data/z".to_string())]);
-    assert_eq!(minted_subs_of(&e, sub).len(), 3);
+    assert_eq!(minted_subs_of(&engine, sub).len(), 3);
 
     // The blind-window appearance owes — and fires — its first reaction through the ordinary
     // triggered-Seed convergence. `z` (no later overflow disrupts its Seed) is the witness; `y`'s
     // identical classification is pinned above, but its in-flight triggered Seed was reseeded by
     // the second Global overflow.
-    let z_mid = e.subs().find_by_name("disc@/data/z").expect("minted for z");
-    let _ = settle_minted(&mut e, z_mid, None, t2);
+    let minted_sub_z = engine.subs().find_by_name("disc@/data/z").expect("minted for z");
+    let _ = settle_minted(&mut engine, minted_sub_z, None, t2);
     assert!(
-        e.subs().get(z_mid).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+        engine
+            .subs()
+            .get(minted_sub_z)
+            .and_then(Sub::fire_history)
+            .is_some_and(|h| h.fire_count > 0),
         "a terminus that appeared inside the blind window fires on the reseed",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Overflow membership is **anchors-only**, gap-case direction: a Profile holding descendant-FD
@@ -1532,21 +1607,22 @@ fn overflow_reseed_recovers_missed_mints() {
 /// subtree — the second half of the test pins that reach.
 #[test]
 fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
     let now = Instant::now();
-    let (sub, disc_profile) = attach_discovery(&mut e, "disc", "/srv/*/log", now);
+    let (sub, disc_profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
     let chain =
         dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut e, disc_profile, proven(Arc::clone(&chain)), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let a = e.tree().find(Some(srv), "a").expect("chain dir slot");
+    let _ = answer_probe(&mut engine, disc_profile, proven(Arc::clone(&chain)), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let a = engine.tree().find(Some(srv), "a").expect("chain dir slot");
 
     // Premise — without this the pin pins nothing: the discovery Profile holds a descendant-FD
     // contribution at `a` (the chain dir the reconciler watched on its behalf) while its anchor
     // (`/srv`) sits above `a`.
     assert!(
-        e.tree()
+        engine
+            .tree()
             .get(a)
             .unwrap()
             .contributions()
@@ -1554,24 +1630,25 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
         "premise: discovery Profile holds a chain-dir contribution inside the overflow scope",
     );
 
-    let out = e.step(
+    let out = engine.step(
         Input::SensorOverflow { scope: OverflowScope::Resource(a) },
         now + Duration::from_millis(10),
     );
 
     assert!(
-        matches!(e.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
         "anchors-only membership: the contribution-holding Profile is not reseeded",
     );
     assert!(!probes(&out, disc_profile), "no probe for the skipped Profile");
     // The minted Profile (anchor at `a/log`, inside the scope) reseeds through the same rule — the
     // scope itself was honoured, just anchor-scoped.
-    let minted_profile = profile_of(&e, *minted_subs_of(&e, sub).values().next().expect("minted"));
+    let minted_profile =
+        profile_of(&engine, *minted_subs_of(&engine, sub).values().next().expect("minted"));
     assert!(
-        e.pending_probe_for(minted_profile).is_some(),
+        engine.pending_probe_for(minted_profile).is_some(),
         "the Profile anchored below the scope root reseeds",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// An absorb addressed to a template arms a window on each Profile it minted onto, one per match in
@@ -1579,25 +1656,25 @@ fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
 /// burst then folds where it would have fired.
 #[test]
 fn absorbing_a_template_arms_its_matches_and_never_its_own_profile() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let mut reliable = discovery_request("disc", "/data/*");
     reliable.events = DEFAULT_EVENTS;
-    let (sub, profile, _) = attach_request(&mut e, reliable, now);
+    let (sub, profile, _) = attach_request(&mut engine, reliable, now);
     let three = dir_snapshot(&[
         ("a", EntryKind::Dir, 1),
         ("b", EntryKind::Dir, 2),
         ("c", EntryKind::Dir, 3),
     ]);
-    let _ = answer_probe(&mut e, profile, proven(three), now);
-    settle_minted_seeds(&mut e, sub, now);
+    let _ = answer_probe(&mut engine, profile, proven(three), now);
+    settle_minted_seeds(&mut engine, sub, now);
     let matches: Vec<ProfileId> =
-        e.subs().minted(sub).map(|minted_sub| profile_of(&e, minted_sub)).collect();
+        engine.subs().minted(sub).map(|minted_sub| profile_of(&engine, minted_sub)).collect();
     assert_eq!(matches.len(), 3, "premise: one Sub per match");
 
     let t1 = now + Duration::from_millis(10);
-    let armed = e.step(Input::ArmAbsorb { sub, duration: Some(Duration::from_mins(1)) }, t1);
+    let armed = engine.step(Input::ArmAbsorb { sub, duration: Some(Duration::from_mins(1)) }, t1);
     let windows: Vec<ProfileId> = armed
         .diagnostics
         .iter()
@@ -1608,52 +1685,65 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_profile() {
         .collect();
     assert_eq!(windows, matches, "one window per match's Profile");
     assert!(
-        e.profiles().get(profile).unwrap().absorb_window().is_none(),
+        engine.profiles().get(profile).unwrap().absorb_window().is_none(),
         "the template's own Profile is never armed",
     );
 
-    let a = e.tree().find(Some(data), "a").expect("the match's slot");
-    let a_profile = profile_of(&e, minted_subs_of(&e, sub)[&a]);
-    let (folded, _) =
-        burst_and_respond(&mut e, a_profile, a, &dir_snapshot(&[("f", EntryKind::File, 7)]), t1);
+    let a = engine.tree().find(Some(data), "a").expect("the match's slot");
+    let minted_profile_a = profile_of(&engine, minted_subs_of(&engine, sub)[&a]);
+    let (folded, _) = burst_and_respond(
+        &mut engine,
+        minted_profile_a,
+        a,
+        &dir_snapshot(&[("f", EntryKind::File, 7)]),
+        t1,
+    );
     assert!(folded.effects().is_empty(), "the match's burst folds, not fires");
     assert!(
-        folded.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile: a_profile }),
+        folded.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile: minted_profile_a }),
         "the fold is the match's own; got {:?}",
         folded.diagnostics,
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// At a reached `max_settle` deadline the walk in flight is the burst's last, and its answer still
 /// reconciles and seals — mint latency stays bounded.
 #[test]
 fn forced_ceiling_reconciles_and_seals() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
 
     let t1 = now + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
     // Drain at the burst-deadline horizon: the listing's look goes first (Verifying), then the
     // deadline is reached (`reach_deadline`); the look's answer is followed at once by the closing
     // read, the burst's last.
     let horizon = t1 + MAX_SETTLE;
-    drain_due(&mut e, horizon);
-    let _ =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), horizon);
-    let out =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), horizon);
+    drain_due(&mut engine, horizon);
+    let _ = answer_probe(
+        &mut engine,
+        profile,
+        proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])),
+        horizon,
+    );
+    let out = answer_probe(
+        &mut engine,
+        profile,
+        proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])),
+        horizon,
+    );
     assert_eq!(minted_paths(&out).len(), 1, "the deadline's answer reconciles from its commit");
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "the deadline's reconcile seals to Idle",
     );
-    assert_eq!(minted_subs_of(&e, sub).len(), 1);
-    let _ = e.cancel_all_probes();
+    assert_eq!(minted_subs_of(&engine, sub).len(), 1);
+    let _ = engine.cancel_all_probes();
 }
 
 /// Draining-gate filter, exclusion direction: a mid-burst **discovery** descendant does not hold a
@@ -1661,12 +1751,12 @@ fn forced_ceiling_reconciles_and_seals() {
 /// discovery fires none.
 #[test]
 fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
-    let apps = pre_place_dir(&mut e, &["srv", "apps"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
+    let apps = pre_place_dir(&mut engine, &["srv", "apps"]);
     let now = Instant::now();
     let (_, outer_profile) = attach(
-        &mut e,
+        &mut engine,
         "outer",
         SubAttachAnchor::Resource(srv),
         SubtreeScan::builder().build(),
@@ -1675,36 +1765,36 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
         now,
     );
     let outer_base = dir_snapshot_nested(&[("apps", covered_at(1, &[]))]);
-    let seed_done = seed_to_idle(&mut e, outer_profile, &outer_base, now);
-    let (tpl_sub, disc_profile) = attach_discovery(&mut e, "disc", "/srv/apps/*/log", seed_done);
+    let seed_done = seed_to_idle(&mut engine, outer_profile, &outer_base, now);
+    let (sub, disc_profile) = attach_discovery(&mut engine, "disc", "/srv/apps/*/log", seed_done);
     let chain =
         dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut e, disc_profile, proven(Arc::clone(&chain)), seed_done);
-    settle_minted_seeds(&mut e, tpl_sub, seed_done);
+    let _ = answer_probe(&mut engine, disc_profile, proven(Arc::clone(&chain)), seed_done);
+    settle_minted_seeds(&mut engine, sub, seed_done);
 
     // One event at the discovery anchor opens both bursts (outer covers it recursively), each with
     // a look at once; the minted Profile (deeper) stays Idle. Answer the outer's look, then its
     // closing read, while discovery's look is still in flight.
     let t1 = seed_done + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: apps, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    drain_due(&mut e, t1);
-    let _ = answer_probe(&mut e, outer_profile, proven(dir_snapshot(&[])), t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: apps, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    drain_due(&mut engine, t1);
+    let _ = answer_probe(&mut engine, outer_profile, proven(dir_snapshot(&[])), t1);
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
     assert!(
-        e.pending_probe_for(disc_profile).is_some(),
+        engine.pending_probe_for(disc_profile).is_some(),
         "discovery mid-burst at the outer verdict"
     );
     // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
     // was told: its answer is `apps`' listing as the view holds it.
-    let out = answer_probe(&mut e, outer_profile, proven(dir_snapshot(&[])), t2);
+    let out = answer_probe(&mut engine, outer_profile, proven(dir_snapshot(&[])), t2);
     assert!(
-        !e.profiles().get(outer_profile).unwrap().state().is_draining(),
+        !engine.profiles().get(outer_profile).unwrap().state().is_draining(),
         "a chain-shaped descendant burst never holds the gate",
     );
     assert!(!out.effects().is_empty(), "outer fires through — the filter, not the gate, decided");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Draining-gate filter, transitivity direction: a mid-burst **minted** descendant still drains the
@@ -1712,12 +1802,12 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_profile() {
 /// shape-agnostic.
 #[test]
 fn mid_burst_minted_descendant_still_drains_through_discovery() {
-    let mut e = Engine::new();
-    let srv = pre_place_dir(&mut e, &["srv"]);
-    let apps = pre_place_dir(&mut e, &["srv", "apps"]);
+    let mut engine = Engine::new();
+    let srv = pre_place_dir(&mut engine, &["srv"]);
+    let apps = pre_place_dir(&mut engine, &["srv", "apps"]);
     let now = Instant::now();
     let (_, outer_profile) = attach(
-        &mut e,
+        &mut engine,
         "outer",
         SubAttachAnchor::Resource(srv),
         SubtreeScan::builder().build(),
@@ -1726,41 +1816,42 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
         now,
     );
     let outer_base = dir_snapshot_nested(&[("apps", covered_at(1, &[]))]);
-    let seed_done = seed_to_idle(&mut e, outer_profile, &outer_base, now);
+    let seed_done = seed_to_idle(&mut engine, outer_profile, &outer_base, now);
     // A template whose mask hears a listing, so a minted Profile hears one at its own anchor.
     let template =
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/apps/*/log") };
-    let (tpl_sub, disc_profile, _) = attach_request(&mut e, template, seed_done);
+    let (sub, disc_profile, _) = attach_request(&mut engine, template, seed_done);
     let chain =
         dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut e, disc_profile, proven(Arc::clone(&chain)), seed_done);
-    settle_minted_seeds(&mut e, tpl_sub, seed_done);
-    let a = e.tree().find(Some(apps), "a").expect("chain dir");
-    let log = e.tree().find(Some(a), "log").expect("minted anchor");
+    let _ = answer_probe(&mut engine, disc_profile, proven(Arc::clone(&chain)), seed_done);
+    settle_minted_seeds(&mut engine, sub, seed_done);
+    let a = engine.tree().find(Some(apps), "a").expect("chain dir");
+    let log = engine.tree().find(Some(a), "log").expect("minted anchor");
 
     // One event at the minted anchor opens all three bursts, each with a look at once. Answer the
     // outer's look, then its closing read, while the minted look is still in flight.
     let t1 = seed_done + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    drain_due(&mut e, t1);
-    let _ = answer_probe(&mut e, outer_profile, proven(dir_snapshot(&[])), t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: log, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    drain_due(&mut engine, t1);
+    let _ = answer_probe(&mut engine, outer_profile, proven(dir_snapshot(&[])), t1);
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let minted_profile = profile_of(&e, *minted_subs_of(&e, tpl_sub).values().next().unwrap());
+    drain_due(&mut engine, t2);
+    let minted_profile =
+        profile_of(&engine, *minted_subs_of(&engine, sub).values().next().unwrap());
     assert!(
-        e.pending_probe_for(minted_profile).is_some(),
+        engine.pending_probe_for(minted_profile).is_some(),
         "minted Profile mid-burst at the outer verdict",
     );
     // The outer's read roots at `apps`, the deepest directory its view lists on the way to what it
     // was told: its answer is `apps`' listing as the view holds it.
-    let out = answer_probe(&mut e, outer_profile, proven(dir_snapshot(&[])), t2);
+    let out = answer_probe(&mut engine, outer_profile, proven(dir_snapshot(&[])), t2);
     assert!(
-        e.profiles().get(outer_profile).unwrap().state().is_draining(),
+        engine.profiles().get(outer_profile).unwrap().state().is_draining(),
         "a minted descendant holds the outer Profile through the discovery hop",
     );
     assert!(out.effects().is_empty(), "deferred, not fired");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A static Sub joining the minted identity makes the minted Profile mixed; anchor loss is the same
@@ -1770,19 +1861,20 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
 /// double-mint after recovery.
 #[test]
 fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let x = e.tree().find(Some(data), "x").expect("terminus slot");
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let x = engine.tree().find(Some(data), "x").expect("terminus slot");
 
     // Join the minted Profile with a static Sub of the identical identity (what `discovery_request`
     // mints under: recursive Subtree, EMPTY mask, MAX_SETTLE).
-    let (_, co_profile) = attach(
-        &mut e,
+    let (_, static_profile) = attach(
+        &mut engine,
         "co-resident",
         SubAttachAnchor::Resource(x),
         SubtreeScan::builder().build(),
@@ -1790,12 +1882,17 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
         MAX_SETTLE,
         now,
     );
-    assert_eq!(co_profile, profile_of(&e, minted_sub), "static Sub joins the minted Profile");
+    assert_eq!(
+        static_profile,
+        profile_of(&engine, minted_sub),
+        "static Sub joins the minted Profile"
+    );
 
     let t1 = now + Duration::from_millis(10);
-    let rm = e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let rm =
+        engine.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
     assert!(
-        e.subs().get(minted_sub).is_some(),
+        engine.subs().get(minted_sub).is_some(),
         "anchor loss re-enters descent — the minted Sub survives the terminal",
     );
     assert!(
@@ -1805,7 +1902,7 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
 
     // The terminus reappears: dedup finds the still-attached minted Sub — no second mint.
     let (out, _) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         data,
         &dir_snapshot(&[("x", EntryKind::Dir, 2)]),
@@ -1813,29 +1910,29 @@ fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
     );
     assert!(minted_paths(&out).is_empty(), "no re-mint past a live Sub");
     assert_eq!(
-        *minted_subs_of(&e, sub).values().next().unwrap(),
+        *minted_subs_of(&engine, sub).values().next().unwrap(),
         minted_sub,
         "the surviving Sub is the same Sub",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A file that appears where a file Profile of the minted identity is running its command is noted
 /// into the run's tail as the file changed, not as a listing: the line says `content`.
 #[test]
 fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let template =
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
-    let (_, profile, _) = attach_request(&mut e, template, now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[])), now);
+    let (_, profile, _) = attach_request(&mut engine, template, now);
+    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
 
-    let o = e.tree_mut().ensure_child(data, "o", ResourceRole::User).expect("a live parent");
-    e.tree_mut().set_kind(o, ResourceKind::File);
-    let (_, co_profile) = attach(
-        &mut e,
+    let o = engine.tree_mut().ensure_child(data, "o", ResourceRole::User).expect("a live parent");
+    engine.tree_mut().set_kind(o, ResourceKind::File);
+    let (_, static_profile) = attach(
+        &mut engine,
         "operator",
         SubAttachAnchor::Resource(o),
         SubtreeScan::builder().build(),
@@ -1843,51 +1940,63 @@ fn a_file_appearing_onto_a_running_profile_is_noted_as_a_file() {
         MAX_SETTLE,
         now,
     );
-    let at = seed_to_idle_with(&mut e, co_profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
+    let at = seed_to_idle_with(
+        &mut engine,
+        static_profile,
+        anchor_ok(file_leaf(EntryKind::File, 1)),
+        now,
+    );
 
     // The file is written: the operator's command runs.
-    let _ = e.step(Input::FsEvent { resource: o, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
+    let _ =
+        engine.step(Input::FsEvent { resource: o, event: FsEvent::Changed(ClassSet::CONTENT) }, at);
     let at = at + SETTLE * 2;
-    drain_due(&mut e, at);
+    drain_due(&mut engine, at);
     let written = LeafEntry::synthetic(EntryKind::File, 5, UNIX_EPOCH, FsIdentity::synthetic(1, 0));
-    let fired = answer_probe(&mut e, co_profile, anchor_ok(written), at);
+    let fired = answer_probe(&mut engine, static_profile, anchor_ok(written), at);
     assert_eq!(fired.effects().len(), 1, "the change runs the operator's command");
 
-    let (out, _) =
-        burst_and_respond(&mut e, profile, data, &dir_snapshot(&[("o", EntryKind::File, 1)]), at);
+    let (out, _) = burst_and_respond(
+        &mut engine,
+        profile,
+        data,
+        &dir_snapshot(&[("o", EntryKind::File, 1)]),
+        at,
+    );
     assert_eq!(minted_entries(&out), [("/data/o".to_string(), MintEntry::Appeared)]);
     assert!(
         out.diagnostics.contains(&Diagnostic::EventAbsorbedByRun {
-            profile: co_profile,
+            profile: static_profile,
             resource: o,
             event: FsEvent::Changed(ClassSet::CONTENT),
         }),
         "the appearance is a file changed: {:?}",
         out.diagnostics,
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// One reconcile minting past the fan-out threshold warns exactly once; the latch silences every
 /// later reconcile for the template's lifetime.
 #[test]
 fn fanout_threshold_warns_exactly_once() {
-    let mut e = Engine::new();
-    let big = pre_place_dir(&mut e, &["big"]);
+    let mut engine = Engine::new();
+    let big = pre_place_dir(&mut engine, &["big"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/big/*", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/big/*", now);
     let names: Vec<String> = (0..=1000).map(|i| format!("d{i:04}")).collect();
     let entries: Vec<(&str, EntryKind, u64)> =
         names.iter().enumerate().map(|(i, n)| (n.as_str(), EntryKind::Dir, i as u64 + 1)).collect();
     let huge = dir_snapshot(&entries);
 
-    let out = answer_probe(&mut e, profile, proven(Arc::clone(&huge)), now);
-    let warns = |o: &StepOutput| {
-        o.diagnostics
+    let out = answer_probe(&mut engine, profile, proven(Arc::clone(&huge)), now);
+    let warns = |output: &StepOutput| {
+        output
+            .diagnostics
             .iter()
-            .filter(|d| {
+            .filter(|diagnostic| {
                 matches!(
-                    d,
+                    diagnostic,
                     Diagnostic::DiscoveryFanoutThreshold { template, count }
                         if *template == sub && *count == 1001
                 )
@@ -1897,27 +2006,28 @@ fn fanout_threshold_warns_exactly_once() {
     assert_eq!(minted_paths(&out).len(), 1001, "everything mints");
     assert_eq!(warns(&out), 1, "threshold crossing warns exactly once");
 
-    let (out2, _) = burst_and_respond(&mut e, profile, big, &huge, now + Duration::from_millis(10));
+    let (out2, _) =
+        burst_and_respond(&mut engine, profile, big, &huge, now + Duration::from_millis(10));
     assert_eq!(minted_paths(&out2), [] as [(SubId, String); 0]);
     assert_eq!(warns(&out2), 0, "the latch silences later reconciles");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A Sub kept beneath a denied directory is live, so it counts toward the fan-out: a pass that mints
 /// one match beside a thousand kept ones crosses the threshold.
 #[test]
 fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
-    let mut e = Engine::new();
-    let big = pre_place_dir(&mut e, &["big"]);
+    let mut engine = Engine::new();
+    let big = pre_place_dir(&mut engine, &["big"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/big/*/*", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/big/*/*", now);
     let names: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
     let held: Vec<(&str, ChildEntry)> =
         names.iter().zip(1..).map(|(n, inode)| (n.as_str(), uncovered(inode))).collect();
-    let warned = |o: &StepOutput| {
-        o.diagnostics.iter().any(|d| {
+    let warned = |output: &StepOutput| {
+        output.diagnostics.iter().any(|diagnostic| {
             matches!(
-                d,
+                diagnostic,
                 Diagnostic::DiscoveryFanoutThreshold { template, count }
                     if *template == sub && *count == 1001
             )
@@ -1925,7 +2035,7 @@ fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
     };
 
     let out = answer_probe(
-        &mut e,
+        &mut engine,
         profile,
         proven(dir_snapshot_nested(&[("held", covered_at(5000, &held))])),
         now,
@@ -1934,7 +2044,7 @@ fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
     assert!(!warned(&out), "a thousand is the threshold, not past it");
 
     let (out, _) = burst_and_respond(
-        &mut e,
+        &mut engine,
         profile,
         big,
         &dir_snapshot_nested(&[
@@ -1945,7 +2055,7 @@ fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
     );
     assert_eq!(minted_paths(&out).len(), 1, "one new match mints");
     assert!(warned(&out), "the kept thousand and the new one cross the threshold");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Two identically-driven engines produce identical mint narration and identical minted-Sub / anchor
@@ -1953,54 +2063,56 @@ fn subs_kept_beneath_a_denied_directory_count_toward_fanout() {
 #[test]
 fn identically_driven_engines_mint_identically() {
     let drive = || {
-        let mut e = Engine::new();
-        pre_place_dir(&mut e, &["data"]);
+        let mut engine = Engine::new();
+        pre_place_dir(&mut engine, &["data"]);
         let now = Instant::now();
-        let (sub1, profile) = attach_discovery(&mut e, "alpha", "/data/*", now);
-        let (sub2, _) = attach_discovery(&mut e, "beta", "/data/*", now);
+        let (sub1, profile) = attach_discovery(&mut engine, "alpha", "/data/*", now);
+        let (sub2, _) = attach_discovery(&mut engine, "beta", "/data/*", now);
         let out = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             proven(dir_snapshot(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
             now,
         );
         let mints = minted_paths(&out);
-        let m1 = minted_subs_of(&e, sub1);
-        let m2 = minted_subs_of(&e, sub2);
-        let _ = e.cancel_all_probes();
-        (mints, m1, m2)
+        let minted1 = minted_subs_of(&engine, sub1);
+        let minted2 = minted_subs_of(&engine, sub2);
+        let _ = engine.cancel_all_probes();
+        (mints, minted1, minted2)
     };
-    let (mints_a, a1, a2) = drive();
-    let (mints_b, b1, b2) = drive();
+    let (mints_a, minted1_a, minted2_a) = drive();
+    let (mints_b, minted1_b, minted2_b) = drive();
     assert_eq!(mints_a, mints_b, "identical mint narration order");
-    assert_eq!((a1, a2), (b1, b2), "identical minted ids and anchors");
+    assert_eq!((minted1_a, minted2_a), (minted1_b, minted2_b), "identical minted ids and anchors");
 }
 
 /// A dynamic pattern whose literal prefix doesn't exist yet attaches `Pending`, walks the ordinary
 /// descent, and the materialisation Seed's consequence is the first reconcile.
 #[test]
 fn pending_prefix_descends_then_first_reconcile_mints() {
-    let mut e = Engine::new();
+    let mut engine = Engine::new();
     let now = Instant::now();
-    let (sub, profile, attach_out) = attach_discovery_returning(&mut e, "disc", "/data/x/*", now);
+    let (sub, profile, attach_out) =
+        attach_discovery_returning(&mut engine, "disc", "/data/x/*", now);
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "absent literal prefix ⇒ Pending descent",
     );
     assert!(probes(&attach_out, profile), "descent probe emitted at attach");
-    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), now);
-    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), now);
-    let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[("m", EntryKind::Dir, 3)])), now);
+    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), now);
+    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), now);
+    let out =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("m", EntryKind::Dir, 3)])), now);
     assert_eq!(
         minted_paths(&out),
         vec![(sub, "/data/x/m".to_string())],
         "materialisation Seed reconciles and mints",
     );
     assert_eq!(
-        e.subs().get(*minted_subs_of(&e, sub).values().next().unwrap()).unwrap().name,
+        engine.subs().get(*minted_subs_of(&engine, sub).values().next().unwrap()).unwrap().name,
         "disc@/data/x/m",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A prefix the descent finds at once enumerates cold, whatever its parent reported: an event there
@@ -2009,25 +2121,28 @@ fn pending_prefix_descends_then_first_reconcile_mints() {
 /// match as an enumeration that pins silently.
 #[test]
 fn a_prefix_found_at_once_enumerates_cold() {
-    let mut e = Engine::new();
+    let mut engine = Engine::new();
     let now = Instant::now();
-    let (sub, profile, _) = attach_discovery_returning(&mut e, "disc", "/data/*", now);
+    let (sub, profile, _) = attach_discovery_returning(&mut engine, "disc", "/data/*", now);
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "absent anchor ⇒ Pending descent",
     );
-    let root =
-        e.tree().find(None, FS_ROOT_SEGMENT).expect("FS root bootstrapped by the pending attach");
+    let root = engine
+        .tree()
+        .find(None, FS_ROOT_SEGMENT)
+        .expect("FS root bootstrapped by the pending attach");
 
     // A change at the prefix's parent while the attach-time probe is in flight; the probe then finds
     // the prefix present, never having seen it absent.
     let t1 = now + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), t2);
+    drain_due(&mut engine, t2);
+    let out =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), t2);
     assert!(
         out.effects().is_empty(),
         "a chain Profile reconciles — never fires, a Seed though its burst is",
@@ -2039,13 +2154,17 @@ fn a_prefix_found_at_once_enumerates_cold() {
             .any(|d| matches!(d, Diagnostic::DiscoveryMinted { entry: MintEntry::Enumerated, .. })),
         "a prefix never seen absent leaves the enumeration open: the mint is cold",
     );
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let _ = settle_minted(&mut e, minted_sub, None, t2);
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let _ = settle_minted(&mut engine, minted_sub, None, t2);
     assert!(
-        e.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count == 0),
+        engine
+            .subs()
+            .get(minted_sub)
+            .and_then(Sub::fire_history)
+            .is_some_and(|h| h.fire_count == 0),
         "a first enumeration pins silently"
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A prefix the descent saw absent arrives with a match already in it (`mv staging/in /data/in`):
@@ -2054,30 +2173,30 @@ fn a_prefix_found_at_once_enumerates_cold() {
 /// appearance, and the minted Subs fire once it settles.
 #[test]
 fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let attach =
         |e: &mut Engine, name: &str| attach_discovery_returning(e, name, "/data/in/*", now);
-    let (alpha, profile, _) = attach(&mut e, "alpha");
-    let _ = answer_probe(&mut e, profile, segment_observed(None), now);
-    let (beta, joined, _) = attach(&mut e, "beta");
+    let (alpha, profile, _) = attach(&mut engine, "alpha");
+    let _ = answer_probe(&mut engine, profile, segment_observed(None), now);
+    let (beta, joined, _) = attach(&mut engine, "beta");
     assert_eq!(profile, joined, "beta joins the descent after it saw the absence");
 
     let t1 = now + Duration::from_millis(10);
-    let _ =
-        e.step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
+    let _ = engine
+        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
+    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
     // The Seed's first read is over no view, which reopens its pass; the read a `DISCOVERY_SETTLE`
     // on reconciles.
     let t2 = t1 + SETTLE * 2;
-    drain_due(&mut e, t2);
+    drain_due(&mut engine, t2);
     let delivered = dir_snapshot(&[("a", EntryKind::Dir, 1)]);
-    let out = answer_probe(&mut e, profile, proven(Arc::clone(&delivered)), t2);
+    let out = answer_probe(&mut engine, profile, proven(Arc::clone(&delivered)), t2);
     assert!(minted_paths(&out).is_empty(), "a read over no view reopens the pass");
     let t2 = t2 + SETTLE * 2;
-    drain_due(&mut e, t2);
-    let out = answer_probe(&mut e, profile, proven(Arc::clone(&delivered)), t2);
+    drain_due(&mut engine, t2);
+    let out = answer_probe(&mut engine, profile, proven(Arc::clone(&delivered)), t2);
     let entries: Vec<(SubId, MintEntry)> = out
         .diagnostics
         .iter()
@@ -2091,16 +2210,20 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
         [(alpha, MintEntry::Appeared), (beta, MintEntry::Appeared)],
         "the first pass after a prefix seen absent mints appearances, for every template",
     );
-    let anchor = e.profiles().get(profile).expect("live").resource();
+    let anchor = engine.profiles().get(profile).expect("live").resource();
     for template in [alpha, beta] {
-        let minted_sub = minted_under(&e, template, anchor, &["a"]);
-        let _ = settle_minted(&mut e, minted_sub, None, t2);
+        let minted_sub = minted_under(&engine, template, anchor, &["a"]);
+        let _ = settle_minted(&mut engine, minted_sub, None, t2);
         assert!(
-            e.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
+            engine
+                .subs()
+                .get(minted_sub)
+                .and_then(Sub::fire_history)
+                .is_some_and(|h| h.fire_count > 0),
             "the delivered match runs"
         );
     }
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A `/*` root pattern anchors the discovery Profile at the FS root itself: no `watch_root_parent`
@@ -2109,27 +2232,28 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
 /// `disc@//x`.
 #[test]
 fn root_pattern_installs_no_parent_edge() {
-    let mut e = Engine::new();
+    let mut engine = Engine::new();
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/*", now);
-    let p = e.profiles().get(profile).expect("discovery Profile live");
-    assert!(p.watch_root_parent().is_none(), "root anchor has no parent edge");
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/*", now);
+    let live = engine.profiles().get(profile).expect("discovery Profile live");
+    assert!(live.watch_root_parent().is_none(), "root anchor has no parent edge");
     assert!(
-        matches!(p.state(), ProfileState::Active(ActiveBurst::PreFire(_), _)),
+        matches!(live.state(), ProfileState::Active(ActiveBurst::PreFire(_), _)),
         "root always exists — cold Seed, never Pending",
     );
 
-    let out = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    let out =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
     assert_eq!(
         minted_paths(&out),
         vec![(sub, "/x".to_string())],
         "terminus path joins at the root without a doubled separator",
     );
     assert_eq!(
-        e.subs().get(*minted_subs_of(&e, sub).values().next().unwrap()).unwrap().name,
+        engine.subs().get(*minted_subs_of(&engine, sub).values().next().unwrap()).unwrap().name,
         "disc@/x",
     );
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Detaching one of two same-pattern templates cascades only its own minted set: the sibling
@@ -2137,25 +2261,25 @@ fn root_pattern_installs_no_parent_edge() {
 /// and the next reconcile is still a dedup no-op for the survivor.
 #[test]
 fn second_template_detach_leaves_siblings_minted_set_intact() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub1, profile) = attach_discovery(&mut e, "disc1", "/data/*", now);
-    let (sub2, _) = attach_discovery(&mut e, "disc2", "/data/*", now);
-    let snap = dir_snapshot(&[("x", EntryKind::Dir, 1)]);
-    let _ = answer_probe(&mut e, profile, proven(Arc::clone(&snap)), now);
-    settle_minted_seeds(&mut e, sub1, now);
-    settle_minted_seeds(&mut e, sub2, now);
-    let mid1 = *minted_subs_of(&e, sub1).values().next().expect("minted");
-    let mid2 = *minted_subs_of(&e, sub2).values().next().expect("minted");
-    let minted_profile = profile_of(&e, mid1);
+    let (sub1, profile) = attach_discovery(&mut engine, "disc1", "/data/*", now);
+    let (sub2, _) = attach_discovery(&mut engine, "disc2", "/data/*", now);
+    let snapshot = dir_snapshot(&[("x", EntryKind::Dir, 1)]);
+    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&snapshot)), now);
+    settle_minted_seeds(&mut engine, sub1, now);
+    settle_minted_seeds(&mut engine, sub2, now);
+    let mid1 = *minted_subs_of(&engine, sub1).values().next().expect("minted");
+    let mid2 = *minted_subs_of(&engine, sub2).values().next().expect("minted");
+    let minted_profile = profile_of(&engine, mid1);
     assert_eq!(
         minted_profile,
-        profile_of(&e, mid2),
+        profile_of(&engine, mid2),
         "identical minted identity shares one minted Profile"
     );
 
-    let out = e.step(Input::DetachSub(sub1), now + Duration::from_millis(10));
+    let out = engine.step(Input::DetachSub(sub1), now + Duration::from_millis(10));
     assert!(
         out.diagnostics.iter().any(|d| matches!(
             d,
@@ -2165,26 +2289,26 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
         "detached template's mint cascades; got {:?}",
         out.diagnostics,
     );
-    assert!(e.subs().get(mid1).is_none());
-    assert!(e.subs().get(sub2).is_some(), "sibling template survives");
-    assert!(e.subs().get(mid2).is_some(), "sibling's minted Sub survives");
+    assert!(engine.subs().get(mid1).is_none());
+    assert!(engine.subs().get(sub2).is_some(), "sibling template survives");
+    assert!(engine.subs().get(mid2).is_some(), "sibling's minted Sub survives");
     assert!(
-        e.profiles().get(profile).is_some(),
+        engine.profiles().get(profile).is_some(),
         "shared discovery Profile survives on the sibling template",
     );
     assert!(
-        e.profiles().get(minted_profile).is_some(),
+        engine.profiles().get(minted_profile).is_some(),
         "shared minted Profile survives on the sibling's mint",
     );
 
     let (out2, _) =
-        burst_and_respond(&mut e, profile, data, &snap, now + Duration::from_millis(20));
+        burst_and_respond(&mut engine, profile, data, &snapshot, now + Duration::from_millis(20));
     assert!(
         minted_paths(&out2).is_empty(),
         "survivor reconcile is a dedup no-op — no re-mint for the detached template either",
     );
-    assert_eq!(minted_subs_of(&e, sub2).len(), 1);
-    let _ = e.cancel_all_probes();
+    assert_eq!(minted_subs_of(&engine, sub2).len(), 1);
+    let _ = engine.cancel_all_probes();
 }
 
 /// The minted Sub's cold-Seed burst deadline derives from reconcile-time `now` — the instant the
@@ -2193,31 +2317,35 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
 /// Profile's `BurstDeadline` is due exactly at it.
 #[test]
 fn minted_seed_burst_deadline_derives_from_reconcile_now() {
-    let mut e = Engine::new();
-    pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
 
     // Answer the cold probe a full second after attach: a deadline threaded from any earlier instant
     // (the attach, the event) would fall due before the boundary probed below.
     let t_mint = now + Duration::from_secs(1);
-    let _ =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), t_mint);
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let minted_profile = profile_of(&e, minted_sub);
+    let _ = answer_probe(
+        &mut engine,
+        profile,
+        proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])),
+        t_mint,
+    );
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let minted_profile = profile_of(&engine, minted_sub);
 
     // The attach-derived instant: a deadline threaded from the template's attach `now` would fall
     // due exactly here, a full second early.
     assert!(
-        e.pop_expired(now + MAX_SETTLE).is_none(),
+        engine.pop_expired(now + MAX_SETTLE).is_none(),
         "nothing due at attach-now + max_settle — the deadline is not attach-derived",
     );
-    let entry = e
+    let entry = engine
         .pop_expired(t_mint + MAX_SETTLE)
         .expect("minted Seed deadline due exactly at reconcile-now + max_settle");
     assert_eq!(entry.profile, minted_profile);
     assert_eq!(entry.kind, TimerKind::BurstDeadline);
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// A `Vanished` descent response releases only the descender's prefix claim: a discovery Profile
@@ -2226,16 +2354,16 @@ fn minted_seed_burst_deadline_derives_from_reconcile_now() {
 /// re-probes.
 #[test]
 fn descent_vanish_preserves_co_resident_discovery_contribution() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
-    let (_, disc_profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = answer_probe(&mut e, disc_profile, proven(dir_snapshot(&[])), now);
-    let demand_resident = e.tree().get(data).unwrap().watch_demand();
+    let (_, disc_profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ = answer_probe(&mut engine, disc_profile, proven(dir_snapshot(&[])), now);
+    let demand_resident = engine.tree().get(data).unwrap().watch_demand();
 
     // A static Sub pends below the discovery anchor; its descent contributes to the shared prefix.
     let (_, static_profile) = attach(
-        &mut e,
+        &mut engine,
         "deep",
         SubAttachAnchor::Path("/data/missing/deep".into()),
         SubtreeScan::builder().build(),
@@ -2243,15 +2371,18 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
         MAX_SETTLE,
         now,
     );
-    assert!(matches!(e.profiles().get(static_profile).unwrap().state(), ProfileState::Pending(_)));
+    assert!(matches!(
+        engine.profiles().get(static_profile).unwrap().state(),
+        ProfileState::Pending(_)
+    ));
     assert_eq!(
-        e.tree().get(data).unwrap().watch_demand(),
+        engine.tree().get(data).unwrap().watch_demand(),
         demand_resident + 1,
         "descent claim joins the discovery anchor's",
     );
 
     let out = answer_probe(
-        &mut e,
+        &mut engine,
         static_profile,
         ProbeOutcome::Vanished,
         now + Duration::from_millis(10),
@@ -2264,12 +2395,12 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
         "the co-resident's watch holds the shared prefix — no Unwatch",
     );
     assert_eq!(
-        e.tree().get(data).unwrap().watch_demand(),
+        engine.tree().get(data).unwrap().watch_demand(),
         demand_resident,
         "only the descent's own contribution released",
     );
     assert!(
-        matches!(e.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
         "discovery Profile untouched by the sibling's rewind",
     );
     assert_eq!(
@@ -2277,8 +2408,11 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
         Some("/".into()),
         "descender rewound to the FS root and re-probed",
     );
-    assert!(matches!(e.profiles().get(static_profile).unwrap().state(), ProfileState::Pending(_)));
-    let _ = e.cancel_all_probes();
+    assert!(matches!(
+        engine.profiles().get(static_profile).unwrap().state(),
+        ProfileState::Pending(_)
+    ));
+    let _ = engine.cancel_all_probes();
 }
 
 /// `rm -rf` above the anchor: recovery descent rewinds one level per `Vanished` response, the chain
@@ -2288,55 +2422,62 @@ fn descent_vanish_preserves_co_resident_discovery_contribution() {
 /// witness.
 #[test]
 fn recovery_cascade_rewinds_through_parent_to_fs_root() {
-    let mut e = Engine::new();
-    let c = pre_place_dir(&mut e, &["a", "b", "c"]);
+    let mut engine = Engine::new();
+    let c = pre_place_dir(&mut engine, &["a", "b", "c"]);
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/a/b/c/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let old_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let x = e.tree().find(Some(c), "x").expect("terminus slot");
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/a/b/c/*", now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let old_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let x = engine.tree().find(Some(c), "x").expect("terminus slot");
 
     // rm -rf /a, bottom-up: both anchors go terminal and both Profiles re-enter their own recovery
     // descents (the minted Sub stays attached throughout — reconcile is its removal authority, and
     // the terminus reappears below).
     let t1 = now + Duration::from_millis(10);
-    let _ = e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let loss = e.step(Input::FsEvent { resource: c, event: FsEvent::Gone(Departure::Removed) }, t1);
-    assert!(e.subs().get(old_sub).is_some(), "minted Sub survives the cascade's terminals");
+    let _ =
+        engine.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
+    let loss =
+        engine.step(Input::FsEvent { resource: c, event: FsEvent::Gone(Departure::Removed) }, t1);
+    assert!(engine.subs().get(old_sub).is_some(), "minted Sub survives the cascade's terminals");
 
     // The loss step itself re-enters descent at the watch_root_parent — no entry event needed. /a/b
     // and /a are gone too, so each probe answers Vanished and the descent rewinds one level,
     // re-arming at the parent.
     assert_eq!(last_probe_path(&loss), Some("/a/b".into()));
     let vanish = |e: &mut Engine, at| answer_probe(e, profile, ProbeOutcome::Vanished, at);
-    let r1 = vanish(&mut e, t1);
-    assert_eq!(last_probe_path(&r1), Some("/a".into()), "first rewind");
-    let r2 = vanish(&mut e, t1);
-    assert_eq!(last_probe_path(&r2), Some("/".into()), "second rewind terminates at the FS root");
+    let rewind1 = vanish(&mut engine, t1);
+    assert_eq!(last_probe_path(&rewind1), Some("/a".into()), "first rewind");
+    let rewind2 = vanish(&mut engine, t1);
+    assert_eq!(
+        last_probe_path(&rewind2),
+        Some("/".into()),
+        "second rewind terminates at the FS root"
+    );
 
     // Forward again: the tree reappears one component per response, the anchor materialises, and
     // the recovery Seed reconciles into a fresh mint.
-    let a1 = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
-    assert_eq!(last_probe_path(&a1), Some("/a".into()));
-    let a2 = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
-    assert_eq!(last_probe_path(&a2), Some("/a/b".into()));
-    let a3 = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), t1);
+    let advance1 = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
+    assert_eq!(last_probe_path(&advance1), Some("/a".into()));
+    let advance2 = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
+    assert_eq!(last_probe_path(&advance2), Some("/a/b".into()));
+    let advance3 = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
     assert_eq!(
-        last_probe_path(&a3),
+        last_probe_path(&advance3),
         Some("/a/b/c".into()),
         "anchor materialised — the recovery Seed probes the subtree at its birth",
     );
     let t2 = t1 + SETTLE * 2;
     let recovered =
-        answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 5)])), t2);
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 5)])), t2);
     assert!(
         minted_paths(&recovered).is_empty(),
         "the reappeared terminus kept its slot — no re-mint past the surviving Sub",
     );
-    let survivor = *minted_subs_of(&e, sub).values().next().expect("minted");
+    let survivor = *minted_subs_of(&engine, sub).values().next().expect("minted");
     assert_eq!(survivor, old_sub, "same Sub across the rm -rf cascade");
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }
 
 /// Three loss → recovery cycles leave every shared refcount where one cycle leaves it: the parent
@@ -2345,37 +2486,38 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
 /// nor double-releases parent-edge contributions.
 #[test]
 fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
-    let mut e = Engine::new();
-    let data = pre_place_dir(&mut e, &["data"]);
-    let root = e.tree().parent(data).expect("FS root");
+    let mut engine = Engine::new();
+    let data = pre_place_dir(&mut engine, &["data"]);
+    let root = engine.tree().parent(data).expect("FS root");
     let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut e, "disc", "/data/*", now);
-    let _ = answer_probe(&mut e, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut e, sub, now);
-    let minted_sub = *minted_subs_of(&e, sub).values().next().expect("minted");
-    let root_demand = e.tree().get(root).unwrap().watch_demand();
-    let anchor_demand = e.tree().get(data).unwrap().watch_demand();
+    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
+    let _ =
+        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
+    settle_minted_seeds(&mut engine, sub, now);
+    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let root_demand = engine.tree().get(root).unwrap().watch_demand();
+    let anchor_demand = engine.tree().get(data).unwrap().watch_demand();
 
     let mut at = now;
     for cycle in 0..3u64 {
         at += Duration::from_millis(10);
-        let anchor = e.tree().find(Some(root), "data").expect("anchor slot live this cycle");
-        let x = e.tree().find(Some(anchor), "x").expect("terminus slot");
-        let _ =
-            e.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, at);
-        let _ = e.step(
+        let anchor = engine.tree().find(Some(root), "data").expect("anchor slot live this cycle");
+        let x = engine.tree().find(Some(anchor), "x").expect("terminus slot");
+        let _ = engine
+            .step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, at);
+        let _ = engine.step(
             Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) },
             at,
         );
-        let _ = e.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             at,
         );
-        let _ = answer_probe(&mut e, profile, segment_observed(Some(EntryKind::Dir)), at);
+        let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), at);
         // Witnessed loss re-entry ⇒ a Seed told the appearance, its read in flight from its birth.
         at += SETTLE * 2;
         let recovered = answer_probe(
-            &mut e,
+            &mut engine,
             profile,
             proven(dir_snapshot(&[("x", EntryKind::Dir, 20 + cycle)])),
             at,
@@ -2392,29 +2534,29 @@ fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
             "cycle {cycle}: a live terminus is never a removal victim",
         );
         // The minted Profile recovers through its own descent — same awaited terminus kind.
-        at = settle_minted(&mut e, minted_sub, Some(EntryKind::Dir), at);
+        at = settle_minted(&mut engine, minted_sub, Some(EntryKind::Dir), at);
 
         assert_eq!(
-            e.tree().get(root).unwrap().watch_demand(),
+            engine.tree().get(root).unwrap().watch_demand(),
             root_demand,
             "cycle {cycle}: parent-edge demand invariant",
         );
-        let anchor = e.tree().find(Some(root), "data").expect("anchor live");
+        let anchor = engine.tree().find(Some(root), "data").expect("anchor live");
         assert_eq!(
-            e.tree().get(anchor).unwrap().watch_demand(),
+            engine.tree().get(anchor).unwrap().watch_demand(),
             anchor_demand,
             "cycle {cycle}: anchor demand invariant",
         );
         assert_eq!(
-            minted_subs_of(&e, sub).into_values().collect::<Vec<_>>(),
+            minted_subs_of(&engine, sub).into_values().collect::<Vec<_>>(),
             vec![minted_sub],
             "cycle {cycle}: same minted Sub across cycles",
         );
         assert_eq!(
-            e.profiles().get(profile).unwrap().watch_root_parent(),
+            engine.profiles().get(profile).unwrap().watch_root_parent(),
             Some(root),
             "cycle {cycle}: parent edge points at the FS root",
         );
     }
-    let _ = e.cancel_all_probes();
+    let _ = engine.cancel_all_probes();
 }

@@ -29,7 +29,7 @@ const DEFAULT: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
 const STRUCTURE: ClassSet = ClassSet::STRUCTURE;
 
 /// A world holding `w`, watched under `events`.
-fn w(events: ClassSet) -> Scenario {
+fn watch(events: ClassSet) -> Scenario {
     on(Watch::at("w").events(events))
 }
 
@@ -60,9 +60,9 @@ fn replacing(dir: &str, files: &[&str]) -> Vec<Op> {
         .collect()
 }
 
-/// `w/<prefix>01`, `02`, … `n`, one byte each, the first at `from` and one every `step` ms.
-fn creates(scenario: Scenario, prefix: &str, from: u64, step: u64, n: usize) -> Scenario {
-    scenario.each(from, step, (1..=n).map(|i| Op::write(format!("w/{prefix}{i:02}"), 1)))
+/// `w/<prefix>01`, `02`, … `count`, one byte each, the first at `from` and one every `step` ms.
+fn creates(scenario: Scenario, prefix: &str, from: u64, step: u64, count: usize) -> Scenario {
+    scenario.each(from, step, (1..=count).map(|i| Op::write(format!("w/{prefix}{i:02}"), 1)))
 }
 
 /// `trig` made at 1000 in `scenario`'s `w`: one run, whose command lasts two seconds.

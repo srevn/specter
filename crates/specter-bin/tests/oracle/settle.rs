@@ -1,12 +1,12 @@
 //! From a first event to the fire.
 
-use super::{DEFAULT, STRUCTURE, creates, on, primed, w};
+use super::{DEFAULT, STRUCTURE, creates, on, primed, watch};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::{ClassSet, GlobPattern, SubtreeScan};
 
 /// `newfile.bin` made at 1000 and grown a byte every 200 ms to 6800.
 fn created_and_filled(events: ClassSet) -> Scenario {
-    w(events).at(1000, Op::write("w/newfile.bin", 1)).every(
+    watch(events).at(1000, Op::write("w/newfile.bin", 1)).every(
         1200,
         6800,
         200,
@@ -17,7 +17,7 @@ fn created_and_filled(events: ClassSet) -> Scenario {
 /// The control.
 #[test]
 fn an_append_to_a_covered_file() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/big.bin", 0))
         .every(1000, 6800, 200, &Op::append("w/big.bin", 1))
         .run()
@@ -33,7 +33,7 @@ fn an_append_to_a_covered_file() {
 
 #[test]
 fn an_append_to_a_covered_file_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/big.bin", 0))
         .every(1000, 6800, 200, &Op::append("w/big.bin", 1))
         .run()
@@ -71,7 +71,7 @@ fn a_file_filled_past_a_command_that_outlasts_it() {
 
 #[test]
 fn a_directory_created_and_filled_past_settle() {
-    creates(w(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
+    creates(watch(DEFAULT).at(1000, Op::mkdir("w/d")), "d/f", 1200, 200, 30).run().pins(
         "
         4 idle
         8004 #1 held {d/{f01..f30=1}} diff c:[d,d/f01..d/f30]
@@ -98,7 +98,7 @@ fn a_file_created_and_filled_structure_only() {
 /// read a `settle` on concludes.
 #[test]
 fn a_directory_created_and_filled_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .at(1000, Op::mkdir("w/d"))
         .each(1100, 200, (0..30).map(|i| Op::write(format!("w/d/f{i:02}"), 10)))
         .until(11_000)
@@ -118,7 +118,7 @@ fn a_directory_created_and_filled_structure_only() {
 /// read of the whole tree is all that reads it again, so the run waits for `f` to stop.
 #[test]
 fn a_file_filled_in_a_directory_first_seen_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .at(1000, Op::mkdir("w/d"))
         .at(1000, Op::write("w/d/f", 1))
         .every(1400, 3400, 400, &Op::append("w/d/f", 1))
@@ -135,7 +135,7 @@ fn a_file_filled_in_a_directory_first_seen_structure_only() {
 
 #[test]
 fn a_temporary_filled_and_renamed_over_its_target() {
-    primed(w(DEFAULT).with(Op::write("w/target.txt", 10)))
+    primed(watch(DEFAULT).with(Op::write("w/target.txt", 10)))
         .at(3800, Op::write("w/target.txt.tmp", 1))
         .every(4000, 9600, 200, &Op::append("w/target.txt.tmp", 1))
         .at(9800, Op::rename("w/target.txt.tmp", "w/target.txt"))
@@ -156,8 +156,8 @@ fn a_temporary_filled_and_renamed_over_its_target() {
 /// `target.txt` with its last byte.
 fn hidden_temporary(scenario: Scenario, from: impl Fn(u64) -> At) -> Scenario {
     (0..30)
-        .fold(scenario.with(Op::write("w/target.txt", 10)), |s, i| {
-            s.at(from(200 * i), Op::append("w/.target.tmp", 1))
+        .fold(scenario.with(Op::write("w/target.txt", 10)), |built, index| {
+            built.at(from(200 * index), Op::append("w/.target.tmp", 1))
         })
         .at(from(200 * 29), Op::rename("w/.target.tmp", "w/target.txt"))
 }
@@ -165,7 +165,7 @@ fn hidden_temporary(scenario: Scenario, from: impl Fn(u64) -> At) -> Scenario {
 /// A Sub that never fired.
 #[test]
 fn an_entry_outside_the_scope_a_sub_never_fired() {
-    hidden_temporary(w(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
+    hidden_temporary(watch(DEFAULT), |after| At::Origin(1000 + after)).run().pins(
         "
         4 idle
         2002 idle
@@ -197,7 +197,7 @@ fn an_excluded_entry_a_sub_never_fired() {
 /// The Sub's last run failed.
 #[test]
 fn an_entry_outside_the_scope_the_last_run_failed() {
-    hidden_temporary(primed(w(DEFAULT)), |after| At::exit(1, 1500 + after))
+    hidden_temporary(primed(watch(DEFAULT)), |after| At::exit(1, 1500 + after))
         .command(1, Command::default().failed())
         .run()
         .pins(
@@ -216,7 +216,7 @@ fn an_entry_outside_the_scope_the_last_run_failed() {
 }
 
 fn deleted(events: ClassSet) -> Scenario {
-    w(events).with(Op::write("w/victim.txt", 1)).at(1000, Op::remove("w/victim.txt"))
+    watch(events).with(Op::write("w/victim.txt", 1)).at(1000, Op::remove("w/victim.txt"))
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn a_delete_structure_only() {
 /// The settle's walk is emitted at 2000 and read at 2001, after the second append.
 #[test]
 fn an_append_inside_the_verifying_walk() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::append("w/big.bin", 1))
         .at(2001, Op::append("w/big.bin", 1))
@@ -265,7 +265,7 @@ fn an_append_inside_the_verifying_walk() {
 /// at once, whose answer shows `b` for the first time, and the read a `settle` after it concludes.
 #[test]
 fn a_create_just_before_the_close_structure_only() {
-    w(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
+    watch(STRUCTURE).at(1000, Op::write("w/a", 1)).at(2001, Op::write("w/b", 1)).run().pins(
         "
         4 idle
         3005 #1 held {a=1 b=1} diff c:[a,b]
@@ -277,7 +277,7 @@ fn a_create_just_before_the_close_structure_only() {
 
 #[test]
 fn a_single_create_structure_only() {
-    w(STRUCTURE).at(1000, Op::write("w/x", 1)).run().pins(
+    watch(STRUCTURE).at(1000, Op::write("w/x", 1)).run().pins(
         "
         4 idle
         2004 #1 held {x=1} diff c:[x]
@@ -387,7 +387,7 @@ fn the_deadline_inside_a_walk_then_an_append_every_400_ms() {
 
 #[test]
 fn an_agreeing_answer_at_the_deadline_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/big.bin", 0))
         .at(1000, Op::write("w/trigger.txt", 1))
         .every(1500, 7300, 200, &Op::append("w/big.bin", 1))
@@ -452,7 +452,7 @@ fn a_file_created_under_a_per_file_watch() {
 /// `f.txt` truncated at 1500 and rewritten at 2300, inside the window `g.log` opened.
 #[test]
 fn a_truncation_inside_the_window_then_a_rewrite() {
-    w(DEFAULT)
+    watch(DEFAULT)
         .with(Op::write("w/f.txt", 8))
         .with(Op::write("w/g.log", 1))
         .at(1000, Op::append("w/g.log", 1))
@@ -474,7 +474,7 @@ fn a_truncation_inside_the_window_then_a_rewrite() {
 
 #[test]
 fn a_truncation_inside_the_window_then_a_rewrite_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/f.txt", 8))
         .at(1000, Op::write("w/trig.txt", 1))
         .at(1500, Op::truncate("w/f.txt"))
@@ -495,7 +495,7 @@ fn a_truncation_inside_the_window_then_a_rewrite_structure_only() {
 /// A delete, then an in-place rewrite inside the `settle`.
 #[test]
 fn a_delete_then_a_rewrite_inside_the_settle_structure_only() {
-    w(STRUCTURE)
+    watch(STRUCTURE)
         .with(Op::write("w/f.txt", 8))
         .with(Op::write("w/victim", 1))
         .at(1000, Op::remove("w/victim"))

@@ -35,22 +35,22 @@ const POLL: Duration = Duration::from_millis(50);
 /// One test's scratch directory: the config the daemon is handed, empty until a test writes one,
 /// and the log and the socket it makes.
 struct Sandbox {
-    _tmp: TempDir,
+    _temp_dir: TempDir,
     dir: PathBuf,
-    cfg: PathBuf,
+    config: PathBuf,
     log: PathBuf,
     socket: PathBuf,
 }
 
 impl Sandbox {
     fn new() -> Self {
-        let tmp = TempDir::new().expect("tempdir");
-        let dir = tmp.path().to_path_buf();
-        let cfg = dir.join("specter.toml");
+        let temp_dir = TempDir::new().expect("tempdir");
+        let dir = temp_dir.path().to_path_buf();
+        let config = dir.join("specter.toml");
         let log = dir.join("specter.log");
         let socket = dir.join("specter.sock");
-        fs::write(&cfg, "").expect("write empty config");
-        Self { _tmp: tmp, dir, cfg, log, socket }
+        fs::write(&config, "").expect("write empty config");
+        Self { _temp_dir: temp_dir, dir, config, log, socket }
     }
 
     /// Full daemon log contents, for failure messages. A timeline-bearing assert that dumps the
@@ -65,20 +65,20 @@ impl Sandbox {
 /// right anchor for a watch that must observe operator-driven touches without noise from the daemon's
 /// own logging or socket bookkeeping.
 fn watched_anchor(sb: &Sandbox) -> PathBuf {
-    let p = sb.dir.join("watched");
-    fs::create_dir_all(&p).expect("mkdir watched anchor");
-    p
+    let anchor = sb.dir.join("watched");
+    fs::create_dir_all(&anchor).expect("mkdir watched anchor");
+    anchor
 }
 
 /// Construct a TOML config string with one `[[watch]]` whose anchor is `anchor` and whose settle is
-/// `settle_ms`. Single-source so the per-test TOML strings stay consistent.
-fn one_watch_config(name: &str, anchor: &Path, settle_ms: u32) -> String {
+/// `settle_millis`. Single-source so the per-test TOML strings stay consistent.
+fn one_watch_config(name: &str, anchor: &Path, settle_millis: u32) -> String {
     format!(
         r#"
 [[watch]]
 name      = "{name}"
 path      = "{anchor}"
-settle    = "{settle_ms}ms"
+settle    = "{settle_millis}ms"
 actions   = [{{ exec = ["true"] }}]
 "#,
         anchor = anchor.display(),
@@ -137,7 +137,7 @@ where
         Command::new(bin)
             .arg("run")
             .arg("--config")
-            .arg(&sb.cfg)
+            .arg(&sb.config)
             .arg("--socket")
             .arg(&sb.socket)
             .args(["--log-destination", "file"])
@@ -162,7 +162,7 @@ fn wait_for_socket(socket: &Path, deadline: Duration) -> bool {
         if socket.exists() {
             // Belt-and-braces: confirm we can also actually connect. The daemon may have bound the
             // listener but not yet spawned the accept thread; one rapid connect-and-drop proves both.
-            if let Ok(_s) = UnixStream::connect(socket) {
+            if let Ok(_stream) = UnixStream::connect(socket) {
                 return true;
             }
         }
@@ -171,15 +171,17 @@ fn wait_for_socket(socket: &Path, deadline: Duration) -> bool {
     false
 }
 
-/// Poll `log` until `pred` matches the file's current contents, or `deadline` elapses. Returns the
-/// matching contents on success, `None` on timeout.
-fn wait_for_log<F: Fn(&str) -> bool>(log: &Path, pred: F, deadline: Duration) -> Option<String> {
+/// Poll `log` until `predicate` matches the file's current contents, or `deadline` elapses. Returns
+/// the matching contents on success, `None` on timeout.
+fn wait_for_log<F: Fn(&str) -> bool>(
+    log: &Path, predicate: F, deadline: Duration,
+) -> Option<String> {
     let stop = Instant::now() + deadline;
     while Instant::now() < stop {
-        if let Ok(s) = fs::read_to_string(log)
-            && pred(&s)
+        if let Ok(contents) = fs::read_to_string(log)
+            && predicate(&contents)
         {
-            return Some(s);
+            return Some(contents);
         }
         thread::sleep(POLL);
     }

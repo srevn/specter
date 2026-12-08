@@ -313,8 +313,8 @@ mod tests {
         at
     }
 
-    fn path(p: &str) -> WirePath {
-        WirePath::from(Path::new(p))
+    fn path(path: &str) -> WirePath {
+        WirePath::from(Path::new(path))
     }
 
     /// A watch walked from rest through a run says, at each state, the wait that governs it: a burst
@@ -577,7 +577,7 @@ mod tests {
             },
             other => panic!("expected {name} active, got {other:?}"),
         };
-        let max_settle_ms = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
+        let max_settle_millis = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
         let holds_none = |unannounced, entry| WireUnwatchedEntries {
             unannounced: WireClassSet(unannounced),
             entries: WireSome { count: 1, first: vec![path(entry)] },
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(
             mask("both"),
             (
-                max_settle_ms,
+                max_settle_millis,
                 WireClassSet(ClassSet::SUBTREE_CHANGES),
                 holds_none(ClassSet::EMPTY, "/both/a"),
             ),
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(
             mask("dirs"),
             (
-                max_settle_ms,
+                max_settle_millis,
                 WireClassSet(ClassSet::STRUCTURE),
                 holds_none(ClassSet::CONTENT, "/dirs/d")
             ),
@@ -606,8 +606,8 @@ mod tests {
     /// `last_fired_at` is `None` until first fire.
     #[test]
     fn show_active_returns_full_details() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let config = config_from_watches(&[("watched", tmp.path().to_str().unwrap(), true)]);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = config_from_watches(&[("watched", temp_dir.path().to_str().unwrap(), true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
 
         let resource = show(
@@ -619,12 +619,12 @@ mod tests {
             Instant::now(),
         );
         match resource {
-            ShowResponse::Active(d) => {
-                assert_eq!(d.name, "watched");
-                assert!(d.state.is_some(), "attached Sub's Profile lookup populates state");
-                assert!(d.anchor.is_some(), "attached Sub has resolved anchor path");
-                assert!(d.minted_by.is_none(), "static Sub has no minted_by");
-                match d.reaction {
+            ShowResponse::Active(details) => {
+                assert_eq!(details.name, "watched");
+                assert!(details.state.is_some(), "attached Sub's Profile lookup populates state");
+                assert!(details.anchor.is_some(), "attached Sub has resolved anchor path");
+                assert!(details.minted_by.is_none(), "static Sub has no minted_by");
+                match details.reaction {
                     WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
                         assert_eq!(fire_count, 0, "never fired");
                         assert!(last_fired_at.is_none(), "never fired ⇒ None");
@@ -647,8 +647,11 @@ mod tests {
         let guard = EngineGuard::wrap(engine);
         let resource =
             show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "w", Instant::now());
-        let ShowResponse::Active(d) = resource else { panic!("expected Active, got {resource:?}") };
-        let WireReaction::Spawn { fire_count, dedup_suppressed_count, .. } = d.reaction else {
+        let ShowResponse::Active(details) = resource else {
+            panic!("expected Active, got {resource:?}")
+        };
+        let WireReaction::Spawn { fire_count, dedup_suppressed_count, .. } = details.reaction
+        else {
             panic!("a static watch projects Spawn")
         };
         assert_eq!((fire_count, dedup_suppressed_count), (0, 1));
@@ -660,15 +663,18 @@ mod tests {
     fn show_says_how_the_last_run_ended() {
         let (engine, config, at) = ran(EffectOutcome::Failed(Termination::Exit(3)));
         let guard = EngineGuard::wrap(engine);
-        let ds = fresh_state();
-        let resource = show(guard.engine(), &ds, &BTreeSet::new(), &config, "w", Instant::now());
-        let ShowResponse::Active(d) = resource else { panic!("expected Active, got {resource:?}") };
-        let WireReaction::Spawn { last_run, .. } = d.reaction else {
+        let driver_state = fresh_state();
+        let resource =
+            show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", Instant::now());
+        let ShowResponse::Active(details) = resource else {
+            panic!("expected Active, got {resource:?}")
+        };
+        let WireReaction::Spawn { last_run, .. } = details.reaction else {
             panic!("a static watch projects Spawn")
         };
         let last = WireTermination::Exit { code: 3 };
         let failures = Some(WireFailures { failed: NonZeroU32::MIN, last });
-        let at = project_wall(&ds, at);
+        let at = project_wall(&driver_state, at);
         assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
     }
 
@@ -743,9 +749,9 @@ mod tests {
     /// returns Active — engine wins the precedence ladder. Pins the resolution order.
     #[test]
     fn show_engine_wins_over_disabled_sources_on_name_conflict() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
         // The TOML carries `engaged` enabled, so engine attaches it.
-        let config = config_from_watches(&[("engaged", tmp.path().to_str().unwrap(), true)]);
+        let config = config_from_watches(&[("engaged", temp_dir.path().to_str().unwrap(), true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
         let mut disabled = BTreeSet::new();
         // Hypothetical race: operator pushed `disable engaged` and the projection raced ahead of
@@ -767,8 +773,8 @@ mod tests {
     /// duration`, so a `now` before it is live and a `now` past it is inert.
     #[test]
     fn show_absorb_window_live_gated_by_now() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let config = config_from_watches(&[("watched", tmp.path().to_str().unwrap(), true)]);
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = config_from_watches(&[("watched", temp_dir.path().to_str().unwrap(), true)]);
         let mut engine = engine_with(&config);
         let sub = engine.subs().find_by_name("watched").expect("watched attached");
 
@@ -820,25 +826,31 @@ mod tests {
             let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, armed_at);
         }
         let guard = EngineGuard::wrap(engine);
-        let ds = fresh_state();
+        let driver_state = fresh_state();
         let empty = Config::from_str("").expect("empty");
-        let minted_absorbing =
-            |now| match show(guard.engine(), &ds, &BTreeSet::new(), &empty, "disc", now) {
-                ShowResponse::Active(d) => match d.reaction {
-                    WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
-                    other @ WireReaction::Spawn { .. } => {
-                        panic!("expected a mint row, got {other:?}")
-                    }
-                },
-                other => panic!("expected Active, got {other:?}"),
-            };
+        let minted_absorbing = |now| match show(
+            guard.engine(),
+            &driver_state,
+            &BTreeSet::new(),
+            &empty,
+            "disc",
+            now,
+        ) {
+            ShowResponse::Active(d) => match d.reaction {
+                WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
+                other @ WireReaction::Spawn { .. } => {
+                    panic!("expected a mint row, got {other:?}")
+                }
+            },
+            other => panic!("expected Active, got {other:?}"),
+        };
 
         let summary = minted_absorbing(armed_at + Duration::from_secs(2)).expect("two are live");
         assert_eq!(summary.armed, 2, "a window past its expiry is not counted");
         assert_eq!(
             summary.last,
             WireAbsorbWindow {
-                expiry: project_wall(&ds, armed_at + Duration::from_mins(2)),
+                expiry: project_wall(&driver_state, armed_at + Duration::from_mins(2)),
                 mode: WireAbsorbMode::PersistUntil,
             },
             "the window that lapses last",
@@ -866,14 +878,22 @@ mod tests {
             "disc@/srv/a",
             Instant::now(),
         );
-        let ShowResponse::Active(d) = resource else { panic!("expected Active, got {resource:?}") };
-        assert_eq!((d.sub, d.minted_by), (WireId::from(minted), Some(WireId::from(template))));
-        assert!(
-            matches!(d.state, Some(WireState::Verifying { .. })),
-            "its own Seed reads: {:?}",
-            d.state,
+        let ShowResponse::Active(details) = resource else {
+            panic!("expected Active, got {resource:?}")
+        };
+        assert_eq!(
+            (details.sub, details.minted_by),
+            (WireId::from(minted), Some(WireId::from(template)))
         );
-        assert!(matches!(d.reaction, WireReaction::Spawn { .. }), "it runs the template's actions");
+        assert!(
+            matches!(details.state, Some(WireState::Verifying { .. })),
+            "its own Seed reads: {:?}",
+            details.state,
+        );
+        assert!(
+            matches!(details.reaction, WireReaction::Spawn { .. }),
+            "it runs the template's actions"
+        );
     }
 
     /// A discovery **template** is operator-declared (no `minted_by`), so `show` resolves it `Active`
@@ -881,8 +901,8 @@ mod tests {
     /// lowering: a glob-bearing path lowers to a template.
     #[test]
     fn show_discovery_template_returns_active() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let pattern = format!("{}/{{a,b}}/access.log", tmp.path().display());
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let pattern = format!("{}/{{a,b}}/access.log", temp_dir.path().display());
         let config = config_from_watches(&[("disc", &pattern, true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
         let sub = guard.engine().subs().find_by_name("disc").expect("template attached");
@@ -894,10 +914,10 @@ mod tests {
         let resource =
             show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "disc", Instant::now());
         match resource {
-            ShowResponse::Active(d) => {
-                assert_eq!(d.name, "disc");
-                assert!(d.minted_by.is_none(), "a template is operator-declared, not minted");
-                match d.reaction {
+            ShowResponse::Active(details) => {
+                assert_eq!(details.name, "disc");
+                assert!(details.minted_by.is_none(), "a template is operator-declared, not minted");
+                match details.reaction {
                     WireReaction::Mint {
                         minted_live,
                         minted_program,

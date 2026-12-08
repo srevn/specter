@@ -262,10 +262,10 @@ mod tests {
     }
 
     /// The lines `say`'s events wrote on a thread named `thread`, to a log of every level painted
-    /// by `sty`: each the one write its event made, its time taken out by [`untimed`].
-    fn lines(thread: &str, sty: Styler, say: fn()) -> Vec<String> {
+    /// by `styler`: each the one write its event made, its time taken out by [`untimed`].
+    fn lines(thread: &str, styler: Styler, say: fn()) -> Vec<String> {
         let (said, heard) = channel::unbounded();
-        let (log, _) = subscriber(LogLevel::Trace, LineSender(said), sty);
+        let (log, _) = subscriber(LogLevel::Trace, LineSender(said), styler);
         thread::Builder::new()
             .name(thread.to_owned())
             // A scoped default is its thread's alone: the thread that says the events sets it.
@@ -293,14 +293,14 @@ mod tests {
     /// A log file's lines carry no colour, whatever stderr is.
     #[test]
     fn a_log_files_lines_carry_no_colour() {
-        let tmp = TempDir::new().expect("tempdir");
-        let path = tmp.path().join("specter.log");
-        let cfg = LogConfig {
+        let temp_dir = TempDir::new().expect("tempdir");
+        let path = temp_dir.path().join("specter.log");
+        let log_config = LogConfig {
             level: LogLevel::Info,
             destination: LogDestination::File,
             path: Some(path.clone()),
         };
-        let (log, _, _guard) = build(&cfg).expect("the log file opens");
+        let (log, _, _guard) = build(&log_config).expect("the log file opens");
         tracing::dispatcher::with_default(&log, || tracing::warn!(count = 1, "a warning"));
         // Read again until the writer, on a thread of its own, has written the line.
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -319,16 +319,16 @@ mod tests {
     fn open_failure_error_includes_path() {
         // ENOENT on the parent directory should surface a message that names the offending log path,
         // not just "No such file or directory" — operators need to see which file failed.
-        let cfg = LogConfig {
+        let log_config = LogConfig {
             level: LogLevel::Info,
             destination: LogDestination::File,
             path: Some(PathBuf::from("/nonexistent-parent-x9z/specter.log")),
         };
-        let err = build(&cfg).expect_err("nonexistent parent should fail");
-        let msg = err.to_string();
+        let error = build(&log_config).expect_err("nonexistent parent should fail");
+        let message = error.to_string();
         assert!(
-            msg.contains("/nonexistent-parent-x9z/specter.log"),
-            "error message must contain the path; got: {msg}",
+            message.contains("/nonexistent-parent-x9z/specter.log"),
+            "error message must contain the path; got: {message}",
         );
     }
 

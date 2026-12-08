@@ -238,9 +238,9 @@ mod tests {
     #[test]
     fn profile_returns_owning_profile_for_both_variants() {
         let (profile, sub, resource) = (key(7), key(11), key(13));
-        let perfile = EffectKey::PerFile { sub, profile, resource };
+        let per_file = EffectKey::PerFile { sub, profile, resource };
         let subtree = EffectKey::Subtree { sub, profile };
-        assert_eq!(perfile.profile(), profile, "PerFile.profile() returns the owning Profile");
+        assert_eq!(per_file.profile(), profile, "PerFile.profile() returns the owning Profile");
         assert_eq!(subtree.profile(), profile, "Subtree.profile() returns the owning Profile");
     }
 }

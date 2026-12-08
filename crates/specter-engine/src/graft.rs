@@ -690,13 +690,13 @@ mod tests {
             .expect("the splice reaches the root");
         assert_eq!(commit.diff, Diff::all_created(&response));
         assert_eq!(commit.prior, PriorView::Nothing, "the view held nothing at the root");
-        let p = profiles.get(profile).unwrap();
-        assert!(p.view().is_some());
-        let view = p.view().unwrap();
-        let TreeSnapshot::Dir(arc) = view else {
+        let live = profiles.get(profile).unwrap();
+        assert!(live.view().is_some());
+        let view = live.view().unwrap();
+        let TreeSnapshot::Dir(listing) = view else {
             panic!("expected Dir snapshot");
         };
-        assert_eq!(arc.dir_hash(), response.dir_hash());
+        assert_eq!(listing.dir_hash(), response.dir_hash());
     }
 
     #[test]
@@ -854,7 +854,8 @@ mod tests {
         let mut seeded = StepOutput::default();
         graft(profile, root, &view, &mut tree, &mut profiles, &mut seeded)
             .expect("the splice reaches the root");
-        let slot = |rel| find_descendant(&tree, root, rel).expect("a slot the view holds");
+        let slot =
+            |relative| find_descendant(&tree, root, relative).expect("a slot the view holds");
         let [target, below, refused, theirs, elsewhere] =
             ["target", "target/below", "target/refused", "target/theirs", "other/elsewhere"]
                 .map(slot);
@@ -911,9 +912,9 @@ mod tests {
         let commit = graft(profile, b, &response, &mut tree, &mut profiles, &mut out);
         assert!(commit.is_none(), "a splice that cannot reach its target applies nothing");
 
-        let has_diag = out.diagnostics.iter().any(|d| {
+        let has_diagnostic = out.diagnostics.iter().any(|diagnostic| {
             matches!(
-                d,
+                diagnostic,
                 specter_core::Diagnostic::SpliceCrossedUncovered {
                     profile: p,
                     target,
@@ -923,15 +924,15 @@ mod tests {
             )
         });
         assert!(
-            has_diag,
+            has_diagnostic,
             "graft must emit SpliceCrossedUncovered with \
              cause=IntermediateUncovered when splice can't navigate the \
              snapshot's coverage path through a `DirChild::Uncovered` \
              intermediate",
         );
 
-        let p = profiles.get(profile).unwrap();
-        let current_arc = p.view_dir().expect("expected Dir snapshot");
+        let live = profiles.get(profile).unwrap();
+        let current_arc = live.view_dir().expect("expected Dir snapshot");
         assert!(
             Arc::ptr_eq(current_arc, &prior_current),
             "graft leaves Profile::view's Arc handle untouched on CrossedUncovered",

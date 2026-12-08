@@ -120,13 +120,16 @@ mod tests {
     /// caught here rather than as a subtle behaviour drift.
     #[test]
     fn ord_compares_inode_first_then_device() {
-        let a = FsIdentity::synthetic(1, 99);
-        let b = FsIdentity::synthetic(2, 0);
-        assert!(a < b, "inode dominates ord even when a.device > b.device");
+        let lower_inode = FsIdentity::synthetic(1, 99);
+        let higher_inode = FsIdentity::synthetic(2, 0);
+        assert!(
+            lower_inode < higher_inode,
+            "inode dominates ord even when lower_inode.device > higher_inode.device"
+        );
 
-        let c = FsIdentity::synthetic(1, 99);
-        let d = FsIdentity::synthetic(1, 100);
-        assert!(c < d, "device breaks ties when inodes are equal");
+        let lower_device = FsIdentity::synthetic(1, 99);
+        let higher_device = FsIdentity::synthetic(1, 100);
+        assert!(lower_device < higher_device, "device breaks ties when inodes are equal");
     }
 
     /// `encode_into` emits the `inode` then `device` `u64` byte stream — each as a little-endian

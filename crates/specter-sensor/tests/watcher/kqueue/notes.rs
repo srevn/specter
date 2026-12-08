@@ -95,13 +95,13 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 16] {
 /// Each operation on a file of its own, watched under `events`; what its slot drew, against the
 /// corpus's `column`.
 fn run_the_corpus(events: ClassSet, column: usize) {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let cases: Vec<(Op, PathBuf, PathBuf, ResourceId, Option<FsEvent>)> = (0..)
         .zip(corpus())
-        .map(|(i, (op, expected))| {
-            let f = tmp.path().join(format!("o{i:02}"));
-            let f2 = tmp.path().join(format!("o{i:02}-second"));
+        .map(|(index, (op, expected))| {
+            let f = temp_dir.path().join(format!("o{index:02}"));
+            let f2 = temp_dir.path().join(format!("o{index:02}-second"));
             match op {
                 Op::Run => {
                     fs::write(&f, "#!/bin/sh\nexit 0\n").unwrap();
@@ -112,19 +112,19 @@ fn run_the_corpus(events: ClassSet, column: usize) {
             if matches!(op, Op::UnlinkSecond) {
                 fs::hard_link(&f, &f2).unwrap();
             }
-            let resource = key(i + 1);
-            let placed = w.watch(resource, &Arc::from(f.as_path()), events);
+            let resource = key(index + 1);
+            let placed = watcher.watch(resource, &Arc::from(f.as_path()), events);
             assert!(matches!(placed, WatchOutcome::Placed(_)), "{op:?}: {placed:?}");
             (op, f, f2, resource, expected[column])
         })
         .collect();
-    let quiet = drain_for(&mut w, Duration::from_millis(100));
+    let quiet = drain_for(&mut watcher, Duration::from_millis(100));
     assert!(quiet.is_empty(), "the watches alone raised {quiet:?}");
 
     for (op, f, f2, ..) in &cases {
         op.apply(f, f2).unwrap_or_else(|e| panic!("{op:?}: {e}"));
     }
-    let drawn = drain_for(&mut w, Duration::from_millis(300));
+    let drawn = drain_for(&mut watcher, Duration::from_millis(300));
     let wrong: Vec<_> = cases
         .iter()
         .filter_map(|&(op, _, _, resource, expected)| {

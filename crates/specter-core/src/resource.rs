@@ -332,9 +332,9 @@ mod tests {
         for role in
             [ResourceRole::User, ResourceRole::WatchRootParent, ResourceRole::DescentScaffold]
         {
-            let r = Resource::new(None, dummy_segment(), role, dummy_path());
+            let resource = Resource::new(None, dummy_segment(), role, dummy_path());
             assert!(
-                !r.has_anchors(),
+                !resource.has_anchors(),
                 "role-only retention was dropped; fresh {role:?} slot is not anchored",
             );
         }
@@ -342,17 +342,17 @@ mod tests {
 
     #[test]
     fn anchored_when_children_present() {
-        let mut r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        let child_seg = dummy_segment();
-        r.children.insert(child_seg, ResourceId::default());
-        assert!(r.has_anchors());
+        let mut resource = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
+        let child_segment = dummy_segment();
+        resource.children.insert(child_segment, ResourceId::default());
+        assert!(resource.has_anchors());
     }
 
     #[test]
     fn anchored_when_profiles_present() {
-        let mut r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        r.profiles.push((42, ProfileId::default()));
-        assert!(r.has_anchors());
+        let mut resource = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
+        resource.profiles.push((42, ProfileId::default()));
+        assert!(resource.has_anchors());
     }
 
     /// `is_disk_observed` is the disk-honest test the engine's attach-time prefix resolution uses
@@ -365,25 +365,32 @@ mod tests {
     fn is_disk_observed_reads_kind_or_claim_not_bare_existence() {
         // Never-observed scaffold: Unknown kind, no contribution. The bug F-MED-3 closed treated
         // this as pre-existing.
-        let mut r =
+        let mut scaffold =
             Resource::new(None, dummy_segment(), ResourceRole::DescentScaffold, dummy_path());
-        assert!(!r.is_disk_observed(), "Unknown + unclaimed ⇒ not disk-observed");
+        assert!(!scaffold.is_disk_observed(), "Unknown + unclaimed ⇒ not disk-observed");
 
         // A profile back-ref (the parked anchor's retention) is not a disk signal on its own.
-        r.profiles.push((7, ProfileId::default()));
-        assert!(!r.is_disk_observed(), "a profile back-ref is retention, not a disk observation");
+        scaffold.profiles.push((7, ProfileId::default()));
+        assert!(
+            !scaffold.is_disk_observed(),
+            "a profile back-ref is retention, not a disk observation"
+        );
 
         // The claim disjunct: a contribution (e.g. a descent prefix's) marks the slot observed even
         // while its kind is still Unknown — the load-bearing FS-root-as-prefix case.
-        r.contributions
+        scaffold
+            .contributions
             .insert(ContribKey::DescentPrefix(ProfileId::default()), ClassSet::STRUCTURE);
-        assert!(r.is_disk_observed(), "a live claim ⇒ disk-observed even at Unknown kind");
+        assert!(scaffold.is_disk_observed(), "a live claim ⇒ disk-observed even at Unknown kind");
 
         // The kind disjunct, in isolation: a classified slot with no claim is observed.
-        let mut k = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        k.kind = ResourceKind::Dir;
-        assert!(!k.is_claimed());
-        assert!(r.is_disk_observed() && k.is_disk_observed(), "classified kind ⇒ disk-observed");
+        let mut classified = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
+        classified.kind = ResourceKind::Dir;
+        assert!(!classified.is_claimed());
+        assert!(
+            scaffold.is_disk_observed() && classified.is_disk_observed(),
+            "classified kind ⇒ disk-observed"
+        );
     }
 
     #[test]
@@ -403,24 +410,25 @@ mod tests {
     /// `watch_demand()` returns `0`.
     #[test]
     fn fresh_resource_events_union_is_empty() {
-        let r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        assert_eq!(r.events_union(), ClassSet::EMPTY);
-        assert_eq!(r.watch_demand(), 0);
-        assert!(!r.is_claimed());
+        let resource = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
+        assert_eq!(resource.events_union(), ClassSet::EMPTY);
+        assert_eq!(resource.watch_demand(), 0);
+        assert!(!resource.is_claimed());
     }
 
     /// `watch_demand()` counts distinct contributors; `events_union()` OR-folds their masks. Two
     /// contributors with disjoint masks produce a union containing both.
     #[test]
     fn contributions_map_yields_count_and_union() {
-        let mut r = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
-        r.contributions.insert(ContribKey::Anchor(ProfileId::default()), ClassSet::CONTENT);
+        let mut resource = Resource::new(None, dummy_segment(), ResourceRole::User, dummy_path());
+        resource.contributions.insert(ContribKey::Anchor(ProfileId::default()), ClassSet::CONTENT);
         // A second `Anchor` from a different Profile would normally collide on the slotmap key; use
         // a distinct [`ContribKey`] variant to keep the test free of slotmap setup boilerplate.
-        r.contributions
+        resource
+            .contributions
             .insert(ContribKey::WatchRootParent(ProfileId::default()), ClassSet::STRUCTURE);
-        assert_eq!(r.watch_demand(), 2);
-        assert_eq!(r.events_union(), ClassSet::CONTENT | ClassSet::STRUCTURE);
-        assert!(r.is_claimed());
+        assert_eq!(resource.watch_demand(), 2);
+        assert_eq!(resource.events_union(), ClassSet::CONTENT | ClassSet::STRUCTURE);
+        assert!(resource.is_claimed());
     }
 }

@@ -363,12 +363,12 @@ mod tests {
             failure: WireProbeFailure::Denied { errno: 13 },
         };
         let breach = WireDiagnostic::WalkerContractViolated { owner: WireId(1) };
-        for (diag, word, tag) in [
+        for (diagnostic, word, tag) in [
             (fired, style::level(WireLevel::Info), style::FIRED),
             (failed, style::level(WireLevel::Warn), style::level(WireLevel::Warn)),
             (breach, style::level(WireLevel::Error), style::level(WireLevel::Error)),
         ] {
-            let line = WireLine::new(at(), diag);
+            let line = WireLine::new(at(), diagnostic);
             let (level, name) = (line.level().as_str(), line.diagnostic().variant_name());
             let mut active = String::new();
             render(&mut active, &line, Styler::Active);

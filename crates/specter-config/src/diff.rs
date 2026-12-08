@@ -86,13 +86,13 @@ mod tests {
 
     const ROOT: &str = "/";
 
-    fn cfg(blocks: &[&str]) -> Config {
-        let mut s = String::new();
-        for b in blocks {
-            s.push_str(b);
-            s.push('\n');
+    fn config(blocks: &[&str]) -> Config {
+        let mut toml = String::new();
+        for block in blocks {
+            toml.push_str(block);
+            toml.push('\n');
         }
-        Config::from_str(&s).expect("config valid")
+        Config::from_str(&toml).expect("config valid")
     }
 
     fn block(name: &str, exec: &str) -> String {
@@ -110,13 +110,13 @@ mod tests {
         )
     }
 
-    fn dyn_block(name: &str, pattern: &str, exec: &str) -> String {
+    fn dynamic_block(name: &str, pattern: &str, exec: &str) -> String {
         format!(
             "[[watch]]\nname = \"{name}\"\npath = \"{pattern}\"\nactions = [{{ exec = [\"{exec}\"] }}]"
         )
     }
 
-    fn dyn_block_full(name: &str, pattern: &str, exec: &str, settle: &str) -> String {
+    fn dynamic_block_full(name: &str, pattern: &str, exec: &str, settle: &str) -> String {
         format!(
             "[[watch]]\nname = \"{name}\"\npath = \"{pattern}\"\n\
              actions = [{{ exec = [\"{exec}\"] }}]\nsettle = \"{settle}\"\n",
@@ -127,122 +127,122 @@ mod tests {
 
     #[test]
     fn empty_vs_empty_is_no_diff() {
-        let a = cfg(&[]);
-        let b = cfg(&[]);
-        let d = diff(&a, &b);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let old = config(&[]);
+        let new = config(&[]);
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     #[test]
     fn add_only_populates_added_in_source_order() {
-        let old = cfg(&[]);
+        let old = config(&[]);
         let new_blocks = [block("a", "echo"), block("b", "echo")];
         let refs: Vec<&str> = new_blocks.iter().map(String::as_str).collect();
-        let new = cfg(&refs);
+        let new = config(&refs);
 
-        let d = diff(&old, &new);
-        assert_eq!(d.added.len(), 2);
-        assert_eq!(d.added[0].name, "a");
-        assert_eq!(d.added[1].name, "b");
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let diff = diff(&old, &new);
+        assert_eq!(diff.added.len(), 2);
+        assert_eq!(diff.added[0].name, "a");
+        assert_eq!(diff.added[1].name, "b");
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     #[test]
     fn remove_only_populates_removed_with_watch_name() {
         let old_blocks = [block("a", "echo")];
         let refs: Vec<&str> = old_blocks.iter().map(String::as_str).collect();
-        let old = cfg(&refs);
-        let new = cfg(&[]);
+        let old = config(&refs);
+        let new = config(&[]);
 
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, vec![CompactString::from("a")]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, vec![CompactString::from("a")]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     #[test]
     fn identical_configs_yield_empty_diff() {
         let blocks = [block("a", "echo")];
         let refs: Vec<&str> = blocks.iter().map(String::as_str).collect();
-        let a = cfg(&refs);
-        let b = cfg(&refs);
-        let d = diff(&a, &b);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let old = config(&refs);
+        let new = config(&refs);
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// Command change ⇒ per-Sub field only ⇒ `modified_parameters`. The identity bucket stays empty:
     /// the partition is exhaustive and disjoint per watch name.
     #[test]
-    fn different_command_lands_in_modified_params() {
+    fn different_command_lands_in_modified_parameters() {
         let old_blocks = [block("a", "echo")];
         let new_blocks = [block("a", "fmt")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_parameters.len(), 1);
-        assert_eq!(d.modified_parameters[0].name, "a");
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert_eq!(diff.modified_parameters.len(), 1);
+        assert_eq!(diff.modified_parameters[0].name, "a");
     }
 
     #[test]
     fn add_remove_modify_mix() {
         let old_blocks = [block("a", "echo"), block("b", "echo"), block("c", "echo")];
         let new_blocks = [block("a", "fmt"), block("c", "echo"), block("d", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
+        let diff = diff(&old, &new);
 
-        assert_eq!(d.added.len(), 1);
-        assert_eq!(d.added[0].name, "d");
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].name, "d");
 
-        assert_eq!(d.removed, vec![CompactString::from("b")]);
+        assert_eq!(diff.removed, vec![CompactString::from("b")]);
 
         // `block("a", "echo") → block("a", "fmt")` is a program-only change ⇒ `modified_parameters`.
-        assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_parameters.len(), 1);
-        assert_eq!(d.modified_parameters[0].name, "a");
+        assert!(diff.modified_identity.is_empty());
+        assert_eq!(diff.modified_parameters.len(), 1);
+        assert_eq!(diff.modified_parameters[0].name, "a");
     }
 
     #[test]
     fn reorder_only_yields_empty_diff() {
         let order_a = [block("a", "echo"), block("b", "echo")];
         let order_b = [block("b", "echo"), block("a", "echo")];
-        let old = cfg(&order_a.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&order_b.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&order_a.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&order_b.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     #[test]
     fn rename_yields_added_plus_removed() {
         let old_blocks = [block("a", "echo")];
         let new_blocks = [block("z", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert_eq!(d.added.len(), 1);
-        assert_eq!(d.added[0].name, "z");
-        assert_eq!(d.removed, vec![CompactString::from("a")]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let diff = diff(&old, &new);
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].name, "z");
+        assert_eq!(diff.removed, vec![CompactString::from("a")]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// `settle` is a per-Sub field, not a Profile-identity field ⇒ `modified_parameters`. Pinning
@@ -250,44 +250,44 @@ mod tests {
     /// this case through `modified_identity` (detach+attach with baseline loss) instead of in-place
     /// rebind.
     #[test]
-    fn settle_change_lands_in_modified_params() {
+    fn settle_change_lands_in_modified_parameters() {
         let old_blocks = [block_full("a", "echo", "200ms")];
         let new_blocks = [block_full("a", "echo", "500ms")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_parameters.len(), 1);
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert_eq!(diff.modified_parameters.len(), 1);
     }
 
     #[test]
     fn removed_sorted_by_name() {
         let old_blocks = [block("c", "echo"), block("a", "echo"), block("b", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&[]);
-        let d = diff(&old, &new);
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&[]);
+        let diff = diff(&old, &new);
         assert_eq!(
-            d.removed,
+            diff.removed,
             vec![CompactString::from("a"), CompactString::from("b"), CompactString::from("c"),]
         );
     }
 
     #[test]
-    fn modified_params_sorted_by_name() {
+    fn modified_parameters_sorted_by_name() {
         let old_blocks = [block("b", "echo"), block("a", "echo")];
         let new_blocks = [block("b", "fmt"), block("a", "fmt")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let d = diff(&old, &new);
-        let order: Vec<&str> = d.modified_parameters.iter().map(|r| r.name.as_str()).collect();
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let diff = diff(&old, &new);
+        let order: Vec<&str> = diff.modified_parameters.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(order, vec!["a", "b"]);
     }
 
     /// `events` folds into `ProfileIdentity::config_hash` ⇒ `modified_identity`. Same role guard as
-    /// [`settle_change_lands_in_modified_params`]: pinning the bucket makes a future
+    /// [`settle_change_lands_in_modified_parameters`]: pinning the bucket makes a future
     /// identity-into-params drift visible at the diff layer.
     #[test]
     fn events_change_lands_in_modified_identity() {
@@ -296,16 +296,16 @@ mod tests {
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\n\
              actions = [{{ exec = [\"echo\"] }}]\nevents = [\"content\"]"
         )];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_parameters.is_empty());
-        assert_eq!(d.modified_identity.len(), 1);
-        assert_eq!(d.modified_identity[0].name, "a");
-        assert_eq!(d.modified_identity[0].events, specter_core::ClassSet::CONTENT);
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_parameters.is_empty());
+        assert_eq!(diff.modified_identity.len(), 1);
+        assert_eq!(diff.modified_identity[0].name, "a");
+        assert_eq!(diff.modified_identity[0].events, specter_core::ClassSet::CONTENT);
     }
 
     #[test]
@@ -317,11 +317,15 @@ mod tests {
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\n\
              actions = [{{ exec = [\"echo\"] }}]\nevents = [\"structure\", \"content\"]"
         )];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let d = diff(&old, &new);
-        assert!(d.modified_identity.is_empty(), "identity bucket: {:?}", d.modified_identity);
-        assert!(d.modified_parameters.is_empty(), "parameters bucket: {:?}", d.modified_parameters);
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let diff = diff(&old, &new);
+        assert!(diff.modified_identity.is_empty(), "identity bucket: {:?}", diff.modified_identity);
+        assert!(
+            diff.modified_parameters.is_empty(),
+            "parameters bucket: {:?}",
+            diff.modified_parameters
+        );
     }
 
     #[test]
@@ -336,11 +340,15 @@ mod tests {
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\n\
              actions = [{{ exec = [\"echo\"] }}]\nevents = [\"content\", \"structure\"]"
         )];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let d = diff(&old, &new);
-        assert!(d.modified_identity.is_empty(), "identity bucket: {:?}", d.modified_identity);
-        assert!(d.modified_parameters.is_empty(), "parameters bucket: {:?}", d.modified_parameters);
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let diff = diff(&old, &new);
+        assert!(diff.modified_identity.is_empty(), "identity bucket: {:?}", diff.modified_identity);
+        assert!(
+            diff.modified_parameters.is_empty(),
+            "parameters bucket: {:?}",
+            diff.modified_parameters
+        );
     }
 
     /// `scan` (recursive flag) folds into `ProfileIdentity::config_hash` ⇒ `modified_identity`. Same
@@ -355,13 +363,13 @@ mod tests {
             "[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\n\
              actions = [{{ exec = [\"echo\"] }}]\nrecursive = false\n",
         )];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.modified_parameters.is_empty());
-        assert_eq!(d.modified_identity.len(), 1);
-        assert_eq!(d.modified_identity[0].name, "a");
+        let diff = diff(&old, &new);
+        assert!(diff.modified_parameters.is_empty());
+        assert_eq!(diff.modified_identity.len(), 1);
+        assert_eq!(diff.modified_identity[0].name, "a");
     }
 
     // ---- Discovery (dynamic) side ----
@@ -370,53 +378,55 @@ mod tests {
     /// to their patterns. Nothing on the old side, so no removed / modified entries.
     #[test]
     fn discovery_added_populates_added_in_source_order() {
-        let old = cfg(&[]);
-        let new_blocks =
-            [dyn_block("logs", "/srv/log/*", "echo"), dyn_block("sites", "/srv/*/site", "fmt")];
+        let old = config(&[]);
+        let new_blocks = [
+            dynamic_block("logs", "/srv/log/*", "echo"),
+            dynamic_block("sites", "/srv/*/site", "fmt"),
+        ];
         let refs: Vec<&str> = new_blocks.iter().map(String::as_str).collect();
-        let new = cfg(&refs);
+        let new = config(&refs);
 
-        let d = diff(&old, &new);
-        assert_eq!(d.added.len(), 2);
-        assert_eq!(d.added[0].name, "logs");
-        assert_eq!(d.added[1].name, "sites");
-        assert!(d.added.iter().all(|r| matches!(r.target, SubAttachTarget::Pattern(_))));
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let diff = diff(&old, &new);
+        assert_eq!(diff.added.len(), 2);
+        assert_eq!(diff.added[0].name, "logs");
+        assert_eq!(diff.added[1].name, "sites");
+        assert!(diff.added.iter().all(|r| matches!(r.target, SubAttachTarget::Pattern(_))));
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// Removing a dynamic [[watch]] populates `removed` with the operator name — the engine's detach
     /// cascade reaps the minted set from the template Sub.
     #[test]
     fn discovery_removed_populates_removed_with_name() {
-        let old_blocks = [dyn_block("logs", "/srv/log/*", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&[]);
+        let old_blocks = [dynamic_block("logs", "/srv/log/*", "echo")];
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&[]);
 
-        let d = diff(&old, &new);
-        assert_eq!(d.removed, vec![CompactString::from("logs")]);
-        assert!(d.added.is_empty());
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let diff = diff(&old, &new);
+        assert_eq!(diff.removed, vec![CompactString::from("logs")]);
+        assert!(diff.added.is_empty());
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// A **program-only** change on a dynamic pair lands in `modified_parameters`, as the same edit
-    /// on a static spec does (see [`different_command_lands_in_modified_params`]): the engine rebinds
-    /// the template and the set it minted in place.
+    /// on a static spec does (see [`different_command_lands_in_modified_parameters`]): the engine
+    /// rebinds the template and the set it minted in place.
     #[test]
-    fn discovery_command_change_lands_in_modified_params() {
-        let old_blocks = [dyn_block("logs", "/srv/log/*", "echo")];
-        let new_blocks = [dyn_block("logs", "/srv/log/*", "fmt")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+    fn discovery_command_change_lands_in_modified_parameters() {
+        let old_blocks = [dynamic_block("logs", "/srv/log/*", "echo")];
+        let new_blocks = [dynamic_block("logs", "/srv/log/*", "fmt")];
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_parameters.len(), 1);
-        assert_eq!(d.modified_parameters[0].name, "logs");
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert_eq!(diff.modified_parameters.len(), 1);
+        assert_eq!(diff.modified_parameters[0].name, "logs");
     }
 
     /// Pattern source change re-anchors the discovery Profile; diff surfaces it as
@@ -424,14 +434,14 @@ mod tests {
     /// the old minted set and re-mints against the new pattern.
     #[test]
     fn discovery_pattern_change_lands_in_modified_identity() {
-        let old_blocks = [dyn_block("logs", "/srv/log/*.log", "echo")];
-        let new_blocks = [dyn_block("logs", "/srv/log/*.json", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old_blocks = [dynamic_block("logs", "/srv/log/*.log", "echo")];
+        let new_blocks = [dynamic_block("logs", "/srv/log/*.json", "echo")];
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert_eq!(d.modified_identity.len(), 1);
-        let SubAttachTarget::Pattern(spec) = &d.modified_identity[0].target else {
+        let diff = diff(&old, &new);
+        assert_eq!(diff.modified_identity.len(), 1);
+        let SubAttachTarget::Pattern(spec) = &diff.modified_identity[0].target else {
             panic!("a dynamic watch's request is addressed to its pattern");
         };
         assert_eq!(spec.source(), "/srv/log/*.json");
@@ -441,15 +451,15 @@ mod tests {
     /// reaction of each Sub the template mints, a param as it is for a static watch, never the
     /// discovery walk's own debounce.
     #[test]
-    fn discovery_settle_change_lands_in_modified_params() {
-        let old_blocks = [dyn_block_full("logs", "/srv/log/*", "echo", "200ms")];
-        let new_blocks = [dyn_block_full("logs", "/srv/log/*", "echo", "500ms")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+    fn discovery_settle_change_lands_in_modified_parameters() {
+        let old_blocks = [dynamic_block_full("logs", "/srv/log/*", "echo", "200ms")];
+        let new_blocks = [dynamic_block_full("logs", "/srv/log/*", "echo", "500ms")];
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_parameters.len(), 1);
+        let diff = diff(&old, &new);
+        assert!(diff.modified_identity.is_empty());
+        assert_eq!(diff.modified_parameters.len(), 1);
     }
 
     /// A scan-knob change on a dynamic watch, its pattern unchanged, lands in `modified_identity`:
@@ -457,31 +467,31 @@ mod tests {
     /// identity is more than its pattern.
     #[test]
     fn discovery_scan_change_lands_in_modified_identity() {
-        let old_blocks = [dyn_block("logs", "/srv/log/*", "echo")];
+        let old_blocks = [dynamic_block("logs", "/srv/log/*", "echo")];
         let new_blocks =
-            [format!("{}\nrecursive = false\n", dyn_block("logs", "/srv/log/*", "echo"))];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+            [format!("{}\nrecursive = false\n", dynamic_block("logs", "/srv/log/*", "echo"))];
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
-        assert!(d.modified_parameters.is_empty());
-        assert_eq!(d.modified_identity.len(), 1);
-        assert_eq!(d.modified_identity[0].name, "logs");
+        let diff = diff(&old, &new);
+        assert!(diff.modified_parameters.is_empty());
+        assert_eq!(diff.modified_identity.len(), 1);
+        assert_eq!(diff.modified_identity[0].name, "logs");
     }
 
     /// Identical dynamic blocks yield no diff — `PatternSpec` equality routes through `source`, so
     /// re-parsing the same TOML is diff-invisible.
     #[test]
     fn discovery_identical_configs_yield_empty_diff() {
-        let blocks = [dyn_block("logs", "/srv/log/*", "echo")];
+        let blocks = [dynamic_block("logs", "/srv/log/*", "echo")];
         let refs: Vec<&str> = blocks.iter().map(String::as_str).collect();
-        let a = cfg(&refs);
-        let b = cfg(&refs);
-        let d = diff(&a, &b);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let old = config(&refs);
+        let new = config(&refs);
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     // ---- Cross-kind: static ↔ dynamic migration via path edit ----
@@ -493,37 +503,37 @@ mod tests {
     #[test]
     fn static_to_dynamic_migration_lands_in_modified_identity() {
         let old_blocks = [block("foo", "echo")]; // path = "/" (static)
-        let new_blocks = [dyn_block("foo", "/foo/*", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new_blocks = [dynamic_block("foo", "/foo/*", "echo")];
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
+        let diff = diff(&old, &new);
 
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_parameters.is_empty());
-        assert_eq!(d.modified_identity.len(), 1);
-        assert_eq!(d.modified_identity[0].name, "foo");
-        assert!(matches!(d.modified_identity[0].target, SubAttachTarget::Pattern(_)));
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_parameters.is_empty());
+        assert_eq!(diff.modified_identity.len(), 1);
+        assert_eq!(diff.modified_identity[0].name, "foo");
+        assert!(matches!(diff.modified_identity[0].target, SubAttachTarget::Pattern(_)));
     }
 
     /// Reverse direction: dynamic → static via path edit — the same `modified_identity` bucket, the
     /// request now addressed to a path.
     #[test]
     fn dynamic_to_static_migration_lands_in_modified_identity() {
-        let old_blocks = [dyn_block("foo", "/foo/*", "echo")];
+        let old_blocks = [dynamic_block("foo", "/foo/*", "echo")];
         let new_blocks = [block("foo", "echo")];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
+        let diff = diff(&old, &new);
 
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_parameters.is_empty());
-        assert_eq!(d.modified_identity.len(), 1);
-        assert_eq!(d.modified_identity[0].name, "foo");
-        assert!(matches!(d.modified_identity[0].target, SubAttachTarget::At(_)));
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_parameters.is_empty());
+        assert_eq!(diff.modified_identity.len(), 1);
+        assert_eq!(diff.modified_identity[0].name, "foo");
+        assert!(matches!(diff.modified_identity[0].target, SubAttachTarget::At(_)));
     }
 
     /// Mixed reload: one static modify, one discovery add, one of each removed. Static and discovery
@@ -533,27 +543,27 @@ mod tests {
         let old_blocks = [
             block("static_keep", "echo"),
             block("static_drop", "echo"),
-            dyn_block("dyn_keep", "/keep/*", "echo"),
-            dyn_block("dyn_drop", "/drop/*", "echo"),
+            dynamic_block("dyn_keep", "/keep/*", "echo"),
+            dynamic_block("dyn_drop", "/drop/*", "echo"),
         ];
         let new_blocks = [
-            block("static_keep", "fmt"),              // modified
-            dyn_block("dyn_keep", "/keep/*", "echo"), // unchanged
-            dyn_block("dyn_new", "/new/*", "echo"),   // added
+            block("static_keep", "fmt"),                  // modified
+            dynamic_block("dyn_keep", "/keep/*", "echo"), // unchanged
+            dynamic_block("dyn_new", "/new/*", "echo"),   // added
         ];
-        let old = cfg(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
-        let new = cfg(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let old = config(&old_blocks.iter().map(String::as_str).collect::<Vec<_>>());
+        let new = config(&new_blocks.iter().map(String::as_str).collect::<Vec<_>>());
 
-        let d = diff(&old, &new);
+        let diff = diff(&old, &new);
 
-        let removed: Vec<&str> = d.removed.iter().map(CompactString::as_str).collect();
+        let removed: Vec<&str> = diff.removed.iter().map(CompactString::as_str).collect();
         assert_eq!(removed, vec!["dyn_drop", "static_drop"]);
-        assert_eq!(d.added.len(), 1);
-        assert_eq!(d.added[0].name, "dyn_new");
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].name, "dyn_new");
         // `static_keep`: echo → fmt is a program-only change on a static spec ⇒ params bucket.
-        assert!(d.modified_identity.is_empty());
-        assert_eq!(d.modified_parameters.len(), 1);
-        assert_eq!(d.modified_parameters[0].name, "static_keep");
+        assert!(diff.modified_identity.is_empty());
+        assert_eq!(diff.modified_parameters.len(), 1);
+        assert_eq!(diff.modified_parameters[0].name, "static_keep");
     }
 
     // ---- Enabled-toggle transitions ----
@@ -565,7 +575,7 @@ mod tests {
         )
     }
 
-    fn dyn_block_with_enabled(name: &str, pattern: &str, exec: &str, enabled: bool) -> String {
+    fn dynamic_block_with_enabled(name: &str, pattern: &str, exec: &str, enabled: bool) -> String {
         format!(
             "[[watch]]\nname = \"{name}\"\npath = \"{pattern}\"\n\
              actions = [{{ exec = [\"{exec}\"] }}]\nenabled = {enabled}\n",
@@ -577,26 +587,26 @@ mod tests {
     /// load-bearing case of the feature.
     #[test]
     fn enabled_true_to_false_yields_subs_removed() {
-        let old = cfg(&[block_with_enabled("a", "echo", true).as_str()]);
-        let new = cfg(&[block_with_enabled("a", "echo", false).as_str()]);
-        let d = diff(&old, &new);
-        assert_eq!(d.removed, vec![CompactString::from("a")]);
-        assert!(d.added.is_empty());
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let old = config(&[block_with_enabled("a", "echo", true).as_str()]);
+        let new = config(&[block_with_enabled("a", "echo", false).as_str()]);
+        let diff = diff(&old, &new);
+        assert_eq!(diff.removed, vec![CompactString::from("a")]);
+        assert!(diff.added.is_empty());
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// Reverse: `false → true` re-introduces the entry, surfacing as `subs.added`.
     #[test]
     fn enabled_false_to_true_yields_subs_added() {
-        let old = cfg(&[block_with_enabled("a", "echo", false).as_str()]);
-        let new = cfg(&[block_with_enabled("a", "echo", true).as_str()]);
-        let d = diff(&old, &new);
-        assert_eq!(d.added.len(), 1);
-        assert_eq!(d.added[0].name, "a");
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let old = config(&[block_with_enabled("a", "echo", false).as_str()]);
+        let new = config(&[block_with_enabled("a", "echo", true).as_str()]);
+        let diff = diff(&old, &new);
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].name, "a");
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// Edits to other fields while the entry is disabled produce no diff: both sides are filtered
@@ -604,13 +614,13 @@ mod tests {
     /// `false → true` transition via the fresh attach.
     #[test]
     fn disabled_to_disabled_with_field_change_yields_empty_diff() {
-        let old = cfg(&[block_with_enabled("a", "echo", false).as_str()]);
-        let new = cfg(&[block_with_enabled("a", "fmt", false).as_str()]);
-        let d = diff(&old, &new);
-        assert!(d.added.is_empty());
-        assert_eq!(d.removed, [] as [CompactString; 0]);
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let old = config(&[block_with_enabled("a", "echo", false).as_str()]);
+        let new = config(&[block_with_enabled("a", "fmt", false).as_str()]);
+        let diff = diff(&old, &new);
+        assert!(diff.added.is_empty());
+        assert_eq!(diff.removed, [] as [CompactString; 0]);
+        assert!(diff.modified_identity.is_empty());
+        assert!(diff.modified_parameters.is_empty());
     }
 
     /// Dynamic-block enabled flip mirrors the static side — discovery specs ride the same
@@ -618,18 +628,18 @@ mod tests {
     /// name reaches the engine as a plain detach whose cascade reaps the minted set.
     #[test]
     fn discovery_enabled_flip_yields_removed_then_added() {
-        let on = dyn_block_with_enabled("logs", "/srv/log/*", "echo", true);
-        let off = dyn_block_with_enabled("logs", "/srv/log/*", "echo", false);
-        let d = diff(&cfg(&[on.as_str()]), &cfg(&[off.as_str()]));
-        assert_eq!(d.removed, vec![CompactString::from("logs")]);
-        assert!(d.added.is_empty());
-        assert!(d.modified_identity.is_empty());
-        assert!(d.modified_parameters.is_empty());
+        let on = dynamic_block_with_enabled("logs", "/srv/log/*", "echo", true);
+        let off = dynamic_block_with_enabled("logs", "/srv/log/*", "echo", false);
+        let disabling = diff(&config(&[on.as_str()]), &config(&[off.as_str()]));
+        assert_eq!(disabling.removed, vec![CompactString::from("logs")]);
+        assert!(disabling.added.is_empty());
+        assert!(disabling.modified_identity.is_empty());
+        assert!(disabling.modified_parameters.is_empty());
 
-        let d = diff(&cfg(&[off.as_str()]), &cfg(&[on.as_str()]));
-        assert_eq!(d.added.len(), 1);
-        assert_eq!(d.added[0].name, "logs");
-        assert!(matches!(d.added[0].target, SubAttachTarget::Pattern(_)));
-        assert_eq!(d.removed, [] as [CompactString; 0]);
+        let enabling = diff(&config(&[off.as_str()]), &config(&[on.as_str()]));
+        assert_eq!(enabling.added.len(), 1);
+        assert_eq!(enabling.added[0].name, "logs");
+        assert!(matches!(enabling.added[0].target, SubAttachTarget::Pattern(_)));
+        assert_eq!(enabling.removed, [] as [CompactString; 0]);
     }
 }

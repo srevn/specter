@@ -32,16 +32,16 @@ use std::time::Instant;
 ///
 /// A Seed reads at its birth: its probe is in flight from the step that started it, with no Batching
 /// settle to drain on the way in.
-fn assert_seed_verifying(e: &Engine, profile: ProfileId) {
-    match e.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(pre), _) => assert!(
-            matches!(pre.phase, PreFirePhase::Verifying { .. }),
+fn assert_seed_verifying(engine: &Engine, profile: ProfileId) {
+    match engine.profiles().get(profile).unwrap().state() {
+        ProfileState::Active(ActiveBurst::PreFire(burst), _) => assert!(
+            matches!(burst.phase, PreFirePhase::Verifying { .. }),
             "expected {profile:?} in Active(PreFire(Verifying)), got phase {:?}",
-            pre.phase,
+            burst.phase,
         ),
         other => panic!("expected {profile:?} Active(PreFire(Verifying)), got {other:?}"),
     }
-    assert!(e.pending_probe_for(profile).is_some(), "a Seed's read in flight from its birth");
+    assert!(engine.pending_probe_for(profile).is_some(), "a Seed's read in flight from its birth");
 }
 
 /// Drive one full Standard fire cycle on a File anchor.
@@ -55,24 +55,24 @@ fn assert_seed_verifying(e: &Engine, profile: ProfileId) {
 /// reopens the window and the second, finding nothing new, fires.
 #[must_use]
 fn fire_standard_once(
-    e: &mut Engine, sub: SubId, anchor: ResourceId, inode: u64, now: Instant,
+    engine: &mut Engine, sub: SubId, anchor: ResourceId, inode: u64, now: Instant,
 ) -> Instant {
-    let profile = profile_of(e, sub);
-    let _ = e
+    let profile = profile_of(engine, sub);
+    let _ = engine
         .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
     let at = now + SETTLE * 2;
-    drain_due(e, at);
-    let out = answer_probe(e, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    drain_due(engine, at);
+    let out = answer_probe(engine, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
     let at = at + SETTLE * 2;
-    drain_due(e, at);
-    let out = answer_probe(e, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    drain_due(engine, at);
+    let out = answer_probe(engine, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
-    let _ = complete_effect_to_rebasing(e, &out.effects()[0], at);
-    let out = answer_probe(e, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
+    let _ = complete_effect_to_rebasing(engine, &out.effects()[0], at);
+    let out = answer_probe(engine, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
     assert!(out.effects().is_empty(), "rebase commits without re-firing");
     assert!(
-        matches!(e.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
         "fire cycle rests at Idle for {profile:?}",
     );
     at

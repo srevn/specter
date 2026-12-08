@@ -26,34 +26,34 @@ use tempfile::TempDir;
 /// not inside the watcher.
 #[test]
 fn drain_ready_returns_promptly_on_empty_queue() {
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let mut buf: Vec<WatcherEvent> = Vec::new();
     let start = Instant::now();
-    let n = w.drain_ready(&mut buf).expect("drain ok");
+    let read = watcher.drain_ready(&mut buf).expect("drain ok");
     let elapsed = start.elapsed();
-    assert_eq!(n, 0, "an empty queue holds no record");
+    assert_eq!(read, 0, "an empty queue holds no record");
     assert!(buf.is_empty());
     assert!(elapsed < Duration::from_millis(50), "drain_ready must not block; took {elapsed:?}");
-    drop(w);
+    drop(watcher);
 }
 
 /// A `mio::Poll` registered on the watcher's `AsFd::as_fd()` observes the canonical "register → poll
 /// → drain → idle" sequence the production driver exercises against a real kqueue fd.
 #[test]
 fn poll_then_drain_returns_kernel_events() {
-    let tmp = TempDir::new().unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let resource = key(1);
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let outcome = w.watch(resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let outcome = watcher.watch(resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch dir ok: {outcome:?}");
 
     let mut poll = Poll::new().unwrap();
-    let raw = w.as_fd().as_raw_fd();
+    let raw = watcher.as_fd().as_raw_fd();
     poll.registry().register(&mut SourceFd(&raw), Token(0), Interest::READABLE).expect("register");
 
     // Trigger a kernel event.
-    std::fs::write(tmp.path().join("a"), "x").unwrap();
+    std::fs::write(temp_dir.path().join("a"), "x").unwrap();
 
     // Block on the reactor; drain on every readable edge until the expected event lands or the
     // deadline elapses.
@@ -65,36 +65,36 @@ fn poll_then_drain_returns_kernel_events() {
         let timeout = (deadline - Instant::now()).min(Duration::from_millis(100));
         poll.poll(&mut events, Some(timeout)).expect("poll");
         buf.clear();
-        w.drain_ready(&mut buf).expect("drain");
-        for ev in &buf {
-            if let WatcherEvent::Fs { resource: r, event: FsEvent::Changed(c) } = ev
+        watcher.drain_ready(&mut buf).expect("drain");
+        for event in &buf {
+            if let WatcherEvent::Fs { resource: r, event: FsEvent::Changed(classes) } = event
                 && *r == resource
-                && c.contains(ClassSet::STRUCTURE)
+                && classes.contains(ClassSet::STRUCTURE)
             {
                 saw_event = true;
             }
         }
     }
     assert!(saw_event, "registered reactor must observe a structure change");
-    drop(w);
+    drop(watcher);
 }
 
 /// A drain answers the records it read, though none made an event: a chmod raises a record on a file
 /// watched for its content, which the watcher judges to say nothing of its bytes.
 #[test]
 fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
-    let tmp = TempDir::new().unwrap();
-    let f = tmp.path().join("f");
+    let temp_dir = TempDir::new().unwrap();
+    let f = temp_dir.path().join("f");
     fs::write(&f, "x").unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let resource = key(1);
-    let outcome = w.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT);
+    let outcome = watcher.watch(resource, &Arc::from(f.as_path()), ClassSet::CONTENT);
     assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch f ok: {outcome:?}");
 
     fs::set_permissions(&f, Permissions::from_mode(0o600)).unwrap();
-    assert!(queued(&w, Duration::from_secs(2)), "a record is queued within two seconds");
+    assert!(queued(&watcher, Duration::from_secs(2)), "a record is queued within two seconds");
     let mut buf: Vec<WatcherEvent> = Vec::new();
-    assert_eq!(w.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
+    assert_eq!(watcher.drain_ready(&mut buf).expect("drain"), 1, "the chmod's record is read");
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
 }
 
@@ -103,30 +103,30 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
 #[test]
 fn a_drain_reads_what_is_queued_when_it_is_taken() {
     const FILES: usize = 4;
-    let tmp = TempDir::new().unwrap();
-    let mut w = KqueueWatcher::new(usize::MAX).unwrap();
-    let files: Vec<PathBuf> = (0..FILES).map(|i| tmp.path().join(format!("f{i}"))).collect();
-    for (n, f) in (1..).zip(&files) {
-        fs::write(f, "").unwrap();
-        let outcome = w.watch(key(n), &Arc::from(f.as_path()), ClassSet::CONTENT);
-        assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch {f:?} ok: {outcome:?}");
+    let temp_dir = TempDir::new().unwrap();
+    let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
+    let files: Vec<PathBuf> = (0..FILES).map(|i| temp_dir.path().join(format!("f{i}"))).collect();
+    for (number, path) in (1..).zip(&files) {
+        fs::write(path, "").unwrap();
+        let outcome = watcher.watch(key(number), &Arc::from(path.as_path()), ClassSet::CONTENT);
+        assert!(matches!(outcome, WatchOutcome::Placed(_)), "watch {path:?} ok: {outcome:?}");
     }
     // Each writer's first write queues its file's note before the barrier lets the drain go.
     let (written, stop) = (&Barrier::new(FILES + 1), &AtomicBool::new(false));
     let read = thread::scope(|scope| {
-        for f in &files {
+        for path in &files {
             scope.spawn(move || {
-                let mut f = OpenOptions::new().append(true).open(f).unwrap();
-                f.write_all(b"x").unwrap();
+                let mut file = OpenOptions::new().append(true).open(path).unwrap();
+                file.write_all(b"x").unwrap();
                 written.wait();
                 while !stop.load(Ordering::Relaxed) {
-                    f.write_all(b"x").unwrap();
+                    file.write_all(b"x").unwrap();
                 }
             });
         }
         written.wait();
         thread::sleep(Duration::from_millis(20));
-        let read = w.drain_ready(&mut Vec::new()).expect("drain");
+        let read = watcher.drain_ready(&mut Vec::new()).expect("drain");
         stop.store(true, Ordering::Relaxed);
         read
     });

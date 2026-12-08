@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn path(tmp: &TempDir, name: &str) -> Arc<Path> {
-    Arc::from(tmp.path().join(name))
+fn path(temp_dir: &TempDir, name: &str) -> Arc<Path> {
+    Arc::from(temp_dir.path().join(name))
 }
 
 /// A watched file renamed onto a name another slot asks for: the add hands back the renamed file's
@@ -23,31 +23,34 @@ fn path(tmp: &TempDir, name: &str) -> Arc<Path> {
 #[test]
 fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order() {
     for release_first in [false, true] {
-        let tmp = TempDir::new().unwrap();
-        let (a, b) = (path(&tmp, "a"), path(&tmp, "b"));
+        let temp_dir = TempDir::new().unwrap();
+        let (a, b) = (path(&temp_dir, "a"), path(&temp_dir, "b"));
         std::fs::write(&a, "x").unwrap();
-        let mut w = InotifyWatcher::new().unwrap();
+        let mut watcher = InotifyWatcher::new().unwrap();
         let (resource_a, resource_b) = (key(1), key(2));
-        assert!(matches!(w.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+        assert!(matches!(
+            watcher.watch(resource_a, &a, ClassSet::CONTENT),
+            WatchOutcome::Placed(_)
+        ));
         std::fs::rename(&a, &b).unwrap();
-        let _ = drain_for(&mut w, Duration::from_millis(100));
+        let _ = drain_for(&mut watcher, Duration::from_millis(100));
 
         if release_first {
-            w.unwatch(resource_a);
+            watcher.unwatch(resource_a);
         }
-        let asked = w.watch(resource_b, &b, ClassSet::CONTENT);
+        let asked = watcher.watch(resource_b, &b, ClassSet::CONTENT);
         assert!(
             matches!(asked, WatchOutcome::Placed(_)),
             "release first: {release_first}; {asked:?}"
         );
-        w.unwatch(resource_a);
+        watcher.unwatch(resource_a);
 
         std::fs::write(&b, "y").unwrap();
-        let out = drain_for(&mut w, Duration::from_millis(300));
+        let out = drain_for(&mut watcher, Duration::from_millis(300));
         assert!(
-            out.iter().any(|(resource, e)| {
+            out.iter().any(|(resource, event)| {
                 *resource == resource_b
-                    && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
+                    && matches!(event, FsEvent::Changed(c) if c.contains(ClassSet::CONTENT))
             }),
             "release first: {release_first}; {out:?}"
         );
@@ -63,21 +66,21 @@ fn a_watch_whose_inode_left_its_name_for_another_is_taken_over_in_either_order()
 /// name holds the inode: another name's move, a link note, which a content watch does not hear.
 #[test]
 fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
-    let tmp = TempDir::new().unwrap();
-    let (a, b) = (path(&tmp, "a"), path(&tmp, "b"));
+    let temp_dir = TempDir::new().unwrap();
+    let (a, b) = (path(&temp_dir, "a"), path(&temp_dir, "b"));
     std::fs::write(&a, "x").unwrap();
     std::fs::write(&b, "y").unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let (resource_a, resource_b) = (key(1), key(2));
-    assert!(matches!(w.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
-    assert!(matches!(w.watch(resource_b, &b, ClassSet::CONTENT), WatchOutcome::Placed(_)));
-    let _ = drain_for(&mut w, Duration::from_millis(100));
+    assert!(matches!(watcher.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    assert!(matches!(watcher.watch(resource_b, &b, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    let _ = drain_for(&mut watcher, Duration::from_millis(100));
 
     std::fs::rename(&a, &b).unwrap();
-    let asked = w.watch(resource_b, &b, ClassSet::CONTENT);
+    let asked = watcher.watch(resource_b, &b, ClassSet::CONTENT);
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
 
-    let out = drain_for(&mut w, Duration::from_millis(300));
+    let out = drain_for(&mut watcher, Duration::from_millis(300));
     assert_eq!(out, [(resource_a, FsEvent::Gone(Departure::Renamed))]);
 }
 
@@ -85,21 +88,21 @@ fn a_slot_whose_watch_is_taken_over_is_told_its_departure() {
 /// owes the old slot its departure, and says so until a drain hands it over.
 #[test]
 fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
-    let tmp = TempDir::new().unwrap();
-    std::fs::create_dir(tmp.path().join("p")).unwrap();
-    let (a, b) = (path(&tmp, "p/a"), path(&tmp, "q/a"));
+    let temp_dir = TempDir::new().unwrap();
+    std::fs::create_dir(temp_dir.path().join("p")).unwrap();
+    let (a, b) = (path(&temp_dir, "p/a"), path(&temp_dir, "q/a"));
     std::fs::write(&a, "x").unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let (resource_a, resource_b) = (key(1), key(2));
-    assert!(matches!(w.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
-    std::fs::rename(tmp.path().join("p"), tmp.path().join("q")).unwrap();
-    assert!(!w.owes(), "nothing is owed before the takeover");
+    assert!(matches!(watcher.watch(resource_a, &a, ClassSet::CONTENT), WatchOutcome::Placed(_)));
+    std::fs::rename(temp_dir.path().join("p"), temp_dir.path().join("q")).unwrap();
+    assert!(!watcher.owes(), "nothing is owed before the takeover");
 
-    let asked = w.watch(resource_b, &b, ClassSet::CONTENT);
+    let asked = watcher.watch(resource_b, &b, ClassSet::CONTENT);
     assert!(matches!(asked, WatchOutcome::Placed(_)), "{asked:?}");
-    assert!(w.owes(), "the takeover owes the old slot its departure");
+    assert!(watcher.owes(), "the takeover owes the old slot its departure");
     let mut drained = Vec::new();
-    assert_eq!(w.drain_ready(&mut drained).expect("drain"), 0, "no record was queued");
+    assert_eq!(watcher.drain_ready(&mut drained).expect("drain"), 0, "no record was queued");
     assert!(
         matches!(
             &drained[..],
@@ -108,31 +111,35 @@ fn a_takeover_with_nothing_queued_owes_the_old_slot_its_departure() {
         ),
         "{drained:?}"
     );
-    assert!(!w.owes(), "the drain handed it over");
+    assert!(!watcher.owes(), "the drain handed it over");
 }
 
 /// A second link to a watched inode is refused, holding no watch, and the inode's watch keeps the
 /// mask of the slot that holds it: the asker's add replaced it, and it is given back.
 #[test]
 fn a_second_link_is_refused_and_the_watch_keeps_its_mask() {
-    let tmp = TempDir::new().unwrap();
-    let (a, b) = (path(&tmp, "a"), path(&tmp, "b"));
+    let temp_dir = TempDir::new().unwrap();
+    let (a, b) = (path(&temp_dir, "a"), path(&temp_dir, "b"));
     std::fs::write(&a, "x").unwrap();
     std::fs::hard_link(&a, &b).unwrap();
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let (resource_a, resource_b) = (key(1), key(2));
     let both = ClassSet::CONTENT | ClassSet::METADATA;
-    assert!(matches!(w.watch(resource_a, &a, both), WatchOutcome::Placed(_)));
+    assert!(matches!(watcher.watch(resource_a, &a, both), WatchOutcome::Placed(_)));
     let refused = WatchOutcome::Failed(WatchFailure::Unwatchable { errno: libc::EEXIST });
-    assert_eq!(w.watch(resource_b, &b, ClassSet::CONTENT), refused);
-    assert_eq!(w.count(), WatchCount { held: 1, share: None }, "one watch, and no share kept");
+    assert_eq!(watcher.watch(resource_b, &b, ClassSet::CONTENT), refused);
+    assert_eq!(
+        watcher.count(),
+        WatchCount { held: 1, share: None },
+        "one watch, and no share kept"
+    );
 
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let out = drain_for(&mut w, Duration::from_millis(300));
+    let out = drain_for(&mut watcher, Duration::from_millis(300));
     assert!(
-        out.iter().any(|(resource, e)| {
+        out.iter().any(|(resource, event)| {
             *resource == resource_a
-                && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
+                && matches!(event, FsEvent::Changed(c) if c.contains(ClassSet::METADATA))
         }),
         "{out:?}"
     );

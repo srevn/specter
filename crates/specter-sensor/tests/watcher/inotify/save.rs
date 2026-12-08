@@ -14,12 +14,12 @@ use tempfile::TempDir;
 
 #[test]
 fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
-    let tmp = TempDir::new().unwrap();
-    let target: Arc<Path> = Arc::from(tmp.path().join("main.c"));
-    let staging = tmp.path().join("main.c.tmp");
+    let temp_dir = TempDir::new().unwrap();
+    let target: Arc<Path> = Arc::from(temp_dir.path().join("main.c"));
+    let staging = temp_dir.path().join("main.c.tmp");
     std::fs::write(&target, "v1").unwrap();
 
-    let mut w = InotifyWatcher::new().unwrap();
+    let mut watcher = InotifyWatcher::new().unwrap();
     let dir_resource = key(1);
     let file_resource = key(2);
 
@@ -27,24 +27,24 @@ fn atomic_save_emits_terminal_on_old_inode_and_structure_on_dir() {
     // IN_MOVED_TO` on the directory and a child rename produces a `structure` change. The file watch
     // can stay with EMPTY events: the identity floor (`IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT`)
     // covers the terminal event we assert on for the file's old inode.
-    let dir: Arc<Path> = Arc::from(tmp.path());
-    let dir_watch = w.watch(dir_resource, &dir, ClassSet::STRUCTURE);
+    let dir: Arc<Path> = Arc::from(temp_dir.path());
+    let dir_watch = watcher.watch(dir_resource, &dir, ClassSet::STRUCTURE);
     assert!(matches!(dir_watch, WatchOutcome::Placed(_)), "watch dir: {dir_watch:?}");
-    let file_watch = w.watch(file_resource, &target, ClassSet::EMPTY);
+    let file_watch = watcher.watch(file_resource, &target, ClassSet::EMPTY);
     assert!(matches!(file_watch, WatchOutcome::Placed(_)), "watch file: {file_watch:?}");
 
     // Atomic save: write staging file, then rename over target.
     std::fs::write(&staging, "v2 with more content").unwrap();
     std::fs::rename(&staging, &target).unwrap();
 
-    drain(&mut w, PATIENCE, |out| {
-        let file_terminal = out.iter().any(|(resource, e)| {
+    drain(&mut watcher, PATIENCE, |out| {
+        let file_terminal = out.iter().any(|(resource, event)| {
             *resource == file_resource
-                && matches!(e, FsEvent::Gone(Departure::Removed | Departure::Renamed))
+                && matches!(event, FsEvent::Gone(Departure::Removed | Departure::Renamed))
         });
-        let dir_changed = out.iter().any(|(resource, e)| {
+        let dir_changed = out.iter().any(|(resource, event)| {
             *resource == dir_resource
-                && matches!(e, FsEvent::Changed(c) if c.contains(ClassSet::STRUCTURE))
+                && matches!(event, FsEvent::Changed(c) if c.contains(ClassSet::STRUCTURE))
         });
         file_terminal && dir_changed
     })

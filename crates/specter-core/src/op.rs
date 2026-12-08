@@ -406,17 +406,18 @@ mod tests {
     /// The LCA, where a walk over the set may root, pinned on the type: the engine's walk rule
     /// reaches it only through a listing.
     #[test]
-    fn the_lca_is_component_wise_not_a_byte_prefix() {
+    fn the_lowest_common_ancestor_is_component_wise_not_a_byte_prefix() {
         // `/w/a` is NOT a prefix of `/w/ab`: a byte-prefix LCA would root the walk at `/w/a` and
         // clip `/w/ab`. Component-wise, the only shared ancestor is `/w`.
-        let lca = |paths: &[&str]| set(paths).lowest_common_ancestor().to_owned();
-        assert_eq!(lca(&["/w/a", "/w/ab"]), Path::new("/w"));
+        let lowest_common_ancestor =
+            |paths: &[&str]| set(paths).lowest_common_ancestor().to_owned();
+        assert_eq!(lowest_common_ancestor(&["/w/a", "/w/ab"]), Path::new("/w"));
         // A divergent pair reduces to its real ancestor, and a set to its first's and last's.
-        assert_eq!(lca(&["/w/x/a", "/w/y/b"]), Path::new("/w"));
-        assert_eq!(lca(&["/w/a/x", "/w/a/y", "/w/b"]), Path::new("/w"));
+        assert_eq!(lowest_common_ancestor(&["/w/x/a", "/w/y/b"]), Path::new("/w"));
+        assert_eq!(lowest_common_ancestor(&["/w/a/x", "/w/a/y", "/w/b"]), Path::new("/w"));
         // A member every other is under is the LCA itself, and a lone path is its own.
-        assert_eq!(lca(&["/w/a/b", "/w"]), Path::new("/w"));
-        assert_eq!(lca(&["/w/deep/file.rs"]), Path::new("/w/deep/file.rs"));
+        assert_eq!(lowest_common_ancestor(&["/w/a/b", "/w"]), Path::new("/w"));
+        assert_eq!(lowest_common_ancestor(&["/w/deep/file.rs"]), Path::new("/w/deep/file.rs"));
     }
 
     /// A frame holds what lies at or under it by component, whatever sorts beside it by name.
