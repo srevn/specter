@@ -1149,6 +1149,8 @@ impl PreFireBurst {
         let PathScope::Paths(owed) = &self.owed else {
             return PathScope::Whole;
         };
+        // Asked before a path is copied: a mask that leaves a class unannounced answers the whole
+        // subtree, and what the burst holds is never cloned into a read that drops it.
         let PathScope::Paths(mut read) = unwatched() else {
             return PathScope::Whole;
         };
@@ -1266,6 +1268,7 @@ impl PostFireBurst {
         else {
             return PathScope::Whole;
         };
+        // Asked before a path is copied, as `PreFireBurst::closing_read` asks.
         let PathScope::Paths(mut read) = unwatched() else {
             return PathScope::Whole;
         };
