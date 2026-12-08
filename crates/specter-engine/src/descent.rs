@@ -125,14 +125,13 @@ impl crate::Engine {
     /// "Deepest disk-observed ancestor" is the end of the run of slots from the FS-root down that
     /// each report [`Resource::is_disk_observed`] — classified by a real observation, or watched by
     /// a live claimant. **Tree-side existence is not enough**: `ensure_path` (below, and at every
-    /// prior attach) eagerly mints the whole path — anchor included — as `DescentScaffold` slots,
-    /// and a parked Profile's leftover chain is a run of such never-observed scaffolds that exist
-    /// in the Tree without existing on disk. Counting those as pre-existing would short-circuit the
-    /// descent and emit kernel `Watch`es for disk-absent paths plus a doomed cold Seed; the
-    /// disk-honest predicate descends instead. The FS-root is observed by axiom — the kernel always
-    /// `lstat`s `/` — so every absolute attach has a prefix. Role plays no part in this decision: a
-    /// `User` peer anchor or a `WatchRootParent` counts only when it carries a real observation or
-    /// watch; a never-observed scaffold never does.
+    /// prior attach) eagerly mints the whole path, anchor included, and a parked Profile's leftover
+    /// chain is a run of such never-observed slots that exist in the Tree without existing on disk.
+    /// Counting those as pre-existing would short-circuit the descent and emit kernel `Watch`es for
+    /// disk-absent paths plus a doomed cold Seed; the disk-honest predicate descends instead. The
+    /// FS-root is observed by axiom — the kernel always `lstat`s `/` — so every absolute attach has
+    /// a prefix. Role plays no part in this decision: a `User` peer anchor or a `WatchRootParent`
+    /// counts only when it carries a real observation or watch; a never-observed scaffold never does.
     pub(crate) fn materialize_path(&mut self, path: &TreePath) -> MaterializeResult {
         // FS-root bootstrap. Unconditional: `ensure_root` is idempotent (returns the existing slot
         // if a root at `/` already exists). The role is `DescentScaffold` on first creation; if a
@@ -142,25 +141,22 @@ impl crate::Engine {
         // `Vanished` response from a `/` probe is impossible, making cascading parent destruction
         // (`rm -rf /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for the cascade's
         // bottom segment to reappear.
-        let root = self.tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
+        let mut prefix = self.tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
 
         // The prefix stops at the first segment not observed, whatever lies below it: observation
         // flows strictly downward through a chain, but a mid-chain slot whose kind was cleared since
         // (a symlink or a special file took its name) can leave a deeper observed slot stranded
         // behind it — re-descending through the gap re-observes it, which is the disk-honest choice.
-        let (mut prefix, mut depth) = (root, 0);
-        for segment in &path.segments()[1..] {
-            match self.tree.find(Some(prefix), segment) {
-                Some(child) if self.tree.get(child).is_some_and(Resource::is_disk_observed) => {
-                    prefix = child;
-                    depth += 1;
-                }
-                _ => break,
-            }
+        let mut below = path.segments();
+        while let [segment, rest @ ..] = below
+            && let Some(child) = self.tree.find(Some(prefix), segment)
+            && self.tree.get(child).is_some_and(Resource::is_disk_observed)
+        {
+            (prefix, below) = (child, rest);
         }
 
         let anchor = self.tree.ensure_path(path, ResourceRole::User);
-        match DescentRemaining::from_vec(path.segments()[depth + 1..].to_vec()) {
+        match DescentRemaining::from_vec(below.to_vec()) {
             None => MaterializeResult::Materialized(anchor),
             Some(remaining) => MaterializeResult::Pending { anchor, prefix, remaining },
         }

@@ -24,11 +24,11 @@ use std::sync::Arc;
 
 /// Synthetic segment representing the filesystem root `/`.
 ///
-/// Every absolute attach decomposes to `[FS_ROOT_SEGMENT, ...real segments]` so descents have a
-/// guaranteed-existing starting ancestor; [`Tree::path_of`] reconstructs an absolute path back out
-/// because `PathBuf::push("/")` resets the buffer to absolute. The constant lives in [`Tree`] rather
-/// than in the engine because the path-parsing invariant it anchors is Tree-shape, not
-/// engine-lifecycle.
+/// Every absolute attach stands under the one root slot of this name ([`Tree::ensure_path`]), so
+/// descents have a guaranteed-existing starting ancestor; [`Tree::path_of`] reconstructs an absolute
+/// path back out because `PathBuf::push("/")` resets the buffer to absolute. The constant lives in
+/// [`Tree`] rather than in the engine because the path-parsing invariant it anchors is Tree-shape,
+/// not engine-lifecycle.
 pub const FS_ROOT_SEGMENT: &str = "/";
 
 /// Why [`Tree::parse_attach_path`] refused a path.
@@ -77,24 +77,18 @@ pub enum StaleIdError {
     StaleParent(ResourceId),
 }
 
-/// Validated Tree-path produced by [`Tree::parse_attach_path`].
+/// An attach path the Tree can hold: the segments below the filesystem root, root down.
 ///
-/// **Type invariants** (enforced by the sole constructor):
-/// - `segments()` is non-empty.
-/// - `segments()[0] == FS_ROOT_SEGMENT`.
-/// - Every other `segments()[i]` is a non-empty UTF-8 string containing no path separators, no `.`
-///   / `..`, and no Windows prefix.
-///
-/// Downstream consumers (`Engine::materialize_path`, `Engine::attach_sub`'s descent setup) take
-/// `&TreePath` and rely on these invariants without re-checking. The opaque field guarantees the
-/// only producer is the parser.
+/// [`Tree::parse_attach_path`] is its one producer — the field is private — so a reader takes each
+/// segment as a slot's name without checking it again: a non-empty UTF-8 name holding no separator,
+/// never `.` or `..`. `/` itself holds none.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TreePath {
     segments: Vec<CompactString>,
 }
 
 impl TreePath {
-    /// Validated segments. `[0] == FS_ROOT_SEGMENT`; non-empty.
+    /// The segments below [`FS_ROOT_SEGMENT`], root down.
     #[must_use]
     pub fn segments(&self) -> &[CompactString] {
         &self.segments
@@ -138,15 +132,15 @@ impl Tree {
         Self::default()
     }
 
-    /// Parse an absolute, UTF-8 attach path into a validated [`TreePath`]. `Component::RootDir`
-    /// lowers to the synthetic [`FS_ROOT_SEGMENT`] so the engine has a single shared root for every
-    /// absolute attach; [`Tree::path_of`] reconstructs an absolute path on the way back out
-    /// (`PathBuf::push("/")` resets to absolute).
+    /// Parse an absolute, UTF-8 attach path into a validated [`TreePath`]: its normal components.
+    /// `Component::RootDir` yields none: the root is the one slot every absolute attach shares
+    /// ([`FS_ROOT_SEGMENT`]), and [`Tree::path_of`] reconstructs an absolute path on the way back
+    /// out (`PathBuf::push("/")` resets to absolute).
     ///
-    /// **Why on [`Tree`].** The validated invariants — non-empty, root-anchored, segment shape —
-    /// are Tree-shape invariants, not engine-lifecycle invariants. The parser lives next to the type
-    /// that consumes the result (`Tree::ensure_child`, `Tree::find`) so a future core-side path
-    /// constructor can produce `TreePath`s without borrowing engine code.
+    /// **Why on [`Tree`].** The validated invariants — root-anchored, segment shape — are Tree-shape
+    /// invariants, not engine-lifecycle invariants. The parser lives next to the type that consumes
+    /// the result (`Tree::ensure_child`, `Tree::find`) so a future core-side path constructor can
+    /// produce `TreePath`s without borrowing engine code.
     pub fn parse_attach_path(path: &Path) -> Result<TreePath, AttachPathError> {
         if !path.is_absolute() {
             return Err(AttachPathError::NonAbsolute);
@@ -162,7 +156,7 @@ impl Tree {
         let mut segments: Vec<CompactString> = Vec::new();
         for c in path.components() {
             match c {
-                Component::RootDir => segments.push(CompactString::const_new(FS_ROOT_SEGMENT)),
+                Component::RootDir => {}
                 Component::Normal(s) => {
                     let name = s.to_str().expect("path UTF-8 verified above");
                     if name.is_empty() {
@@ -179,33 +173,24 @@ impl Tree {
             }
         }
 
-        // `is_absolute()` guarantees `Component::RootDir` was emitted, which puts `FS_ROOT_SEGMENT`
-        // at `segments[0]`. The TreePath type invariant rests on this; the assertion pins the
-        // contract against future regressions or hand-constructed paths that confuse the components
-        // iterator.
-        debug_assert!(
-            !segments.is_empty() && segments[0].as_str() == FS_ROOT_SEGMENT,
-            "Tree::parse_attach_path post-condition: absolute path → segments[0] == FS_ROOT_SEGMENT",
-        );
-
         Ok(TreePath { segments })
     }
 
-    /// Walk `path` root-down, ensuring each segment, and return its leaf's slot. Non-leaf segments
-    /// default to [`ResourceRole::DescentScaffold`] on creation; the leaf takes `leaf_role`. Existing
-    /// slots' roles are preserved (role-on-creation contract).
+    /// Walk `path` down from the filesystem root's slot ([`FS_ROOT_SEGMENT`]), ensuring each segment,
+    /// and return its leaf's slot. A slot above the leaf defaults to
+    /// [`ResourceRole::DescentScaffold`] on creation; the leaf takes `leaf_role`. Existing slots'
+    /// roles are preserved (role-on-creation contract).
     pub fn ensure_path(&mut self, path: &TreePath, leaf_role: ResourceRole) -> ResourceId {
-        let (root, below) = path.segments.split_first().expect("a TreePath is never empty");
-        let root_role = if below.is_empty() { leaf_role } else { ResourceRole::DescentScaffold };
-        let mut current = self.ensure_root(root, root_role);
-        let last_idx = below.len().saturating_sub(1);
-        for (i, seg) in below.iter().enumerate() {
-            let role = if i == last_idx { leaf_role } else { ResourceRole::DescentScaffold };
-            current = self
-                .ensure_child(current, seg, role)
-                .expect("current was minted by ensure_root or the previous loop iteration");
+        let Some((leaf, above)) = path.segments.split_last() else {
+            return self.ensure_root(FS_ROOT_SEGMENT, leaf_role);
+        };
+        let mut parent = self.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
+        for segment in above {
+            parent = self
+                .ensure_child(parent, segment, ResourceRole::DescentScaffold)
+                .expect("a slot this walk ensured");
         }
-        current
+        self.ensure_child(parent, leaf, leaf_role).expect("a slot this walk ensured")
     }
 
     /// Promote a `DescentScaffold`-roled slot to `new_role`. No-op if the slot is already `User` /
@@ -1080,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn ensure_path_single_component_uses_leaf_role() {
+    fn ensure_path_of_the_root_alone_takes_the_leaf_role() {
         let mut tree = Tree::new();
         let id = tree.ensure_path(&tree_path("/"), ResourceRole::User);
         assert!(matches!(tree.get(id).unwrap().role, ResourceRole::User));
@@ -1131,38 +1116,21 @@ mod tests {
     // ===== parse_attach_path =====
     //
     // The parser is the seam between user-supplied `PathBuf` (bin's TOML loader, hot-reload diff,
-    // test fixtures) and the Tree's `&str` segment world. The post-condition (`segments[0] ==
-    // FS_ROOT_SEGMENT`) is load-bearing for every downstream consumer.
+    // test fixtures) and the Tree's `&str` segment world.
 
-    use super::{AttachPathError, FS_ROOT_SEGMENT};
-    use compact_str::CompactString;
+    use super::AttachPathError;
     use std::path::Path;
-
-    #[test]
-    fn parse_attach_path_preserves_root_marker() {
-        let p = Tree::parse_attach_path(Path::new("/tmp")).expect("absolute parses");
-        assert_eq!(
-            p.segments().iter().map(CompactString::as_str).collect::<Vec<_>>(),
-            vec![FS_ROOT_SEGMENT, "tmp"],
-        );
-    }
 
     #[test]
     fn parse_attach_path_deep_path_preserves_each_segment() {
         let p = Tree::parse_attach_path(Path::new("/var/log/myapp")).expect("absolute parses");
-        assert_eq!(
-            p.segments().iter().map(CompactString::as_str).collect::<Vec<_>>(),
-            vec![FS_ROOT_SEGMENT, "var", "log", "myapp"],
-        );
+        assert_eq!(p.segments(), ["var", "log", "myapp"]);
     }
 
     #[test]
-    fn parse_attach_path_root_only_path_is_single_segment() {
+    fn parse_attach_path_root_only_path_holds_no_segment() {
         let p = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
-        assert_eq!(
-            p.segments().iter().map(CompactString::as_str).collect::<Vec<_>>(),
-            vec![FS_ROOT_SEGMENT],
-        );
+        assert_eq!(p.segments(), [] as [&str; 0]);
     }
 
     #[test]

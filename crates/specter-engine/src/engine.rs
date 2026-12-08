@@ -187,7 +187,7 @@ impl Engine {
     ///    own path or a pattern's literal prefix. Config lowering hands the engine only paths it
     ///    admits (`canonicalize_lenient`); the gate keeps the engine total for any other producer
     ///    of an [`Input`].
-    /// 2. **Single FS-root.** Every validated [`specter_core::TreePath`] starts with
+    /// 2. **Single FS-root.** Every validated [`specter_core::TreePath`] lies under
     ///    [`specter_core::FS_ROOT_SEGMENT`]; `materialize_path` lazily bootstraps a synthetic `/`
     ///    slot (role `ResourceRole::DescentScaffold`) before the pre-existence walk so every
     ///    Profile's rewind chain terminates at this shared slot. The FS-root invariant is documented
