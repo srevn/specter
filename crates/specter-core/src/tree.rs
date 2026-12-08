@@ -222,10 +222,8 @@ impl Tree {
     }
 
     /// Path of a freshly-created child: the parent's materialised path with `segment` pushed. The
-    /// parent's is the join of its segments from the root down, so the child's is too. `parent` is
-    /// live: the caller's stale check ran first.
-    fn build_child_path(&self, parent: ResourceId, segment: &str) -> Arc<Path> {
-        let parent_path = &self.resources[parent].path;
+    /// parent's is the join of its segments from the root down, so the child's is too.
+    fn build_child_path(parent_path: &Path, segment: &str) -> Arc<Path> {
         // Sized once: pushed onto a copy of the parent's path, the separator grows the buffer and
         // the segment may again (std `path.rs PathBuf::_push`).
         let mut path = PathBuf::with_capacity(parent_path.as_os_str().len() + 1 + segment.len());
@@ -260,10 +258,10 @@ impl Tree {
     pub fn ensure_child(
         &mut self, parent: ResourceId, segment: &str, role: ResourceRole,
     ) -> Result<ResourceId, StaleIdError> {
-        if self.resources.get(parent).is_none() {
+        let Some(parent_resource) = self.resources.get(parent) else {
             return Err(StaleIdError::StaleParent(parent));
-        }
-        if let Some(child) = self.resources[parent].children.get(segment).copied() {
+        };
+        if let Some(child) = parent_resource.children.get(segment).copied() {
             return Ok(child);
         }
         // Slot creation — the only place the segment string is materialised. The key cannot borrow
@@ -271,7 +269,7 @@ impl Tree {
         // heap allocation where the name is past `CompactString`'s 24 inline bytes, as nearly every
         // name of a media library is.
         let key = CompactString::from(segment);
-        let path = self.build_child_path(parent, segment);
+        let path = Self::build_child_path(&parent_resource.path, segment);
         let id = self.resources.insert(Resource::new(Some(parent), key.clone(), role, path));
         self.resources[parent].children.insert(key, id);
         Ok(id)
