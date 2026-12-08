@@ -66,17 +66,6 @@ impl AttachPathError {
     }
 }
 
-/// Structural-precondition fault from [`Tree::ensure_child`].
-///
-/// Production callers reach it with live parents by construction and `.expect()` the `Result`; the
-/// typed variant pins which invariant the caller is claiming.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum StaleIdError {
-    /// [`Tree::ensure_child`] called with a `parent` that doesn't name a live slot (reaped,
-    /// never-existed, or the slotmap null key `ResourceId::default()`).
-    StaleParent(ResourceId),
-}
-
 /// An attach path the Tree can hold: the segments below the filesystem root, root down.
 ///
 /// [`Tree::parse_attach_path`] is its one producer — the field is private — so a reader takes each
@@ -248,21 +237,20 @@ impl Tree {
     }
 
     /// Get-or-create a Resource at `(parent, segment)`. Idempotent; `role` applies only on creation.
-    /// Returns [`StaleIdError::StaleParent`] iff `parent` doesn't name a live slot (reaped,
-    /// never-existed, or `ResourceId::default()`).
+    /// `None` iff `parent` doesn't name a live slot (reaped, never-existed, or the slotmap null key
+    /// `ResourceId::default()`).
     ///
-    /// Production callers `.expect()` the `Result` with a panic message pinning whichever structural
+    /// Production callers `.expect()` the answer with a panic message pinning whichever structural
     /// invariant keeps `parent` alive. The stale-parent check and the idempotent existing-child hit
     /// both run before any segment string is materialised, so a faulted or idempotent call neither
     /// allocates nor mutates the Tree.
+    #[must_use]
     pub fn ensure_child(
         &mut self, parent: ResourceId, segment: &str, role: ResourceRole,
-    ) -> Result<ResourceId, StaleIdError> {
-        let Some(parent_resource) = self.resources.get(parent) else {
-            return Err(StaleIdError::StaleParent(parent));
-        };
+    ) -> Option<ResourceId> {
+        let parent_resource = self.resources.get(parent)?;
         if let Some(child) = parent_resource.children.get(segment).copied() {
-            return Ok(child);
+            return Some(child);
         }
         // Slot creation — the only place the segment string is materialised. The key cannot borrow
         // the slot's own `segment` (self-referential), so the name is copied twice: each copy is a
@@ -272,7 +260,7 @@ impl Tree {
         let path = Self::build_child_path(&parent_resource.path, segment);
         let id = self.resources.insert(Resource::new(Some(parent), key.clone(), role, path));
         self.resources[parent].children.insert(key, id);
-        Ok(id)
+        Some(id)
     }
 
     /// Look up a Resource at `(parent, segment)`. Returns `None` when no slot exists there — never
@@ -520,7 +508,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{Release, StaleIdError, Tree, TreePath};
+    use super::{Release, Tree, TreePath};
     use crate::ids::{ProfileId, ResourceId};
     use crate::resource::{ContribKey, ResourceRole};
     use crate::sub::ClassSet;
@@ -569,22 +557,18 @@ mod tests {
     }
 
     #[test]
-    fn ensure_child_returns_stale_parent_for_reaped_id() {
+    fn ensure_child_returns_none_for_reaped_id() {
         let mut tree = Tree::new();
         let parent = tree.ensure_root("/p", ResourceRole::User);
         assert!(tree.try_reap(parent));
-        let error = tree.ensure_child(parent, "child", ResourceRole::User);
-        assert_eq!(error, Err(StaleIdError::StaleParent(parent)));
+        assert_eq!(tree.ensure_child(parent, "child", ResourceRole::User), None);
     }
 
-    /// The slotmap null key collides with reaped-id semantics — surface the disjointness hazard a
-    /// sentinel return would hide.
+    /// The slotmap null key names no slot, as a reaped id names none.
     #[test]
-    fn ensure_child_returns_stale_parent_for_default_id() {
+    fn ensure_child_returns_none_for_default_id() {
         let mut tree = Tree::new();
-        let null = ResourceId::default();
-        let error = tree.ensure_child(null, "child", ResourceRole::User);
-        assert_eq!(error, Err(StaleIdError::StaleParent(null)));
+        assert_eq!(tree.ensure_child(ResourceId::default(), "child", ResourceRole::User), None);
     }
 
     /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
