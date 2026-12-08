@@ -219,11 +219,8 @@ fn parse_specter_name(name: &str) -> Result<Placeholder, TemplateError> {
     if name.is_empty() {
         return Err(TemplateError::EmptyPlaceholderName);
     }
-    for character in name.chars() {
-        let ok = character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_';
-        if !ok {
-            return Err(TemplateError::InvalidPlaceholderChar { name: name.to_owned(), character });
-        }
+    if let Some(character) = name.chars().find(|c| !matches!(c, 'a'..='z' | '0'..='9' | '_')) {
+        return Err(TemplateError::InvalidPlaceholderChar { name: name.to_owned(), character });
     }
     find_placeholder(name)
         .ok_or_else(|| TemplateError::UnknownPlaceholder { name: name.to_owned() })
@@ -250,20 +247,15 @@ fn parse_env_body(body: &str) -> Result<ArgPart, TemplateError> {
 
 /// `[A-Za-z_][A-Za-z0-9_]*` — POSIX env-var identifier grammar.
 fn validate_env_name(name: &str) -> Result<(), TemplateError> {
-    if name.is_empty() {
-        return Err(TemplateError::EmptyPlaceholderName);
-    }
     let mut chars = name.chars();
-    let first = chars
-        .next()
-        .expect("non-empty checked immediately above; iterator yields at least one char");
-    if !(first.is_ascii_alphabetic() || first == '_') {
+    let Some(first) = chars.next() else {
+        return Err(TemplateError::EmptyPlaceholderName);
+    };
+    if !matches!(first, 'A'..='Z' | 'a'..='z' | '_') {
         return Err(TemplateError::InvalidEnvName { name: name.to_owned(), character: first });
     }
-    for character in chars {
-        if !(character.is_ascii_alphanumeric() || character == '_') {
-            return Err(TemplateError::InvalidEnvName { name: name.to_owned(), character });
-        }
+    if let Some(character) = chars.find(|c| !matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '_')) {
+        return Err(TemplateError::InvalidEnvName { name: name.to_owned(), character });
     }
     Ok(())
 }
