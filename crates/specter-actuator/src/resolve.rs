@@ -350,15 +350,10 @@ fn substitute_one(
                 // Single-value substitution: append to `scratch`, identical to `Literal` /
                 // single-value placeholder semantics. The lexer's grammar guarantees `name` is a
                 // byte-identical match candidate against the snapshot's `BTreeMap` keys.
-                match env_snapshot.get(name) {
-                    Some(value) => scratch.push_str(value),
-                    None => match default {
-                        Some(d) => scratch.push_str(d),
-                        None => {
-                            return Err(ResolveError::UnsetEnvVar { name: name.clone() });
-                        }
-                    },
-                }
+                let Some(value) = env_snapshot.get(name).or(default.as_deref()) else {
+                    return Err(ResolveError::UnsetEnvVar { name: name.clone() });
+                };
+                scratch.push_str(value);
             }
         }
     }
