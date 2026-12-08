@@ -430,28 +430,15 @@ impl Tree {
                 .remove(current)
                 .expect("try_reap loop invariant: `current` names a live slot");
 
-            // Unlink the removed slot from its parent's `children` map (by segment key —
-            // allocation-free via `Borrow<str>`) or from the `roots` vector. Reading the key off
-            // the owned `removed` keeps it clear of the `&mut self.resources` borrow.
-            match removed.parent {
-                Some(parent) => {
-                    if let Some(parent_resource) = self.resources.get_mut(parent) {
-                        parent_resource.children.remove(removed.segment.as_str());
-                    }
-                }
-                None => {
-                    self.roots.retain(|root| *root != current);
-                }
-            }
-
-            // Advance to the parent and re-test. Stop on roots or when the parent still carries an
-            // anchor.
             let Some(parent) = removed.parent else {
+                self.roots.retain(|root| *root != current);
                 return true;
             };
-            let Some(parent_resource) = self.resources.get(parent) else {
+            // A slot with a child is never reaped, so the parent is live.
+            let Some(parent_resource) = self.resources.get_mut(parent) else {
                 return true;
             };
+            parent_resource.children.remove(removed.segment.as_str());
             if parent_resource.has_anchors() {
                 return true;
             }
