@@ -485,6 +485,7 @@ mod tests {
     use crate::testkit::mint;
     use compact_str::CompactString;
     use crossbeam::channel::Sender;
+    use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMetadata, LogConfig};
     use specter_core::testkit::{
@@ -1011,8 +1012,7 @@ settle    = "50ms"
 
     /// Set the soft open-file limit to `soft`, the hard one kept. A test process is its own: nextest
     /// runs each test in a process of its own, and the limit is the process's.
-    fn set_open_file_limit(soft: u64) {
-        use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    fn set_open_file_limit(soft: rlim_t) {
         let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
         setrlimit(Resource::RLIMIT_NOFILE, soft, hard).expect("setrlimit");
     }
@@ -1068,8 +1068,7 @@ settle    = "50ms"
         let mut rig = rig_for(config, config_path);
 
         let mut queued = ipc_connect(&rig);
-        let (soft, _) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE)
-            .expect("getrlimit");
+        let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
         // Below what the rig holds, so no open succeeds, the spare's given up or not.
         set_open_file_limit(8);
         let start = Instant::now();
