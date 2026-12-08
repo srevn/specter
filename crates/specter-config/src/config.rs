@@ -665,12 +665,14 @@ fn validate_conditional(
             ),
         )]);
     };
-    let otherwise_raw = raw.otherwise.as_deref();
+    // `Some(empty)` normalises to `None` so the AST shape matches the lowering precondition
+    // (`Some(_)` ⇒ non-empty body). Lowering also handles empty defensively, but normalising here
+    // keeps the AST the canonical form.
+    let otherwise_raw = raw.otherwise.as_deref().filter(|body| !body.is_empty());
 
     // Empty-conditional check fires *before* per-branch validation so operators see one structural
     // error rather than a flood of per-empty-branch issues (which is exactly nothing in that case).
-    let else_empty = otherwise_raw.is_none_or(<[RawAction]>::is_empty);
-    if then_raw.is_empty() && else_empty {
+    if then_raw.is_empty() && otherwise_raw.is_none() {
         return Err(vec![ValidationIssue::new(
             Some(watch_index),
             "actions",
@@ -689,16 +691,13 @@ fn validate_conditional(
     let then_result =
         validate_action_list(watch_index, &then_path, then_raw, depth + 1, default_timeout);
 
-    // `Some(empty)` normalises to `None` so the AST shape matches the lowering precondition
-    // (`Some(_)` ⇒ non-empty body). Lowering also handles empty defensively, but normalising here
-    // keeps the AST the canonical form.
-    let otherwise_result: Result<Option<Vec<Action>>, Vec<ValidationIssue>> = match otherwise_raw {
-        Some(body) if !body.is_empty() => {
+    let otherwise_result = match otherwise_raw {
+        Some(body) => {
             let else_path = format!("{path}.else");
             validate_action_list(watch_index, &else_path, body, depth + 1, default_timeout)
                 .map(Some)
         }
-        Some(_) | None => Ok(None),
+        None => Ok(None),
     };
 
     match (when_result, then_result, otherwise_result) {
