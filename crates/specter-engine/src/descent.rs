@@ -76,8 +76,8 @@ use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
     ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
-    EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, ProfileId, ProfileState, Resource,
-    ResourceId, ResourceKind, ResourceRole, StepOutput, TreePath,
+    EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, Profile, ProfileId, ProfileState,
+    Resource, ResourceId, ResourceKind, ResourceRole, StepOutput, TreePath,
 };
 use std::time::Instant;
 
@@ -163,19 +163,19 @@ impl crate::Engine {
     }
 
     /// Enter `ProfileState::Pending` against `prefix` with `remaining` path components
-    /// (single-component segments, anchor last). Mints the probe correlation, flips the Profile to
-    /// `Pending`, bumps the prefix's `STRUCTURE` `watch_demand` contribution, and emits the descent
-    /// probe — the four-step Idle → Pending entry sequence as a single helper.
+    /// (single-component segments, anchor last). Flips the Profile to `Pending`, its probe slot armed
+    /// with a fresh correlation, bumps the prefix's `STRUCTURE` `watch_demand` contribution, and
+    /// emits the descent probe — the Idle → Pending entry sequence as a single helper.
     ///
     /// `entry` is why it begins, which sets the witness latch's birth value ([`DescentState::new`]).
     /// After entry the latch moves only on the descent's own probe observations
     /// ([`DescentState::note_observed_absent`] / [`DescentState::note_observed_present`]) and its
     /// prefix's departure, which is one ([`Self::on_descent_departure`]).
     ///
-    /// **Ordering: mint → state-flip → `claim_watch` → emit.** The mint runs *first* so the `Pending`
-    /// state is constructed with its probe slot already armed — phase-without-correlation cannot
-    /// exist — and the emission runs last because the choke reads the correlation back off that slot.
-    /// The claim's place between them is free: the contribution is attributed by its explicit
+    /// **Ordering: state-flip → `claim_watch` → emit.** The `Pending` state is constructed with its
+    /// probe slot armed by the correlation minted for it — phase-without-correlation cannot exist —
+    /// and the emission runs last because the choke reads the correlation back off that slot. The
+    /// claim's place between them is free: the contribution is attributed by its explicit
     /// [`ContribKey`], not by the Profile's state.
     ///
     /// **Pre-conditions.** Profile must be `Parked` for a park's descent and `Idle` for any other
@@ -216,11 +216,7 @@ impl crate::Engine {
              terminus' materialize_anchor precondition (profile = {profile:?})",
         );
 
-        // Step 1: mint the correlation. Runs first so the Pending state below is constructed with
-        // its slot already armed — no window where the phase exists without a correlation.
-        let correlation = self.mint_probe_correlation();
-
-        // Step 2: state-flip Idle/Parked → Pending, constructed armed.
+        // State-flip Idle/Parked → Pending, constructed armed.
         //
         // Liveness needs no separate guard. The entry `debug_assert` carries the precondition in
         // dev/CI; in release the construct-armed slot enforces liveness structurally — on the
@@ -232,12 +228,11 @@ impl crate::Engine {
             ProfileState::Pending(DescentState::new(
                 prefix,
                 remaining,
-                ProbeSlot::armed(correlation),
+                ProbeSlot::armed(self.correlations.next()),
                 entry,
             )),
         );
 
-        // Step 3: install the prefix's STRUCTURE contribution.
         claim_watch(
             &mut self.tree,
             prefix,
@@ -246,8 +241,8 @@ impl crate::Engine {
             out,
         );
 
-        // Step 4: the choke reads the correlation back off the Pending descent slot and resolves
-        // the prefix target off state.
+        // The choke reads the correlation back off the Pending descent slot and resolves the prefix
+        // target off state.
         self.emit_owner_probe(profile, out);
     }
 
@@ -270,8 +265,8 @@ impl crate::Engine {
     ///   the owed postdating probe. A `Failed` arm may have re-latched the debt itself (the bounded
     ///   signal-bearing retry), in which case the emitted probe carries the retry forward.
     /// - **terminal / abandoned** (materialized anchor / root-prefix `Vanished`): the descent is
-    ///   gone, `descent_state_mut` is `None`, the debt died with the state (the Seed's `WholeSubtree`
-    ///   probe postdates everything; an abandoned descent must not re-probe).
+    ///   gone, and the debt died with the state (the Seed's `WholeSubtree` probe postdates
+    ///   everything; an abandoned descent must not re-probe).
     ///
     /// The walker-contract-violation arm (`dispatch_descent_violation`) bypasses this hook by
     /// construction — it is dispatched directly from `on_probe_response`, never through here, so a
@@ -283,7 +278,7 @@ impl crate::Engine {
             DescentOutcome::SegmentObserved { kind } => {
                 self.dispatch_descent_ok(owner, kind, now, out);
             }
-            DescentOutcome::Vanished => self.dispatch_descent_vanished(owner, now, out),
+            DescentOutcome::Vanished => self.dispatch_descent_vanished(owner, out),
             DescentOutcome::Failed(failure) => self.dispatch_descent_failed(owner, failure, out),
         }
 
@@ -291,7 +286,9 @@ impl crate::Engine {
         // the debt without a redundant probe); `try_emit_descent_probe` then emits only when no probe
         // is in flight, and never re-latches, so the repay converges in one probe per latched window.
         // A gone descent (terminal / abandoned) yields `None` here and owes nothing.
-        if self.descent_state_mut(owner).is_some_and(DescentState::take_reprobe_owed) {
+        if let Some(descent) = self.profiles.get_mut(owner).and_then(Profile::descent_state_mut)
+            && descent.take_reprobe_owed()
+        {
             self.try_emit_descent_probe(owner, out);
         }
     }
@@ -342,7 +339,8 @@ impl crate::Engine {
         // Loud entry: the probe gate proved `Pending` and the consume-once disarm leaves the variant
         // intact, so a `None` is a state-machine breach — a silent skip would drop the response's
         // advance / materialize / park and wedge the descent.
-        let Some(descent) = self.descent_state_mut(owner) else {
+        let Some(descent) = self.profiles.get_mut(owner).and_then(Profile::descent_state_mut)
+        else {
             unreachable!(
                 "dispatch_descent_ok: owner {owner:?} not in descent at \
                  dispatch entry — on_probe_response's probe gate proved Pending"
@@ -354,8 +352,6 @@ impl crate::Engine {
         // advance / rewind probes emitted below are non-signal-bearing and must not inherit a marker.
         descent.clear_signal_probe();
         let prefix = descent.current_prefix();
-        // Cloned, for the slot below `prefix` is ensured under it once the descent's borrow ends.
-        let next_segment = descent.remaining_components().head().clone();
         let is_terminal = descent.remaining_components().is_terminal();
 
         // A descent ends only on what a watch is put on, and goes on only through a directory: any
@@ -377,12 +373,13 @@ impl crate::Engine {
                     _ => None,
                 };
                 descent.note_observed_absent(unwatchable);
+                let segment = descent.remaining_components().head();
                 match unwatchable {
                     Some(kind) => {
                         out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
                             profile: owner,
                             prefix,
-                            segment: next_segment,
+                            segment: segment.clone(),
                             kind,
                         });
                     }
@@ -390,7 +387,7 @@ impl crate::Engine {
                         out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
                             profile: owner,
                             prefix,
-                            segment: next_segment,
+                            segment: segment.clone(),
                         });
                     }
                     None => {}
@@ -406,57 +403,31 @@ impl crate::Engine {
 
         // The next segment's slot: the one the Tree holds, its role as it stands, or a fresh
         // `DescentScaffold` (the terminal arm may promote it to `User` via `promote_scaffold`).
-        let new_resource = self
+        let segment = descent.remaining_components().head();
+        let child = self
             .tree
-            .ensure_child(prefix, &next_segment, ResourceRole::DescentScaffold)
+            .ensure_child(prefix, segment, ResourceRole::DescentScaffold)
             .expect("descent prefix held alive by the DescentPrefix contribution");
-        self.tree.set_kind(new_resource, kind);
+        self.tree.set_kind(child, kind);
 
         if is_terminal {
             // Terminal: materialise the anchor. The helper flips the Profile out of `Pending`, seeds
             // it through the tail an immediate attach runs (the anchor's and parent's claims, then
             // the Seed), and releases the prefix's descent claim last.
-            self.materialize_profile_anchor(owner, prefix, new_resource, kind, now, out);
-        } else {
-            self.advance_descent(owner, prefix, new_resource, out);
+            self.materialize_profile_anchor(owner, prefix, child, kind, now, out);
+            return;
         }
-    }
 
-    /// Advance descent one literal segment.
-    ///
-    /// Sequence:
-    /// 1. Mint a fresh probe correlation for `owner`.
-    /// 2. Mutate descent state in place: advance `current_prefix` to the new resource, drop the
-    ///    consumed head segment from `remaining_components`, and re-arm the probe slot with the fresh
-    ///    correlation (the response handler disarmed it before routing here, so `arm`'s empty-slot
-    ///    precondition holds).
-    /// 3. Release the old prefix's STRUCTURE contribution; install the new prefix's.
-    /// 4. Emit the fresh descent probe at the new prefix.
-    fn advance_descent(
-        &mut self, owner: ProfileId, old_prefix: ResourceId, new_prefix: ResourceId,
-        out: &mut StepOutput,
-    ) {
-        let correlation = self.mint_probe_correlation();
-        // Loud arm — `dispatch_descent_ok` reaches here only for an owner the response gate proved
-        // in descent (slot disarmed before routing), so `descent_state_mut` resolving `None` is a
-        // state-machine breach. Silent skip ⇒ no re-arm, no probe, no diagnostic (a wedge); loud ⇒
-        // crash.
-        let Some(d) = self.descent_state_mut(owner) else {
-            unreachable!(
-                "advance_descent: owner {owner:?} not in descent after \
-                 dispatch_descent_ok proved it"
-            );
-        };
-        d.advance_to(new_prefix);
-        // Non-terminal by caller contract — `dispatch_descent_ok` routes terminal descents through
-        // anchor materialization before reaching `advance_descent`. The debug_assert inside
-        // `DescentRemaining::advance` pins this for regression detection.
-        d.remaining_components_mut().advance();
-        d.arm_probe(correlation);
+        // Advance one segment: the descent stands on `child` and awaits the next, its head consumed
+        // and its slot — disarmed before the response was routed here — armed again; the prefix's
+        // claim moves with it.
+        descent.advance_to(child);
+        descent.remaining_components_mut().advance();
+        descent.arm_probe(self.correlations.next());
 
         let key = ContribKey::DescentPrefix(owner);
-        release_watch(&mut self.tree, old_prefix, key, out);
-        claim_watch(&mut self.tree, new_prefix, key, ClassSet::STRUCTURE, out);
+        release_watch(&mut self.tree, prefix, key, out);
+        claim_watch(&mut self.tree, child, key, ClassSet::STRUCTURE, out);
 
         // The choke reads the correlation back off the descent slot and resolves the (just-advanced)
         // prefix target off state.
@@ -537,24 +508,23 @@ impl crate::Engine {
     /// **Branch reachability post-bootstrap.** With the unconditional FS-root bootstrap in
     /// [`Self::materialize_path`], every descent's rewind chain terminates at the FS-root slot `/`.
     /// The kernel always `lstat`s `/` successfully on Unix, so a `Vanished` response from a `/` probe
-    /// is impossible — meaning the `None` arm below is structurally unreachable in production. A
-    /// cascade like `rm -rf /a/b/c/d` with anchor at `/d` rewinds through `/c`, `/b`, `/a`, `/` and
-    /// terminates on `/`'s `Ok` rather than reaching the arm; the descent stays Pending at `/`
-    /// waiting for the cascade's bottom segment to reappear, which makes cascading parent destruction
-    /// auto-recoverable. The arm is retained as defense-in-depth against kernel anomalies (e.g., a
-    /// chrooted environment where `/` is somehow inaccessible) and to keep the recursion well-typed;
-    /// tests must construct the state directly to exercise it.
+    /// is impossible — meaning the abandon below is structurally unreachable in production. A cascade
+    /// like `rm -rf /a/b/c/d` with anchor at `/d` rewinds through `/c`, `/b`, `/a`, `/` and
+    /// terminates on `/`'s `Ok` rather than reaching it; the descent stays Pending at `/` waiting
+    /// for the cascade's bottom segment to reappear, which makes cascading parent destruction
+    /// auto-recoverable. The abandon is retained as defense-in-depth against kernel anomalies (e.g.,
+    /// a chrooted environment where `/` is somehow inaccessible) and to keep the recursion
+    /// well-typed; tests must construct the state directly to exercise it.
     ///
     /// For an `N`-level cascade with a Profile anchored at the leaf, the engine emits up to `N`
     /// rewind cycles per Pending Profile (one Watch + one descent probe per cycle), an accepted cost.
     /// Rewinds descent to the next-existing ancestor of `prefix`.
-    pub(crate) fn dispatch_descent_vanished(
-        &mut self, owner: ProfileId, _now: Instant, out: &mut StepOutput,
-    ) {
+    pub(crate) fn dispatch_descent_vanished(&mut self, owner: ProfileId, out: &mut StepOutput) {
         // Loud entry: the probe gate proved `Pending` and the consume-once disarm leaves the variant
         // intact, so a `None` is a state-machine breach — a silent skip would drop the rewind and
-        // wedge the descent. Same discipline as the `_mut` re-projection below.
-        let Some(descent) = self.descent_state_mut(owner) else {
+        // wedge the descent.
+        let Some(descent) = self.profiles.get_mut(owner).and_then(Profile::descent_state_mut)
+        else {
             unreachable!(
                 "dispatch_descent_vanished: owner {owner:?} not in descent at \
                  dispatch entry — its caller proved it Pending: the probe gate, or a departure's carriers"
@@ -575,56 +545,31 @@ impl crate::Engine {
 
         out.diagnostics.push(Diagnostic::PendingPathProbeVanished { profile: owner, prefix });
 
-        // Capture the parent + the prefix's segment name BEFORE we mutate descent state. `parent`
-        // selects the rewind branch; `prefix_name` becomes the new first remaining component.
-        let parent = self.tree.parent(prefix);
-        let prefix_name = self.tree.name(prefix).map(CompactString::from);
+        let Some((parent, name)) = self.tree.parent(prefix).zip(self.tree.name(prefix)) else {
+            // Root prefix vanished — no rewind target. Delegate to the release helper (the park,
+            // then the prefix claim's release). Its preconditions hold here: the descent probe slot
+            // was disarmed by `on_probe_response` before dispatch (cancel-first contract) and descent
+            // state is unflipped at entry.
+            //
+            // The Profile parks loudly without a usable descent path — recovery via the park's own
+            // doors (overflow, re-attach) or operator action.
+            self.release_descent_prefix_claim(owner, ParkNarration::Operational, out);
+            return;
+        };
 
-        match parent {
-            Some(parent) => {
-                // Rewind. The vanished prefix's segment becomes the *first* remaining component
-                // (we're descending into it from the parent again).
-                //
-                // In-place mutation: prepend onto the existing `remaining_components` rather than
-                // cloning + rebuilding a fresh DescentState — saves both the whole-vec clone and
-                // the per-element CompactString clone.
-                let correlation = self.mint_probe_correlation();
-                // Loud arm — `dispatch_descent_vanished` already resolved `descent_state(owner)` at
-                // entry, so this `_mut` re-projection is structurally `Some`; a `None` is a
-                // state-machine breach, not a benign race. (The inner `prefix_name` `if let` is a
-                // genuine `Option` — the root prefix has no segment name — and stays a conditional.)
-                let Some(d) = self.descent_state_mut(owner) else {
-                    unreachable!(
-                        "dispatch_descent_vanished: owner {owner:?} not in \
-                         descent after the entry resolution proved it"
-                    );
-                };
-                d.advance_to(parent);
-                if let Some(name) = prefix_name {
-                    d.remaining_components_mut().prepend(name);
-                }
-                d.arm_probe(correlation);
+        // Rewind: the descent stands on `parent` and awaits the vanished prefix's own segment again,
+        // prepended onto what it still awaits below it.
+        descent.advance_to(parent);
+        descent.remaining_components_mut().prepend(CompactString::from(name));
+        descent.arm_probe(self.correlations.next());
 
-                let key = ContribKey::DescentPrefix(owner);
-                release_watch(&mut self.tree, prefix, key, out);
+        let key = ContribKey::DescentPrefix(owner);
+        release_watch(&mut self.tree, prefix, key, out);
+        claim_watch(&mut self.tree, parent, key, ClassSet::STRUCTURE, out);
 
-                claim_watch(&mut self.tree, parent, key, ClassSet::STRUCTURE, out);
-
-                // The choke reads the correlation back off the descent slot and resolves the
-                // (rewound) parent target off state.
-                self.emit_owner_probe(owner, out);
-            }
-            None => {
-                // Root prefix vanished — no rewind target. Delegate to the release helper (the park,
-                // then the prefix claim's release). Its preconditions hold here: the descent probe
-                // slot was disarmed by `on_probe_response` before dispatch (cancel-first contract)
-                // and descent state is unflipped at entry.
-                //
-                // The Profile parks loudly without a usable descent path — recovery via the park's
-                // own doors (overflow, re-attach) or operator action.
-                self.release_descent_prefix_claim(owner, ParkNarration::Operational, out);
-            }
-        }
+        // The choke reads the correlation back off the descent slot and resolves the (rewound) parent
+        // target off state.
+        self.emit_owner_probe(owner, out);
     }
 
     /// Failed response handler. The descent always retains in-descent state; the fork is over the
@@ -651,7 +596,8 @@ impl crate::Engine {
         // Loud entry: the probe gate proved `Pending` and the consume-once disarm leaves the variant
         // intact, so a `None` is a state-machine breach — a silent skip would swallow the failure
         // diagnostic.
-        let Some(descent) = self.descent_state_mut(owner) else {
+        let Some(descent) = self.profiles.get_mut(owner).and_then(Profile::descent_state_mut)
+        else {
             unreachable!(
                 "dispatch_descent_failed: owner {owner:?} not in descent at \
                  dispatch entry — on_probe_response's probe gate proved Pending"
@@ -714,31 +660,22 @@ impl crate::Engine {
     /// re-triggers through its own channel), so the debt the hook just consumed cannot resurrect
     /// into a spurious extra probe. Latching lives solely in `on_descent_event`'s miss branch.
     fn try_emit_descent_probe(&mut self, owner: ProfileId, out: &mut StepOutput) -> bool {
-        // Liveness gate: an owner no longer descending has nothing to probe (a benign post-transition
-        // race on the event path; a materialized / abandoned descent on the repay path).
-        if self.descent_state(owner).is_none() {
-            return false;
-        }
         // In-flight gate: one probe per owner. A probe already out covers the current prefix; the
         // caller decides what to do with the decline — `on_descent_event` latches the debt, the repay
         // hook leaves it to that probe (which postdates the signal).
         if self.pending_probe_for(owner).is_some() {
             return false;
         }
-
-        let correlation = self.mint_probe_correlation();
-        // Loud arm — the gates above proved the owner in descent with no in-flight probe, and nothing
-        // between mutated it, so this `_mut` re-projection is structurally `Some`.
-        let Some(d) = self.descent_state_mut(owner) else {
-            unreachable!(
-                "try_emit_descent_probe: owner {owner:?} left descent between \
-                 the gates and the re-arm"
-            );
+        // Liveness gate: an owner no longer descending has nothing to probe (a benign post-transition
+        // race on the event path; a materialized / abandoned descent on the repay path).
+        let Some(descent) = self.profiles.get_mut(owner).and_then(Profile::descent_state_mut)
+        else {
+            return false;
         };
-        d.arm_probe(correlation);
+        descent.arm_probe(self.correlations.next());
         // The probe this choke emits is the only observer of an unrepeatable signal; flag it so a
         // failure for want of a resource re-latches a bounded retry instead of dropping the signal.
-        d.mark_signal_probe();
+        descent.mark_signal_probe();
         // The choke reads the correlation back off the descent slot and resolves the prefix target
         // off state.
         self.emit_owner_probe(owner, out);
@@ -776,8 +713,8 @@ impl crate::Engine {
         // The probe didn't launch. The liveness gate is one decline cause; the other — the only one
         // possible while the descent is still live — is an in-flight probe whose walk may predate
         // this signal. Latch the debt there; a gone descent (terminal / abandoned) owes nothing.
-        if let Some(d) = self.descent_state_mut(owner) {
-            d.note_reprobe_owed();
+        if let Some(descent) = self.profiles.get_mut(owner).and_then(Profile::descent_state_mut) {
+            descent.note_reprobe_owed();
         }
     }
 

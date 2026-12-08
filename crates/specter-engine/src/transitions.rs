@@ -1791,9 +1791,6 @@ mod tests {
     /// routes to `dispatch_descent_violation`, which fires a `debug_assert!` in dev/CI and, in
     /// release, emits `WalkerContractViolated` and abandons the descent prefix (no re-probe loop
     /// against a buggy walker). The test pins the dev/CI panic.
-    ///
-    /// Disabled in release builds via the standard `cfg_attr` discipline, mirroring
-    /// `mint_probe_correlation_panics_on_double_open`.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]

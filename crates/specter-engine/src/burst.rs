@@ -490,8 +490,6 @@ impl Engine {
             );
         };
 
-        let correlation = self.mint_probe_correlation();
-
         // Re-resolve mutably to arm — the same loud contract as the read above and
         // `transition_to_rebasing`'s single arm. Both loud resolutions and the choke's correlation
         // read-back are co-required: read-back stops an orphaned wire, the loud resolutions stop a
@@ -506,7 +504,7 @@ impl Engine {
         // instant ship as a single variant payload, so a half-written `Verifying` is unconstructable.
         pre.phase = PreFirePhase::Verifying {
             reach,
-            slot: ProbeSlot::armed(correlation),
+            slot: ProbeSlot::armed(self.correlations.next()),
             target,
             covers: pre.named.take(reach),
             obligation,
@@ -647,8 +645,6 @@ impl Engine {
              profile = {profile:?})",
         );
 
-        let correlation = self.mint_probe_correlation();
-
         // Loud arm. `require` proved `Active(PostFire)`, so `post_fire_burst_mut` resolving `None`
         // means the state machine broke between the gate and the arm — loud crash, not a silent
         // no-probe wedge (co-required with the choke's read-back).
@@ -662,7 +658,7 @@ impl Engine {
         // One write: the armed slot, the walk's root, what it reads and when it was sent ship as a
         // single variant payload, as `Verifying`'s do.
         post.phase = PostFirePhase::Rebasing {
-            slot: ProbeSlot::armed(correlation),
+            slot: ProbeSlot::armed(self.correlations.next()),
             target,
             obligation,
             sent: now,

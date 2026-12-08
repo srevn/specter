@@ -6,10 +6,9 @@
 //! through:
 //!
 //! 1. **Correlation monotonicity for the probe id space.** The engine-wide mint floor is the bare
-//!    `Engine.correlations` [`crate::counter::MonotonicCounter`] field, driven solely by
-//!    [`Engine::mint_probe_correlation`]. The phantom-typed counter makes cross-space misuse (minting
-//!    a [`specter_core::CorrelationId`] from it, or vice versa) a compile error, and saturation an
-//!    unconditional panic.
+//!    `Engine.correlations` [`crate::counter::MonotonicCounter`] field. The phantom-typed counter
+//!    makes cross-space misuse (minting a [`specter_core::CorrelationId`] from it, or vice versa) a
+//!    compile error, and saturation an unconditional panic.
 //! 2. **State-derived projections.** [`Engine::profile_probe_gate`] is the response path's sole
 //!    projection: one `profiles` resolution yielding the gated correlation (the staleness identity)
 //!    *and* the routing class ([`ProfileProbeRoute`]) together, so a `ProbeResponse` resolves the
@@ -276,26 +275,6 @@ impl Engine {
             ProfileState::Idle | ProfileState::Parked => None,
         }?;
         Some((correlation, route))
-    }
-
-    /// Mint a fresh [`ProbeCorrelation`] off the engine-wide monotone floor (`self.correlations`) —
-    /// the sole mint driver for every state-resident probe slot. One id space, so slot-held
-    /// correlations never collide; saturation panics unconditionally via
-    /// [`crate::counter::MonotonicCounter::next`].
-    ///
-    /// **Deferred type-honest end-state.** The `mint → arm` gap is the one edge
-    /// [`specter_core::ProbeSlot`]'s linear discipline does not cover — its `arm` re-acquire assert
-    /// and `Drop` tripwire begin only once the correlation is on the slot. The honest end-state is
-    /// a linear non-`Copy` `#[must_use]` mint token consumed by `arm`/`armed`, with a `Drop` tripwire
-    /// if dropped un-armed, turning `mint`-without-`arm` into a compile/`Drop` error (the same shape
-    /// `ids.rs` defers for `Minted<T>`). Not built: the emission choke ([`Self::emit_owner_probe`]'s
-    /// read-back) already makes armed-iff-emitted structural and the launch sites' loud arm makes
-    /// an arm miss fatal, so the token would buy only compile-error-vs-panic on an
-    /// already-unreachable branch — not worth threading a move-only token through every launch path
-    /// under single-user alpha.
-    #[must_use]
-    pub(crate) fn mint_probe_correlation(&mut self) -> ProbeCorrelation {
-        self.correlations.next()
     }
 
     /// Consume the owner's in-flight probe and return its correlation (`None` if none was in flight).

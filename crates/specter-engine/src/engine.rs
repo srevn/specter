@@ -41,20 +41,20 @@ use std::time::{Duration, Instant};
 /// consumers go through the public methods.
 ///
 /// Per-Profile descent state lives inline on the Profile's state enum
-/// (`ProfileState::Pending(DescentState)`). Read through `Engine::descent_state` /
-/// `Engine::descent_state_mut` (both `pub(crate)`); per-event fan-out lives next to its sole consumer
-/// (`Engine::classify_event_carriers` in `transitions.rs`).
+/// (`ProfileState::Pending(DescentState)`), read through `Engine::descent_state`; per-event fan-out
+/// lives next to its sole consumer (`Engine::classify_event_carriers` in `transitions.rs`).
 #[derive(Debug, Default)]
 pub struct Engine {
     pub(crate) tree: Tree,
     pub(crate) profiles: ProfileMap,
     pub(crate) subs: SubRegistry,
     pub(crate) timers: TimerHeap,
-    /// The engine-wide [`ProbeCorrelation`] monotone floor — the one irreducible engine-resident
-    /// probe datum now that every probe-bearing fact homes on its owner's state slot. Driven solely
-    /// by [`Engine::mint_probe_correlation`]; see [`crate::probe`] for the mint contract and the
-    /// state-derived projection surface beside it. Phantom-typed distinct from `effect_correlations`:
-    /// the two id spaces stay structurally separate at the type level.
+    /// The engine-wide [`ProbeCorrelation`] monotone floor — the one engine-resident probe datum:
+    /// every other probe-bearing fact homes on its owner's state slot ([`crate::probe`]). A launch
+    /// mints in the expression that arms its slot, so no correlation is held outside one:
+    /// [`specter_core::ProbeSlot`]'s arm-once assert and `Drop` tripwire guard it only from there.
+    /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
+    /// separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
     /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
     /// one fire's Effects take consecutive ones — the [`specter_core::Run`] its burst awaits.
@@ -94,11 +94,6 @@ impl Engine {
     #[must_use]
     pub(crate) fn descent_state(&self, owner: ProfileId) -> Option<&DescentState> {
         self.profiles.get(owner)?.state().descent_state()
-    }
-
-    /// Mutable counterpart to [`Engine::descent_state`].
-    pub(crate) fn descent_state_mut(&mut self, owner: ProfileId) -> Option<&mut DescentState> {
-        self.profiles.get_mut(owner)?.descent_state_mut()
     }
 
     /// Pure, deterministic, total. Consumes one [`Input`], emits a sorted [`StepOutput`]. Each
@@ -1105,22 +1100,6 @@ mod tests {
 
         assert_eq!(e.pop_expired(now), None);
         assert!(e.timers.peek_top().is_none(), "stale heads were drained");
-    }
-
-    #[test]
-    fn mint_probe_correlation_is_monotone() {
-        // Successive `mint_probe_correlation` calls yield strictly increasing, globally-unique
-        // correlations drawn off the one engine-wide monotone floor — distinct ids in a single id
-        // space (owners' slots hold their own correlation).
-        let mut e = Engine::new();
-        let a = e.mint_probe_correlation();
-        let b = e.mint_probe_correlation();
-        let c = e.mint_probe_correlation();
-        assert!(a < b);
-        assert!(b < c);
-        assert_eq!(a, ProbeCorrelation::from(1));
-        assert_eq!(b, ProbeCorrelation::from(2));
-        assert_eq!(c, ProbeCorrelation::from(3));
     }
 
     #[test]
