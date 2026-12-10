@@ -75,7 +75,7 @@ use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};
 use specter_core::Input;
 use specter_engine::TimerEntry;
-use specter_sensor::FsWatcher;
+use specter_sensor::{FsWatcher, WatcherEvent};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -240,24 +240,25 @@ impl<W: FsWatcher> EngineDriver<W> {
         .map(|d| d.saturating_duration_since(now))
     }
 
-    /// Step the sensor's inputs, in the order the tick reads them: the watcher's fs events, then
-    /// its overflows, then the prober's answers, each an [`Input`] as it came.
+    /// Step the sensor's inputs, in the order the tick reads them: the watcher's events as its drain
+    /// handed them over, then the prober's answers, each an [`Input`] as it came.
     ///
-    /// Overflows follow the events, so the reseed an `IN_Q_OVERFLOW` starts sees the freshest engine
-    /// state for the Profiles in its scope. Answers follow the overflows, so an overflow that arrived
-    /// mid-burst reseeds before the answer is stepped: for an Active burst the reseed supersedes
-    /// the walk in flight and its late answer is fenced by the correlation gate; for a Pending
-    /// descent the reseed latches a re-probe the answer's dispatch repays, so the descent holds in
-    /// either order.
+    /// An overflow follows its drain's events ([`FsWatcher::drain_ready`]), so the reseed an
+    /// `IN_Q_OVERFLOW` starts sees the freshest engine state. Answers follow the watcher's events,
+    /// so an overflow that arrived mid-burst reseeds before the answer is stepped: for an Active
+    /// burst the reseed supersedes the walk in flight and its late answer is fenced by the
+    /// correlation gate; for a Pending descent the reseed latches a re-probe the answer's dispatch
+    /// repays, so the descent holds in either order.
     fn drain_sensor_inputs(
         &mut self, drained: &mut super::reactor::DrainedTick, now: Instant,
     ) -> ControlFlow<()> {
-        let events =
-            drained.fs_events.drain(..).map(|(resource, event)| Input::FsEvent { resource, event });
-        let overflows =
-            drained.sensor_overflows.drain(..).map(|scope| Input::SensorOverflow { scope });
-        events
-            .chain(overflows)
+        drained
+            .watcher_events
+            .drain(..)
+            .map(|watcher_event| match watcher_event {
+                WatcherEvent::Fs { resource, event } => Input::FsEvent { resource, event },
+                WatcherEvent::Overflow { scope } => Input::SensorOverflow { scope },
+            })
             .chain(drained.probe_responses.drain(..))
             .try_for_each(|input| self.step(input, now))
     }

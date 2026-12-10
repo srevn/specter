@@ -364,15 +364,15 @@ impl World {
     }
 
     /// The watcher's notes, in the order of the driver's sensor drain
-    /// (`EngineDriver::drain_sensor_inputs`): the events as they came, then the overflows. At an
-    /// overflow the scenario places, every event is lost and the overflow stands for them.
+    /// (`EngineDriver::drain_sensor_inputs`): its events as its drain handed them over. At an
+    /// overflow the scenario places, every event is lost, and the overflow, stepped after them,
+    /// stands for them.
     fn drain(&mut self, ahead: &mut Schedule) {
         let now = self.clock.now;
         let overflowed =
             ahead.overflows.extract_if(.., |at| self.resolve(at) == Some(now)).count() > 0;
         let mut watcher_events = std::mem::take(&mut self.queued);
         self.watcher.drain_ready(&mut watcher_events).expect("the watcher drains");
-        let mut overflows = Vec::new();
         for watcher_event in watcher_events {
             match watcher_event {
                 WatcherEvent::Fs { resource, event } if overflowed => {
@@ -386,14 +386,13 @@ impl World {
                         Input::FsEvent { resource, event },
                     );
                 }
-                WatcherEvent::Overflow { scope } => overflows.push(scope),
+                WatcherEvent::Overflow { scope } => {
+                    self.step("an overflow", Input::SensorOverflow { scope });
+                }
             }
         }
         if overflowed {
-            overflows.push(OverflowScope::Global);
-        }
-        for scope in overflows {
-            self.step("an overflow", Input::SensorOverflow { scope });
+            self.step("an overflow", Input::SensorOverflow { scope: OverflowScope::Global });
         }
     }
 

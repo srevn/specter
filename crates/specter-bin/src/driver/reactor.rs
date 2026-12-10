@@ -25,8 +25,7 @@
 //! 3. **`config_watcher`** drops (if present) — closes the kqueue / inotify fd that the config-side
 //!    watcher held.
 //! 4. **`watcher`** drops — closes the kqueue / inotify fd.
-//! 5. **`events`**, **`watcher_events`** and **`watcher_wake`** drop — plain values; no resource
-//!    implications.
+//! 5. **`events`** and **`watcher_wake`** drop — plain values; no resource implications.
 //! 6. **`waker`** drops — releases the Reactor's `Arc<mio::Waker>` reference. Any external clones
 //!    still held in [`WakingSink`](crate::driver::WakingSink)s contribute the remaining refcount;
 //!    the underlying [`mio::Waker`] closes when the last clone drops. Placed BEFORE `poll` in field
@@ -68,7 +67,7 @@ use crate::driver::WakeHandle;
 use crossbeam::channel::Receiver;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Registry, Token};
-use specter_core::{FsEvent, Input, OverflowScope, ResourceId};
+use specter_core::Input;
 use specter_sensor::{
     ConfigWatcher, DefaultConfigWatcher, DefaultWatcher, FsWatcher, WatcherEvent,
 };
@@ -118,9 +117,6 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     /// allocation. `Events::with_capacity(64)` covers the steady-state burst (≤5 static sources +
     /// ≤8 IPC conns × 2 directions); the kernel coalesces ready edges so the worst case is bounded.
     events: Events,
-    /// The watcher's drain buffer, reused: every poll drains the watcher, so a drain that finds the
-    /// queue empty must cost no allocation. Empty between drains.
-    watcher_events: Vec<WatcherEvent>,
     /// Whether the watcher's descriptor is in the poll, or out of it while the watcher is busy.
     watcher_wake: WatcherWake,
     /// Anchored [`WakeHandle`] — the Reactor IS the canonical owner; external wake-bearing sinks
@@ -174,12 +170,9 @@ enum WatcherWake {
 /// non-draining (the consumer reads them as gates rather than walking them).
 #[derive(Default)]
 pub(super) struct DrainedTick {
-    /// Per-resource fs events drained from the watcher fd. The engine's tick lifts each into
-    /// `Input::FsEvent { resource, event }`.
-    pub(super) fs_events: Vec<(ResourceId, FsEvent)>,
-    /// Kernel-level overflow markers from the watcher (inotify's `IN_Q_OVERFLOW`; kqueue never
-    /// emits). The engine's tick lifts each into `Input::SensorOverflow { scope }`.
-    pub(super) sensor_overflows: Vec<OverflowScope>,
+    /// The watcher's events, in the order its drain handed them over ([`FsWatcher::drain_ready`]).
+    /// The tick lifts each into an [`Input`] where it steps it.
+    pub(super) watcher_events: Vec<WatcherEvent>,
     /// Drained prober responses. The wake'd channel preserves the engine's per-response Input shape,
     /// so each entry is already an `Input::ProbeResponse(_)`.
     pub(super) probe_responses: Vec<Input>,
@@ -258,7 +251,6 @@ impl<W: FsWatcher> Reactor<W> {
             config_watcher,
             watcher,
             events: Events::with_capacity(64),
-            watcher_events: Vec::new(),
             watcher_wake: WatcherWake::Edge { until: None },
             waker,
             poll,
@@ -382,8 +374,7 @@ impl<W: FsWatcher> Reactor<W> {
         Ok(out)
     }
 
-    /// Drain the watcher, pushing each [`WatcherEvent`] into the matching [`DrainedTick`] field.
-    /// Returns how many records it read.
+    /// Drain the watcher into [`DrainedTick::watcher_events`]. Returns how many records it read.
     ///
     /// # Errors
     ///
@@ -391,19 +382,9 @@ impl<W: FsWatcher> Reactor<W> {
     /// ([`Self::poll_and_drain`]) propagates upward; the Reactor's caller treats any error as
     /// terminal.
     fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<usize> {
-        let read = self.watcher.drain_ready(&mut self.watcher_events);
-        // Partitioned before the result is read, so the buffer is empty again even after a failure.
-        for watcher_event in self.watcher_events.drain(..) {
-            match watcher_event {
-                WatcherEvent::Fs { resource, event } => {
-                    out.fs_events.push((resource, event));
-                }
-                WatcherEvent::Overflow { scope } => {
-                    out.sensor_overflows.push(scope);
-                }
-            }
-        }
-        read.map_err(|e| io::Error::new(e.kind(), format!("watcher drain failed: {e}")))
+        self.watcher
+            .drain_ready(&mut out.watcher_events)
+            .map_err(|e| io::Error::new(e.kind(), format!("watcher drain failed: {e}")))
     }
 
     /// Move the watcher's wake on after a drain that read `read` records ([`WatcherWake`]): its
@@ -540,11 +521,11 @@ impl<W: FsWatcher> Drop for Reactor<W> {
             let _ = deregister(registry, config_watcher);
         }
         let _ = deregister(registry, &self.signals);
-        // Field-order drop (signals → config_watcher → watcher → events → watcher_events →
-        // watcher_wake → waker → poll → receivers) runs after this method returns. The `waker`
-        // field's drop releases the Reactor's [`Arc<mio::Waker>`] reference while the Poll is still
-        // alive — matching mio's "Source dies before Selector" convention (see the module rustdoc's
-        // "Lifetime anchoring" section for the load-bearing cross-platform rationale).
+        // Field-order drop (signals → config_watcher → watcher → events → watcher_wake → waker →
+        // poll → receivers) runs after this method returns. The `waker` field's drop releases the
+        // Reactor's [`Arc<mio::Waker>`] reference while the Poll is still alive — matching mio's
+        // "Source dies before Selector" convention (see the module rustdoc's "Lifetime anchoring"
+        // section for the load-bearing cross-platform rationale).
     }
 }
 
@@ -574,8 +555,8 @@ mod tests {
     use crate::signals::register_signal_handlers;
     use crossbeam::channel::unbounded;
     use specter_core::{
-        ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, SubId, WatchOutcome,
+        ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, FsEvent,
+        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SubId, WatchOutcome,
     };
     use specter_sensor::WatchCount;
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
@@ -598,8 +579,7 @@ mod tests {
             Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
         let drained =
             reactor.poll_and_drain(Some(Duration::ZERO)).expect("non-blocking poll succeeds");
-        assert_eq!(drained.fs_events, [] as [(ResourceId, FsEvent); 0]);
-        assert_eq!(drained.sensor_overflows, [] as [OverflowScope; 0]);
+        assert!(drained.watcher_events.is_empty());
         assert!(drained.probe_responses.is_empty());
         assert!(drained.effect_completions.is_empty());
         assert_eq!(drained.signals, [] as [i32; 0]);
@@ -797,9 +777,14 @@ mod tests {
 
         let drained =
             reactor.poll_and_drain(Some(Duration::from_secs(5))).expect("poll succeeds after wake");
-        assert_eq!(
-            drained.fs_events,
-            [(ResourceId::default(), FsEvent::Changed(ClassSet::CONTENT))]
+        assert!(
+            matches!(
+                drained.watcher_events.as_slice(),
+                [WatcherEvent::Fs { resource, event: FsEvent::Changed(ClassSet::CONTENT) }]
+                    if *resource == ResourceId::default()
+            ),
+            "{:?}",
+            drained.watcher_events
         );
         assert_eq!(drained.probe_responses.len(), 1);
         assert_eq!(drained.effect_completions.len(), 1);
@@ -826,7 +811,7 @@ mod tests {
         reactor: &mut Reactor<PacedMockFsWatcher>, timeout: Duration,
     ) -> (usize, Duration) {
         let start = Instant::now();
-        let read = reactor.poll_and_drain(Some(timeout)).expect("poll").fs_events.len();
+        let read = reactor.poll_and_drain(Some(timeout)).expect("poll").watcher_events.len();
         (read, start.elapsed())
     }
 
