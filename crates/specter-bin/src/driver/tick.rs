@@ -117,7 +117,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         let mut drained = match self.reactor.poll_and_drain(timeout) {
             Ok(d) => d,
             Err(error) => {
-                tracing::error!(?error, "mio poll failed; shutting down");
+                tracing::error!(?error, "the reactor failed; shutting down");
                 return self.begin_shutdown();
             }
         };

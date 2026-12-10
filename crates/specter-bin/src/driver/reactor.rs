@@ -308,9 +308,10 @@ impl<W: FsWatcher> Reactor<W> {
     ///
     /// # Errors
     ///
-    /// Propagates [`io::Error`] from `poll.poll`, any drain that reports a non-`WouldBlock` syscall
-    /// error, or the watcher's registration in the poll. The caller treats any error as terminal
-    /// for the Reactor (mio errors here are programmer-error / kernel-pressure).
+    /// Propagates the [`io::Error`] of `poll.poll`, of any drain that reports a non-`WouldBlock`
+    /// syscall error, or of the watcher's registration in the poll, its kind kept and its source
+    /// named in its message. The caller treats any error as terminal for the Reactor (mio errors
+    /// here are programmer-error / kernel-pressure).
     pub(super) fn poll_and_drain(&mut self, timeout: Option<Duration>) -> io::Result<DrainedTick> {
         let mut out = DrainedTick::default();
         match self.poll.poll(&mut self.events, timeout) {
@@ -321,7 +322,9 @@ impl<W: FsWatcher> Reactor<W> {
                 // DrainedTick; the caller's loop re-blocks.
                 return Ok(out);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(io::Error::new(error.kind(), format!("poll failed: {error}")));
+            }
         }
         // Snapshot every ready event's `(token, readable, writable)` tuple into a local vector BEFORE
         // invoking any `&mut self` drain helper. Each per-Source drain (`drain_watcher` etc.) needs
@@ -384,7 +387,7 @@ impl<W: FsWatcher> Reactor<W> {
     fn drain_watcher(&mut self, out: &mut DrainedTick) -> io::Result<usize> {
         self.watcher
             .drain_ready(&mut out.watcher_events)
-            .map_err(|e| io::Error::new(e.kind(), format!("watcher drain failed: {e}")))
+            .map_err(|error| io::Error::new(error.kind(), format!("watcher drain failed: {error}")))
     }
 
     /// Move the watcher's wake on after a drain that read `read` records ([`WatcherWake`]): its
@@ -393,19 +396,23 @@ impl<W: FsWatcher> Reactor<W> {
     ///
     /// # Errors
     ///
-    /// Propagates [`io::Error`] from the descriptor's deregistration or registration; the wake is
-    /// then as it was.
+    /// The descriptor's deregistration's or registration's error, its kind kept and the call named
+    /// in its message; the wake is then as it was.
     fn pace_watcher(&mut self, read: usize) -> io::Result<()> {
         let now = Instant::now();
         self.watcher_wake = match (self.watcher_wake, read) {
             (WatcherWake::Edge { until: Some(until) }, 1..) if now < until => {
-                deregister(self.poll.registry(), &self.watcher)?;
+                deregister(self.poll.registry(), &self.watcher).map_err(|error| {
+                    io::Error::new(error.kind(), format!("watcher deregistration failed: {error}"))
+                })?;
                 WatcherWake::Paced { until: now + W::PACE }
             }
             (WatcherWake::Edge { .. }, 1..) => WatcherWake::Edge { until: Some(now + W::PACE) },
             (WatcherWake::Paced { .. }, 1..) => WatcherWake::Paced { until: now + W::PACE },
             (WatcherWake::Paced { until }, 0) if now >= until => {
-                register(self.poll.registry(), &self.watcher, TOKEN_WATCHER)?;
+                register(self.poll.registry(), &self.watcher, TOKEN_WATCHER).map_err(|error| {
+                    io::Error::new(error.kind(), format!("watcher registration failed: {error}"))
+                })?;
                 WatcherWake::Edge { until: Some(until) }
             }
             (wake, _) => wake,
@@ -428,9 +435,15 @@ impl<W: FsWatcher> Reactor<W> {
     /// Drain the config watcher ([`ConfigWatcher::drain_ready`]). Sets `out.config_event_pulse =
     /// true` if any substantive event was observed; a `false` from `drain_ready` is a spurious wake
     /// or a non-basename-matched parent event the watcher already filtered out.
+    ///
+    /// # Errors
+    ///
+    /// The config watcher's own error, its kind kept and the drain named in its message.
     fn drain_config_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
         if let Some(config_watcher) = self.config_watcher.as_mut()
-            && config_watcher.drain_ready()?
+            && config_watcher.drain_ready().map_err(|error| {
+                io::Error::new(error.kind(), format!("config watcher drain failed: {error}"))
+            })?
         {
             out.config_event_pulse = true;
         }
