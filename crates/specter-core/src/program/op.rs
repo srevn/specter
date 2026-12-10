@@ -298,8 +298,8 @@ mod tests {
             BranchTarget::Terminate,
         );
         // Routing is by-discriminant — exit code / signal don't change the edge selection.
-        let failed_exit = EffectOutcome::Failed(Termination::Exit(1));
-        let failed_signal = EffectOutcome::Failed(Termination::Signal(15));
+        let failed_exit = EffectOutcome::Failed(Termination::Exit { code: 1 });
+        let failed_signal = EffectOutcome::Failed(Termination::Signal { signal: 15 });
         assert_eq!(op.target(failed_exit), BranchTarget::Terminate);
         assert_eq!(op.target(failed_signal), BranchTarget::Terminate);
     }

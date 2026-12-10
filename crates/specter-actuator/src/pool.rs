@@ -541,7 +541,9 @@ mod tests {
             // After shutdown trigger, briefly wait, then complete the child (mock waiters block until
             // told). This simulates the child responding to SIGTERM gracefully.
             thread::sleep(Duration::from_millis(50));
-            spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(15))).unwrap();
+            spawner
+                .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 15 }))
+                .unwrap();
         });
         shutdown_tx.send(()).unwrap();
         harness.join.take().unwrap().join().expect("controller join after graceful shutdown");
@@ -571,7 +573,9 @@ mod tests {
         let waiter_thread = thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
             // Complete with signal=9 (the result of SIGKILL).
-            spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(9))).unwrap();
+            spawner
+                .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 9 }))
+                .unwrap();
         });
         shutdown_tx.send(()).unwrap();
         harness.join.take().unwrap().join().expect("controller join after forced shutdown");
@@ -610,7 +614,9 @@ mod tests {
         // assertion below catches a regression (5-second grace not bypassed).
         let waiter_thread = thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
-            spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(9))).unwrap();
+            spawner
+                .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 9 }))
+                .unwrap();
         });
 
         let t0 = Instant::now();
@@ -881,7 +887,7 @@ mod tests {
         let spawns1 = harness.wait_for_spawns(2, Duration::from_secs(1));
         harness
             .spawner
-            .complete(spawns1[1].pid, EffectOutcome::Failed(Termination::Exit(7)))
+            .complete(spawns1[1].pid, EffectOutcome::Failed(Termination::Exit { code: 7 }))
             .unwrap();
 
         // No third spawn — the plan halted on step 1's failure.
@@ -891,7 +897,10 @@ mod tests {
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         match &completions[0] {
             Input::EffectComplete(completion) => {
-                assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Exit(7))));
+                assert!(matches!(
+                    completion.outcome,
+                    EffectOutcome::Failed(Termination::Exit { code: 7 })
+                ));
             }
             other => panic!("expected EffectComplete::Failed; got {other:?}"),
         }
@@ -1169,7 +1178,10 @@ mod tests {
 
         // Complete the child so the wait thread can shut down and reap; completing here drains the
         // engine channel so the harness's shutdown drop is clean.
-        harness.spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(15))).unwrap();
+        harness
+            .spawner
+            .complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 15 }))
+            .unwrap();
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
         harness.shutdown();
     }
@@ -1295,7 +1307,7 @@ mod tests {
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness
             .spawner
-            .complete(spawns0[0].pid, EffectOutcome::Failed(Termination::Exit(99)))
+            .complete(spawns0[0].pid, EffectOutcome::Failed(Termination::Exit { code: 99 }))
             .unwrap();
 
         // Predicate Failed → jump to else_start. Else-exec spawns; then-exec is skipped.
@@ -1327,7 +1339,7 @@ mod tests {
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness
             .spawner
-            .complete(spawns0[0].pid, EffectOutcome::Failed(Termination::Exit(7)))
+            .complete(spawns0[0].pid, EffectOutcome::Failed(Termination::Exit { code: 7 }))
             .unwrap();
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -1563,7 +1575,7 @@ mod tests {
             let spawns1 = harness.wait_for_spawns(2, Duration::from_secs(1));
             harness
                 .spawner
-                .complete(spawns1[1].pid, EffectOutcome::Failed(Termination::Exit(1)))
+                .complete(spawns1[1].pid, EffectOutcome::Failed(Termination::Exit { code: 1 }))
                 .unwrap();
             // C must not spawn.
             thread::sleep(Duration::from_millis(50));
@@ -1683,7 +1695,7 @@ mod tests {
             let pipe_spawns = harness.wait_for_spawns(2, Duration::from_secs(1));
             harness
                 .spawner
-                .complete(pipe_spawns[0].pid, EffectOutcome::Failed(Termination::Exit(1)))
+                .complete(pipe_spawns[0].pid, EffectOutcome::Failed(Termination::Exit { code: 1 }))
                 .unwrap();
             harness.spawner.complete(pipe_spawns[1].pid, EffectOutcome::Ok).unwrap();
             let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -1757,7 +1769,7 @@ mod tests {
         // then stage 0, which the mock leaves running after the SIGTERM stage 1's failure sends it.
         harness
             .spawner
-            .complete(stage1_pid, EffectOutcome::Failed(Termination::Signal(15)))
+            .complete(stage1_pid, EffectOutcome::Failed(Termination::Signal { signal: 15 }))
             .unwrap();
         harness.spawner.complete(stage0_pid, EffectOutcome::Ok).unwrap();
         harness.wait_for_effect_completes(1, Duration::from_secs(2));

@@ -661,7 +661,7 @@ mod tests {
     /// of those ended.
     #[test]
     fn show_says_how_the_last_run_ended() {
-        let (engine, config, at) = ran(EffectOutcome::Failed(Termination::Exit(3)));
+        let (engine, config, at) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
         let guard = EngineGuard::wrap(engine);
         let driver_state = fresh_state();
         let resource =

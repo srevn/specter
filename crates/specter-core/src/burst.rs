@@ -1604,15 +1604,15 @@ mod tests {
         };
         assert_eq!(complete(4, None), AwaitVerdict::Unawaited, "before its first");
         assert_eq!(complete(9, None), AwaitVerdict::Unawaited, "past its last");
-        assert_eq!(complete(5, Some(Termination::Exit(1))), AwaitVerdict::Decremented);
+        assert_eq!(complete(5, Some(Termination::Exit { code: 1 })), AwaitVerdict::Decremented);
         let clean = RunEnd { commands: non_zero(1), failures: None };
         assert_eq!(complete(8, None), AwaitVerdict::SubRunEnded(sub_ref(2), clean));
         assert_eq!(complete(8, None), AwaitVerdict::Unawaited, "its share has ended");
         assert_eq!(complete(6, None), AwaitVerdict::Decremented);
-        let failures = Failures { count: non_zero(2), last: Termination::Signal(15) };
+        let failures = Failures { count: non_zero(2), last: Termination::Signal { signal: 15 } };
         let end = RunEnd { commands: non_zero(3), failures: Some(failures) };
         assert_eq!(
-            complete(7, Some(Termination::Signal(15))),
+            complete(7, Some(Termination::Signal { signal: 15 })),
             AwaitVerdict::LastReached(sub_ref(1), end),
         );
         assert_eq!(complete(7, None), AwaitVerdict::Unawaited, "the run has ended");
@@ -1622,7 +1622,7 @@ mod tests {
     #[test]
     fn note_effect_completion_joins_what_failed_where_its_run_counts_it() {
         let correlation = CorrelationId::from;
-        let failed = |owed| Some((Termination::Exit(1), owed));
+        let failed = |owed| Some((Termination::Exit { code: 1 }, owed));
         let mut burst = awaiting_post(run(5, 3));
         let _ = burst
             .note_effect_completion(correlation(5), failed(PathScope::Paths(path_set(&["/w/a"]))));

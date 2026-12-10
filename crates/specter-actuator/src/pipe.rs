@@ -152,26 +152,26 @@ mod tests {
     #[test]
     fn pipefail_stops_each_stage_upstream_of_a_failure_once() {
         assert_eq!(
-            Pipefail::default().record(0, failed(Termination::Exit(1))),
+            Pipefail::default().record(0, failed(Termination::Exit { code: 1 })),
             0..0,
             "a first stage's failure stops nothing"
         );
         let mut pipefail = Pipefail::default();
         assert_eq!(pipefail.record(2, EffectOutcome::Ok), 0..0, "a success stops nothing");
-        assert_eq!(pipefail.record(1, failed(Termination::Exit(1))), 0..1);
+        assert_eq!(pipefail.record(1, failed(Termination::Exit { code: 1 })), 0..1);
         assert_eq!(
-            pipefail.record(0, failed(Termination::Signal(15))),
+            pipefail.record(0, failed(Termination::Signal { signal: 15 })),
             0..0,
             "a failure upstream of one folded in stops nothing"
         );
-        assert_eq!(pipefail.record(3, failed(Termination::Exit(3))), 2..3);
+        assert_eq!(pipefail.record(3, failed(Termination::Exit { code: 3 })), 2..3);
     }
 
     /// The pipe ends as its rightmost failed stage ended, whichever order the reports arrive in.
     #[test]
     fn pipefail_ends_as_the_rightmost_failure() {
-        let upstream = failed(Termination::Signal(13));
-        let rightmost = failed(Termination::Exit(4));
+        let upstream = failed(Termination::Signal { signal: 13 });
+        let rightmost = failed(Termination::Exit { code: 4 });
         assert_eq!(fold([(0, upstream), (1, rightmost), (2, EffectOutcome::Ok)]), rightmost);
         assert_eq!(fold([(1, rightmost), (2, EffectOutcome::Ok), (0, upstream)]), rightmost);
         assert_eq!(
@@ -201,11 +201,11 @@ mod tests {
         let spawner = MockSpawner::new();
         let step = spawner.step(3);
         let [pid0, pid1, pid2] = [0, 1, 2].map(|index| step.stages[index].pid());
-        spawner.complete_on_signal(pid0, failed(Termination::Signal(15)));
-        spawner.complete_on_signal(pid1, failed(Termination::Signal(15)));
-        spawner.complete(pid2, failed(Termination::Exit(9))).unwrap();
+        spawner.complete_on_signal(pid0, failed(Termination::Signal { signal: 15 }));
+        spawner.complete_on_signal(pid1, failed(Termination::Signal { signal: 15 }));
+        spawner.complete(pid2, failed(Termination::Exit { code: 9 })).unwrap();
         let outcome = in_time(move || super::wait(&step));
-        assert_eq!(outcome, failed(Termination::Exit(9)));
+        assert_eq!(outcome, failed(Termination::Exit { code: 9 }));
         assert_eq!(
             spawner.signals(),
             [SignalRecord::Term(pid0), SignalRecord::Term(pid1)],

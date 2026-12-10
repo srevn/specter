@@ -42,10 +42,10 @@ fn non_zero_exit_returns_failed_with_exit_code() {
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     match &completions[0] {
         Input::EffectComplete(c) => match &c.outcome {
-            EffectOutcome::Failed(Termination::Exit(exit_code)) => {
-                assert_eq!(*exit_code, 42);
+            EffectOutcome::Failed(Termination::Exit { code }) => {
+                assert_eq!(*code, 42);
             }
-            other => panic!("expected Failed(Exit(42)); got {other:?}"),
+            other => panic!("expected an exit with code 42; got {other:?}"),
         },
         other => panic!("expected EffectComplete; got {other:?}"),
     }

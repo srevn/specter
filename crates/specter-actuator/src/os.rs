@@ -155,12 +155,12 @@ impl Child for OsChild {
         Ok(if status.success() {
             EffectOutcome::Ok
         } else if let Some(signal) = status.signal() {
-            EffectOutcome::Failed(Termination::Signal(signal))
+            EffectOutcome::Failed(Termination::Signal { signal })
         } else {
             // Non-signal Unix exit always carries a code; the `None` arm is a defensive fallback,
             // not a reachable state.
             match status.code() {
-                Some(c) => EffectOutcome::Failed(Termination::Exit(c)),
+                Some(code) => EffectOutcome::Failed(Termination::Exit { code }),
                 None => EffectOutcome::Failed(Termination::Internal),
             }
         })
@@ -217,7 +217,10 @@ mod tests {
                 .expect("spawn /bin/sleep");
             let child = &children[0];
             child.signal_kill().expect("SIGKILL");
-            assert_eq!(child.wait().expect("wait"), EffectOutcome::Failed(Termination::Signal(9)));
+            assert_eq!(
+                child.wait().expect("wait"),
+                EffectOutcome::Failed(Termination::Signal { signal: 9 })
+            );
             assert_eq!(
                 waitpid(pid_from_u32(child.pid()), Some(WaitPidFlag::WNOHANG)),
                 Err(Errno::ECHILD),
@@ -253,7 +256,10 @@ mod tests {
             let ended = in_time(move || {
                 children.iter().map(|child| child.wait().expect("wait")).collect::<Vec<_>>()
             });
-            assert_eq!(ended, [EffectOutcome::Failed(Termination::Signal(15)), EffectOutcome::Ok]);
+            assert_eq!(
+                ended,
+                [EffectOutcome::Failed(Termination::Signal { signal: 15 }), EffectOutcome::Ok]
+            );
         }
     }
 

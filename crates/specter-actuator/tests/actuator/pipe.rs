@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// Stage 0 blocks without writing (`sleep 60`), so no SIGPIPE would ever end it; stage 1 fails after
 /// ~2s. Its failure stops stage 0, so the pipe ends well inside the sleep, and as stage 1 ended:
-/// `Exit(7)`, not the SIGTERM that stopped stage 0.
+/// `Exit { code: 7 }`, not the SIGTERM that stopped stage 0.
 #[test]
 fn pipe_drain_does_not_block_on_hung_stage_0() {
     let mut harness = Harness::new(non_zero(2));
@@ -40,7 +40,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
     match &inputs[0] {
         Input::EffectComplete(completion) => {
             assert_eq!(completion.key.sub(), key(sub_seed));
-            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit(7)));
+            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit { code: 7 }));
         }
         other => panic!("expected EffectComplete, got {other:?}"),
     }
@@ -99,7 +99,7 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
     let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(20));
     match &inputs[0] {
         Input::EffectComplete(completion) => {
-            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit(3)));
+            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit { code: 3 }));
         }
         other => panic!("expected EffectComplete, got {other:?}"),
     }

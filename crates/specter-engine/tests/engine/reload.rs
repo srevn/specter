@@ -357,7 +357,7 @@ fn effect_complete_after_detach_drops_silently() {
 
     // Inject EffectComplete for the now-removed Sub: its line says its Effect and how it ended.
     let (correlation, outcome) =
-        (CorrelationId::from(7), EffectOutcome::Failed(Termination::Exit(2)));
+        (CorrelationId::from(7), EffectOutcome::Failed(Termination::Exit { code: 2 }));
     let out = engine.step(
         Input::EffectComplete(EffectCompletion {
             key: EffectKey::Subtree { sub, profile },

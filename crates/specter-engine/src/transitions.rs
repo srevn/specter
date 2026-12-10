@@ -3139,7 +3139,7 @@ mod tests {
             Input::EffectComplete(EffectCompletion {
                 key: EffectKey::Subtree { sub, profile },
                 correlation: CorrelationId::default(),
-                outcome: EffectOutcome::Failed(Termination::Exit(1)),
+                outcome: EffectOutcome::Failed(Termination::Exit { code: 1 }),
             }),
             Instant::now(),
         );
@@ -3149,7 +3149,7 @@ mod tests {
                 Diagnostic::EffectCompleteUnawaited {
                     sub: SubRef { id: s, minted_by: None, .. },
                     profile: p,
-                    outcome: EffectOutcome::Failed(Termination::Exit(1)),
+                    outcome: EffectOutcome::Failed(Termination::Exit { code: 1 }),
                     ..
                 } if *s == sub && *p == profile,
             )

@@ -189,7 +189,7 @@ mod tests {
         let sent = [SignalRecord::Term(pid), SignalRecord::Kill(pid)];
         assert_eq!(spawner.signals(), sent);
 
-        spawner.complete(pid, EffectOutcome::Failed(Termination::Signal(9))).unwrap();
+        spawner.complete(pid, EffectOutcome::Failed(Termination::Signal { signal: 9 })).unwrap();
         stage.wait();
         stage.stop().unwrap();
         stage.kill().unwrap();
@@ -203,9 +203,9 @@ mod tests {
     fn a_stage_told_to_stop_ends_stopped_however_its_process_ended() {
         let endings = [
             EffectOutcome::Ok,
-            EffectOutcome::Failed(Termination::Exit(3)),
-            EffectOutcome::Failed(Termination::Signal(15)),
-            EffectOutcome::Failed(Termination::Signal(9)),
+            EffectOutcome::Failed(Termination::Exit { code: 3 }),
+            EffectOutcome::Failed(Termination::Signal { signal: 15 }),
+            EffectOutcome::Failed(Termination::Signal { signal: 9 }),
         ];
         let spawner = MockSpawner::new();
         let stages = spawner.stages(endings.len() + 1);
@@ -215,7 +215,7 @@ mod tests {
             spawner.complete(stage.pid(), ending).unwrap();
             assert_eq!(stage.wait(), EffectOutcome::Failed(Termination::Stopped), "{ending:?}");
         }
-        let outside = EffectOutcome::Failed(Termination::Signal(15));
+        let outside = EffectOutcome::Failed(Termination::Signal { signal: 15 });
         spawner.complete(untold.pid(), outside).unwrap();
         assert_eq!(untold.wait(), outside);
     }

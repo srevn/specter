@@ -635,12 +635,12 @@ mod tests {
         let key = effect.key();
         state.on_submit(effect);
 
-        let failed = EffectOutcome::Failed(Termination::Exit(2));
+        let failed = EffectOutcome::Failed(Termination::Exit { code: 2 });
         state.on_reap(rig.reap(&reaped, rig.pid(0), failed));
 
         let completion = rig.completion();
         assert_eq!(completion.key, key);
-        assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Exit(2))));
+        assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Exit { code: 2 })));
         assert_eq!(rig.spawner.spawns().len(), 1, "no later step spawns");
         assert!(state.slots.is_empty(), "the slot goes with its plan");
         assert!(rig.spawner.signals().is_empty(), "the job ended; nothing signals it");

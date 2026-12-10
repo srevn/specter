@@ -393,7 +393,7 @@ mod tests {
                 sub: held.clone(),
                 profile,
                 commands: NonZeroU32::MIN,
-                failures: Failures { count: NonZeroU32::MIN, last: Termination::Exit(1) },
+                failures: Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } },
             },
             Diagnostic::SubDetached {
                 sub: held.clone(),

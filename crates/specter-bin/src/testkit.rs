@@ -204,7 +204,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 sub: SubRef { id: key(11), name: "watch@/srv/b".into(), minted_by: Some(key(12)) },
                 profile: key(22),
                 correlation: CorrelationId::from(41),
-                outcome: EffectOutcome::Failed(Termination::Exit(3)),
+                outcome: EffectOutcome::Failed(Termination::Exit { code: 3 }),
             },
             json!({
                 "diag": "effect_complete_unawaited", "level": "warn",
@@ -229,7 +229,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::EffectCompleteForUnknownSub {
                 sub: key(13),
                 correlation: CorrelationId::from(42),
-                outcome: EffectOutcome::Failed(Termination::Signal(9)),
+                outcome: EffectOutcome::Failed(Termination::Signal { signal: 9 }),
             },
             json!({
                 "diag": "effect_complete_for_unknown_sub", "level": "warn",
@@ -655,7 +655,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 commands: NonZeroU32::new(4).expect("four"),
                 failures: Failures {
                     count: NonZeroU32::new(2).expect("two"),
-                    last: Termination::Exit(1),
+                    last: Termination::Exit { code: 1 },
                 },
             },
             json!({

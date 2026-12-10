@@ -668,7 +668,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let effect_b = &stable_out.effects()[1];
 
     // First completion: Failed → outstanding=1, the run's end not yet the Sub's.
-    let failed = Termination::Exit(1);
+    let failed = Termination::Exit { code: 1 };
     let first_out = engine.step(
         Input::EffectComplete(EffectCompletion::new(effect_a, EffectOutcome::Failed(failed))),
         seed_done + Duration::from_millis(20),
@@ -757,10 +757,10 @@ fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
     let last_run = |e: &Engine, sub| e.subs().get(sub).and_then(Sub::fire_history)?.last_run;
 
     let first_at = seed_done + Duration::from_millis(20);
-    let ended = EffectOutcome::Failed(Termination::Exit(3));
+    let ended = EffectOutcome::Failed(Termination::Exit { code: 3 });
     let first =
         engine.step(Input::EffectComplete(EffectCompletion::new(effect_a, ended)), first_at);
-    let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit(3) };
+    let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 3 } };
     let end_a = RunEnd { commands: NonZeroU32::MIN, failures: Some(failures) };
     let ref_a = SubRef { id: a, name: "a".into(), minted_by: None };
     let line = Diagnostic::RunFailed { sub: ref_a, profile, commands: NonZeroU32::MIN, failures };

@@ -175,10 +175,10 @@ pub enum Termination {
     /// A resolver or spawn failure, a wait that failed or panicked, or a synthesised plan outcome —
     /// no exit code and no signal.
     Internal,
-    /// Exited with this non-zero status.
-    Exit(i32),
-    /// Killed by this signal.
-    Signal(i32),
+    /// Exited with a non-zero `code`.
+    Exit { code: i32 },
+    /// Killed by `signal`.
+    Signal { signal: i32 },
     /// Told to stop by the daemon, however its process then ended: a process that traps the signal
     /// and exits 0 may have left its work unfinished.
     Stopped,

@@ -154,7 +154,7 @@ mod tests {
         let spawner = MockSpawner::new();
         let step = Arc::new(spawner.step(1));
         let pid = step.stages[0].pid();
-        spawner.complete_on_signal(pid, EffectOutcome::Failed(Termination::Signal(15)));
+        spawner.complete_on_signal(pid, EffectOutcome::Failed(Termination::Signal { signal: 15 }));
         let waited = Arc::clone(&step);
         let wait = thread::spawn(move || waited.stages[0].wait());
         let timed = Arc::clone(&step);

@@ -565,7 +565,7 @@ impl Command {
             return Exit { after: deadline + self.dies, outcome };
         }
         let outcome = if self.fails.is_some_and(|fails| fails.holds(effect)) {
-            EffectOutcome::Failed(Termination::Exit(1))
+            EffectOutcome::Failed(Termination::Exit { code: 1 })
         } else {
             EffectOutcome::Ok
         };

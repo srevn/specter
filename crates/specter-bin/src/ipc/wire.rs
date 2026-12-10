@@ -1308,8 +1308,8 @@ impl From<Termination> for WireTermination {
     fn from(termination: Termination) -> Self {
         match termination {
             Termination::Internal => Self::Internal,
-            Termination::Exit(code) => Self::Exit { code },
-            Termination::Signal(signal) => Self::Signal { signal },
+            Termination::Exit { code } => Self::Exit { code },
+            Termination::Signal { signal } => Self::Signal { signal },
             Termination::Stopped => Self::Stopped,
         }
     }
