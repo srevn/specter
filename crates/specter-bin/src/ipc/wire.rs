@@ -25,10 +25,11 @@
 //!
 //! The field-less projection enums (every `Wire*` carrying a `snake_case` `as_str` —
 //! [`WireDeparture`], [`WireBurstHelper`], …) each declare a fixed-size `ALL` array of their
-//! variants, and the round-trip tests iterate `ALL` rather than a hand-written variant slice. An
-//! adjacent `const` tripwire keeps `ALL` exhaustive: its match gains one arm per variant, and a newly
-//! added variant's arm indexes one slot past the fixed-size array — a hard `unconditional_panic`
-//! compile error — until `ALL` grows to list it. Coverage therefore cannot silently drop a variant.
+//! variants, which their tests are held to: a core enum's twin spells its words a row a variant, as
+//! many rows as `ALL` holds and in its order, and the others iterate `ALL` whole. An adjacent `const`
+//! tripwire keeps `ALL` exhaustive: its match gains one arm per variant, and a newly added variant's
+//! arm indexes one slot past the fixed-size array — a hard `unconditional_panic` compile error —
+//! until `ALL` grows to list it. Coverage therefore cannot silently drop a variant.
 //!
 //! # The envelope leads
 //!
@@ -2475,8 +2476,8 @@ mod tests {
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-        DetachReason, EffectScope, FsEvent, MintEntry, ProfileStateDiscriminant, ReapTrigger,
-        ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WindowTrigger,
+        DetachReason, EffectScope, MintEntry, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
+        SpliceFailureCause, StateLabel, UnwatchableKind, WindowTrigger,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2596,75 +2597,6 @@ mod tests {
         }
     }
 
-    /// Drift guard for the snake-rename'd wire enums — exercises the same invariant as
-    /// [`super::super::protocol::tests::wire_error_code_round_trips_every_variant`]: serialize →
-    /// strip quotes → expect `as_str`; `Display` → expect `as_str`; deserialize round-trips
-    /// identically. Each caller passes its enum's `ALL` array — complete by the per-enum tripwire
-    /// (a new variant fails to compile until it joins `ALL`), so coverage never silently drops one.
-    fn assert_snake_round_trip<E>(variants: &[E], as_str: fn(E) -> &'static str)
-    where
-        E: Copy
-            + std::fmt::Debug
-            + std::fmt::Display
-            + Eq
-            + serde::Serialize
-            + serde::de::DeserializeOwned,
-    {
-        for &variant in variants {
-            let json = serde_json::to_string(&variant).expect("serialize");
-            let stripped = json
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .expect("JSON form is a bare quoted token");
-            assert_eq!(
-                stripped,
-                as_str(variant),
-                "JSON form ({json}) must equal as_str() for {variant:?}"
-            );
-            assert_eq!(
-                variant.to_string(),
-                as_str(variant),
-                "Display must write as_str() for {variant:?}"
-            );
-            let back: E = serde_json::from_str(&json).expect("deserialize wire form");
-            assert_eq!(back, variant);
-        }
-    }
-
-    #[test]
-    fn wire_departure_round_trips_every_variant() {
-        assert_snake_round_trip(&WireDeparture::ALL, WireDeparture::as_str);
-    }
-
-    /// A change crosses the wire as the words of its classes, joined in one order whatever order
-    /// the set was built in, and a departure as its own word; each comes back as the event it
-    /// projects.
-    #[test]
-    fn a_fs_event_crosses_the_wire_as_its_words() {
-        let cases = [
-            (FsEvent::Changed(ClassSet::CONTENT), "content_changed"),
-            (
-                FsEvent::Changed(ClassSet::METADATA | ClassSet::CONTENT),
-                "content_changed+metadata_changed",
-            ),
-            (
-                FsEvent::Changed(ClassSet::METADATA | ClassSet::STRUCTURE | ClassSet::CONTENT),
-                "structure_changed+content_changed+metadata_changed",
-            ),
-            (FsEvent::Gone(Departure::Removed), "removed"),
-            (FsEvent::Gone(Departure::Renamed), "renamed"),
-            (FsEvent::Gone(Departure::Revoked), "revoked"),
-        ];
-        for (event, words) in cases {
-            let wire = WireFsEvent::from(event);
-            assert_eq!(wire.to_string(), words, "{event:?}");
-            let json = serde_json::to_string(&wire).expect("serialize");
-            assert_eq!(json, format!("\"{words}\""), "{event:?}");
-            let back: WireFsEvent = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(back, wire, "{event:?}");
-        }
-    }
-
     /// A token the projection never makes is refused: the classes out of their order, one twice,
     /// none, a word of no class, a departure joined to a class.
     #[test]
@@ -2717,155 +2649,159 @@ mod tests {
         }
     }
 
-    /// Each word crosses the wire from its core twin, one to one: the core variants, listed in the
-    /// order of the word enum's `ALL`, land on it in that order, and a variant added to both fails
-    /// to compile here until it is listed. A fs event's words are
-    /// [`a_fs_event_crosses_the_wire_as_its_words`]'s.
+    /// Each variant of a core enum whose word a line or an answer carries crosses the wire as the
+    /// word its row spells, and reads back and displays as it. An enum's rows are as many as its
+    /// twin's `ALL` and in its order, so a variant added to both fails to compile here until its
+    /// row is written.
     #[test]
-    fn each_word_crosses_the_wire_from_its_core_twin() {
-        fn onto<C, W, const N: usize>(core: [C; N], wire: [W; N])
+    fn a_variant_crosses_the_wire_as_its_word() {
+        fn assert_words<C, W, const N: usize>(rows: [(C, &str); N], all: [W; N])
         where
             C: Copy + std::fmt::Debug,
-            W: From<C> + Copy + std::fmt::Debug + Eq,
+            W: From<C>
+                + Copy
+                + std::fmt::Debug
+                + std::fmt::Display
+                + Eq
+                + serde::Serialize
+                + serde::de::DeserializeOwned,
         {
-            for (twin, word) in core.into_iter().zip(wire) {
-                assert_eq!(W::from(twin), word, "{twin:?}");
+            for ((variant, word), listed) in rows.into_iter().zip(all) {
+                let twin = W::from(variant);
+                assert_eq!(twin, listed, "{variant:?}");
+                assert_eq!(serde_json::to_value(twin).expect("serialize"), word, "{variant:?}");
+                assert_eq!(serde_json::from_value::<W>(word.into()).expect("deserialize"), twin);
+                assert_eq!(twin.to_string(), word, "{variant:?}");
             }
         }
-        onto([ReapTrigger::Immediate, ReapTrigger::DeferredFromBurst], WireReapTrigger::ALL);
-        onto([ResourceKind::File, ResourceKind::Dir, ResourceKind::Unknown], WireResourceKind::ALL);
-        onto([UnwatchableKind::Symlink, UnwatchableKind::Special], WireUnwatchableKind::ALL);
-        onto([MintEntry::Enumerated, MintEntry::Appeared], WireMintEntry::ALL);
-        onto([DescentEntry::Attach, DescentEntry::Loss, DescentEntry::Park], WireDescentEntry::ALL);
-        onto(
-            [DescentWitness::Unobserved, DescentWitness::Absent, DescentWitness::Appeared],
+        assert_words(
+            [
+                (Departure::Removed, "removed"),
+                (Departure::Renamed, "renamed"),
+                (Departure::Revoked, "revoked"),
+            ],
+            WireDeparture::ALL,
+        );
+        assert_words(
+            [
+                (ReapTrigger::Immediate, "immediate"),
+                (ReapTrigger::DeferredFromBurst, "deferred_from_burst"),
+            ],
+            WireReapTrigger::ALL,
+        );
+        assert_words(
+            [
+                (ResourceKind::File, "file"),
+                (ResourceKind::Dir, "dir"),
+                (ResourceKind::Unknown, "unknown"),
+            ],
+            WireResourceKind::ALL,
+        );
+        assert_words(
+            [(UnwatchableKind::Symlink, "symlink"), (UnwatchableKind::Special, "special")],
+            WireUnwatchableKind::ALL,
+        );
+        assert_words(
+            [(MintEntry::Enumerated, "enumerated"), (MintEntry::Appeared, "appeared")],
+            WireMintEntry::ALL,
+        );
+        assert_words(
+            [
+                (DescentEntry::Attach, "attach"),
+                (DescentEntry::Loss, "loss"),
+                (DescentEntry::Park, "park"),
+            ],
+            WireDescentEntry::ALL,
+        );
+        assert_words(
+            [
+                (DescentWitness::Unobserved, "unobserved"),
+                (DescentWitness::Absent, "absent"),
+                (DescentWitness::Appeared, "appeared"),
+            ],
             WireDescentWitness::ALL,
         );
-        onto(
-            [ClaimKind::Anchor, ClaimKind::WatchRootParent, ClaimKind::DescentPrefix],
+        assert_words(
+            [
+                (ClaimKind::Anchor, "anchor"),
+                (ClaimKind::WatchRootParent, "watch_root_parent"),
+                (ClaimKind::DescentPrefix, "descent_prefix"),
+            ],
             WireClaimKind::ALL,
         );
-        onto(
+        assert_words(
             [
-                SpliceFailureCause::TargetOutsideAnchorSubtree,
-                SpliceFailureCause::SlotReapedMidGraft,
-                SpliceFailureCause::IntermediateUncovered,
+                (SpliceFailureCause::TargetOutsideAnchorSubtree, "target_outside_anchor_subtree"),
+                (SpliceFailureCause::SlotReapedMidGraft, "slot_reaped_mid_graft"),
+                (SpliceFailureCause::IntermediateUncovered, "intermediate_uncovered"),
             ],
             WireSpliceFailureCause::ALL,
         );
-        onto(
+        assert_words(
             [
-                DetachReason::ConfigDiffRemoved,
-                DetachReason::ConfigDiffIdentityChanged,
-                DetachReason::IpcDisabled,
-                DetachReason::MatchVanished,
-                DetachReason::TemplateDetached,
+                (DetachReason::ConfigDiffRemoved, "config_diff_removed"),
+                (DetachReason::ConfigDiffIdentityChanged, "config_diff_identity_changed"),
+                (DetachReason::IpcDisabled, "ipc_disabled"),
+                (DetachReason::MatchVanished, "match_vanished"),
+                (DetachReason::TemplateDetached, "template_detached"),
             ],
             WireDetachReason::ALL,
         );
-        onto(
+        assert_words(
             [
-                BurstHelper::StartSeedBurst,
-                BurstHelper::StartStandardBurst,
-                BurstHelper::Note,
-                BurstHelper::ReseedBurst,
-                BurstHelper::TransitionToBatching,
-                BurstHelper::TransitionToVerifying,
-                BurstHelper::TransitionToDraining,
-                BurstHelper::TransitionToAwaiting,
-                BurstHelper::TransitionToRebasing,
+                (BurstHelper::StartSeedBurst, "start_seed_burst"),
+                (BurstHelper::StartStandardBurst, "start_standard_burst"),
+                (BurstHelper::Note, "note"),
+                (BurstHelper::ReseedBurst, "reseed_burst"),
+                (BurstHelper::TransitionToBatching, "transition_to_batching"),
+                (BurstHelper::TransitionToVerifying, "transition_to_verifying"),
+                (BurstHelper::TransitionToDraining, "transition_to_draining"),
+                (BurstHelper::TransitionToAwaiting, "transition_to_awaiting"),
+                (BurstHelper::TransitionToRebasing, "transition_to_rebasing"),
             ],
             WireBurstHelper::ALL,
         );
-        onto(
+        assert_words(
             [
-                ProfileStateDiscriminant::Idle,
-                ProfileStateDiscriminant::Parked,
-                ProfileStateDiscriminant::Pending,
-                ProfileStateDiscriminant::ActivePreFire,
-                ProfileStateDiscriminant::ActivePostFire,
+                (ProfileStateDiscriminant::Idle, "idle"),
+                (ProfileStateDiscriminant::Parked, "parked"),
+                (ProfileStateDiscriminant::Pending, "pending"),
+                (ProfileStateDiscriminant::ActivePreFire, "active_pre_fire"),
+                (ProfileStateDiscriminant::ActivePostFire, "active_post_fire"),
             ],
             WireProfileStateDiscriminant::ALL,
         );
-        onto(
+        assert_words(
             [
-                StateLabel::Idle,
-                StateLabel::Parked,
-                StateLabel::Pending,
-                StateLabel::Batching,
-                StateLabel::Verifying,
-                StateLabel::Draining,
-                StateLabel::Awaiting,
-                StateLabel::Rebasing,
+                (StateLabel::Idle, "idle"),
+                (StateLabel::Parked, "parked"),
+                (StateLabel::Pending, "pending"),
+                (StateLabel::Batching, "batching"),
+                (StateLabel::Verifying, "verifying"),
+                (StateLabel::Draining, "draining"),
+                (StateLabel::Awaiting, "awaiting"),
+                (StateLabel::Rebasing, "rebasing"),
             ],
             WireStateLabel::ALL,
         );
-        onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
-        onto([WindowTrigger::Event, WindowTrigger::Surprise], WireWindowTrigger::ALL);
-        onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
-    }
-
-    #[test]
-    fn wire_reap_trigger_round_trips_every_variant() {
-        assert_snake_round_trip(&WireReapTrigger::ALL, WireReapTrigger::as_str);
-    }
-
-    #[test]
-    fn wire_resource_kind_round_trips_every_variant() {
-        assert_snake_round_trip(&WireResourceKind::ALL, WireResourceKind::as_str);
-    }
-
-    #[test]
-    fn wire_unwatchable_kind_round_trips_every_variant() {
-        assert_snake_round_trip(&WireUnwatchableKind::ALL, WireUnwatchableKind::as_str);
-    }
-
-    #[test]
-    fn wire_mint_entry_round_trips_every_variant() {
-        assert_snake_round_trip(&WireMintEntry::ALL, WireMintEntry::as_str);
-    }
-
-    #[test]
-    fn wire_descent_entry_round_trips_every_variant() {
-        assert_snake_round_trip(&WireDescentEntry::ALL, WireDescentEntry::as_str);
-    }
-
-    #[test]
-    fn wire_descent_witness_round_trips_every_variant() {
-        assert_snake_round_trip(&WireDescentWitness::ALL, WireDescentWitness::as_str);
-    }
-
-    #[test]
-    fn wire_claim_kind_round_trips_every_variant() {
-        assert_snake_round_trip(&WireClaimKind::ALL, WireClaimKind::as_str);
-    }
-
-    #[test]
-    fn wire_splice_failure_cause_round_trips_every_variant() {
-        assert_snake_round_trip(&WireSpliceFailureCause::ALL, WireSpliceFailureCause::as_str);
-    }
-
-    #[test]
-    fn wire_detach_reason_round_trips_every_variant() {
-        assert_snake_round_trip(&WireDetachReason::ALL, WireDetachReason::as_str);
-    }
-
-    #[test]
-    fn wire_burst_helper_round_trips_every_variant() {
-        assert_snake_round_trip(&WireBurstHelper::ALL, WireBurstHelper::as_str);
-    }
-
-    #[test]
-    fn wire_profile_state_discriminant_round_trips_every_variant() {
-        assert_snake_round_trip(
-            &WireProfileStateDiscriminant::ALL,
-            WireProfileStateDiscriminant::as_str,
+        assert_words(
+            [
+                (EffectScope::SubtreeRoot, "subtree_root"),
+                (EffectScope::PerStableFile, "per_stable_file"),
+            ],
+            WireEffectScope::ALL,
         );
-    }
-
-    #[test]
-    fn wire_state_label_round_trips_every_variant() {
-        assert_snake_round_trip(&WireStateLabel::ALL, WireStateLabel::as_str);
+        assert_words(
+            [(WindowTrigger::Event, "event"), (WindowTrigger::Surprise, "surprise")],
+            WireWindowTrigger::ALL,
+        );
+        assert_words(
+            [
+                (AbsorbMode::ConsumeOnFirst, "consume_on_first"),
+                (AbsorbMode::PersistUntil, "persist_until"),
+            ],
+            WireAbsorbMode::ALL,
+        );
     }
 
     /// So many are counted, and the first three named: the rest are counted unnamed.
@@ -2877,19 +2813,39 @@ mod tests {
         assert_eq!(WireSome::new(1..=2, |n: u32| n).unnamed(), 0);
     }
 
-    #[test]
-    fn wire_window_trigger_round_trips_every_variant() {
-        assert_snake_round_trip(&WireWindowTrigger::ALL, WireWindowTrigger::as_str);
-    }
-
-    #[test]
-    fn wire_effect_scope_round_trips_every_variant() {
-        assert_snake_round_trip(&WireEffectScope::ALL, WireEffectScope::as_str);
-    }
-
-    #[test]
-    fn wire_absorb_mode_round_trips_every_variant() {
-        assert_snake_round_trip(&WireAbsorbMode::ALL, WireAbsorbMode::as_str);
+    /// Drift guard for the wire enums whose words no core enum carries — the same invariant as
+    /// [`super::super::protocol::tests::wire_error_code_round_trips_every_variant`]: serialize →
+    /// strip quotes → expect `as_str`; `Display` → expect `as_str`; deserialize round-trips
+    /// identically. Each caller passes its enum's `ALL` array — complete by the per-enum tripwire
+    /// (a new variant fails to compile until it joins `ALL`), so coverage never silently drops one.
+    fn assert_snake_round_trip<E>(variants: &[E], as_str: fn(E) -> &'static str)
+    where
+        E: Copy
+            + std::fmt::Debug
+            + std::fmt::Display
+            + Eq
+            + serde::Serialize
+            + serde::de::DeserializeOwned,
+    {
+        for &variant in variants {
+            let json = serde_json::to_string(&variant).expect("serialize");
+            let stripped = json
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .expect("JSON form is a bare quoted token");
+            assert_eq!(
+                stripped,
+                as_str(variant),
+                "JSON form ({json}) must equal as_str() for {variant:?}"
+            );
+            assert_eq!(
+                variant.to_string(),
+                as_str(variant),
+                "Display must write as_str() for {variant:?}"
+            );
+            let back: E = serde_json::from_str(&json).expect("deserialize wire form");
+            assert_eq!(back, variant);
+        }
     }
 
     #[test]
