@@ -479,7 +479,7 @@ mod tests {
     use super::{EngineDriver, Hub, Reactor, TickOutcome};
     use crate::actuator::ActuatorIO;
     use crate::app::CliLogOverrides;
-    use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireId, WireRequest};
+    use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireRequest};
     use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
     use crate::loader::Loader;
     use crate::testkit::mint;
@@ -2770,7 +2770,7 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     /// Subscribe { name: Some("build") } against a config with a `build` watch attached resolves
-    /// the name to a `SubId` and acks carrying the resolved `WireId`.
+    /// the name to a `SubId` and acks carrying it.
     #[test]
     fn ipc_subscribe_known_name_resolves_and_acks() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2788,9 +2788,7 @@ actions   = [{{ exec = ["true"] }}]
             &WireRequest::Subscribe { name: Some(CompactString::const_new("build")) },
         );
         match reply {
-            ResponsePayload::SubscribeAck { sub: Some(wire_id) } => {
-                assert_eq!(wire_id, WireId::from(expected_sub));
-            }
+            ResponsePayload::SubscribeAck { sub: Some(sub) } => assert_eq!(sub, expected_sub),
             other => panic!("expected SubscribeAck(Some), got {other:?}"),
         }
         let conn = rig.driver.ipc.conn_ref(mio::Token(TOKEN_CONN_BASE)).expect("conn lives");

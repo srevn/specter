@@ -223,10 +223,10 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     // Label matches the wire key, so an operator correlating `-o human` with `-o json` reads one
     // vocabulary.
     if let Some(template) = details.minted_by {
-        let _ = writeln!(out, "{}{}", label_cell(styler, "minted_by"), template.0);
+        let _ = writeln!(out, "{}{}", label_cell(styler, "minted_by"), template);
     }
-    let _ = writeln!(out, "{}{}", label_cell(styler, "sub_id"), details.sub.0);
-    let _ = writeln!(out, "{}{}", label_cell(styler, "profile_id"), details.profile.0);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "sub_id"), details.sub);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "profile_id"), details.profile);
     out.push('\n');
     // The program header is a section label, painted `LABEL` like the others; the lines below it
     // stay plain — the daemon pre-renders each as an opaque string the renderer does not re-tokenize.
@@ -463,15 +463,14 @@ const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::ipc::protocol::{
-        DisabledSource, ShowResponse, SubDetails, WireId, WireReaction, WireState,
-    };
+    use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction, WireState};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
         WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WireMintedAbsorbing,
         WirePath, WirePathScope, WireSome, WireTermination, WireTime, WireUnwatchedEntries,
         WireWindowOpening,
     };
+    use specter_core::testkit::key;
     use specter_core::{AbsorbMode, ClassSet, EffectScope, UnwatchableKind, WindowTrigger};
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
@@ -490,8 +489,8 @@ mod tests {
     ) -> SubDetails {
         SubDetails {
             name: name.to_string(),
-            sub: WireId(1),
-            profile: WireId(2),
+            sub: key(1),
+            profile: key(2),
             state: Some(WireState::Idle { left_unread: None }),
             anchor,
             settle_ms: 500,
@@ -520,8 +519,8 @@ mod tests {
     fn mint_details(name: &str, minted_program: Vec<String>) -> SubDetails {
         SubDetails {
             name: name.to_string(),
-            sub: WireId(1),
-            profile: WireId(2),
+            sub: key(1),
+            profile: key(2),
             state: Some(WireState::Idle { left_unread: None }),
             anchor: None,
             settle_ms: 150,

@@ -14,7 +14,7 @@ use specter_core::{Profile, Sub, SubId};
 use specter_engine::Engine;
 
 use crate::driver::DriverState;
-use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireId};
+use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
 use crate::ipc::wire::{WirePath, WireReactionKind};
 
 use super::{millis, project_last_run, project_wall};
@@ -85,9 +85,9 @@ fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &Driver
         settle_ms: Some(millis(sub.settle())),
         reaction: Some(WireReactionKind::from(sub.reaction())),
         disabled: None,
-        sub: Some(WireId::from(id)),
-        profile: Some(WireId::from(sub.profile())),
-        minted_by: sub.minted_by().map(WireId::from),
+        sub: Some(id),
+        profile: Some(sub.profile()),
+        minted_by: sub.minted_by(),
     }
 }
 
@@ -114,7 +114,7 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
 #[cfg(test)]
 mod tests {
     use super::{list, project_wall};
-    use crate::ipc::protocol::{DisabledSource, WireId};
+    use crate::ipc::protocol::DisabledSource;
     use crate::ipc::wire::{WireLastRun, WireReactionKind};
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
@@ -295,8 +295,8 @@ mod tests {
         let row = response
             .rows
             .iter()
-            .find(|row| row.sub == Some(WireId::from(minted)))
+            .find(|row| row.sub == Some(minted))
             .expect("the minted Sub has a row");
-        assert_eq!(row.minted_by, Some(WireId::from(template)));
+        assert_eq!(row.minted_by, Some(template));
     }
 }

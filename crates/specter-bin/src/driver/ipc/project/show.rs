@@ -17,9 +17,7 @@ use specter_core::{
 use specter_engine::{Engine, UnwatchedEntries};
 
 use crate::driver::DriverState;
-use crate::ipc::protocol::{
-    DisabledSource, ShowResponse, SubDetails, WireId, WireReaction, WireState,
-};
+use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction, WireState};
 use crate::ipc::wire::{
     WireAbsorbWindow, WireBurst, WireHolder, WireMintedAbsorbing, WirePath, WirePathScope,
     WireSome, WireUnwatchedEntries, WireWindowOpening,
@@ -103,12 +101,12 @@ fn project_details(
     };
     SubDetails {
         name: sub.name.to_string(),
-        sub: WireId::from(id),
-        profile: WireId::from(sub.profile()),
+        sub: id,
+        profile: sub.profile(),
         state,
         anchor,
         settle_ms: millis(sub.settle()),
-        minted_by: sub.minted_by().map(WireId::from),
+        minted_by: sub.minted_by(),
         reaction,
     }
 }
@@ -246,7 +244,7 @@ fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbW
 #[cfg(test)]
 mod tests {
     use super::{project_wall, show};
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireId, WireReaction, WireState};
+    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireReaction, WireState};
     use crate::ipc::wire::{
         WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WirePath,
         WirePathScope, WireSome, WireTermination, WireUnwatchedEntries, WireWindowOpening,
@@ -863,10 +861,7 @@ mod tests {
         let ShowResponse::Active(details) = resource else {
             panic!("expected Active, got {resource:?}")
         };
-        assert_eq!(
-            (details.sub, details.minted_by),
-            (WireId::from(minted), Some(WireId::from(template)))
-        );
+        assert_eq!((details.sub, details.minted_by), (minted, Some(template)));
         assert!(
             matches!(details.state, Some(WireState::Verifying { .. })),
             "its own Seed reads: {:?}",

@@ -12,8 +12,7 @@
 //! off each per-conn stream, parses one `WireRequest` per line, and dispatches inline on the same
 //! thread — no channel envelope, no per-request reply channel, no per-conn worker thread.
 //!
-//! Deserialize-only: operators address by name, not by id, so the daemon refuses to admit `WireId`
-//! values from clients.
+//! Deserialize-only: operators address by name, not by id, so no request carries a key.
 //!
 //! # Response shape
 //!
@@ -28,9 +27,7 @@
 
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
-use specter_core::{
-    ClassSet, EffectScope, ProfileId, ResourceId, StateLabel, SubId, UnwatchableKind,
-};
+use specter_core::{ClassSet, EffectScope, ProfileId, StateLabel, SubId, UnwatchableKind};
 
 use super::framing::InfallibleSerialize;
 use super::wire::{
@@ -42,11 +39,11 @@ use std::num::NonZeroU32;
 /// Operator-facing wire request — the shape the daemon parses from the socket and the client
 /// constructs at write time.
 ///
-/// The type carries name-only addressing by construction: no variant holds a [`WireId`] field, so
-/// clients cannot round-trip a slotmap key whose generation has since expired engine-side (a fresh
-/// disable/enable would reuse the slot index and the cached id would silently resolve to a different
-/// Sub). The structural floor lives in the field shapes, not in a missing `Serialize` impl — both
-/// directions of the wire round-trip the same JSON object.
+/// The type carries name-only addressing by construction: no variant holds a key, so clients cannot
+/// round-trip a slotmap key whose generation has since expired engine-side (a fresh disable/enable
+/// would reuse the slot index and the cached id would silently resolve to a different Sub). The
+/// structural floor lives in the field shapes, not in a missing `Serialize` impl — both directions
+/// of the wire round-trip the same JSON object.
 ///
 /// Tagged internally on `op`; both the tag value and the field names use `snake_case` so the wire
 /// form matches the operator vocabulary (`{"op":"status"}`, `{"op":"show","name":"foo"}`).
@@ -119,10 +116,10 @@ pub(crate) enum ResponsePayload {
     Status(StatusResponse),
     List(ListResponse),
     Show(ShowResponse),
-    /// Ack for a Subscribe; `sub` carries the resolved [`WireId`] when the request named a Sub,
-    /// `None` for the unfiltered tail.
+    /// Ack for a Subscribe; `sub` carries the resolved [`SubId`] when the request named a Sub, `None`
+    /// for the unfiltered tail.
     SubscribeAck {
-        sub: Option<WireId>,
+        sub: Option<SubId>,
     },
     /// Structured error: `code` is a closed-set [`WireErrorCode`] vocabulary the daemon emits —
     /// clients branch on it. `error` is the human-readable amplification.
@@ -274,41 +271,6 @@ impl std::fmt::Display for WireErrorCode {
     /// and the JSON form share one source of truth.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-/// Stable wire-side projection of a `specter-core` slotmap key: the number the key is known by
-/// outside the engine ([`SubId::as_u64`]), which its `Display` prints on every log line.
-///
-/// One-way only: every [`From`] impl is *into* `WireId`. There is no `From<u64>` for the four core
-/// key types because the daemon must not admit a [`WireId`] from a client: see [`WireRequest`].
-///
-/// `#[serde(transparent)]` collapses the JSON form to a bare integer (`42`), not a wrapped object
-/// (`{"WireId":42}`).
-///
-/// `Deserialize` rounds out the wire shape so a client-side response carrier (`StatusResponse`, etc.)
-/// parses the embedded ids back into `WireId` newtypes. The asymmetry around `From<SubId>` etc.
-/// (one-way projections) is preserved: `Deserialize` is the wire shape, the `From` impls are the
-/// engine-side projection.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(transparent)]
-pub(crate) struct WireId(pub(crate) u64);
-
-impl From<SubId> for WireId {
-    fn from(sub: SubId) -> Self {
-        Self(sub.as_u64())
-    }
-}
-
-impl From<ProfileId> for WireId {
-    fn from(profile: ProfileId) -> Self {
-        Self(profile.as_u64())
-    }
-}
-
-impl From<ResourceId> for WireId {
-    fn from(resource: ResourceId) -> Self {
-        Self(resource.as_u64())
     }
 }
 
@@ -478,12 +440,12 @@ pub(crate) struct ListRow {
     /// Disable-source discriminator. `None` for attached rows.
     pub(crate) disabled: Option<DisabledSource>,
     /// `SubId` projection. `None` for non-attached rows.
-    pub(crate) sub: Option<WireId>,
+    pub(crate) sub: Option<SubId>,
     /// `ProfileId` projection of the Sub's hosting Profile. `None` for non-attached rows.
-    pub(crate) profile: Option<WireId>,
+    pub(crate) profile: Option<ProfileId>,
     /// `Sub::minted_by()` projection — `Some(_)` iff a template minted the Sub, `None` for
     /// operator-declared Subs (templates included) and for non-attached rows.
-    pub(crate) minted_by: Option<WireId>,
+    pub(crate) minted_by: Option<SubId>,
 }
 
 /// `specter show <name>` response — internally tagged on `status` so the three operator outcomes
@@ -513,15 +475,15 @@ impl InfallibleSerialize for WireRequest {}
 
 /// [`ResponsePayload`] is structurally infallible to serialize: the variant payloads are plain-data
 /// structs ([`StatusResponse`], [`ListResponse`], [`ShowResponse`], [`SubDetails`]) whose fields
-/// are primitives, [`String`], [`Option`], [`Vec`], [`WireId`], [`WireTime`] (manual `serialize_str`
-/// over an invariant-by-construction RFC-3339 token), [`WirePath`] (transparent `String`),
-/// [`ClassSet`] (manual `collect_seq` over static words), or other `Wire*` enums and structs built
-/// from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and [`WireState`]
-/// keep the property: internally-tagged serialization can fail only for variant payloads that cannot
-/// carry an inline tag (newtype/tuple variants), and every variant of theirs, as of the
-/// [`WirePathScope`] inside a state, is a struct or a unit. Marks the daemon-side response paths
-/// ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s best-effort
-/// Busy write to a refused client) safe for the wrapper.
+/// are primitives, [`String`], [`Option`], [`Vec`], keys (a number each), [`WireTime`] (manual
+/// `serialize_str` over an invariant-by-construction RFC-3339 token), [`WirePath`] (transparent
+/// `String`), [`ClassSet`] (manual `collect_seq` over static words), or other `Wire*` enums and
+/// structs built from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and
+/// [`WireState`] keep the property: internally-tagged serialization can fail only for variant
+/// payloads that cannot carry an inline tag (newtype/tuple variants), and every variant of theirs,
+/// as of the [`WirePathScope`] inside a state, is a struct or a unit. Marks the daemon-side response
+/// paths ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s
+/// best-effort Busy write to a refused client) safe for the wrapper.
 impl InfallibleSerialize for ResponsePayload {}
 
 /// `specter show <name>` detail block for an attached Sub.
@@ -535,9 +497,9 @@ pub(crate) struct SubDetails {
     /// Operator-facing name.
     pub(crate) name: String,
     /// `SubId` projection.
-    pub(crate) sub: WireId,
+    pub(crate) sub: SubId,
     /// Hosting `ProfileId` projection.
-    pub(crate) profile: WireId,
+    pub(crate) profile: ProfileId,
     /// The state and what it waits for, flattened — see [`WireState`]. `None` signals an
     /// engine-invariant breach: the attached Sub's Profile is gone, as [`ListRow::state`] says it,
     /// or a path the state names resolves to none; the answer then holds no `state` key, where `list`
@@ -556,7 +518,7 @@ pub(crate) struct SubDetails {
     /// `Sub::minted_by()` projection — `Some(_)` iff a template minted the Sub, naming it apart from
     /// a declared Sub on the same anchor. Top-level rather than `spawn` payload: it is Sub identity,
     /// not reaction state.
-    pub(crate) minted_by: Option<WireId>,
+    pub(crate) minted_by: Option<SubId>,
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
     pub(crate) reaction: WireReaction,
@@ -696,7 +658,7 @@ impl From<&WireReaction> for WireReactionKind {
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        SubDetails, WireErrorCode, WireId, WireLastReload, WireReaction, WireRequest, WireState,
+        SubDetails, WireErrorCode, WireLastReload, WireReaction, WireRequest, WireState,
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
@@ -706,32 +668,13 @@ mod tests {
     };
     use compact_str::CompactString;
     use serde::Deserialize;
-    use slotmap::KeyData;
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbMode, ClassSet, EffectScope, ProfileId, ResourceId, StateLabel, SubId,
-        UnwatchableKind, WindowTrigger,
+        AbsorbMode, ClassSet, EffectScope, StateLabel, UnwatchableKind, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
-
-    /// Every slotmap key family projects through `KeyData::as_ffi()` to the same canonical
-    /// `WireId(u64)`. A regression in any `From` impl, or a future-added key family that grew an
-    /// impl returning a different shape, fails here.
-    ///
-    /// The canonical value comes from `KeyData::as_ffi()` itself, not from the raw bits handed to
-    /// `from_ffi`: `KeyData::from_ffi` normalizes the generation's high bit so a freshly minted key
-    /// is non-default, so an arbitrary `u64 → from_ffi → as_ffi` round-trip is not guaranteed to
-    /// preserve every bit.
-    #[test]
-    fn wire_id_round_trips_slotmap_as_ffi() {
-        let raw: u64 = 0x1234_5678_9abc_def0;
-        let canonical = KeyData::from_ffi(raw).as_ffi();
-        assert_eq!(WireId::from(SubId::from(KeyData::from_ffi(raw))).0, canonical);
-        assert_eq!(WireId::from(ProfileId::from(KeyData::from_ffi(raw))).0, canonical);
-        assert_eq!(WireId::from(ResourceId::from(KeyData::from_ffi(raw))).0, canonical);
-    }
 
     /// `WireRequest` deserializes the unit-shaped verbs, the name-bearing struct variants, and the
     /// absent-name form of Subscribe. `#[serde(default)]` on `Subscribe.name` is the load-bearing
@@ -881,10 +824,8 @@ mod tests {
         let ack = serde_json::to_string(&ResponsePayload::SubscribeAck { sub: None }).unwrap();
         assert_eq!(ack, r#"{"kind":"subscribe_ack","sub":null}"#);
 
-        let ack_some = serde_json::to_string(&ResponsePayload::SubscribeAck {
-            sub: Some(WireId::from(key::<SubId>(7))),
-        })
-        .unwrap();
+        let ack_some =
+            serde_json::to_string(&ResponsePayload::SubscribeAck { sub: Some(key(7)) }).unwrap();
         assert_eq!(ack_some, r#"{"kind":"subscribe_ack","sub":4294967303}"#);
 
         let disabled = serde_json::to_string(&DisabledSource::Runtime).unwrap();
@@ -1288,8 +1229,8 @@ mod tests {
                 settle_ms: Some(150),
                 reaction: Some(WireReactionKind::Spawn),
                 disabled: None,
-                sub: Some(WireId::from(key::<SubId>(1))),
-                profile: Some(WireId(2)),
+                sub: Some(key(1)),
+                profile: Some(key(2)),
                 minted_by: None,
             }],
         });
@@ -1428,8 +1369,8 @@ mod tests {
     fn sample_details(reaction: WireReaction) -> SubDetails {
         SubDetails {
             name: "foo".to_string(),
-            sub: WireId::from(key::<SubId>(1)),
-            profile: WireId(2),
+            sub: key(1),
+            profile: key(2),
             state: None,
             anchor: None,
             settle_ms: 150,

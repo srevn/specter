@@ -51,9 +51,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, DescentEntry, DescentWitness, DetachReason,
-    Diagnostic, EffectOutcome, Failures, ForcedWindow, FsEvent, MintEntry, ProbeFailure,
-    ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind, SpliceFailureCause, SubRef,
-    Termination, UnwatchableKind, WatchFailure, WindowTrigger,
+    Diagnostic, EffectOutcome, Failures, ForcedWindow, FsEvent, MintEntry, ProbeFailure, ProfileId,
+    ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceId, ResourceKind, SpliceFailureCause,
+    SubId, SubRef, Termination, UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -61,7 +61,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::framing::InfallibleSerialize;
-use super::protocol::WireId;
 
 /// RFC 3339 wall-clock projection at second resolution.
 ///
@@ -180,7 +179,6 @@ impl std::fmt::Display for WireTime {
 ///
 /// Construction is one-way: every [`From`] impl projects *into* `WirePath`. There is no
 /// `From<String>` — a `WirePath` is built from a path-typed source, not from an unconstrained string.
-/// The discipline mirrors [`WireId`]'s "no `From<u64>` from clients" rule.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub(crate) struct WirePath(String);
@@ -252,11 +250,12 @@ impl WireLine {
 /// A line is plain data, structurally infallible to serialize: [`WireTime`]'s manual `serialize_str`
 /// over an invariant-by-construction RFC 3339 token, the level's word, and the diagnostic flattened
 /// beside them — every [`WireDiagnostic`] variant a struct or a unit, a map under its tag as
-/// `#[serde(flatten)]` needs, of [`WireId`]s, `Wire*` derives, [`CompactString`]s and [`WirePath`]s
-/// as quoted strings, primitives, core's words (each its row's literal) and fs events (collected
-/// from a `Display` that fails only where its writer does). No field uses a `serialize_with` adapter
-/// that could return `Err`. Every shape a line takes is a row of `testkit::diagnostic_lines`, which
-/// `a_diagnostic_crosses_the_wire_as_its_line` writes through [`crate::ipc::framing::encode_line`].
+/// `#[serde(flatten)]` needs, of `Wire*` derives, [`CompactString`]s and [`WirePath`]s as quoted
+/// strings, primitives, core's keys (each its number), its words (each its row's literal) and its
+/// fs events (collected from a `Display` that fails only where its writer does). No field uses a
+/// `serialize_with` adapter that could return `Err`. Every shape a line takes is a row of
+/// `testkit::diagnostic_lines`, which `a_diagnostic_crosses_the_wire_as_its_line` writes through
+/// [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireLine {}
 
 /// How loud a line is: the level the daemon's log takes it at, which `tail` prints and paints.
@@ -325,7 +324,7 @@ impl std::fmt::Display for WireLevel {
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub(crate) enum WireDiagnostic {
     StaleProbeResponse {
-        owner: WireId,
+        owner: ProfileId,
         correlation: u64,
     },
     StaleTimer {
@@ -334,17 +333,17 @@ pub(crate) enum WireDiagnostic {
     EffectCompleteUnawaited {
         #[serde(flatten)]
         sub: WireSubRef,
-        profile: WireId,
+        profile: ProfileId,
         correlation: u64,
         outcome: WireEffectOutcome,
     },
     EffectCompleteForUnknownSub {
-        sub: WireId,
+        sub: SubId,
         correlation: u64,
         outcome: WireEffectOutcome,
     },
     DetachUnknownSub {
-        sub: WireId,
+        sub: SubId,
     },
     ConfigDiffUnknownSub {
         name: CompactString,
@@ -353,85 +352,85 @@ pub(crate) enum WireDiagnostic {
         name: CompactString,
     },
     ProbeVanished {
-        profile: WireId,
+        profile: ProfileId,
     },
     ProbeFailed {
-        profile: WireId,
+        profile: ProfileId,
         failure: WireProbeFailure,
     },
     EventClassDropped {
-        resource: WireId,
+        resource: ResourceId,
         event: FsEvent,
-        profile: WireId,
+        profile: ProfileId,
     },
     EventOutsideProofObject {
-        resource: WireId,
+        resource: ResourceId,
         event: FsEvent,
-        profile: WireId,
+        profile: ProfileId,
     },
     EventOnUnwatchedResource {
-        resource: WireId,
+        resource: ResourceId,
     },
     EventNoConsumer {
-        resource: WireId,
+        resource: ResourceId,
     },
     WatchOpRejected {
-        resource: WireId,
+        resource: ResourceId,
         failure: WireWatchFailure,
     },
     BoundNotAsRead {
-        profile: WireId,
-        resource: WireId,
+        profile: ProfileId,
+        resource: ResourceId,
     },
     PendingPathProbeVanished {
-        profile: WireId,
-        prefix: WireId,
+        profile: ProfileId,
+        prefix: ResourceId,
     },
     PendingPathProbeFailed {
-        profile: WireId,
-        prefix: WireId,
+        profile: ProfileId,
+        prefix: ResourceId,
         failure: WireProbeFailure,
     },
     PendingPathAwaitingSegment {
-        profile: WireId,
-        prefix: WireId,
+        profile: ProfileId,
+        prefix: ResourceId,
         segment: CompactString,
     },
     PendingPathUnwatchable {
-        profile: WireId,
-        prefix: WireId,
+        profile: ProfileId,
+        prefix: ResourceId,
         segment: CompactString,
         kind: UnwatchableKind,
     },
     PendingPathRetriesExhausted {
-        profile: WireId,
-        prefix: WireId,
+        profile: ProfileId,
+        prefix: ResourceId,
         retries: u8,
         errno: i32,
     },
     PendingPathMaterialized {
-        profile: WireId,
-        anchor: WireId,
+        profile: ProfileId,
+        anchor: ResourceId,
         entry: DescentEntry,
         witness: DescentWitness,
     },
     ReapPendingCancelled {
-        profile: WireId,
+        profile: ProfileId,
     },
     ProfileReaped {
-        profile: WireId,
+        profile: ProfileId,
         via: ReapTrigger,
     },
     ProfileParked {
-        profile: WireId,
+        profile: ProfileId,
         /// The cached recovery channel (`watch_root_parent`), if any — `None` is a channel-less park
         /// whose recovery waits on an overflow, a re-attach, or detach.
-        recovery: Option<WireId>,
+        recovery: Option<ResourceId>,
     },
     ProfileClaimPurged {
-        profile: WireId,
+        profile: ProfileId,
         claim: ClaimKind,
-        resource: WireId,
+        resource: ResourceId,
         failure: WireWatchFailure,
     },
     AttachPathInvalid {
@@ -440,63 +439,63 @@ pub(crate) enum WireDiagnostic {
         hint: String,
     },
     AttachResourceStale {
-        resource: WireId,
+        resource: ResourceId,
     },
     AnchorKindMismatch {
-        profile: WireId,
+        profile: ProfileId,
         prior_kind: ResourceKind,
         response_kind: ResourceKind,
     },
     SpliceCrossedUncovered {
-        profile: WireId,
-        target: WireId,
+        profile: ProfileId,
+        target: ResourceId,
         cause: SpliceFailureCause,
     },
     EventAbsorbedByRun {
-        profile: WireId,
-        resource: WireId,
+        profile: ProfileId,
+        resource: ResourceId,
         event: FsEvent,
     },
     QuiescenceCeilingUnreadable {
-        profile: WireId,
+        profile: ProfileId,
         first_unread: WirePath,
     },
     QuiescenceUnreadable {
-        profile: WireId,
+        profile: ProfileId,
         unread: WirePath,
     },
     SensorOverflow,
     SubAttached {
         #[serde(flatten)]
         sub: WireSubRef,
-        profile: WireId,
+        profile: ProfileId,
     },
     SubFired {
         #[serde(flatten)]
         sub: WireSubRef,
-        profile: WireId,
+        profile: ProfileId,
         count: NonZeroU32,
         forced: Option<WireForcedWindow>,
     },
     RunFailed {
         #[serde(flatten)]
         sub: WireSubRef,
-        profile: WireId,
+        profile: ProfileId,
         commands: NonZeroU32,
         #[serde(flatten)]
         failures: WireFailures,
     },
     QuiescenceAbsorbed {
-        profile: WireId,
+        profile: ProfileId,
     },
     AbsorbArmed {
-        profile: WireId,
+        profile: ProfileId,
         mode: AbsorbMode,
     },
     SubDetached {
         #[serde(flatten)]
         sub: WireSubRef,
-        profile: WireId,
+        profile: ProfileId,
         reason: DetachReason,
     },
     SubRebound {
@@ -504,39 +503,39 @@ pub(crate) enum WireDiagnostic {
         sub: WireSubRef,
     },
     RebindUnknownSub {
-        sub: WireId,
+        sub: SubId,
     },
     DiscoveryMinted {
-        template: WireId,
+        template: SubId,
         path: WirePath,
         kind: ResourceKind,
         entry: MintEntry,
     },
     DiscoveryUnsupportedAnchorKind {
-        template: WireId,
+        template: SubId,
         path: WirePath,
         kind: UnwatchableKind,
     },
     DiscoveryFanoutThreshold {
-        template: WireId,
+        template: SubId,
         count: usize,
     },
     DiscoverySubReaped {
-        template: WireId,
-        sub: WireId,
+        template: SubId,
+        sub: SubId,
         path: WirePath,
     },
     DiscoveryDenied {
-        template: WireId,
+        template: SubId,
         path: WirePath,
     },
     InvalidBurstTransition {
-        profile: WireId,
+        profile: ProfileId,
         helper: BurstHelper,
         observed: ProfileStateDiscriminant,
     },
     WalkerContractViolated {
-        owner: WireId,
+        owner: ProfileId,
     },
     /// Fan-out back-pressure marker — not derived from any `specter_core::Diagnostic`. Emitted by
     /// [`crate::driver::Hub::dispatch_to_subscribers`] when a wedged subscriber's queue overflowed
@@ -554,127 +553,114 @@ pub(crate) enum WireDiagnostic {
 impl From<&Diagnostic> for WireDiagnostic {
     fn from(diagnostic: &Diagnostic) -> Self {
         match diagnostic {
-            Diagnostic::StaleProbeResponse { owner, correlation } => Self::StaleProbeResponse {
-                owner: WireId::from(*owner),
-                correlation: correlation.as_u64(),
-            },
+            Diagnostic::StaleProbeResponse { owner, correlation } => {
+                Self::StaleProbeResponse { owner: *owner, correlation: correlation.as_u64() }
+            }
             Diagnostic::StaleTimer { id } => Self::StaleTimer { id: id.as_u64() },
             Diagnostic::EffectCompleteUnawaited { sub, profile, correlation, outcome } => {
                 Self::EffectCompleteUnawaited {
                     sub: WireSubRef::from(sub),
-                    profile: WireId::from(*profile),
+                    profile: *profile,
                     correlation: correlation.as_u64(),
                     outcome: WireEffectOutcome::from(*outcome),
                 }
             }
             Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome } => {
                 Self::EffectCompleteForUnknownSub {
-                    sub: WireId::from(*sub),
+                    sub: *sub,
                     correlation: correlation.as_u64(),
                     outcome: WireEffectOutcome::from(*outcome),
                 }
             }
-            Diagnostic::DetachUnknownSub { sub } => {
-                Self::DetachUnknownSub { sub: WireId::from(*sub) }
-            }
+            Diagnostic::DetachUnknownSub { sub } => Self::DetachUnknownSub { sub: *sub },
             Diagnostic::ConfigDiffUnknownSub { name } => {
                 Self::ConfigDiffUnknownSub { name: name.clone() }
             }
             Diagnostic::ConfigDiffRebindFallbackAttach { name } => {
                 Self::ConfigDiffRebindFallbackAttach { name: name.clone() }
             }
-            Diagnostic::ProbeVanished { profile } => {
-                Self::ProbeVanished { profile: WireId::from(*profile) }
+            Diagnostic::ProbeVanished { profile } => Self::ProbeVanished { profile: *profile },
+            Diagnostic::ProbeFailed { profile, failure } => {
+                Self::ProbeFailed { profile: *profile, failure: WireProbeFailure::from(*failure) }
             }
-            Diagnostic::ProbeFailed { profile, failure } => Self::ProbeFailed {
-                profile: WireId::from(*profile),
-                failure: WireProbeFailure::from(*failure),
-            },
-            Diagnostic::EventClassDropped { resource, event, profile } => Self::EventClassDropped {
-                resource: WireId::from(*resource),
-                event: *event,
-                profile: WireId::from(*profile),
-            },
+            Diagnostic::EventClassDropped { resource, event, profile } => {
+                Self::EventClassDropped { resource: *resource, event: *event, profile: *profile }
+            }
             Diagnostic::EventOutsideProofObject { resource, event, profile } => {
                 Self::EventOutsideProofObject {
-                    resource: WireId::from(*resource),
+                    resource: *resource,
                     event: *event,
-                    profile: WireId::from(*profile),
+                    profile: *profile,
                 }
             }
             Diagnostic::EventOnUnwatchedResource { resource } => {
-                Self::EventOnUnwatchedResource { resource: WireId::from(*resource) }
+                Self::EventOnUnwatchedResource { resource: *resource }
             }
             Diagnostic::EventNoConsumer { resource } => {
-                Self::EventNoConsumer { resource: WireId::from(*resource) }
+                Self::EventNoConsumer { resource: *resource }
             }
             Diagnostic::WatchOpRejected { resource, failure } => Self::WatchOpRejected {
-                resource: WireId::from(*resource),
+                resource: *resource,
                 failure: WireWatchFailure::from(*failure),
             },
-            Diagnostic::BoundNotAsRead { profile, resource } => Self::BoundNotAsRead {
-                profile: WireId::from(*profile),
-                resource: WireId::from(*resource),
-            },
+            Diagnostic::BoundNotAsRead { profile, resource } => {
+                Self::BoundNotAsRead { profile: *profile, resource: *resource }
+            }
             Diagnostic::PendingPathProbeVanished { profile, prefix } => {
-                Self::PendingPathProbeVanished {
-                    profile: WireId::from(*profile),
-                    prefix: WireId::from(*prefix),
-                }
+                Self::PendingPathProbeVanished { profile: *profile, prefix: *prefix }
             }
             Diagnostic::PendingPathProbeFailed { profile, prefix, failure } => {
                 Self::PendingPathProbeFailed {
-                    profile: WireId::from(*profile),
-                    prefix: WireId::from(*prefix),
+                    profile: *profile,
+                    prefix: *prefix,
                     failure: WireProbeFailure::from(*failure),
                 }
             }
             Diagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => {
                 Self::PendingPathAwaitingSegment {
-                    profile: WireId::from(*profile),
-                    prefix: WireId::from(*prefix),
+                    profile: *profile,
+                    prefix: *prefix,
                     segment: segment.clone(),
                 }
             }
             Diagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => {
                 Self::PendingPathUnwatchable {
-                    profile: WireId::from(*profile),
-                    prefix: WireId::from(*prefix),
+                    profile: *profile,
+                    prefix: *prefix,
                     segment: segment.clone(),
                     kind: *kind,
                 }
             }
             Diagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
                 Self::PendingPathRetriesExhausted {
-                    profile: WireId::from(*profile),
-                    prefix: WireId::from(*prefix),
+                    profile: *profile,
+                    prefix: *prefix,
                     retries: *retries,
                     errno: *errno,
                 }
             }
             Diagnostic::PendingPathMaterialized { profile, anchor, entry, witness } => {
                 Self::PendingPathMaterialized {
-                    profile: WireId::from(*profile),
-                    anchor: WireId::from(*anchor),
+                    profile: *profile,
+                    anchor: *anchor,
                     entry: *entry,
                     witness: *witness,
                 }
             }
             Diagnostic::ReapPendingCancelled { profile } => {
-                Self::ReapPendingCancelled { profile: WireId::from(*profile) }
+                Self::ReapPendingCancelled { profile: *profile }
             }
             Diagnostic::ProfileReaped { profile, via } => {
-                Self::ProfileReaped { profile: WireId::from(*profile), via: *via }
+                Self::ProfileReaped { profile: *profile, via: *via }
             }
-            Diagnostic::ProfileParked { profile, recovery } => Self::ProfileParked {
-                profile: WireId::from(*profile),
-                recovery: recovery.map(WireId::from),
-            },
+            Diagnostic::ProfileParked { profile, recovery } => {
+                Self::ProfileParked { profile: *profile, recovery: *recovery }
+            }
             Diagnostic::ProfileClaimPurged { profile, claim, resource, failure } => {
                 Self::ProfileClaimPurged {
-                    profile: WireId::from(*profile),
+                    profile: *profile,
                     claim: *claim,
-                    resource: WireId::from(*resource),
+                    resource: *resource,
                     failure: WireWatchFailure::from(*failure),
                 }
             }
@@ -682,104 +668,90 @@ impl From<&Diagnostic> for WireDiagnostic {
                 Self::AttachPathInvalid { path: WirePath::from(&**path), hint: hint.to_string() }
             }
             Diagnostic::AttachResourceStale { resource } => {
-                Self::AttachResourceStale { resource: WireId::from(*resource) }
+                Self::AttachResourceStale { resource: *resource }
             }
             Diagnostic::AnchorKindMismatch { profile, prior_kind, response_kind } => {
                 Self::AnchorKindMismatch {
-                    profile: WireId::from(*profile),
+                    profile: *profile,
                     prior_kind: *prior_kind,
                     response_kind: *response_kind,
                 }
             }
             Diagnostic::SpliceCrossedUncovered { profile, target, cause } => {
-                Self::SpliceCrossedUncovered {
-                    profile: WireId::from(*profile),
-                    target: WireId::from(*target),
-                    cause: *cause,
-                }
+                Self::SpliceCrossedUncovered { profile: *profile, target: *target, cause: *cause }
             }
             Diagnostic::EventAbsorbedByRun { profile, resource, event } => {
-                Self::EventAbsorbedByRun {
-                    profile: WireId::from(*profile),
-                    resource: WireId::from(*resource),
-                    event: *event,
-                }
+                Self::EventAbsorbedByRun { profile: *profile, resource: *resource, event: *event }
             }
             Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
                 Self::QuiescenceCeilingUnreadable {
-                    profile: WireId::from(*profile),
+                    profile: *profile,
                     first_unread: WirePath::from(&**first_unread),
                 }
             }
-            Diagnostic::QuiescenceUnreadable { profile, unread } => Self::QuiescenceUnreadable {
-                profile: WireId::from(*profile),
-                unread: WirePath::from(&**unread),
-            },
+            Diagnostic::QuiescenceUnreadable { profile, unread } => {
+                Self::QuiescenceUnreadable { profile: *profile, unread: WirePath::from(&**unread) }
+            }
             Diagnostic::SensorOverflow => Self::SensorOverflow,
             Diagnostic::SubAttached { sub, profile } => {
-                Self::SubAttached { sub: WireSubRef::from(sub), profile: WireId::from(*profile) }
+                Self::SubAttached { sub: WireSubRef::from(sub), profile: *profile }
             }
             Diagnostic::SubFired { sub, profile, count, forced } => Self::SubFired {
                 sub: WireSubRef::from(sub),
-                profile: WireId::from(*profile),
+                profile: *profile,
                 count: *count,
                 forced: forced.as_ref().map(WireForcedWindow::from),
             },
             Diagnostic::RunFailed { sub, profile, commands, failures } => Self::RunFailed {
                 sub: WireSubRef::from(sub),
-                profile: WireId::from(*profile),
+                profile: *profile,
                 commands: *commands,
                 failures: WireFailures::from(*failures),
             },
             Diagnostic::QuiescenceAbsorbed { profile } => {
-                Self::QuiescenceAbsorbed { profile: WireId::from(*profile) }
+                Self::QuiescenceAbsorbed { profile: *profile }
             }
             Diagnostic::AbsorbArmed { profile, mode } => {
-                Self::AbsorbArmed { profile: WireId::from(*profile), mode: *mode }
+                Self::AbsorbArmed { profile: *profile, mode: *mode }
             }
-            Diagnostic::SubDetached { sub, profile, reason } => Self::SubDetached {
-                sub: WireSubRef::from(sub),
-                profile: WireId::from(*profile),
-                reason: *reason,
-            },
+            Diagnostic::SubDetached { sub, profile, reason } => {
+                Self::SubDetached { sub: WireSubRef::from(sub), profile: *profile, reason: *reason }
+            }
             Diagnostic::SubRebound { sub } => Self::SubRebound { sub: WireSubRef::from(sub) },
-            Diagnostic::RebindUnknownSub { sub } => {
-                Self::RebindUnknownSub { sub: WireId::from(*sub) }
-            }
+            Diagnostic::RebindUnknownSub { sub } => Self::RebindUnknownSub { sub: *sub },
             Diagnostic::DiscoveryMinted { template, path, kind, entry } => Self::DiscoveryMinted {
-                template: WireId::from(*template),
+                template: *template,
                 path: WirePath::from(&**path),
                 kind: *kind,
                 entry: *entry,
             },
             Diagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => {
                 Self::DiscoveryUnsupportedAnchorKind {
-                    template: WireId::from(*template),
+                    template: *template,
                     path: WirePath::from(&**path),
                     kind: *kind,
                 }
             }
             Diagnostic::DiscoveryFanoutThreshold { template, count } => {
-                Self::DiscoveryFanoutThreshold { template: WireId::from(*template), count: *count }
+                Self::DiscoveryFanoutThreshold { template: *template, count: *count }
             }
             Diagnostic::DiscoverySubReaped { template, sub, path } => Self::DiscoverySubReaped {
-                template: WireId::from(*template),
-                sub: WireId::from(*sub),
+                template: *template,
+                sub: *sub,
                 path: WirePath::from(&**path),
             },
-            Diagnostic::DiscoveryDenied { template, path } => Self::DiscoveryDenied {
-                template: WireId::from(*template),
-                path: WirePath::from(&**path),
-            },
+            Diagnostic::DiscoveryDenied { template, path } => {
+                Self::DiscoveryDenied { template: *template, path: WirePath::from(&**path) }
+            }
             Diagnostic::InvalidBurstTransition { profile, helper, observed } => {
                 Self::InvalidBurstTransition {
-                    profile: WireId::from(*profile),
+                    profile: *profile,
                     helper: *helper,
                     observed: *observed,
                 }
             }
             Diagnostic::WalkerContractViolated { owner } => {
-                Self::WalkerContractViolated { owner: WireId::from(*owner) }
+                Self::WalkerContractViolated { owner: *owner }
             }
         }
     }
@@ -1004,18 +976,14 @@ pub(crate) const KNOWN_WIRE_VARIANTS: &[&str] = &[
 /// number, its name, and a match's template's number.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct WireSubRef {
-    pub(crate) sub: WireId,
+    pub(crate) sub: SubId,
     pub(crate) name: CompactString,
-    pub(crate) minted_by: Option<WireId>,
+    pub(crate) minted_by: Option<SubId>,
 }
 
 impl From<&SubRef> for WireSubRef {
     fn from(sub: &SubRef) -> Self {
-        Self {
-            sub: WireId::from(sub.id),
-            name: sub.name.clone(),
-            minted_by: sub.minted_by.map(WireId::from),
-        }
+        Self { sub: sub.id, name: sub.name.clone(), minted_by: sub.minted_by }
     }
 }
 

@@ -199,11 +199,11 @@ fn col_disabled(row: &ListRow) -> Cell {
 }
 
 fn col_profile_id(row: &ListRow) -> Cell {
-    present_or_missing(row.profile, |id| Cell::styled(id.0.to_string(), style::SECONDARY))
+    present_or_missing(row.profile, |id| Cell::styled(id.to_string(), style::SECONDARY))
 }
 
 fn col_sub_id(row: &ListRow) -> Cell {
-    present_or_missing(row.sub, |id| Cell::styled(id.0.to_string(), style::SECONDARY))
+    present_or_missing(row.sub, |id| Cell::styled(id.to_string(), style::SECONDARY))
 }
 
 fn col_dedup(row: &ListRow) -> Cell {
@@ -223,6 +223,7 @@ mod tests {
         WireFailures, WireLastRun, WirePath, WireReactionKind, WireTermination, WireTime,
     };
     use specter_core::StateLabel;
+    use specter_core::testkit::key;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::UNIX_EPOCH;
@@ -239,8 +240,8 @@ mod tests {
             settle_ms: Some(500),
             reaction: Some(WireReactionKind::Spawn),
             disabled: None,
-            sub: Some(crate::ipc::protocol::WireId(11)),
-            profile: Some(crate::ipc::protocol::WireId(22)),
+            sub: Some(key(11)),
+            profile: Some(key(22)),
             minted_by: None,
         }
     }
@@ -258,8 +259,8 @@ mod tests {
             settle_ms: Some(150),
             reaction: Some(WireReactionKind::Mint),
             disabled: None,
-            sub: Some(crate::ipc::protocol::WireId(33)),
-            profile: Some(crate::ipc::protocol::WireId(44)),
+            sub: Some(key(33)),
+            profile: Some(key(44)),
             minted_by: None,
         }
     }

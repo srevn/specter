@@ -18,6 +18,7 @@
 //! surface here.
 
 use compact_str::CompactString;
+use specter_core::SubId;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
@@ -25,7 +26,7 @@ use std::time::Duration;
 
 use crate::ipc::client::connect::{self, Verb};
 use crate::ipc::framing::parse_strict;
-use crate::ipc::protocol::{ResponsePayload, WireId, WireRequest};
+use crate::ipc::protocol::{ResponsePayload, WireRequest};
 use crate::ipc::wire::WireLine;
 
 /// Live subscription over a daemon connection: post-ack, ready for streamed [`WireLine`] reads.
@@ -54,7 +55,7 @@ pub(crate) fn open(verb: Verb<'_>) -> Result<Subscription, ExitCode> {
 /// it fails here, where a wait reading it would never see its watch's own detach.
 pub(crate) fn open_watch(
     verb: Verb<'_>, name: CompactString,
-) -> Result<(Subscription, WireId), ExitCode> {
+) -> Result<(Subscription, SubId), ExitCode> {
     match handshake(verb, Some(name))? {
         (subscription, Some(target)) => Ok((subscription, target)),
         (_, None) => Err(verb.fail(format_args!("subscribe ack named no watch"))),
@@ -69,7 +70,7 @@ pub(crate) fn open_watch(
 /// [`Verb::fail`], the ack tail through [`Verb::fail_response`]. Call sites `return code` directly.
 fn handshake(
     verb: Verb<'_>, name: Option<CompactString>,
-) -> Result<(Subscription, Option<WireId>), ExitCode> {
+) -> Result<(Subscription, Option<SubId>), ExitCode> {
     let mut stream = verb.dial()?;
 
     // Ship the Subscribe through the same write helper status/list/show use — JSON line + LF in one

@@ -38,7 +38,7 @@ use super::project;
 use crate::driver::EngineDriver;
 use crate::driver::state::ReloadTrigger;
 use crate::ipc::framing::{InfallibleSerialize, parse_strict};
-use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireId, WireRequest};
+use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireRequest};
 use compact_str::CompactString;
 use mio::Token;
 use specter_core::{Input, SubId};
@@ -306,7 +306,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // Ack-then-flip: enqueue the ack while `conn.role == Requests` (fan-out skips this conn);
         // flip iff the ack landed (a Refused or ConnGone outcome means the conn is already on its
         // way out and the role flip would be a no-op against a gone conn or a flush-in-progress one).
-        let ack = ResponsePayload::SubscribeAck { sub: resolved.map(WireId::from) };
+        let ack = ResponsePayload::SubscribeAck { sub: resolved };
         if matches!(self.ipc.enqueue_response(token, &ack), EnqueueOutcome::Accepted) {
             // Structural invariant: an `Accepted` outcome means the conn was in the map at enqueue
             // time, and the same `&mut self.ipc` borrow continues here — nothing between the two

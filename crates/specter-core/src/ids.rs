@@ -29,8 +29,8 @@ slotmap::new_key_type! {
     pub struct SubId;
 }
 
-/// Give each slotmap key the number it is known by outside the engine, and a `Display` that prints
-/// it.
+/// Give each slotmap key the number it is known by outside the engine, a `Display` that prints it,
+/// and the serialization that carries it.
 macro_rules! key_number {
     ($($name:ident),+) => {$(
         impl $name {
@@ -46,6 +46,30 @@ macro_rules! key_number {
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 std::fmt::Display::fmt(&self.as_u64(), f)
+            }
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_u64(self.as_u64())
+            }
+        }
+
+        /// The key a number makes where that key says the number back, and a refusal elsewhere:
+        /// slotmap's [`KeyData::from_ffi`](slotmap::KeyData::from_ffi) makes some key of any number
+        /// (`lib.rs` `from_ffi`: "otherwise the behavior is safe but unspecified").
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let number = <u64 as serde::Deserialize>::deserialize(deserializer)?;
+                let key = Self::from(slotmap::KeyData::from_ffi(number));
+                if key.as_u64() == number {
+                    Ok(key)
+                } else {
+                    Err(<D::Error as serde::de::Error>::invalid_value(
+                        serde::de::Unexpected::Unsigned(number),
+                        &"a key's number",
+                    ))
+                }
             }
         }
     )+};
@@ -159,6 +183,9 @@ monotonic_id! {
 #[cfg(test)]
 mod tests {
     use super::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
+    use serde::Deserialize;
+    use serde::de::IntoDeserializer;
+    use serde::de::value::Error;
     use slotmap::KeyData;
 
     /// Every id prints as the number the wire carries: a key its `(version << 32) | index`, a token
@@ -179,5 +206,16 @@ mod tests {
             ProbeCorrelation::from(41).to_string(),
         ];
         assert_eq!(tokens, ["41"; 3]);
+    }
+
+    /// A key reads back from the number it is known by, and a number no key says back is refused:
+    /// `5`, of version 0, makes slot 5's first key, which says `4294967301`.
+    #[test]
+    fn a_number_no_key_says_back_is_refused() {
+        let read = |number: u64| -> Result<SubId, Error> {
+            SubId::deserialize(number.into_deserializer())
+        };
+        assert_eq!(read(4_294_967_301), Ok(SubId::from(KeyData::from_ffi(5))));
+        assert!(read(5).is_err());
     }
 }

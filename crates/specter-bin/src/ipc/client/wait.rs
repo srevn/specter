@@ -45,13 +45,13 @@
 
 use compact_str::CompactString;
 use specter_config::{WaitArgs, WaitKind};
+use specter_core::SubId;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use crate::ipc::client::connect::Verb;
 use crate::ipc::client::subscribe;
-use crate::ipc::protocol::WireId;
 use crate::ipc::render::diagnostic;
 use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
 
@@ -131,16 +131,16 @@ enum Match {
 ///
 /// A new per-Sub diagnostic variant reaches the `Skip` arm by default; that's the right behaviour —
 /// only Fire/Detach are wait-actionable.
-const fn classify(kind: WaitKind, diagnostic: &WireDiagnostic, target: WireId) -> Match {
+fn classify(kind: WaitKind, diagnostic: &WireDiagnostic, target: SubId) -> Match {
     match (kind, diagnostic) {
         (WaitKind::Fire, WireDiagnostic::SubFired { .. }) => Match::Matched,
         (WaitKind::Detach, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
-            if sub.0 == target.0 =>
+            if *sub == target =>
         {
             Match::Matched
         }
         (WaitKind::Fire, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
-            if sub.0 == target.0 =>
+            if *sub == target =>
         {
             Match::DetachBeforeFire
         }
@@ -175,31 +175,31 @@ fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{Match, classify};
-    use crate::ipc::protocol::WireId;
     use crate::ipc::wire::{WireDiagnostic, WireSubRef};
     use specter_config::WaitKind;
     use specter_core::DetachReason;
+    use specter_core::testkit::key;
     use std::num::NonZeroU32;
 
-    /// The Sub the daemon resolved the waited watch's name to.
-    const TARGET: WireId = WireId(1);
+    /// The slot whose first key is the Sub the daemon resolved the waited watch's name to.
+    const TARGET: u64 = 1;
 
     /// The waited watch, as a line about it names it.
     fn target() -> WireSubRef {
-        WireSubRef { sub: TARGET, name: "build".into(), minted_by: None }
+        WireSubRef { sub: key(TARGET), name: "build".into(), minted_by: None }
     }
 
     fn sub_fired() -> WireDiagnostic {
         WireDiagnostic::SubFired {
             sub: target(),
-            profile: WireId(2),
+            profile: key(2),
             count: NonZeroU32::MIN,
             forced: None,
         }
     }
 
     fn sub_detached(reason: DetachReason) -> WireDiagnostic {
-        WireDiagnostic::SubDetached { sub: target(), profile: WireId(2), reason }
+        WireDiagnostic::SubDetached { sub: target(), profile: key(2), reason }
     }
 
     fn sub_rebound() -> WireDiagnostic {
@@ -209,7 +209,7 @@ mod tests {
     /// `--kind fire` against `SubFired` matches — the happy path.
     #[test]
     fn classify_fire_matches_subfired() {
-        assert!(matches!(classify(WaitKind::Fire, &sub_fired(), TARGET), Match::Matched));
+        assert!(matches!(classify(WaitKind::Fire, &sub_fired(), key(TARGET)), Match::Matched));
     }
 
     /// `--kind detach` against the target's `SubDetached` matches regardless of reason. Operators
@@ -224,7 +224,7 @@ mod tests {
             DetachReason::TemplateDetached,
         ] {
             assert!(matches!(
-                classify(WaitKind::Detach, &sub_detached(reason), TARGET),
+                classify(WaitKind::Detach, &sub_detached(reason), key(TARGET)),
                 Match::Matched,
             ));
         }
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn classify_fire_observes_detach_returns_detach_before_fire() {
         assert!(matches!(
-            classify(WaitKind::Fire, &sub_detached(DetachReason::IpcDisabled), TARGET),
+            classify(WaitKind::Fire, &sub_detached(DetachReason::IpcDisabled), key(TARGET)),
             Match::DetachBeforeFire,
         ));
     }
@@ -247,15 +247,15 @@ mod tests {
     fn classify_skips_a_match_detach_for_both_kinds() {
         let reaped = WireDiagnostic::SubDetached {
             sub: WireSubRef {
-                sub: WireId(7),
+                sub: key(7),
                 name: "build@/srv/a".into(),
-                minted_by: Some(TARGET),
+                minted_by: Some(key(TARGET)),
             },
-            profile: WireId(8),
+            profile: key(8),
             reason: DetachReason::MatchVanished,
         };
         for kind in [WaitKind::Fire, WaitKind::Detach] {
-            assert!(matches!(classify(kind, &reaped, TARGET), Match::Skip));
+            assert!(matches!(classify(kind, &reaped, key(TARGET)), Match::Skip));
         }
     }
 
@@ -263,7 +263,7 @@ mod tests {
     /// reading until the detach (or the deadline) arrives.
     #[test]
     fn classify_detach_observes_fire_skips() {
-        assert!(matches!(classify(WaitKind::Detach, &sub_fired(), TARGET), Match::Skip));
+        assert!(matches!(classify(WaitKind::Detach, &sub_fired(), key(TARGET)), Match::Skip));
     }
 
     /// `SubRebound` (a `modified_parameters` rebind, per-Sub but neither a fire nor a detach) is
@@ -271,7 +271,7 @@ mod tests {
     /// continue.
     #[test]
     fn classify_subrebound_is_skip_for_both_kinds() {
-        assert!(matches!(classify(WaitKind::Fire, &sub_rebound(), TARGET), Match::Skip));
-        assert!(matches!(classify(WaitKind::Detach, &sub_rebound(), TARGET), Match::Skip));
+        assert!(matches!(classify(WaitKind::Fire, &sub_rebound(), key(TARGET)), Match::Skip));
+        assert!(matches!(classify(WaitKind::Detach, &sub_rebound(), key(TARGET)), Match::Skip));
     }
 }
