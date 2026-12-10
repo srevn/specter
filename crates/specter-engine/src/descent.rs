@@ -703,10 +703,9 @@ impl crate::Engine {
     /// lives in the probe observations themselves ([`Self::dispatch_descent_ok`] /
     /// [`Self::dispatch_descent_vanished`]): an absent-then-present pair witnesses the appearance;
     /// a response that finds every segment on first observation leaves the terminus cold. The probe
-    /// this handler triggers is how an appearance gets observed at all — the event's only role.
-    /// Overflow likewise proves events were dropped somewhere in scope, not that the awaited segment
-    /// appeared; the re-probe reads the post-overflow tree and its observations carry whatever
-    /// witness is due.
+    /// this handler triggers is how an appearance gets observed at all — the event's only role. An
+    /// overflow likewise proves events were dropped, not that the awaited segment appeared; the
+    /// re-probe reads the post-overflow tree and its observations carry whatever witness is due.
     pub(crate) fn on_descent_event(&mut self, owner: ProfileId, out: &mut StepOutput) {
         if self.try_emit_descent_probe(owner, out) {
             return;

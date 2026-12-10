@@ -253,11 +253,11 @@ impl WireLine {
 
 /// A line is plain data, structurally infallible to serialize: [`WireTime`]'s manual `serialize_str`
 /// over an invariant-by-construction RFC 3339 token, the level's word, and the diagnostic flattened
-/// beside them — every [`WireDiagnostic`] variant a struct, as `#[serde(flatten)]` needs, of
-/// [`WireId`]s, `Wire*` derives, [`CompactString`]s and [`WirePath`]s as quoted strings, and
-/// primitives. No field uses a `serialize_with` adapter that could return `Err`. Every shape a line
-/// takes is a row of `testkit::diagnostic_lines`, which `a_diagnostic_crosses_the_wire_as_its_line`
-/// writes through [`crate::ipc::framing::encode_line`].
+/// beside them — every [`WireDiagnostic`] variant a struct or a unit, a map under its tag as
+/// `#[serde(flatten)]` needs, of [`WireId`]s, `Wire*` derives, [`CompactString`]s and [`WirePath`]s
+/// as quoted strings, and primitives. No field uses a `serialize_with` adapter that could return
+/// `Err`. Every shape a line takes is a row of `testkit::diagnostic_lines`, which
+/// `a_diagnostic_crosses_the_wire_as_its_line` writes through [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireLine {}
 
 /// How loud a line is: the level the daemon's log takes it at, which `tail` prints and paints.
