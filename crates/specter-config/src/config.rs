@@ -1183,36 +1183,29 @@ fn parse_events_field(
     }
 
     let mut errors: Vec<ValidationIssue> = Vec::new();
-    let mut out = ClassSet::EMPTY;
+    let mut classes = ClassSet::EMPTY;
     for value in values {
-        let bit = match value.as_str() {
-            "structure" => ClassSet::STRUCTURE,
-            "content" => ClassSet::CONTENT,
-            "metadata" => ClassSet::METADATA,
-            other => {
-                // Surface the whitespace-is-significant case explicitly: serde-toml preserves quoted
-                // whitespace, so a raw entry like `events = [" structure "]` reaches us with the
-                // padding intact and silently fails the literal match. The hint catches the typo at
-                // first glance instead of forcing the operator to inspect quoting rules.
-                let trimmed = other.trim();
-                let hint = if trimmed != other && !trimmed.is_empty() {
-                    format!(
-                        "leading/trailing whitespace is significant — \
-                         did you mean `{trimmed}`?"
-                    )
-                } else {
-                    "expected `structure`, `content`, or `metadata`".to_owned()
-                };
-                errors.push(ValidationIssue::new(
-                    Some(watch_index),
-                    "events",
-                    IssueKind::InvalidEnum,
-                    format!("unknown event class `{other}` ({hint})"),
-                ));
-                continue;
-            }
+        let Some(class) = ClassSet::named(value) else {
+            // Surface the whitespace-is-significant case explicitly: serde-toml preserves quoted
+            // whitespace, so a raw entry like `events = [" structure "]` reaches us with the padding
+            // intact and names no class. The hint catches the typo at first glance instead of forcing
+            // the operator to inspect quoting rules.
+            let trimmed = value.trim();
+            let hint = if trimmed != value && !trimmed.is_empty() {
+                format!("leading/trailing whitespace is significant — did you mean `{trimmed}`?")
+            } else {
+                let [(_, structure), (_, content), (_, metadata)] = ClassSet::WORDS;
+                format!("expected `{structure}`, `{content}`, or `{metadata}`")
+            };
+            errors.push(ValidationIssue::new(
+                Some(watch_index),
+                "events",
+                IssueKind::InvalidEnum,
+                format!("unknown event class `{value}` ({hint})"),
+            ));
+            continue;
         };
-        if out.intersects(bit) {
+        if classes.intersects(class) {
             errors.push(ValidationIssue::new(
                 Some(watch_index),
                 "events",
@@ -1221,9 +1214,9 @@ fn parse_events_field(
             ));
             continue;
         }
-        out |= bit;
+        classes |= class;
     }
-    if errors.is_empty() { Ok(out) } else { Err(errors) }
+    if errors.is_empty() { Ok(classes) } else { Err(errors) }
 }
 
 #[cfg(test)]

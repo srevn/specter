@@ -420,6 +420,12 @@ impl ClassSet {
             .filter(move |&(class, _)| self.contains(class))
             .map(|(_, word)| word)
     }
+
+    /// The class `word` names.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        Self::WORDS.into_iter().find(|&(_, known)| known == word).map(|(class, _)| class)
+    }
 }
 
 impl std::fmt::Debug for ClassSet {
