@@ -2,10 +2,11 @@
 //!
 //! `Resource` lives inside `Tree`'s `SlotMap`. The structurally load-bearing fields (`parent`,
 //! `segment`, `children`, `profiles`) are `pub(crate)`. Mutating any of them outside the routes that
-//! maintain the corresponding indices corrupts the Tree. Cross-crate read access is via the accessor
-//! methods (`parent()`, `children()`) and, for `profiles`, the Tree's [`crate::Tree::profiles`] and
-//! [`crate::Tree::find_profile`]; a slot's own segment string is read through [`crate::Tree::name`]
-//! (no standalone `segment()` accessor — the key type is a Tree-internal detail).
+//! maintain the corresponding indices corrupts the Tree. Cross-crate read access is via
+//! [`Resource::children`] and, for `profiles`, the Tree's [`crate::Tree::profiles`] and
+//! [`crate::Tree::find_profile`]; a slot's parent and its own segment string are read through
+//! [`crate::Tree::parent`] and [`crate::Tree::name`] (no standalone `segment()` accessor — the key
+//! type is a Tree-internal detail).
 //!
 //! `kind` is `pub(crate)` — external read sites disagree on what `Unknown` means (pattern bypass vs
 //! File-shape vs not-Dir). Forcing reads through [`Resource::kind`] (returns `Option<ResourceKind>`)
@@ -221,11 +222,6 @@ impl Resource {
     #[must_use]
     pub fn events_union(&self) -> ClassSet {
         self.contributions.values().copied().fold(ClassSet::EMPTY, |a, b| a | b)
-    }
-
-    #[must_use]
-    pub const fn parent(&self) -> Option<ResourceId> {
-        self.parent
     }
 
     /// Materialised path from the root chain to this slot. `Arc::clone` at the call site is a
