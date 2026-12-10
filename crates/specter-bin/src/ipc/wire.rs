@@ -1378,7 +1378,7 @@ mod tests {
         WireReloadTrigger, WireSome, WireTime,
     };
     use crate::ipc::framing::encode_line;
-    use crate::testkit::{diagnostic_lines, stream_lines};
+    use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
@@ -1485,6 +1485,19 @@ mod tests {
             let written: Value = serde_json::from_slice(&bytes).expect("a line is JSON");
             assert_eq!(written, line, "{diagnostic:?}");
         }
+    }
+
+    /// The stream's marker crosses the wire as the line [`missed_line`] spells for it, its level
+    /// among its fields, written from its count in the bytes the fan-out frames.
+    #[test]
+    fn the_marker_crosses_the_wire_as_its_line() {
+        let (count, line, _) = missed_line();
+        let bytes = encode_line(&WireLine::new(
+            WireTime::from(UNIX_EPOCH),
+            WireDiagnostic::Missed { count },
+        ));
+        let written: Value = serde_json::from_slice(&bytes).expect("a line is JSON");
+        assert_eq!(written, line);
     }
 
     /// Every line of the stream parses as a [`WireLine`] that writes it back, no key missing or

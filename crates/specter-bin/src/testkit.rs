@@ -811,14 +811,23 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
     .collect()
 }
 
+/// The fan-out's `_missed`, which no diagnostic makes: the count of the lines a slow reader lost,
+/// beside the line the wire carries for it and that line's fields as `tail` prints them after its
+/// tag.
+#[must_use]
+pub fn missed_line() -> (u32, Value, &'static str) {
+    (5, at_the_epoch(json!({"diag": "_missed", "level": "warn", "count": 5})), "count=5")
+}
+
 /// Every shape of line the stream carries, beside its fields as `tail` prints them: each
-/// diagnostic's, then the fan-out's `_missed`, which no diagnostic makes.
+/// diagnostic's, then the fan-out's [`missed_line`].
 #[must_use]
 pub fn stream_lines() -> Vec<(Value, &'static str)> {
+    let (_, missed, missed_fields) = missed_line();
     diagnostic_lines()
         .into_iter()
         .map(|(_, line, fields)| (line, fields))
-        .chain([(at_the_epoch(json!({"diag": "_missed", "level": "warn", "count": 5})), "count=5")])
+        .chain([(missed, missed_fields)])
         .collect()
 }
 
