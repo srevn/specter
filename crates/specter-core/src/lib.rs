@@ -22,6 +22,7 @@ mod probe;
 mod profile;
 mod resource;
 mod scan;
+mod sink;
 mod snapshot;
 mod sub;
 mod tree;
@@ -40,8 +41,7 @@ pub use diagnostic::{
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
-    Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, Failures, SendError,
-    Termination,
+    Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, Failures, Termination,
 };
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use inode::FsIdentity;
@@ -63,6 +63,7 @@ pub use scan::{
     DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, ScanPath,
     SubtreeScan, SubtreeScanBuilder,
 };
+pub use sink::SendError;
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
     ResourceKind, Stamp, TreeSnapshot, UnwatchableKind, diff_dir_pair, diff_leaf, diff_tree,
