@@ -489,9 +489,9 @@ impl Engine {
     /// descent prefix, several at once — is purged with its owner's bookkeeping. Each purge is
     /// narrated beside the slot's `WatchOpRejected`.
     ///
-    /// A slot let go since its op was emitted — by the step that emitted it, or by an answer stepped
-    /// before this one in the same forward — is a no-op beside the `WatchOpRejected` diagnostic:
-    /// its claims left with their flags, so the slot names none.
+    /// A slot let go since its op was emitted — by the step that emitted it, or by an answer handled
+    /// before this one in the same round — is a no-op beside the `WatchOpRejected` diagnostic: its
+    /// claims left with their flags, so the slot names none.
     fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         out.diagnostics.push(Diagnostic::WatchOpRejected { resource, failure });
 
