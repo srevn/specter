@@ -22,7 +22,7 @@
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

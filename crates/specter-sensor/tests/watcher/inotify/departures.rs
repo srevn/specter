@@ -5,7 +5,7 @@
 use crate::drain_for;
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher};
+use specter_sensor::{InotifyWatcher, Watcher};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;

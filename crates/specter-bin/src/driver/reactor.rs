@@ -569,8 +569,8 @@ mod tests {
         ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, FsEvent,
         ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SubId, WatchOutcome,
     };
-    use specter_sensor::WatchCount;
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
+    use specter_sensor::{WatchCount, Watcher};
     use std::os::fd::BorrowedFd;
     use std::path::Path;
     use std::sync::Arc;
@@ -717,9 +717,7 @@ mod tests {
         reads: Vec<(bool, bool)>,
     }
 
-    impl FsWatcher for ReadAfterChannels {
-        const PACE: Duration = MockFsWatcher::PACE;
-
+    impl Watcher for ReadAfterChannels {
         fn watch(
             &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
         ) -> WatchOutcome {
@@ -729,6 +727,10 @@ mod tests {
         fn unwatch(&mut self, resource: ResourceId) {
             self.inner.unwatch(resource);
         }
+    }
+
+    impl FsWatcher for ReadAfterChannels {
+        const PACE: Duration = MockFsWatcher::PACE;
 
         fn owes(&self) -> bool {
             self.inner.owes()

@@ -15,7 +15,7 @@
 
 use specter_core::testkit::key;
 use specter_core::{ClassSet, ResourceId, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
+use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempDir;

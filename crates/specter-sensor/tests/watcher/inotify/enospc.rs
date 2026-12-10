@@ -12,7 +12,7 @@
 
 use specter_core::testkit::key;
 use specter_core::{ClassSet, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatchFailure};
+use specter_sensor::{InotifyWatcher, WatchFailure, Watcher};
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempDir;

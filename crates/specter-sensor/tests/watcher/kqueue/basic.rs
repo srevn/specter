@@ -12,7 +12,7 @@
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatchFailure};
+use specter_sensor::{KqueueWatcher, WatchFailure, Watcher};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::os::unix::ffi::OsStrExt;

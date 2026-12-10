@@ -1,11 +1,26 @@
-//! What a watcher answers where a slot's watch is put on a name, and what a watch says of its object.
+//! What a watcher is asked and what it says: a slot's watch put on a name or let go, what it found
+//! there, and what a watch says of its object.
 
+use crate::ids::ResourceId;
 use crate::snapshot::EntryStat;
 use crate::sub::ClassSet;
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::path::Path;
+use std::sync::Arc;
 
-/// What the sensor found when it put a slot's watch on a name: a watch op's answer.
+/// What the engine is lent to place and let go of kernel watches.
+pub trait Watcher {
+    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's class union;
+    /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found there.
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome;
+
+    /// Let go of `resource`'s watch, where it holds one: the watch tells nothing after, whatever it
+    /// had raised.
+    fn unwatch(&mut self, resource: ResourceId);
+}
+
+/// What a watcher found when it put a slot's watch on a name ([`Watcher::watch`]).
 ///
 /// A kept or placed watch's stat is taken once its registration stands: a change to its object after
 /// it is the kernel's to report, and one before it shows in the stat.

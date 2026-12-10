@@ -7,7 +7,7 @@
 use nix::sys::resource::{Resource, setrlimit};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher, WatchCount, WatchFailure};
+use specter_sensor::{FsWatcher, KqueueWatcher, WatchCount, WatchFailure, Watcher};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

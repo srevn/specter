@@ -5,7 +5,7 @@
 use crate::drain_for;
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchFailure, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatchCount, WatcherEvent};
+use specter_sensor::{FsWatcher, InotifyWatcher, WatchCount, Watcher, WatcherEvent};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;

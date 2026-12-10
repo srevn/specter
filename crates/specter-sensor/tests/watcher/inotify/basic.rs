@@ -1,5 +1,5 @@
 //! Real-fs round-trip on Linux inotify. Each test installs one watch, performs one filesystem
-//! operation, and asserts that the corresponding [`FsEvent`] arrives at [`FsWatcher::drain_ready`].
+//! operation, and asserts that the corresponding [`FsEvent`] arrives at `FsWatcher::drain_ready`.
 //!
 //! Each test passes the minimum [`ClassSet`] needed to fire the event it asserts on (identity floor +
 //! class-aware mapping):
@@ -13,7 +13,7 @@
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher, WatchFailure};
+use specter_sensor::{InotifyWatcher, WatchFailure, Watcher};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;

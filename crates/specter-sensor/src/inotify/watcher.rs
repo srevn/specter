@@ -1,10 +1,10 @@
-//! `InotifyWatcher` — inotify-backed `FsWatcher` impl.
+//! `InotifyWatcher` — inotify-backed `Watcher` and `FsWatcher` impl.
 //!
-//! Single-threaded: one thread owns the [`InotifyWatcher`] value and drives every
-//! [`FsWatcher::watch`] / [`FsWatcher::unwatch`] / [`FsWatcher::drain_ready`] call. The inotify fd
-//! is exposed via [`AsFd`] so a reactor can register it for edge-triggered readiness; `drain_ready`
-//! is non-blocking and drains the inotify queue to empty on every call (satisfying the edge-triggered
-//! contract without caller discipline).
+//! Single-threaded: one thread owns the [`InotifyWatcher`] value and drives every [`Watcher::watch`]
+//! / [`Watcher::unwatch`] / [`FsWatcher::drain_ready`] call. The inotify fd is exposed via [`AsFd`]
+//! so a reactor can register it for edge-triggered readiness; `drain_ready` is non-blocking and
+//! drains the inotify queue to empty on every call (satisfying the edge-triggered contract without
+//! caller discipline).
 //!
 //! # Drop semantics
 //!
@@ -30,7 +30,7 @@ use crate::bind::{self, PressureWarning, WatchKind};
 use crate::held::{NoteSet, WatchedObject};
 use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
-use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent};
+use crate::{FsWatcher, WatchCount, WatchFailure, Watcher, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -236,15 +236,7 @@ impl InotifyWatcher {
     }
 }
 
-impl FsWatcher for InotifyWatcher {
-    /// inotify queues a record a change, merging one only into an equal record just before it
-    /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
-    /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
-    /// milliseconds, and read once a millisecond, never do. A watch or a let-go reads the queue
-    /// itself where a pace has passed since its last read (`InotifyWatcher::read_when_due`), so no
-    /// run of them leaves it unread for longer.
-    const PACE: Duration = Duration::from_millis(1);
-
+impl Watcher for InotifyWatcher {
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         self.read_when_due();
         let outcome = self.bind(resource, path, events).unwrap_or_else(identity);
@@ -260,6 +252,16 @@ impl FsWatcher for InotifyWatcher {
             tracing::debug!(r = %resource, wd, "inotify unwatch");
         }
     }
+}
+
+impl FsWatcher for InotifyWatcher {
+    /// inotify queues a record a change, merging one only into an equal record just before it
+    /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
+    /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
+    /// milliseconds, and read once a millisecond, never do. A watch or a let-go reads the queue
+    /// itself where a pace has passed since its last read (`InotifyWatcher::read_when_due`), so no
+    /// run of them leaves it unread for longer.
+    const PACE: Duration = Duration::from_millis(1);
 
     /// A slot whose watch another took is owed its departure (`Watches::place`), and the records a
     /// read inside a call took off the queue wait for a drain, with no record left to wake a poll
@@ -363,7 +365,7 @@ impl AsFd for InotifyWatcher {
 /// Wraps [`translate::class_set_to_mask`] (the pure event-mask translation: identity floor +
 /// defensive flags + per-class bits) and ORs `IN_ONLYDIR` for Dir watches. `IN_ONLYDIR` is documented
 /// as a directional flag rather than an event bit (per `inotify(7)`); it belongs in the watcher
-/// because it lives outside the [`crate::ClassSet`] vocabulary.
+/// because it lives outside the [`ClassSet`] vocabulary.
 ///
 /// `IN_ONLYDIR` is defense-in-depth under the watcher's `O_PATH | /proc/self/fd/N` install — the fd
 /// already binds to a specific inode and the fstat verification has already confirmed Dir-ness —

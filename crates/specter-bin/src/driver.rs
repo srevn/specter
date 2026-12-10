@@ -482,8 +482,8 @@ mod tests {
         probe_requests, profile_of, seed_to_idle, verify,
     };
     use specter_engine::{Engine, Input, StepOutput, WatchOp};
-    use specter_sensor::FsWatcher;
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
+    use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
     use std::ops::ControlFlow;
     use std::os::unix::net::UnixStream;

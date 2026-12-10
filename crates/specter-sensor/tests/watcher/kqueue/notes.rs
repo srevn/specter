@@ -6,7 +6,7 @@ use crate::drain_for;
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use specter_sensor::testkit::kernel;
-use specter_sensor::{FsWatcher, KqueueWatcher};
+use specter_sensor::{KqueueWatcher, Watcher};
 use std::fs::{self, FileTimes, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, PermissionsExt};

@@ -15,8 +15,8 @@
 pub mod kernel;
 
 use crate::{
-    FsWatcher, Prober, ProberResponseSender, SendError, WatchCount, WatchFailure, WatcherEvent,
-    uninterrupted,
+    FsWatcher, Prober, ProberResponseSender, SendError, WatchCount, WatchFailure, Watcher,
+    WatcherEvent, uninterrupted,
 };
 use crossbeam::channel::Sender;
 use slotmap::SecondaryMap;
@@ -162,11 +162,7 @@ impl Default for MockFsWatcher {
     }
 }
 
-impl FsWatcher for MockFsWatcher {
-    /// Read at every record: a reactor steps each injection as it comes ([`PacedMockFsWatcher`] paces
-    /// one).
-    const PACE: Duration = Duration::ZERO;
-
+impl Watcher for MockFsWatcher {
     /// A slot the mock holds is kept, any other placed, each with the stat served for its path; an
     /// answer a test set for this call overrides it.
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
@@ -187,6 +183,12 @@ impl FsWatcher for MockFsWatcher {
     fn unwatch(&mut self, resource: ResourceId) {
         self.installed.remove(resource);
     }
+}
+
+impl FsWatcher for MockFsWatcher {
+    /// Read at every record: a reactor steps each injection as it comes ([`PacedMockFsWatcher`] paces
+    /// one).
+    const PACE: Duration = Duration::ZERO;
 
     fn owes(&self) -> bool {
         !self.owed.is_empty()
@@ -229,9 +231,7 @@ impl AsFd for MockFsWatcher {
 #[derive(Debug, Default)]
 pub struct PacedMockFsWatcher(pub MockFsWatcher);
 
-impl FsWatcher for PacedMockFsWatcher {
-    const PACE: Duration = Duration::from_millis(100);
-
+impl Watcher for PacedMockFsWatcher {
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         self.0.watch(resource, path, events)
     }
@@ -239,6 +239,10 @@ impl FsWatcher for PacedMockFsWatcher {
     fn unwatch(&mut self, resource: ResourceId) {
         self.0.unwatch(resource);
     }
+}
+
+impl FsWatcher for PacedMockFsWatcher {
+    const PACE: Duration = Duration::from_millis(100);
 
     fn owes(&self) -> bool {
         self.0.owes()

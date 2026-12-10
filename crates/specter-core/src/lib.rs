@@ -72,7 +72,7 @@ pub use sub::{
     SubRegistryDiff,
 };
 pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, Tree, TreePath};
-pub use watcher::{Departure, FsEvent, WatchFailure, WatchOutcome};
+pub use watcher::{Departure, FsEvent, WatchFailure, WatchOutcome, Watcher};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

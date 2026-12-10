@@ -15,7 +15,7 @@
 use crate::{changed_in, drain_for, drain_until};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, FsEvent, WatchOutcome};
-use specter_sensor::{FsWatcher, KqueueWatcher};
+use specter_sensor::{KqueueWatcher, Watcher};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

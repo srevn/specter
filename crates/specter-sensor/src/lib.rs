@@ -8,11 +8,10 @@
 #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
 compile_error!("specter-sensor requires a watcher: kqueue (macOS / freebsd) or inotify (linux)");
 
-use specter_core::{ClassSet, FsEvent, ProbeRequest, ProfileId, ResourceId, WatchOutcome};
+use specter_core::{FsEvent, ProbeRequest, ProfileId, ResourceId};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 // Re-exported alongside the traits so a caller names what a watch and a read meet (`WatchFailure`,
@@ -20,8 +19,9 @@ use std::time::Duration;
 // below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries — re-exported
 // so implementors don't have to reach across the `specter_core` crate boundary to name the type.
 // [`SendError`] is the workspace-shared sender error — re-exported so `sensor::SendError` is a stable
-// path for callers.
-pub use specter_core::{ProbeFailure, ProbeResponse, SendError, WatchFailure};
+// path for callers. [`Watcher`] is [`FsWatcher`]'s supertrait, which a caller brings into scope to
+// ask a watcher of a concrete type for a watch.
+pub use specter_core::{ProbeFailure, ProbeResponse, SendError, WatchFailure, Watcher};
 
 /// Sensor-side extension on [`WatchFailure`] that classifies an `io::Error` from a watch-install
 /// syscall.
@@ -40,8 +40,8 @@ pub trait WatchFailureExt: Sized {
     /// (`max_user_watches`) exhaustion and maps to [`WatchFailure::Pressure`]; passing an `io::Error`
     /// from a data-path syscall (where `ENOSPC` means "disk full") would misclassify a real I/O fault
     /// as watch-pressure. Absence is the install's to draw first: a call that found nothing at the
-    /// name answers [`WatchOutcome::Vanished`], no failure. And the call was made through
-    /// `uninterrupted`, so the error is never an interruption.
+    /// name answers [`WatchOutcome::Vanished`](specter_core::WatchOutcome::Vanished), no failure.
+    /// And the call was made through `uninterrupted`, so the error is never an interruption.
     fn from_io(error: &io::Error) -> Self;
 }
 
@@ -98,8 +98,8 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 ///
 /// Two variants:
 ///
-/// - [`Fs`](Self::Fs) — a per-resource filesystem event. The dominant variant; every `WatchOp::Watch`
-///   install can produce these.
+/// - [`Fs`](Self::Fs) — a per-resource filesystem event. The dominant variant; every watch placed
+///   can produce these.
 /// - [`Overflow`](Self::Overflow) — a kernel-level "events were dropped" signal that has no
 ///   `ResourceId` attached: the whole queue's. inotify emits this on `IN_Q_OVERFLOW`; kqueue never
 ///   emits it because `EV_CLEAR` coalesces but never silently drops at the kernel level.
@@ -112,18 +112,20 @@ pub enum WatcherEvent {
     Overflow,
 }
 
-/// Single-owner filesystem watcher. Its calls are the whole of its protocol: no call silences a
-/// standing watch, and whether an event counts is the engine's to decide.
+/// What the reactor asks of a watcher the engine puts its watches through ([`Watcher`]): its
+/// descriptor, its pace, and the drain of what the watches told.
 ///
-/// `Send + AsFd`. One thread at a time owns the watcher and drives every [`watch`](FsWatcher::watch)
-/// / [`unwatch`](FsWatcher::unwatch) / [`drain_ready`](FsWatcher::drain_ready) call. The `Send` bound
-/// is load-bearing for the bin's boot-time ownership transfer: the watcher is constructed on the
-/// main thread and *moved* into the driver's `DriverHub` for the lifetime of the process. Once inside
-/// that owner, every call is on the same thread by construction — there is no internal
-/// synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`, `libc::poll`,
-/// etc.) registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready` on a watcher
-/// with nothing queued returns nothing, so a reactor may drain at every wake. The trait itself is
-/// non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
+/// Its calls are the whole of its protocol: no call silences a standing watch, and whether an event
+/// counts is the engine's to decide.
+///
+/// `Send + AsFd`. One thread at a time owns the watcher and makes every call, the engine's and the
+/// reactor's. The `Send` bound is load-bearing for the bin's boot-time ownership transfer: the
+/// watcher is constructed on the main thread and *moved* into the driver's reactor for the lifetime
+/// of the process. Once inside that owner, every call is on the same thread by construction — there
+/// is no internal synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`,
+/// `libc::poll`, etc.) registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready`
+/// on a watcher with nothing queued returns nothing, so a reactor may drain at every wake. The trait
+/// itself is non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
 /// coordination lives in the reactor (e.g. `mio::Waker`), not on the watcher.
 ///
 /// # `AsFd` contract
@@ -138,8 +140,8 @@ pub enum WatcherEvent {
 ///   is queued for delivery via [`drain_ready`](FsWatcher::drain_ready). A spurious wake (readable,
 ///   drain returns no events) is permitted but should be rare; a missed wake (events queued, fd stays
 ///   non-readable) silently strands the records. An event the watcher makes itself, inside
-///   [`watch`](FsWatcher::watch), raises no record, and a record it reads off its queue inside a
-///   call leaves none: [`owes`](FsWatcher::owes) says one is held.
+///   [`watch`](Watcher::watch), raises no record, and a record it reads off its queue inside a call
+///   leaves none: [`owes`](FsWatcher::owes) says one is held.
 /// - **Edge-triggered support.** Reactors register with edge semantics (`Interest::READABLE`); the
 ///   fd must transition from "drained" to "non-drained" via the kernel's internal queue state on
 ///   every fresh event arrival. [`drain_ready`](FsWatcher::drain_ready)'s drain-to-empty discipline
@@ -165,38 +167,22 @@ pub enum WatcherEvent {
 ///             events.clear();
 ///             watcher.drain_ready(&mut events)?;
 ///             for w in events.drain(..) {
-///                 // dispatch into engine_inbound (FsEvent / SensorOverflow)
+///                 // step each: an FsEvent, or a SensorOverflow
 ///             }
 ///         }
 ///     }
-///     // Apply pending WatchOps between drains — same thread.
+///     // Between drains, the engine's round asks the same watcher for watches — same thread.
 /// }
 /// ```
-pub trait FsWatcher: Send + AsFd {
+pub trait FsWatcher: Watcher + Send + AsFd {
     /// How long a reader may leave this watcher's queue unread while records keep arriving, and lose
     /// none: a busy watcher is read once a pace, not at every record it raises. Zero: at every
     /// record.
     const PACE: Duration;
 
-    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's class union;
-    /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found
-    /// ([`WatchOutcome`]): the slot's watch kept on the name's object, or placed on it where the
-    /// name still holds it once the registration stands, letting go of one on an object the name no
-    /// longer holds, each with the stat taken once the registration stood; the name found holding
-    /// nothing, or another object since the bind resolved it; or what the install met. On anything
-    /// but a placed watch the slot keeps exactly what it held.
-    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome;
-
-    /// Remove a watch. Idempotent on stale ids. The sensor releases its kernel-level registration
-    /// (kqueue: closes the watched fd; inotify: `inotify_rm_watch(wd)`) and clears every internal
-    /// map keyed by `resource`. Pending kernel-level events for the resource (kqueue: queued events
-    /// on the closed fd; inotify: events queued on the soon-to-be-reaped wd before `IN_IGNORED`)
-    /// are sensor-internal and never cross the trait boundary.
-    fn unwatch(&mut self, resource: ResourceId);
-
     /// Whether the watcher holds what no queued record announces, for the next
     /// [`drain_ready`](Self::drain_ready) to hand over: an event of its own making — what a
-    /// [`watch`](Self::watch) found of another slot — or records a call read off its queue.
+    /// [`watch`](Watcher::watch) found of another slot — or records a call read off its queue.
     fn owes(&self) -> bool;
 
     /// How many kernel watches it holds, and of what share ([`WatchCount`]).
@@ -232,10 +218,10 @@ pub trait FsWatcher: Send + AsFd {
 
 /// Single-threaded watcher for the daemon's own config file.
 ///
-/// Distinct from [`FsWatcher`]: that trait is the engine's per-Resource surface, with `watch` /
-/// `unwatch` mutators and a vector drain. The config watcher has exactly one watch target (the
-/// running process's config path) and no engine vocabulary at the boundary — just "kernel said
-/// something happened (substantively)" or "nothing yet."
+/// Distinct from [`FsWatcher`], whose watches the engine puts and lets go a slot at a time
+/// ([`Watcher`]) and whose drain makes a vector of events. The config watcher has exactly one watch
+/// target (the running process's config path) and no engine vocabulary at the boundary — just "kernel
+/// said something happened (substantively)" or "nothing yet."
 ///
 /// `Send + AsFd`: same discipline as [`FsWatcher`]. One thread at a time owns the watcher and drives
 /// [`drain_ready`](Self::drain_ready); the `Send` bound supports the bin's boot-time hand-off into

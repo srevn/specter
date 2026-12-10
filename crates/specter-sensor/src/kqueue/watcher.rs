@@ -1,4 +1,4 @@
-//! `KqueueWatcher` — kqueue-backed `FsWatcher` impl.
+//! `KqueueWatcher` — kqueue-backed `Watcher` and `FsWatcher` impl.
 //!
 //! Single-threaded: one thread owns the `KqueueWatcher` value and drives every `watch` / `unwatch`
 //! / `drain_ready` call. The kqueue fd is exposed via [`AsFd`] so a reactor can register it for
@@ -20,7 +20,7 @@
 use crate::bind::{self, PressureWarning, WatchKind};
 use crate::held::{NoteSet, Notes, WatchedObject};
 use crate::kqueue::{ffi, normalize, translate};
-use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent, uninterrupted};
+use crate::{FsWatcher, WatchCount, WatchFailure, Watcher, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
 use specter_core::{ClassSet, Departure, EntryStat, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
@@ -159,12 +159,7 @@ fn register(
     ffi::register_vnode(kqueue, fd, resource.data().as_ffi(), fflags).map_err(|e| bind::failed(&e))
 }
 
-impl FsWatcher for KqueueWatcher {
-    /// A watch's note gathers what fires while it waits (xnu `bsd/vfs/vfs_vnops.c filt_vnode_common`,
-    /// FreeBSD `sys/kern/vfs_subr.c filt_vfsvnode`), so a queue left unread grows by no note: the
-    /// pace is what a run may be late by, an eighth of the default `settle`.
-    const PACE: Duration = Duration::from_millis(25);
-
+impl Watcher for KqueueWatcher {
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         let outcome = self.bind(resource, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);
@@ -177,6 +172,13 @@ impl FsWatcher for KqueueWatcher {
         let removed = self.by_resource.remove(resource).is_some();
         tracing::debug!(r = %resource, removed, "kqueue unwatch");
     }
+}
+
+impl FsWatcher for KqueueWatcher {
+    /// A watch's note gathers what fires while it waits (xnu `bsd/vfs/vfs_vnops.c filt_vnode_common`,
+    /// FreeBSD `sys/kern/vfs_subr.c filt_vfsvnode`), so a queue left unread grows by no note: the
+    /// pace is what a run may be late by, an eighth of the default `settle`.
+    const PACE: Duration = Duration::from_millis(25);
 
     /// A bind touches no descriptor but its own slot's: every event comes from a note.
     fn owes(&self) -> bool {

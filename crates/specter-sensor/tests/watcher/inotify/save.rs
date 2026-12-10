@@ -7,7 +7,7 @@
 use crate::{PATIENCE, drain};
 use specter_core::testkit::key;
 use specter_core::{ClassSet, Departure, FsEvent, WatchOutcome};
-use specter_sensor::{FsWatcher, InotifyWatcher};
+use specter_sensor::{InotifyWatcher, Watcher};
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempDir;
