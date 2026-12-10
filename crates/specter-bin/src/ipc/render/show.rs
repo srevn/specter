@@ -16,13 +16,14 @@ use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
 
 use specter_config::DisplayDuration;
+use specter_core::{Failures, Termination};
 
 use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction, WireState};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
 use crate::ipc::wire::{
-    WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WirePath, WirePathScope,
-    WireReactionKind, WireSome, WireTermination,
+    WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WirePath, WirePathScope,
+    WireReactionKind, WireSome,
 };
 
 /// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
@@ -165,9 +166,9 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
                     let commands = counted(commands.get() as usize, "command", "commands");
                     let label = label_cell(styler, "last run");
                     let _ = match failures {
-                        Some(WireFailures { failed, last }) => writeln!(
+                        Some(Failures { count, last }) => writeln!(
                             out,
-                            "{label}{at}  {}: {failed} of {commands} ({})",
+                            "{label}{at}  {}: {count} of {commands} ({})",
                             styler.paint(style::ERROR, "failed"),
                             ending(*last),
                         ),
@@ -440,12 +441,12 @@ const fn effect_scope_str(scope: EffectScope) -> &'static str {
 
 /// How a command ended, as the `last run` line says it: `exit 1`, `signal 15`, `stopped` or
 /// `internal`. A `tail` field carries the wire's own token (`exit(1)`).
-fn ending(ended: WireTermination) -> impl Display {
+fn ending(ended: Termination) -> impl Display {
     fmt::from_fn(move |f| match ended {
-        WireTermination::Internal => f.write_str("internal"),
-        WireTermination::Exit { code } => write!(f, "exit {code}"),
-        WireTermination::Signal { signal } => write!(f, "signal {signal}"),
-        WireTermination::Stopped => f.write_str("stopped"),
+        Termination::Internal => f.write_str("internal"),
+        Termination::Exit { code } => write!(f, "exit {code}"),
+        Termination::Signal { signal } => write!(f, "signal {signal}"),
+        Termination::Stopped => f.write_str("stopped"),
     })
 }
 
@@ -466,12 +467,13 @@ mod tests {
     use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction, WireState};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WireMintedAbsorbing,
-        WirePath, WirePathScope, WireSome, WireTermination, WireTime, WireUnwatchedEntries,
-        WireWindowOpening,
+        WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
+        WirePathScope, WireSome, WireTime, WireUnwatchedEntries, WireWindowOpening,
     };
     use specter_core::testkit::key;
-    use specter_core::{AbsorbMode, ClassSet, EffectScope, UnwatchableKind, WindowTrigger};
+    use specter_core::{
+        AbsorbMode, ClassSet, EffectScope, Failures, Termination, UnwatchableKind, WindowTrigger,
+    };
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
@@ -656,13 +658,13 @@ mod tests {
         };
         let two = NonZeroU32::new(2).expect("two");
         for (last, prose) in [
-            (WireTermination::Internal, "internal"),
-            (WireTermination::Exit { code: 1 }, "exit 1"),
-            (WireTermination::Signal { signal: 15 }, "signal 15"),
-            (WireTermination::Stopped, "stopped"),
+            (Termination::Internal, "internal"),
+            (Termination::Exit { code: 1 }, "exit 1"),
+            (Termination::Signal { signal: 15 }, "signal 15"),
+            (Termination::Stopped, "stopped"),
         ] {
             assert_eq!(
-                line(ended(4, Some(WireFailures { failed: two, last }))),
+                line(ended(4, Some(Failures { count: two, last }))),
                 Some(format!(
                     "last run            1970-01-01T00:00:00Z  failed: 2 of 4 commands ({prose})"
                 )),

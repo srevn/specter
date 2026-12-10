@@ -1,8 +1,8 @@
 //! `specter tail` client handler.
 //!
-//! Subscribes unfiltered, optionally restricts the stream to a set of `--filter <variant>` tags
-//! (validated against [`KNOWN_WIRE_VARIANTS`] at handler entry), and emits each surviving event
-//! through [`diagnostic`] (default `-o human`) or the wire's own JSON line (`-o json`).
+//! Subscribes unfiltered, optionally restricts the stream to the tags its `--filter`s name (validated
+//! against [`LineBody::tags`] at handler entry), and emits each surviving event through
+//! [`diagnostic`] (default `-o human`) or the wire's own JSON line (`-o json`).
 //!
 //! # Exit codes
 //!
@@ -15,12 +15,11 @@
 //!
 //! # Filter semantics
 //!
-//! `--filter` is OR across variants — `--filter sub_fired --filter sub_detached` admits either one.
-//! Empty filter (the default) admits every variant. Filter validation lives in the handler, not in
-//! clap's `value_parser`, because the vocabulary is owned by the wire crate ([`KNOWN_WIRE_VARIANTS`])
-//! and `specter-config` should not depend on `specter-bin`'s wire shape. `run` reports an unknown
-//! tag through [`Verb::emit_error`] ("specter tail: unknown filter …"), matching the other verbs'
-//! diagnostics.
+//! `--filter` is OR across tags — `--filter sub_fired --filter sub_detached` admits either one. Empty
+//! filter (the default) admits every line. Filter validation lives in the handler, not in clap's
+//! `value_parser`, because the vocabulary is the stream's ([`LineBody::tags`]) and `specter-config`
+//! should not depend on `specter-bin`'s wire shape. `run` reports an unknown tag through
+//! [`Verb::emit_error`] ("specter tail: unknown filter …"), matching the other verbs' diagnostics.
 //!
 //! # Output buffering
 //!
@@ -38,14 +37,15 @@ use crate::ipc::client::subscribe;
 use crate::ipc::framing::encode_line;
 use crate::ipc::render::diagnostic;
 use crate::ipc::render::style::Styler;
-use crate::ipc::wire::{KNOWN_WIRE_VARIANTS, WireDiagnostic, WireLine};
+use crate::ipc::wire::{LineBody, WireLine};
 
 /// Run the `specter tail` stream loop.
 pub(crate) fn run(args: &TailArgs) -> ExitCode {
     let verb = Verb::new(&args.client, "tail");
     if let Err(tag) = validate_filter(&args.filter) {
         verb.emit_error(format_args!("unknown filter '{tag}'"));
-        verb.emit_hint(format_args!("Known filters: {}", KNOWN_WIRE_VARIANTS.join(", ")));
+        let tags: Vec<&str> = LineBody::tags().collect();
+        verb.emit_hint(format_args!("Known filters: {}", tags.join(", ")));
         return ExitCode::from(2);
     }
 
@@ -75,7 +75,7 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
     loop {
         match subscription.read_next() {
             Ok(Some(line)) => {
-                if !should_emit(line.diagnostic(), &args.filter) {
+                if !should_emit(line.body(), &args.filter) {
                     continue;
                 }
                 if let Err(error) = emit(&mut stdout, &line, args.output, &mut buf, styler) {
@@ -97,24 +97,24 @@ pub(crate) fn run(args: &TailArgs) -> ExitCode {
     }
 }
 
-/// Validate every `--filter <tag>` against [`KNOWN_WIRE_VARIANTS`]. Pure — returns the first tag
-/// outside the vocabulary as `Err`, or `Ok(())` when every tag is valid (or the list is empty). The
-/// caller reports the rejection and owns the exit code (`2`, matching clap's argument-error shape),
-/// so the rule pins as a unit test independent of the surrounding I/O.
+/// Validate every `--filter <tag>` against [`LineBody::tags`]. Pure — returns the first tag outside
+/// the vocabulary as `Err`, or `Ok(())` when every tag is valid (or the list is empty). The caller
+/// reports the rejection and owns the exit code (`2`, matching clap's argument-error shape), so the
+/// rule pins as a unit test independent of the surrounding I/O.
 fn validate_filter(filter: &[String]) -> Result<(), &str> {
-    match filter.iter().find(|f| !KNOWN_WIRE_VARIANTS.contains(&f.as_str())) {
+    match filter.iter().find(|f| !LineBody::tags().any(|tag| tag == f.as_str())) {
         Some(tag) => Err(tag.as_str()),
         None => Ok(()),
     }
 }
 
-/// Filter predicate — `true` iff `diagnostic` should reach stdout.
+/// Filter predicate — `true` iff a line saying `body` should reach stdout.
 ///
-/// Empty filter ⇒ admit every variant. Non-empty filter ⇒ admit only when `diagnostic.variant_name()`
-/// matches one of the entries (OR across the list). Pure function so the filter rule pins as a unit
-/// test independent of the surrounding I/O.
-fn should_emit(diagnostic: &WireDiagnostic, filter: &[String]) -> bool {
-    filter.is_empty() || filter.iter().any(|f| f == diagnostic.variant_name())
+/// Empty filter ⇒ admit every line. Non-empty filter ⇒ admit only when `body.tag()` matches one of
+/// the entries (OR across the list). Pure function so the filter rule pins as a unit test independent
+/// of the surrounding I/O.
+fn should_emit(body: &LineBody<'_>, filter: &[String]) -> bool {
+    filter.is_empty() || filter.iter().any(|f| f == body.tag())
 }
 
 /// Write one event to `out` and flush. Returns the underlying `io::Error` on any failure so the
@@ -127,13 +127,12 @@ fn should_emit(diagnostic: &WireDiagnostic, filter: &[String]) -> bool {
 /// error matching into the stream loop.
 ///
 /// JSON output re-serializes the parsed [`WireLine`] rather than passing through the daemon's
-/// original bytes. Serde derive is symmetric over the wire's `#[serde]` tags, so the re-serialized
-/// line is byte-equivalent to the daemon's emission for every variant — the witness-fixture
-/// round-trip test (`a_line_round_trips_via_serde`) pins this contract. [`encode_line`]'s
+/// original bytes: a line read back writes the bytes the daemon wrote, which
+/// `a_line_round_trips_via_serde` pins over every pinned line. [`encode_line`]'s
 /// [`crate::ipc::framing::InfallibleSerialize`] bound asserts the re-emit's `Vec<u8>`-build cannot
 /// fail (audited at the marker impl in [`crate::ipc::wire`]).
 fn emit<W: Write>(
-    out: &mut W, line: &WireLine, output: OutputFormat, buf: &mut String, styler: Styler,
+    out: &mut W, line: &WireLine<'_>, output: OutputFormat, buf: &mut String, styler: Styler,
 ) -> io::Result<()> {
     match output {
         OutputFormat::Human => {
@@ -151,17 +150,21 @@ fn emit<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::{should_emit, validate_filter};
-    use crate::ipc::wire::{WireDiagnostic, WireSubRef};
+    use crate::ipc::wire::LineBody;
     use specter_core::testkit::key;
+    use specter_core::{Diagnostic, SubRef};
+    use std::borrow::Cow;
     use std::num::NonZeroU32;
 
-    fn sub_fired() -> WireDiagnostic {
-        let sub = WireSubRef { sub: key(1), name: "build".into(), minted_by: None };
-        WireDiagnostic::SubFired { sub, profile: key(2), count: NonZeroU32::MIN, forced: None }
+    fn sub_fired() -> LineBody<'static> {
+        let sub = SubRef { id: key(1), name: "build".into(), minted_by: None };
+        let fired =
+            Diagnostic::SubFired { sub, profile: key(2), count: NonZeroU32::MIN, forced: None };
+        LineBody::Diagnostic(Cow::Owned(fired))
     }
 
-    fn missed() -> WireDiagnostic {
-        WireDiagnostic::Missed { count: 3 }
+    fn missed() -> LineBody<'static> {
+        LineBody::Missed { count: 3 }
     }
 
     /// Empty filter admits every variant — the default `tail` behaviour.

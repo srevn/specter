@@ -17,7 +17,7 @@
 //! # Response shape
 //!
 //! [`ResponsePayload`] is internally tagged on `kind`; every variant flattens into a single JSON
-//! object keyed by `kind`, symmetric with [`super::wire::WireDiagnostic`]'s `diag` tag. Operators
+//! object keyed by `kind`, symmetric with a line's `diag` tag ([`super::wire::WireLine`]). Operators
 //! filter the entire wire surface with one `jq` pattern.
 //!
 //! # Visibility
@@ -52,9 +52,8 @@ use std::num::NonZeroU32;
 /// [`crate::ipc::framing::parse_strict`] round-trip-validates every incoming request line so a typoed
 /// JSON (`{"op":"subscribe","names":"build"}`) reaches the handler as [`WireErrorCode::Malformed`]
 /// rather than silently dropping the typo'd field. The boundary discipline applies uniformly to
-/// `WireRequest` (daemon read) and [`ResponsePayload`] (client read); `WireDiagnostic` is
-/// deliberately exempt — streamed diagnostics stay forward-compatible with older `tail`/`wait`
-/// clients.
+/// `WireRequest` (daemon read) and [`ResponsePayload`] (client read); a streamed line is deliberately
+/// exempt ([`super::wire::WireLine`]) — it stays forward-compatible with older `tail`/`wait` clients.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(crate) enum WireRequest {
@@ -662,15 +661,16 @@ mod tests {
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
-        WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WireMintedAbsorbing,
-        WirePath, WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTermination,
-        WireTime, WireUnwatchedEntries, WireWindowOpening,
+        WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
+        WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTime,
+        WireUnwatchedEntries, WireWindowOpening,
     };
     use compact_str::CompactString;
     use serde::Deserialize;
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbMode, ClassSet, EffectScope, StateLabel, UnwatchableKind, WindowTrigger,
+        AbsorbMode, ClassSet, EffectScope, Failures, StateLabel, Termination, UnwatchableKind,
+        WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1116,9 +1116,9 @@ mod tests {
     fn a_last_run_crosses_shows_strict_parse_with_and_without_failures() {
         let at = WireTime::from(UNIX_EPOCH);
         let commands = NonZeroU32::new(4).expect("four");
-        let failed = WireFailures {
-            failed: NonZeroU32::new(2).expect("two"),
-            last: WireTermination::Exit { code: 1 },
+        let failed = Failures {
+            count: NonZeroU32::new(2).expect("two"),
+            last: Termination::Exit { code: 1 },
         };
         for (failures, json) in [
             (

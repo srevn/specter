@@ -80,9 +80,9 @@ key_number!(ResourceId, ProfileId, SubId);
 /// Declare a strongly-typed monotonic correlation token.
 ///
 /// Emits a tuple struct `pub struct $name(u64)` deriving the conventional correlation-token set
-/// (`Copy`, `Clone`, `Debug`, `Default`, `Eq`, `PartialEq`, `Ord`, `PartialOrd`), a [`From<u64>`]
-/// impl, an inherent `as_u64` accessor for formatting paths (env vars, temp file names), and a
-/// `Display` that prints it.
+/// (`Copy`, `Clone`, `Debug`, `Default`, `Eq`, `PartialEq`, `Ord`, `PartialOrd`) and serde's, a
+/// [`From<u64>`] impl, an inherent `as_u64` accessor for formatting paths (env vars, temp file
+/// names), and a `Display` that prints it.
 ///
 /// **What the macro guarantees: shape, not values.** The inner `u64` is private and tuple
 /// construction (`$name(N)`) is rejected outside this module, so the macro is the single authority
@@ -105,7 +105,8 @@ key_number!(ResourceId, ProfileId, SubId);
 /// tie-breaker in the timer heap's `(deadline, profile, id)` order. `Hash` is deliberately **not**
 /// derived — every engine-side map keyed by these ids is a `slotmap` or a `BTreeMap` (deterministic
 /// iteration is the floor for replay), so a `Hash` impl would be dead surface. `Copy`/`Clone` give
-/// cheap value semantics; `Debug` serves diagnostics; `Default` is the never-minted sentinel below.
+/// cheap value semantics; `Debug` serves diagnostics; `Default` is the never-minted sentinel below;
+/// `Serialize`/`Deserialize`, transparent, carry a token on a line as its number.
 ///
 /// **Default's contract.** `$name::default()` returns `$name(0)`. The engine's
 /// `MonotonicCounter::next` pre-increments before constructing, so the first minted id is `$name(1)`;
@@ -121,7 +122,11 @@ key_number!(ResourceId, ProfileId, SubId);
 macro_rules! monotonic_id {
     ($(#[$attribute:meta])* $name:ident) => {
         $(#[$attribute])*
-        #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+        #[derive(
+            Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, serde::Serialize,
+            serde::Deserialize,
+        )]
+        #[serde(transparent)]
         pub struct $name(u64);
 
         impl From<u64> for $name {

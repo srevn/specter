@@ -6,6 +6,7 @@ use crate::scan::ScanConfig;
 use crate::snapshot::{DirSnapshot, EntryKind, EntryStat, LeafEntry};
 use crate::sub::ClassSet;
 use compact_str::CompactString;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::path::Path;
@@ -237,7 +238,8 @@ impl ProofAuthority {
 ///
 /// `errno` is the operator's context, never a switch. The sensor classifies the errno
 /// (`ProbeFailureExt::from_io`): `core` may not name `libc`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProbeFailure {
     /// The path refused the read (`EACCES`, `EIO`, …): a fact about the path. Absence is the caller's
     /// to draw first. A fault in the prober itself answers as one, with `EIO`.
@@ -344,7 +346,8 @@ pub struct WatchResponse {
 ///
 /// The `From<io::Error>` translation lives in `specter-sensor` (`WatchFailureExt::from_io`):
 /// errno-name matching needs `libc`, which `deny.toml` keeps out of `core`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WatchFailure {
     /// The daemon lacked a descriptor or a watch: kqueue's `EMFILE` / `ENFILE`, inotify's `ENOSPC`
     /// at `max_user_watches`, `ENOMEM` on both. Nothing is said of the path.

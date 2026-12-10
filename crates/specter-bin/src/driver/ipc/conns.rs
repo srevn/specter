@@ -19,7 +19,7 @@
 //! the role through [`ConnState::transition_to_sub`]).
 
 use crate::ipc::framing::encode_line;
-use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
+use crate::ipc::wire::{WireLine, WireTime};
 use specter_core::SubId;
 use std::collections::VecDeque;
 
@@ -143,8 +143,8 @@ pub(in crate::driver) enum ConnRole {
         /// Resolved server-side at Subscribe time so a typo never reaches the fan-out path.
         filter: Option<SubId>,
         /// Back-pressure marker window — count + start-of-window timestamp pair, or the closed state.
-        /// Flushed lazily as a [`WireDiagnostic::Missed`] line before the next dispatched diagnostic
-        /// so causal order is preserved on the wire. Written by
+        /// Flushed lazily as the stream's marker ([`WireLine::missed`]) before the next dispatched
+        /// diagnostic so causal order is preserved on the wire. Written by
         /// [`ConnState::try_dispatch_diagnostic`] alone: opened or bumped at a capacity refusal
         /// ([`MissedWindow::record_drop`]), closed as its marker flushes.
         missed: MissedWindow,
@@ -317,7 +317,7 @@ impl ConnState {
         // `since` is present whenever `count > 0` — no defensive fallback is needed.
         let marker = match missed {
             MissedWindow::Open { count, since } => {
-                encode_line(&WireLine::new(since.clone(), WireDiagnostic::Missed { count: *count }))
+                encode_line(&WireLine::missed(since.clone(), *count))
             }
             MissedWindow::Closed => Vec::new(),
         };

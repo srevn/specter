@@ -246,8 +246,8 @@ mod tests {
     use super::{project_wall, show};
     use crate::ipc::protocol::{DisabledSource, ShowResponse, WireReaction, WireState};
     use crate::ipc::wire::{
-        WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WirePath,
-        WirePathScope, WireSome, WireTermination, WireUnwatchedEntries, WireWindowOpening,
+        WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WirePath, WirePathScope, WireSome,
+        WireUnwatchedEntries, WireWindowOpening,
     };
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
@@ -259,7 +259,7 @@ mod tests {
         covered_at, dir_snapshot, dir_snapshot_nested, proven, segment_observed,
     };
     use specter_core::{
-        AbsorbMode, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent,
+        AbsorbMode, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, Failures, FsEvent,
         FsIdentity, Input, LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor,
         SubtreeScan, Termination, UnwatchableKind, WatchFailure, WatchOutcome, WatchResponse,
         WindowTrigger,
@@ -652,8 +652,8 @@ mod tests {
         let WireReaction::Spawn { last_run, .. } = details.reaction else {
             panic!("a static watch projects Spawn")
         };
-        let last = WireTermination::Exit { code: 3 };
-        let failures = Some(WireFailures { failed: NonZeroU32::MIN, last });
+        let last = Termination::Exit { code: 3 };
+        let failures = Some(Failures { count: NonZeroU32::MIN, last });
         let at = project_wall(&driver_state, at);
         assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
     }

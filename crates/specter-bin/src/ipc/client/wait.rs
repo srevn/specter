@@ -2,7 +2,7 @@
 //!
 //! Subscribes to the watch's stream by name (server resolves `name → SubId` atomic with
 //! `add_subscriber`; an unknown name fails the Subscribe immediately with
-//! `WireErrorCode::UnknownSub`), then reads streamed [`WireDiagnostic`]s until one matches the
+//! `WireErrorCode::UnknownSub`), then reads streamed lines until one's diagnostic matches the
 //! requested `--kind` (or the deadline fires, or the stream ends without a match).
 //!
 //! # Exit codes
@@ -13,7 +13,7 @@
 //!   error response), or the stream ended without a match (daemon shutdown closed the conn, peer
 //!   terminated mid-stream, etc.).
 //! - `2` — precondition violated mid-wait: `--kind fire` observed the watch's own
-//!   [`WireDiagnostic::SubDetached`] before the requested fire. The watch is gone; no fire is coming,
+//!   [`Diagnostic::SubDetached`] before the requested fire. The watch is gone; no fire is coming,
 //!   an indefinite wait would hang for an event that will never arrive.
 //! - `124` — deadline elapsed (POSIX `timeout(1)` convention).
 //!
@@ -45,7 +45,7 @@
 
 use compact_str::CompactString;
 use specter_config::{WaitArgs, WaitKind};
-use specter_core::SubId;
+use specter_core::{Diagnostic, SubId};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -53,7 +53,7 @@ use std::time::Instant;
 use crate::ipc::client::connect::Verb;
 use crate::ipc::client::subscribe;
 use crate::ipc::render::diagnostic;
-use crate::ipc::wire::{WireDiagnostic, WireLine, WireSubRef};
+use crate::ipc::wire::WireLine;
 
 /// Run the `specter wait` stream loop.
 pub(crate) fn run(args: &WaitArgs) -> ExitCode {
@@ -91,7 +91,7 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
         }
 
         match subscription.read_next() {
-            Ok(Some(line)) => match classify(args.kind, line.diagnostic(), target) {
+            Ok(Some(line)) => match classify(args.kind, line.body().diagnostic(), target) {
                 Match::Matched => return emit_matched(verb, &line),
                 Match::DetachBeforeFire => {
                     verb.emit_error(format_args!("target detached before fire"));
@@ -117,31 +117,28 @@ pub(crate) fn run(args: &WaitArgs) -> ExitCode {
 enum Match {
     /// The event is the one the operator was waiting for. Render + exit `0`.
     Matched,
-    /// `--kind fire` observed the watch's own [`WireDiagnostic::SubDetached`]. The watch is gone;
-    /// no fire is coming. Exit `2`.
+    /// `--kind fire` observed the watch's own [`Diagnostic::SubDetached`]. The watch is gone; no
+    /// fire is coming. Exit `2`.
     DetachBeforeFire,
-    /// Not an event this wait decides on — keep reading: a [`WireDiagnostic::SubRebound`], a fire
-    /// during a detach-wait, a match's own detach.
+    /// Not an event this wait decides on — keep reading: a [`Diagnostic::SubRebound`], a fire during
+    /// a detach-wait, a match's own detach, the stream's marker.
     Skip,
 }
 
-/// Classify one event against the wait kind. `target` is the Sub the daemon resolved the watch's
-/// name to: any fire on the stream is the watch's, its own or a match's, but only the target's own
-/// detach decides — on a dynamic watch's stream a match's reap is not the watch leaving.
+/// Classify a line's diagnostic, where it says one, against the wait kind. `target` is the Sub the
+/// daemon resolved the watch's name to: any fire on the stream is the watch's, its own or a match's,
+/// but only the target's own detach decides — on a dynamic watch's stream a match's reap is not the
+/// watch leaving.
 ///
 /// A new per-Sub diagnostic variant reaches the `Skip` arm by default; that's the right behaviour —
 /// only Fire/Detach are wait-actionable.
-fn classify(kind: WaitKind, diagnostic: &WireDiagnostic, target: SubId) -> Match {
+fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: SubId) -> Match {
     match (kind, diagnostic) {
-        (WaitKind::Fire, WireDiagnostic::SubFired { .. }) => Match::Matched,
-        (WaitKind::Detach, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
-            if *sub == target =>
-        {
+        (WaitKind::Fire, Some(Diagnostic::SubFired { .. })) => Match::Matched,
+        (WaitKind::Detach, Some(Diagnostic::SubDetached { sub, .. })) if sub.id == target => {
             Match::Matched
         }
-        (WaitKind::Fire, WireDiagnostic::SubDetached { sub: WireSubRef { sub, .. }, .. })
-            if *sub == target =>
-        {
+        (WaitKind::Fire, Some(Diagnostic::SubDetached { sub, .. })) if sub.id == target => {
             Match::DetachBeforeFire
         }
         _ => Match::Skip,
@@ -154,9 +151,9 @@ fn classify(kind: WaitKind, diagnostic: &WireDiagnostic, target: SubId) -> Match
 ///
 /// One-shot — `wait` exits after the first match — so the render buffer is allocated locally rather
 /// than threaded from `run`. The 256-byte initial capacity mirrors `tail`'s reused buffer so a
-/// long-field event (e.g. [`WireDiagnostic::DiscoverySubReaped`] with a deep path) does not grow on
-/// the first hit.
-fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
+/// long-field event (e.g. [`Diagnostic::DiscoverySubReaped`] with a deep path) does not grow on the
+/// first hit.
+fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut buf = String::with_capacity(256);
     diagnostic::render(&mut buf, line, verb.stdout_styler());
@@ -175,22 +172,21 @@ fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{Match, classify};
-    use crate::ipc::wire::{WireDiagnostic, WireSubRef};
     use specter_config::WaitKind;
-    use specter_core::DetachReason;
     use specter_core::testkit::key;
+    use specter_core::{DetachReason, Diagnostic, SubRef};
     use std::num::NonZeroU32;
 
     /// The slot whose first key is the Sub the daemon resolved the waited watch's name to.
     const TARGET: u64 = 1;
 
     /// The waited watch, as a line about it names it.
-    fn target() -> WireSubRef {
-        WireSubRef { sub: key(TARGET), name: "build".into(), minted_by: None }
+    fn target() -> SubRef {
+        SubRef { id: key(TARGET), name: "build".into(), minted_by: None }
     }
 
-    fn sub_fired() -> WireDiagnostic {
-        WireDiagnostic::SubFired {
+    fn sub_fired() -> Diagnostic {
+        Diagnostic::SubFired {
             sub: target(),
             profile: key(2),
             count: NonZeroU32::MIN,
@@ -198,18 +194,21 @@ mod tests {
         }
     }
 
-    fn sub_detached(reason: DetachReason) -> WireDiagnostic {
-        WireDiagnostic::SubDetached { sub: target(), profile: key(2), reason }
+    fn sub_detached(reason: DetachReason) -> Diagnostic {
+        Diagnostic::SubDetached { sub: target(), profile: key(2), reason }
     }
 
-    fn sub_rebound() -> WireDiagnostic {
-        WireDiagnostic::SubRebound { sub: target() }
+    fn sub_rebound() -> Diagnostic {
+        Diagnostic::SubRebound { sub: target() }
     }
 
     /// `--kind fire` against `SubFired` matches — the happy path.
     #[test]
     fn classify_fire_matches_subfired() {
-        assert!(matches!(classify(WaitKind::Fire, &sub_fired(), key(TARGET)), Match::Matched));
+        assert!(matches!(
+            classify(WaitKind::Fire, Some(&sub_fired()), key(TARGET)),
+            Match::Matched
+        ));
     }
 
     /// `--kind detach` against the target's `SubDetached` matches regardless of reason. Operators
@@ -218,7 +217,7 @@ mod tests {
     fn classify_detach_matches_subdetached_any_reason() {
         for reason in DetachReason::ALL {
             assert!(matches!(
-                classify(WaitKind::Detach, &sub_detached(reason), key(TARGET)),
+                classify(WaitKind::Detach, Some(&sub_detached(reason)), key(TARGET)),
                 Match::Matched,
             ));
         }
@@ -230,7 +229,7 @@ mod tests {
     #[test]
     fn classify_fire_observes_detach_returns_detach_before_fire() {
         assert!(matches!(
-            classify(WaitKind::Fire, &sub_detached(DetachReason::IpcDisabled), key(TARGET)),
+            classify(WaitKind::Fire, Some(&sub_detached(DetachReason::IpcDisabled)), key(TARGET)),
             Match::DetachBeforeFire,
         ));
     }
@@ -239,17 +238,13 @@ mod tests {
     /// and read on, where the target's own detach decides.
     #[test]
     fn classify_skips_a_match_detach_for_both_kinds() {
-        let reaped = WireDiagnostic::SubDetached {
-            sub: WireSubRef {
-                sub: key(7),
-                name: "build@/srv/a".into(),
-                minted_by: Some(key(TARGET)),
-            },
+        let reaped = Diagnostic::SubDetached {
+            sub: SubRef { id: key(7), name: "build@/srv/a".into(), minted_by: Some(key(TARGET)) },
             profile: key(8),
             reason: DetachReason::MatchVanished,
         };
         for kind in [WaitKind::Fire, WaitKind::Detach] {
-            assert!(matches!(classify(kind, &reaped, key(TARGET)), Match::Skip));
+            assert!(matches!(classify(kind, Some(&reaped), key(TARGET)), Match::Skip));
         }
     }
 
@@ -257,7 +252,7 @@ mod tests {
     /// reading until the detach (or the deadline) arrives.
     #[test]
     fn classify_detach_observes_fire_skips() {
-        assert!(matches!(classify(WaitKind::Detach, &sub_fired(), key(TARGET)), Match::Skip));
+        assert!(matches!(classify(WaitKind::Detach, Some(&sub_fired()), key(TARGET)), Match::Skip));
     }
 
     /// `SubRebound` (a `modified_parameters` rebind, per-Sub but neither a fire nor a detach) is
@@ -265,7 +260,10 @@ mod tests {
     /// continue.
     #[test]
     fn classify_subrebound_is_skip_for_both_kinds() {
-        assert!(matches!(classify(WaitKind::Fire, &sub_rebound(), key(TARGET)), Match::Skip));
-        assert!(matches!(classify(WaitKind::Detach, &sub_rebound(), key(TARGET)), Match::Skip));
+        assert!(matches!(classify(WaitKind::Fire, Some(&sub_rebound()), key(TARGET)), Match::Skip));
+        assert!(matches!(
+            classify(WaitKind::Detach, Some(&sub_rebound()), key(TARGET)),
+            Match::Skip
+        ));
     }
 }

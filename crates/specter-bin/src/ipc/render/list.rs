@@ -219,11 +219,9 @@ mod tests {
     use super::render;
     use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{
-        WireFailures, WireLastRun, WirePath, WireReactionKind, WireTermination, WireTime,
-    };
-    use specter_core::StateLabel;
+    use crate::ipc::wire::{WireLastRun, WirePath, WireReactionKind, WireTime};
     use specter_core::testkit::key;
+    use specter_core::{Failures, StateLabel, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::UNIX_EPOCH;
@@ -385,8 +383,7 @@ mod tests {
             let at = WireTime::from(UNIX_EPOCH);
             Some(WireLastRun { at, commands: NonZeroU32::MIN, failures })
         };
-        let failed =
-            WireFailures { failed: NonZeroU32::MIN, last: WireTermination::Exit { code: 3 } };
+        let failed = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 3 } };
         let response = ListResponse {
             rows: vec![
                 ListRow { last_run: ended(None), ..attached_row("clean") },

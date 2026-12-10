@@ -480,7 +480,7 @@ mod tests {
     use crate::actuator::ActuatorIO;
     use crate::app::CliLogOverrides;
     use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireRequest};
-    use crate::ipc::wire::{WireDiagnostic, WireLine, WireTime};
+    use crate::ipc::wire::{WireLine, WireTime};
     use crate::loader::Loader;
     use crate::testkit::mint;
     use compact_str::CompactString;
@@ -3116,7 +3116,7 @@ actions   = [{{ exec = ["true"] }}]
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         };
-        let line = |at: &WireTime| WireLine::new(at.clone(), WireDiagnostic::from(&diagnostic));
+        let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
         rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop), None);
         {
             let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");

@@ -588,8 +588,8 @@ fn collect_lines(rx: &mpsc::Receiver<String>, count: usize, deadline: Duration) 
 // ---------- tail --filter unknown exits 2 (no daemon needed) --------
 
 /// `tail --filter <unknown>` exits `2` before any connection attempt. The handler validates the
-/// filter vocabulary against the wire-side `KNOWN_WIRE_VARIANTS` list; an unknown tag fails fast
-/// with the operator-visible suggestion list.
+/// filter vocabulary against the stream's tags; an unknown tag fails fast with the operator-visible
+/// suggestion list.
 #[test]
 fn tail_unknown_filter_exits_two() {
     // No daemon needed — pure client-side validation.
@@ -721,8 +721,7 @@ fn tail_json_output_round_trips_via_serde() {
     let line = wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(8))
         .expect("tail observed a SubFired line");
 
-    // Parse as a generic JSON value so the test does not duplicate the bin's pub(crate)
-    // WireDiagnostic shape.
+    // Parse as a generic JSON value so the test does not duplicate the bin's pub(crate) line shape.
     let value: serde_json::Value =
         serde_json::from_str(line.trim_end()).expect("streamed line must be valid JSON");
     assert_eq!(value.get("diag").and_then(|x| x.as_str()), Some("sub_fired"));

@@ -355,7 +355,7 @@ impl Hub {
     /// below catches a future caller that bypasses the outer gate; the cost is one `O(MAX_IPC_CONNS)`
     /// discriminator walk before bailing, well below the `encode_line` build it stands in front of.
     pub(in crate::driver) fn dispatch_to_subscribers(
-        &mut self, line: &WireLine, about: Option<DiagnosticSub>,
+        &mut self, line: &WireLine<'_>, about: Option<DiagnosticSub>,
     ) {
         if !self.has_any_subscriber() {
             return;

@@ -14,6 +14,7 @@ use crate::ids::{CorrelationId, ProfileId, ResourceId, SubId};
 use crate::program::ActionProgram;
 use crate::snapshot::ResourceKind;
 use compact_str::CompactString;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -163,15 +164,18 @@ impl EffectKey {
 /// The engine routes on `Ok` against `Failed` alone: what a failed Effect was handed stays out of
 /// the baseline ([`crate::PostFireBurst::failed`]). The [`Termination`] payload says how it failed,
 /// which its Sub's share of the run keeps ([`crate::Failures::last`]); it routes nothing.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectOutcome {
     Ok,
+    #[serde(untagged)]
     Failed(Termination),
 }
 
 /// How a failed step ended: by its process's own exit or signal, by the daemon's stop, or by the
 /// actuator's failure to run or wait on it. A pipe ends as its rightmost failed stage ended.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Termination {
     /// A resolver or spawn failure, a wait that failed or panicked, or a synthesised plan outcome —
     /// no exit code and no signal.
@@ -186,8 +190,9 @@ pub enum Termination {
 }
 
 /// How many of a Sub's commands of one fire failed, and how the last of them ended.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Failures {
+    #[serde(rename = "failed")]
     pub count: NonZeroU32,
     pub last: Termination,
 }

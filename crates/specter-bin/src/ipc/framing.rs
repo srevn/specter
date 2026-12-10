@@ -78,8 +78,9 @@ fn serialize_line<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
 }
 
 /// Marker trait declaring that `T`'s [`serde::Serialize`] impl cannot fail in practice — every field
-/// is plain data, every custom `Serialize` is a `serialize_str` over an invariant-by-construction
-/// `&str`, and no nested type carries an adapter that can return `Err` from inside `serialize`.
+/// is plain data, every hand-written `Serialize` writes what cannot fail to be written (each impl's
+/// sentence names them), and no nested type carries an adapter that can return `Err` from inside
+/// `serialize`.
 ///
 /// Implementing this trait is a *promise* the implementer makes after auditing the type's full
 /// serialize tree. The promise is structurally checked at the call site (the bound on

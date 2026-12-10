@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use specter_core::RunEnd;
 
 use crate::driver::DriverState;
-use crate::ipc::wire::{WireFailures, WireLastRun, WireTime};
+use crate::ipc::wire::{WireLastRun, WireTime};
 
 /// Project a duration onto the wire's milliseconds: a settle, or how long a state has waited or has
 /// left to wait. Saturates past `u64::MAX` milliseconds, longer than any daemon runs.
@@ -73,6 +73,6 @@ pub(super) fn project_last_run(
     WireLastRun {
         at: project_wall(driver_state, at),
         commands: end.commands,
-        failures: end.failures.map(WireFailures::from),
+        failures: end.failures,
     }
 }

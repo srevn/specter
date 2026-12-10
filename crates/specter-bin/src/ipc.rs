@@ -14,9 +14,9 @@
 //! - [`protocol`] — wire-side request shape (`WireRequest`), response carriers (`ResponsePayload`,
 //!   `StatusResponse`, `ListResponse`, `ShowResponse`), and the `WireErrorCode` closed-vocabulary
 //!   enum.
-//! - [`wire`] — `WireLine` (a line of the diagnostic stream: its time, its level, and its
-//!   `WireDiagnostic`, the exhaustive projection of every `specter_core::Diagnostic` variant),
-//!   `WireTime`, and the `Wire*` projections of the types core does not serialize.
+//! - [`wire`] — `WireLine` (a line of the diagnostic stream: its time, its level, and the
+//!   `specter_core::Diagnostic` it says or the stream's own marker), `WireTime`, and the `Wire*`
+//!   types of an answer core does not declare.
 //! - [`framing`] — `encode_line<T: InfallibleSerialize>` (the marker-bounded "build the wire-ready
 //!   bytes" wrapper every production send path converges through) and `parse_strict<T>` (the
 //!   round-trip unknown-field gate every incoming request / response is admitted through). Owns the

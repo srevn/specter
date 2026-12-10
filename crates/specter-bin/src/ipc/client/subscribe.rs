@@ -125,13 +125,15 @@ impl Subscription {
     /// The inbound line buffer is reused across calls — `clear` preserves the previously-grown heap
     /// so subsequent lines pay no allocation. A partial read on `Err` discards the bytes (the next
     /// call clears before reading), so each call observes a clean buffer as if freshly allocated.
-    pub(crate) fn read_next(&mut self) -> io::Result<Option<WireLine>> {
+    pub(crate) fn read_next(&mut self) -> io::Result<Option<WireLine<'static>>> {
         self.line_buf.clear();
         let read = self.reader.read_line(&mut self.line_buf)?;
         if read == 0 {
             return Ok(None);
         }
-        serde_json::from_str::<WireLine>(self.line_buf.trim_end_matches('\n'))
+        self.line_buf
+            .trim_end_matches('\n')
+            .parse()
             .map(Some)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }

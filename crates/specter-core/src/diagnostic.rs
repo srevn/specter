@@ -6,6 +6,8 @@ use crate::input::FsEvent;
 use crate::op::{ProbeFailure, WatchFailure};
 use crate::snapshot::{ResourceKind, UnwatchableKind};
 use compact_str::CompactString;
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -262,8 +264,9 @@ crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
 
 /// Who a line about a Sub the engine holds is about, as the step that made the line held it: a reader
 /// after the step cannot ask the registry, which the same step may have taken the Sub out of.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubRef {
+    #[serde(rename = "sub")]
     pub id: SubId,
     /// The watch's name: a declared Sub's `[[watch]].name`, a minted one's `<template>@<path>`.
     pub name: CompactString,
@@ -284,13 +287,17 @@ crate::words!(WindowTrigger { Event: "event", Surprise: "surprise" });
 
 /// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
 /// window, and at which entry — the `by` and the `path` of its [`crate::WindowOpening`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ForcedWindow {
     pub by: WindowTrigger,
     pub path: Option<LossyPath>,
 }
 
-/// A path a line says. The operator is told its text, a U+FFFD where its bytes are not UTF-8.
+/// A path a line says. The operator is told its text, a U+FFFD where its bytes are not UTF-8, and a
+/// line read back holds the path of that text.
+///
+/// A field typed `PathBuf` compiles beside it and fails to serialize at a name that is not UTF-8: a
+/// path a line says is a `LossyPath`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LossyPath(Arc<Path>);
 
@@ -319,12 +326,50 @@ impl std::ops::Deref for LossyPath {
     }
 }
 
+/// Fails only where `f` does: [`Serialize`] collects it, and `serde_json` panics where a `Display`
+/// fails and its writer did not (`ser.rs` `collect_str`).
+impl std::fmt::Display for LossyPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0.display(), f)
+    }
+}
+
+impl Serialize for LossyPath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for LossyPath {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LossyPathVisitor;
+
+        impl Visitor<'_> for LossyPathVisitor {
+            type Value = LossyPath;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a path's text")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<LossyPath, E> {
+                Ok(LossyPath::from(Path::new(text)))
+            }
+        }
+
+        deserializer.deserialize_str(LossyPathVisitor)
+    }
+}
+
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given dropped Input.
 ///
 /// A line about a Sub the engine holds carries its [`SubRef`]; a line about one it does not hold, a
 /// bare [`SubId`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
+/// a [`SubRef`]'s and a [`Failures`]' flat beside the line's own.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
     /// `ProbeResponse` whose `(owner, correlation)` doesn't match the owner's in-flight `ProbeSlot`
     /// correlation. Catches stale-id (post-detach), post-cancel arrivals, and out-of-order responses.
@@ -341,6 +386,7 @@ pub enum Diagnostic {
     /// parked — perhaps to fire again since. The engine counts it for nothing, so this line is the
     /// one place its command's `outcome` is said.
     EffectCompleteUnawaited {
+        #[serde(flatten)]
         sub: SubRef,
         profile: ProfileId,
         correlation: CorrelationId,
@@ -558,17 +604,34 @@ pub enum Diagnostic {
     SensorOverflow,
     /// A Sub entered the registry on `profile`, a declared Sub or a minted one: the first line about
     /// it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
-    SubAttached { sub: SubRef, profile: ProfileId },
+    SubAttached {
+        #[serde(flatten)]
+        sub: SubRef,
+        profile: ProfileId,
+    },
     /// A Sub emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` Sub — the diagnostic
     /// aggregates the pass so a one-Sub-many-files burst is one wire event, not N. `forced` is what
     /// the burst's deadline cut short where it forced the run; a forced conclusion that runs nothing
     /// — a view its baseline holds, a fold — says nothing of its deadline.
-    SubFired { sub: SubRef, profile: ProfileId, count: NonZeroU32, forced: Option<ForcedWindow> },
+    SubFired {
+        #[serde(flatten)]
+        sub: SubRef,
+        profile: ProfileId,
+        count: NonZeroU32,
+        forced: Option<ForcedWindow>,
+    },
     /// A Sub's share of a run ended with `failures.count` of its `commands` failed, the last of them
     /// as `failures.last` says. Said once a share, at its last completion, which need not be a
     /// failure's; a share whose commands all exited Ok says nothing.
-    RunFailed { sub: SubRef, profile: ProfileId, commands: NonZeroU32, failures: Failures },
+    RunFailed {
+        #[serde(flatten)]
+        sub: SubRef,
+        profile: ProfileId,
+        commands: NonZeroU32,
+        #[serde(flatten)]
+        failures: Failures,
+    },
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
     /// the Subs' reactions. The fold counterpart of [`Self::SubFired`] — one emission per folded
@@ -597,7 +660,12 @@ pub enum Diagnostic {
     /// - [`Self::SubRebound`] — in-place `modified_parameters` rebind; the per-Sub history survives,
     ///   no `SubDetached`. The `modified_identity` arm IS a detach + attach and DOES emit
     ///   `SubDetached` with [`DetachReason::ConfigDiffIdentityChanged`].
-    SubDetached { sub: SubRef, profile: ProfileId, reason: DetachReason },
+    SubDetached {
+        #[serde(flatten)]
+        sub: SubRef,
+        profile: ProfileId,
+        reason: DetachReason,
+    },
     /// A Sub's [`crate::SubParameters`] were rebound in place — the `modified_parameters` arm of
     /// [`crate::SubRegistryDiff`]; what a rebind keeps is [`crate::SubRegistry::rebind`]'s, so the
     /// next fire runs the new program. Symmetric with [`Self::SubAttached`]; pure operator narration.
@@ -605,7 +673,10 @@ pub enum Diagnostic {
     /// A template's rebind reaches every Sub it minted in that one registry edge and makes one line,
     /// naming the template: a count of the Subs it reached would repeat the minted set's size at
     /// that instant, and a line per Sub would be noise at fan-out.
-    SubRebound { sub: SubRef },
+    SubRebound {
+        #[serde(flatten)]
+        sub: SubRef,
+    },
     /// `rebind_sub` was invoked with a stale [`SubId`]. The invariant is that the dispatcher resolves
     /// names through [`crate::SubRegistry::find_by_name`] in the same step as the rebind, so a stale
     /// id is structurally unexpected: the variant surfaces a routing breach rather than a benign
@@ -675,3 +746,77 @@ pub enum Diagnostic {
     /// emission signals a walker-side routing regression.
     WalkerContractViolated { owner: ProfileId },
 }
+
+/// Gives `$name` its tags, a row a variant.
+///
+/// Writes `TAGS`, every tag in the table's order, and `tag`, a line's own. A variant with no row
+/// does not compile.
+macro_rules! tags {
+    ($name:ident { $($variant:ident: $word:literal),+ $(,)? }) => {
+        impl $name {
+            /// Every line's tag, in its table's order.
+            pub const TAGS: [&'static str; [$($word),+].len()] = [$($word),+];
+
+            /// The tag it is told under.
+            #[must_use]
+            pub const fn tag(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $word,)+
+                }
+            }
+        }
+    };
+}
+
+// A row's word is its variant's name as the derive renames it, the `diag` a line is written under:
+// the binary's pinned lines hold the two equal.
+tags!(Diagnostic {
+    StaleProbeResponse: "stale_probe_response",
+    StaleTimer: "stale_timer",
+    EffectCompleteUnawaited: "effect_complete_unawaited",
+    EffectCompleteForUnknownSub: "effect_complete_for_unknown_sub",
+    DetachUnknownSub: "detach_unknown_sub",
+    ConfigDiffUnknownSub: "config_diff_unknown_sub",
+    ConfigDiffRebindFallbackAttach: "config_diff_rebind_fallback_attach",
+    ProbeVanished: "probe_vanished",
+    ProbeFailed: "probe_failed",
+    EventClassDropped: "event_class_dropped",
+    EventOutsideProofObject: "event_outside_proof_object",
+    EventOnUnwatchedResource: "event_on_unwatched_resource",
+    EventNoConsumer: "event_no_consumer",
+    WatchOpRejected: "watch_op_rejected",
+    BoundNotAsRead: "bound_not_as_read",
+    PendingPathProbeVanished: "pending_path_probe_vanished",
+    PendingPathProbeFailed: "pending_path_probe_failed",
+    PendingPathAwaitingSegment: "pending_path_awaiting_segment",
+    PendingPathUnwatchable: "pending_path_unwatchable",
+    PendingPathRetriesExhausted: "pending_path_retries_exhausted",
+    PendingPathMaterialized: "pending_path_materialized",
+    ReapPendingCancelled: "reap_pending_cancelled",
+    ProfileReaped: "profile_reaped",
+    ProfileParked: "profile_parked",
+    ProfileClaimPurged: "profile_claim_purged",
+    AttachPathInvalid: "attach_path_invalid",
+    AttachResourceStale: "attach_resource_stale",
+    AnchorKindMismatch: "anchor_kind_mismatch",
+    SpliceCrossedUncovered: "splice_crossed_uncovered",
+    EventAbsorbedByRun: "event_absorbed_by_run",
+    QuiescenceCeilingUnreadable: "quiescence_ceiling_unreadable",
+    QuiescenceUnreadable: "quiescence_unreadable",
+    SensorOverflow: "sensor_overflow",
+    SubAttached: "sub_attached",
+    SubFired: "sub_fired",
+    RunFailed: "run_failed",
+    QuiescenceAbsorbed: "quiescence_absorbed",
+    AbsorbArmed: "absorb_armed",
+    SubDetached: "sub_detached",
+    SubRebound: "sub_rebound",
+    RebindUnknownSub: "rebind_unknown_sub",
+    DiscoveryMinted: "discovery_minted",
+    DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
+    DiscoveryFanoutThreshold: "discovery_fanout_threshold",
+    DiscoverySubReaped: "discovery_sub_reaped",
+    DiscoveryDenied: "discovery_denied",
+    InvalidBurstTransition: "invalid_burst_transition",
+    WalkerContractViolated: "walker_contract_violated"
+});

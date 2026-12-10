@@ -4,8 +4,8 @@
 //! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → [`answer_watch_ops`]
 //! (inline against the owned watcher, each refusal stepped at once and its output taken in);
 //! `probe_ops` → `prober.submit` / `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` →
-//! one [`WireDiagnostic`] each, which [`log`] writes at its level and
-//! [`crate::driver::Hub::dispatch_to_subscribers`] sends to live IPC subscribers.
+//! [`log`], each at its level, and, where an IPC subscriber stands, a [`WireLine`] each, which
+//! [`crate::driver::Hub::dispatch_to_subscribers`] sends.
 //!
 //! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
 //! [`super::EngineDriver::dispatch_signal`], and a send on the effects channel, which has no bound,
@@ -14,7 +14,8 @@
 
 use super::EngineDriver;
 use super::ipc::conns::DiagnosticSub;
-use crate::ipc::wire::{WireDiagnostic, WireLevel, WireLine, WireTime};
+use crate::ipc::render::diagnostic::message;
+use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use specter_core::{Diagnostic, Input, ProbeOp, StepOutput, WatchOp, WatchOutcome, WatchResponse};
 use specter_engine::Engine;
 use specter_sensor::FsWatcher;
@@ -78,9 +79,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Log each [`Diagnostic`] as the line `tail` prints, and send that line to live IPC subscribers
     /// through [`crate::driver::Hub::dispatch_to_subscribers`].
     ///
-    /// **One projection a diagnostic.** The log and the stream read one [`WireDiagnostic`]: the log
-    /// formats it only where it takes the line's level, the stream serializes it once for every
-    /// subscriber.
+    /// **Nothing is built for the log.** The log formats a diagnostic only where it takes its level;
+    /// the stream lends each to one line, serialized once for every subscriber.
     ///
     /// **One time a call.** The wall clock is read and rendered once: every line of one engine
     /// emission carries the same `at`, a clone of one `Arc<str>`, whatever each subscriber's delivery
@@ -94,19 +94,18 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// ([`crate::driver::Hub::has_any_subscriber`] → `false`), the stream has no time: the clock is
     /// not read, and no line is built, nor [`diagnostic_sub`] asked, nor `dispatch_to_subscribers`
     /// called. For a `StepOutput` carrying N diagnostics on a quiet daemon this collapses to N
-    /// projections and tracing emits plus one conn-map walk, rather than N times the same walk inside
-    /// the dispatch path's defensive inner gate.
+    /// tracing emits plus one conn-map walk, rather than N times the same walk inside the dispatch
+    /// path's defensive inner gate.
     fn forward_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
         if diagnostics.is_empty() {
             return;
         }
         let stream_at = self.ipc.has_any_subscriber().then(|| WireTime::from(SystemTime::now()));
         for diagnostic in diagnostics {
-            let wire = WireDiagnostic::from(diagnostic);
-            log(&wire);
+            log(diagnostic);
             if let Some(at) = &stream_at {
                 self.ipc.dispatch_to_subscribers(
-                    &WireLine::new(at.clone(), wire),
+                    &WireLine::new(at.clone(), diagnostic),
                     diagnostic_sub(diagnostic),
                 );
             }
@@ -167,15 +166,17 @@ fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
     }
 }
 
-/// Log `wire` as the line `tail` prints, at its level. `tracing` fixes a callsite's level at compile
-/// time, so each level is an arm; the line is formatted where the log takes it, and never else.
-fn log(wire: &WireDiagnostic) {
-    match wire.level() {
-        WireLevel::Error => tracing::error!("{wire}"),
-        WireLevel::Warn => tracing::warn!("{wire}"),
-        WireLevel::Info => tracing::info!("{wire}"),
-        WireLevel::Debug => tracing::debug!("{wire}"),
-        WireLevel::Trace => tracing::trace!("{wire}"),
+/// Log `diagnostic` as `tail` prints its line after its time and level, at the level it is judged
+/// ([`wire::level`]). `tracing` fixes a callsite's level at compile time, so each level is an arm;
+/// the message is formatted where the log takes it, and never else.
+fn log(diagnostic: &Diagnostic) {
+    let message = message(diagnostic);
+    match wire::level(diagnostic) {
+        WireLevel::Error => tracing::error!("{message}"),
+        WireLevel::Warn => tracing::warn!("{message}"),
+        WireLevel::Info => tracing::info!("{message}"),
+        WireLevel::Debug => tracing::debug!("{message}"),
+        WireLevel::Trace => tracing::trace!("{message}"),
     }
 }
 
@@ -184,11 +185,10 @@ fn log(wire: &WireDiagnostic) {
 /// [`Diagnostic`] internals. A Profile-keyed line (`ProfileReaped`, `ReapPendingCancelled`, …) is
 /// about no Sub and reaches unfiltered subscribers only.
 ///
-/// Total over the [`Diagnostic`] enum — a new core variant is a compile error here (the exhaustive
-/// `match` is the structural wall, same discipline as [`crate::ipc::wire::WireDiagnostic::from`]).
-/// The verbose `None`-arm enumeration is deliberate: a future variant carrying a Sub that this
-/// function silently projects to `None` would be a `wait` bug; the exhaustive `match` forces the
-/// author to pick a side at the point of variant introduction.
+/// Total over the [`Diagnostic`] enum — a new core variant is a compile error here. The verbose
+/// `None`-arm enumeration is deliberate: a future variant carrying a Sub that this function silently
+/// projects to `None` would be a `wait` bug; the exhaustive `match` forces the author to pick a side
+/// at the point of variant introduction.
 pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<DiagnosticSub> {
     use Diagnostic as D;
     match diagnostic {
@@ -262,7 +262,6 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
 mod tests {
     use super::{answer_watch_ops, diagnostic_sub, log};
     use crate::driver::ipc::conns::DiagnosticSub;
-    use crate::ipc::wire::WireDiagnostic;
     use crate::testkit::diagnostic_lines;
     use compact_str::CompactString;
     use specter_core::testkit::key;
@@ -326,7 +325,7 @@ mod tests {
         let lines = diagnostic_lines();
         tracing::subscriber::with_default(logged.clone(), || {
             for (diagnostic, _, _) in &lines {
-                log(&WireDiagnostic::from(diagnostic));
+                log(diagnostic);
             }
         });
         let expected: Vec<(Level, String)> = lines
