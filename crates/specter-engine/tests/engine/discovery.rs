@@ -87,7 +87,7 @@ fn settle_minted(
                 Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }),
                 at,
             );
-            for effect in out.effects().iter() {
+            for effect in out.effects() {
                 let _ = engine.step(
                     Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
                     at,

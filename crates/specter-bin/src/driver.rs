@@ -467,17 +467,19 @@ mod tests {
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMetadata, LogConfig};
     use specter_core::testkit::{
-        covered_at, dir_snapshot, dir_snapshot_nested, effect, key, leaf, proven, segment_observed,
+        covered_at, dir_snapshot, dir_snapshot_nested, empty_program, key, leaf, proven,
+        segment_observed,
     };
     use specter_core::{
-        ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EntryKind, EntryStat, FsEvent,
-        FsIdentity, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-        ResourceId, Stamp, StateLabel, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan,
-        WatchFailure, WatchOutcome,
+        ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
+        EntryStat, FsEvent, FsIdentity, ProbeCorrelation, ProbeOutcome, ProbeRequest,
+        ProbeResponse, ProfileId, ResourceId, SpawnSpec, Stamp, StateLabel, Sub, SubAttachAnchor,
+        SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, WatchFailure, WatchOutcome,
     };
     use specter_engine::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_returning,
-        attach_seeded, drain_due, pre_place_dir, probe_requests, profile_of, seed_to_idle, verify,
+        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach,
+        attach_request, attach_returning, attach_seeded, conclude_with, drain_due, pre_place_dir,
+        probe_requests, profile_of, seed_to_idle, verify,
     };
     use specter_engine::{Engine, Input, StepOutput, WatchOp};
     use specter_sensor::FsWatcher;
@@ -2274,18 +2276,41 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
-        let effect = effect();
-        let mut out = StepOutput::default();
-        for correlation in 0..3000 {
-            out.push_effect(Effect { correlation: correlation.into(), ..effect.clone() });
-        }
-        out.sort_for_emission();
+        let names: Vec<String> = (0..3000).map(|file| format!("f{file:04}")).collect();
+        let files: Vec<(&str, EntryKind, u64)> = (1..)
+            .zip(&names)
+            .map(|(inode, name)| (name.as_str(), EntryKind::File, inode))
+            .collect();
+        let checkout = dir_snapshot(&files);
+        let engine = &mut rig.driver.engine;
+        let anchor = pre_place_dir(engine, &["w"]);
+        // No file holds a watch under a mask without `content`, so the fire asks the watcher nothing.
+        let request = SubAttachRequest {
+            events: ClassSet::STRUCTURE,
+            parameters: SubParameters {
+                settle: SETTLE,
+                spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
+            },
+            ..anchor_request("w", SubAttachAnchor::Resource(anchor))
+        };
+        let now = Instant::now();
+        let (_, profile, _) = attach_request(engine, request, now);
+        let seeded = seed_to_idle(engine, profile, &dir_snapshot(&[]), now);
+        let _ = engine.step(
+            Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+            seeded,
+        );
+        let Verify { out, at } =
+            conclude_with(engine, profile, || proven(Arc::clone(&checkout)), seeded);
+        let emitted: Vec<u64> =
+            out.effects().iter().map(|effect| effect.correlation.as_u64()).collect();
+        assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
 
-        assert_eq!(rig.driver.forward(out, Instant::now()), ControlFlow::Continue(()));
+        assert_eq!(rig.driver.forward(out, at), ControlFlow::Continue(()));
 
         let sent: Vec<u64> =
             take_effects(&rig).iter().map(|effect| effect.correlation.as_u64()).collect();
-        assert_eq!(sent, (0..3000).collect::<Vec<_>>());
+        assert_eq!(sent, emitted);
     }
 
     // ============================================================

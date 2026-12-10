@@ -24,7 +24,7 @@ pub use burst::UnwatchedEntries;
 pub use coverage::covers;
 pub use engine::Engine;
 pub use input::Input;
-pub use output::{ProbeOps, SortedEffects, StepOutput, StepOutputParts};
+pub use output::StepOutput;
 pub use probe::ProbeOp;
 pub use timer::TimerEntry;
 pub use watch::{WatchOp, WatchResponse};

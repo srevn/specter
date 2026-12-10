@@ -356,8 +356,8 @@ impl Engine {
     ///
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
-    /// armed slot is enumerated exactly once. Output is [`StepOutput::sort_for_emission`]-sealed
-    /// like every other `StepOutput`-returning entry point — `forward` assumes a resealed value.
+    /// armed slot is enumerated exactly once. Its output is sealed like every other
+    /// `StepOutput`-returning entry point's — `forward` assumes a resealed value.
     #[must_use]
     pub fn cancel_all_probes(&mut self) -> StepOutput {
         let mut out = StepOutput::default();

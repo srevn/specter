@@ -647,7 +647,7 @@ fn config_diff_modified_parameters_rebinds_a_template_and_the_set_it_minted() {
         t2,
     );
     assert!(
-        matches!(&fired.effects()[..], [effect] if Arc::ptr_eq(&effect.program, &program)),
+        matches!(fired.effects(), [effect] if Arc::ptr_eq(&effect.program, &program)),
         "the match's next fire runs the new program; got {:?}",
         fired.effects(),
     );

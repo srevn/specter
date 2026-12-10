@@ -932,24 +932,19 @@ fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     );
     let pending_probe_before = engine.pending_probe_for(profile);
 
-    // Advance past max_settle, the BurstDeadline's instant.
+    // Advance past max_settle, the BurstDeadline's instant. No probe emitted: the stale BurstDeadline
+    // is filtered out, and Awaiting holds no timer.
     let post_burst_deadline = seed_done + Duration::from_millis(10) + MAX_SETTLE * 2;
-    let mut combined = StepOutput::default();
     while let Some(entry) = engine.pop_expired(post_burst_deadline) {
         let timer_out = engine.step(
             Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
             post_burst_deadline,
         );
-        let (_, probe_ops, _, _) = timer_out.into_parts();
-        for op in probe_ops.into_values() {
-            combined.push_probe_op(op);
-        }
+        assert!(
+            timer_out.probe_ops().is_empty(),
+            "stale BurstDeadline in Awaiting does not emit a probe",
+        );
     }
-    // No probe emitted: the stale BurstDeadline is filtered out, and Awaiting holds no timer.
-    assert!(
-        combined.probe_ops().is_empty(),
-        "stale BurstDeadline in Awaiting does not emit a probe",
-    );
     // Phase still Awaiting.
     let phase = match engine.profiles().get(profile).unwrap().state() {
         ProfileState::Active(ActiveBurst::PostFire(burst), _) => &burst.phase,

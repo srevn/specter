@@ -5,8 +5,8 @@
 //!
 //! - **`watch_ops`** — `pub SmallVec<[WatchOp; 2]>`. Sorted by [`WatchOp::resource`]; resealed at
 //!   the boundary by [`StepOutput::sort_for_emission`].
-//! - **`effects`** — private [`SortedEffects`] (`SmallVec`). Sorted by [`Effect::sort_key`]; resealed
-//!   at the boundary by [`StepOutput::sort_for_emission`].
+//! - **`effects`** — private `SmallVec<[Effect; 2]>`. Sorted by [`Effect::sort_key`]; resealed at
+//!   the boundary by [`StepOutput::sort_for_emission`].
 //! - **`probe_ops`** — private [`ProbeOps`] (`BTreeMap`). Order is intrinsic to the [`ProfileId`]
 //!   key; sealed structurally — a per-owner last-writer-wins upsert ([`StepOutput::push_probe_op`])
 //!   makes "at most one op per owner, in owner order" unrepresentable to violate.
@@ -29,35 +29,6 @@ use crate::watch::WatchOp;
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ProfileId};
 use std::collections::BTreeMap;
-
-/// The `effects` stream in emission order.
-///
-/// Append-only from outside the module ([`StepOutput::push_effect`]); the order-establishing `reseal`
-/// and the unsorted `push_unsorted` are module-private. The public view ([`std::ops::Deref`] to
-/// `&[Effect]`) is in sort order once the step that built it reseals it
-/// ([`StepOutput::sort_for_emission`]), as every value a step hands on is, and in push order before.
-#[derive(Clone, Debug, Default)]
-pub struct SortedEffects(SmallVec<[Effect; 2]>);
-
-impl SortedEffects {
-    /// Append without re-establishing order. The companion [`Self::reseal`] restores the invariant
-    /// before the value escapes.
-    fn push_unsorted(&mut self, effect: Effect) {
-        self.0.push(effect);
-    }
-
-    /// Restore the emission order ([`Effect::sort_key`]).
-    fn reseal(&mut self) {
-        self.0.sort_by_key(Effect::sort_key);
-    }
-}
-
-impl std::ops::Deref for SortedEffects {
-    type Target = [Effect];
-    fn deref(&self) -> &[Effect] {
-        &self.0
-    }
-}
 
 /// The `probe_ops` stream as a sealed per-owner map.
 ///
@@ -111,20 +82,20 @@ pub type StepOutputParts = (
 pub struct StepOutput {
     pub watch_ops: SmallVec<[WatchOp; 2]>,
     probe_ops: ProbeOps,
-    effects: SortedEffects,
+    effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
 }
 
 impl StepOutput {
     /// Append an [`Effect`] in unsorted (insertion) order. [`Self::sort_for_emission`] re-establishes
     /// the contract before the value is handed downstream.
-    pub fn push_effect(&mut self, effect: Effect) {
-        self.effects.push_unsorted(effect);
+    pub(crate) fn push_effect(&mut self, effect: Effect) {
+        self.effects.push(effect);
     }
 
     /// The emitted effects: in sort order once the step reseals them, in push order before.
     #[must_use]
-    pub const fn effects(&self) -> &SortedEffects {
+    pub fn effects(&self) -> &[Effect] {
         &self.effects
     }
 
@@ -138,7 +109,7 @@ impl StepOutput {
     /// result drops at the pool exactly as an explicitly cancelled one would. A prober that queued
     /// per-owner instead of displacing would need the Cancel preserved — revisit this map's semantics
     /// before changing that contract.
-    pub fn push_probe_op(&mut self, op: ProbeOp) {
+    pub(crate) fn push_probe_op(&mut self, op: ProbeOp) {
         self.probe_ops.upsert(op);
     }
 
@@ -155,28 +126,28 @@ impl StepOutput {
     /// Zero-copy — every stream moves out.
     #[must_use]
     pub fn into_parts(self) -> StepOutputParts {
-        (self.watch_ops, self.probe_ops.0, self.effects.0, self.diagnostics)
+        (self.watch_ops, self.probe_ops.0, self.effects, self.diagnostics)
     }
 
     /// Seal the order-determined streams: `watch_ops` by [`WatchOp::resource`], `effects` by
     /// [`Effect::sort_key`]. `probe_ops` is key-ordered by construction (no reseal); `diagnostics`
     /// follow insertion order (not part of the contract).
-    pub fn sort_for_emission(&mut self) {
+    pub(crate) fn sort_for_emission(&mut self) {
         self.watch_ops.sort_by_key(WatchOp::resource);
-        self.effects.reseal();
+        self.effects.sort_by_key(Effect::sort_key);
     }
 }
 
 /// Takes later steps' outputs into this one, in their order: their watch ops, Effects and diagnostics
 /// after these, and a later op for an owner in the place of an earlier one — submission is
-/// displacement ([`StepOutput::push_probe_op`]). Then reseals, and the sort is stable, so a slot's
-/// watch ops stay in the order their steps emitted them.
+/// displacement. Then reseals, and the sort is stable, so a slot's watch ops stay in the order their
+/// steps emitted them.
 impl Extend<Self> for StepOutput {
     fn extend<I: IntoIterator<Item = Self>>(&mut self, later: I) {
         for Self { watch_ops, probe_ops, effects, diagnostics } in later {
             self.watch_ops.extend(watch_ops);
             self.probe_ops.0.extend(probe_ops.0);
-            self.effects.0.extend(effects.0);
+            self.effects.extend(effects);
             self.diagnostics.extend(diagnostics);
         }
         self.sort_for_emission();
