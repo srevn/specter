@@ -256,11 +256,9 @@ impl WireLine {
 /// over an invariant-by-construction RFC 3339 token, the level's word, and the diagnostic flattened
 /// beside them — every [`WireDiagnostic`] variant a struct, as `#[serde(flatten)]` needs, of
 /// [`WireId`]s, `Wire*` derives, [`CompactString`]s and [`WirePath`]s as quoted strings, and
-/// primitives. No field uses a `serialize_with` adapter that could return `Err`. Marks the fan-out
-/// ([`crate::driver::Hub::dispatch_to_subscribers`]), the back-pressure `_missed` marker's flush
-/// (`crate::driver::ipc::conns::ConnState::try_dispatch_diagnostic`) and the client `tail -o json`
-/// re-emit ([`crate::ipc::client::tail`]) safe for [`crate::ipc::framing::encode_line`] without an
-/// `.expect`-at-a-distance.
+/// primitives. No field uses a `serialize_with` adapter that could return `Err`. Every shape a line
+/// takes is a row of `testkit::diagnostic_lines`, which `a_diagnostic_crosses_the_wire_as_its_line`
+/// writes through [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for WireLine {}
 
 /// How loud a line is: the level the daemon's log takes it at, which `tail` prints and paints.
@@ -2472,6 +2470,7 @@ mod tests {
         WireResourceKind, WireSome, WireSpliceFailureCause, WireStateLabel, WireTime,
         WireUnwatchableKind, WireWindowTrigger,
     };
+    use crate::ipc::framing::encode_line;
     use crate::testkit::{diagnostic_lines, stream_lines};
     use serde_json::Value;
     use specter_core::{
@@ -2570,13 +2569,14 @@ mod tests {
     }
 
     /// Each diagnostic crosses the wire as the line the table spells for it, each field under its
-    /// own key.
+    /// own key, in the bytes the fan-out frames: no shape a line takes fails to serialize.
     #[test]
     fn a_diagnostic_crosses_the_wire_as_its_line() {
         let at = WireTime::from(UNIX_EPOCH);
         for (diagnostic, line, _) in diagnostic_lines() {
-            let projected = WireLine::new(at.clone(), WireDiagnostic::from(&diagnostic));
-            assert_eq!(serde_json::to_value(projected).expect("serialize"), line, "{diagnostic:?}");
+            let bytes = encode_line(&WireLine::new(at.clone(), WireDiagnostic::from(&diagnostic)));
+            let written: Value = serde_json::from_slice(&bytes).expect("a line is JSON");
+            assert_eq!(written, line, "{diagnostic:?}");
         }
     }
 
