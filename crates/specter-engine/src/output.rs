@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 /// via [`ProbeOps::iter`] or, at the terminal drain, [`StepOutput::into_parts`]. An empty map does
 /// not allocate (the common case), so the sealed shape is lighter on the hot `StepOutput` than
 /// always-resident inline slots would be.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ProbeOps(BTreeMap<ProfileId, ProbeOp>);
 
 impl ProbeOps {
@@ -78,7 +78,7 @@ pub type StepOutputParts = (
     SmallVec<[Diagnostic; 2]>,
 );
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub struct StepOutput {
     pub watch_ops: SmallVec<[WatchOp; 2]>,
     probe_ops: ProbeOps,

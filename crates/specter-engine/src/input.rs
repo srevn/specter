@@ -7,7 +7,7 @@ use specter_core::{
 };
 use std::time::Duration;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Input {
     FsEvent {
         resource: ResourceId,
