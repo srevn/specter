@@ -439,12 +439,12 @@ pub(crate) struct ListRow {
     pub(crate) reaction: Option<WireReactionKind>,
     /// Disable-source discriminator. `None` for attached rows.
     pub(crate) disabled: Option<DisabledSource>,
-    /// `SubId` projection. `None` for non-attached rows.
+    /// The Sub, by its number. `None` for non-attached rows.
     pub(crate) sub: Option<SubId>,
-    /// `ProfileId` projection of the Sub's hosting Profile. `None` for non-attached rows.
+    /// The Sub's hosting Profile. `None` for non-attached rows.
     pub(crate) profile: Option<ProfileId>,
-    /// `Sub::minted_by()` projection — `Some(_)` iff a template minted the Sub, `None` for
-    /// operator-declared Subs (templates included) and for non-attached rows.
+    /// `Sub::minted_by()` — `Some(_)` iff a template minted the Sub, `None` for operator-declared
+    /// Subs (templates included) and for non-attached rows.
     pub(crate) minted_by: Option<SubId>,
 }
 
@@ -496,9 +496,9 @@ impl InfallibleSerialize for ResponsePayload {}
 pub(crate) struct SubDetails {
     /// Operator-facing name.
     pub(crate) name: String,
-    /// `SubId` projection.
+    /// The Sub, by its number.
     pub(crate) sub: SubId,
-    /// Hosting `ProfileId` projection.
+    /// The Sub's hosting Profile.
     pub(crate) profile: ProfileId,
     /// The state and what it waits for, flattened — see [`WireState`]. `None` signals an
     /// engine-invariant breach: the attached Sub's Profile is gone, as [`ListRow::state`] says it,
@@ -515,9 +515,9 @@ pub(crate) struct SubDetails {
     /// `Sub::settle().as_millis()` — this Sub's own debounce. On a `mint` row this is the discovery
     /// walk's debounce, distinct from the template knob `minted_settle_ms` the minted Subs inherit.
     pub(crate) settle_ms: u64,
-    /// `Sub::minted_by()` projection — `Some(_)` iff a template minted the Sub, naming it apart from
-    /// a declared Sub on the same anchor. Top-level rather than `spawn` payload: it is Sub identity,
-    /// not reaction state.
+    /// `Sub::minted_by()` — `Some(_)` iff a template minted the Sub, naming it apart from a declared
+    /// Sub on the same anchor. Top-level rather than `spawn` payload: it is Sub identity, not
+    /// reaction state.
     pub(crate) minted_by: Option<SubId>,
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
@@ -596,7 +596,7 @@ impl From<&WireState> for StateLabel {
 #[serde(tag = "reaction", rename_all = "snake_case")]
 pub(crate) enum WireReaction {
     Spawn {
-        /// `SpawnSpec.scope` projection.
+        /// `SpawnSpec.scope`.
         scope: EffectScope,
         /// The Profile's `max_settle`, shared by each Sub on it.
         max_settle_ms: u64,
