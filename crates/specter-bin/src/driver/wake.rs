@@ -54,30 +54,32 @@ impl WakeHandle {
 /// `Disconnected` (for the actuator's sink, [`super::reactor::DrainedTick::actuator_gone`]). A wake
 /// before the close could find the channel empty, and the driver would sleep on past the end.
 pub(crate) struct WakingSink<T> {
-    /// Taken by the drop, so the channel closes before its wake.
-    tx: Option<Sender<T>>,
-    waker: WakeHandle,
+    tx: Sender<T>,
+    /// Declared after `tx`: fields drop in declaration order, so the channel has closed by the time
+    /// this wakes the driver.
+    waker: WakeGuard,
 }
 
 impl<T> WakingSink<T> {
     pub(crate) const fn new(tx: Sender<T>, waker: WakeHandle) -> Self {
-        Self { tx: Some(tx), waker }
+        Self { tx, waker: WakeGuard(waker) }
     }
 
     /// Put `message` on the channel, then wake the driver: woken first, the driver could find the
     /// channel empty and sleep on past it.
     pub(crate) fn send(&self, message: T) -> Result<(), SendError> {
-        let tx = self.tx.as_ref().ok_or(SendError)?;
-        tx.send(message).map_err(|_| SendError)?;
-        let _ = self.waker.wake();
+        self.tx.send(message).map_err(|_| SendError)?;
+        let _ = self.waker.0.wake();
         Ok(())
     }
 }
 
-impl<T> Drop for WakingSink<T> {
+/// Pulses its wake once more when dropped.
+struct WakeGuard(WakeHandle);
+
+impl Drop for WakeGuard {
     fn drop(&mut self) {
-        self.tx.take();
-        let _ = self.waker.wake();
+        let _ = self.0.wake();
     }
 }
 
@@ -161,19 +163,20 @@ mod tests {
     // [`Arc<mio::Waker>`] refcount ≥ 1 across the [`WakingSink`]'s drop edge — which mio's contract
     // requires for the post-drop wake to be observable.
     //
-    // Without the clone the sink's [`Drop`] runs while holding the sole reference; on Linux that
-    // closes the Waker's eventfd inside the Drop body and the pending wake-write is lost (Linux
-    // auto-deregisters closed fds from epoll's interest and ready lists). On macOS the `EVFILT_USER`
-    // trigger queues on the kqueue's own state and survives the filter teardown, so the same setup
-    // passes on macOS even without the clone — passing for the wrong reason.
+    // Without the clone the sink's drop runs while holding the sole reference; on Linux that closes
+    // the Waker's eventfd as the drop ends and the pending wake-write is lost (Linux auto-deregisters
+    // closed fds from epoll's interest and ready lists). On macOS the `EVFILT_USER` trigger queues
+    // on the kqueue's own state and survives the filter teardown, so the same setup passes on macOS
+    // even without the clone — passing for the wrong reason.
 
     /// Constructing a [`WakingSink`] and dropping it closes the paired
     /// [`crossbeam::channel::Receiver`] *and* pulses the `mio::Waker` exactly once — the production
     /// actuator-gone signal.
     ///
-    /// The test isolates the close-then-wake ordering: any queued message must drain cleanly
-    /// (`Ok(_)`) BEFORE the receiver observes `Disconnected`, and the post-drop `Poll::poll` must
-    /// return immediately with `TOKEN_WAKER` ready (proving the Drop-fired wake edge landed).
+    /// Any queued message must drain cleanly (`Ok(_)`) BEFORE the receiver observes `Disconnected`,
+    /// and the post-drop `Poll::poll` must return immediately with `TOKEN_WAKER` ready (proving the
+    /// Drop-fired wake edge landed). Which of the two comes first is the order the sink's fields
+    /// drop in: on one thread both have happened before the test can look.
     #[test]
     fn drop_closes_channel_then_pulses_wake() {
         let mut poll = Poll::new().expect("Poll");
