@@ -12,6 +12,7 @@
 //! The surface is argv-only — no shell variant.
 
 use crate::burst::RunEnd;
+use crate::diagnostic::MintEntry;
 use crate::ids::{ProfileId, ResourceId, SubId};
 use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
@@ -136,18 +137,6 @@ pub struct FireHistory {
     /// a first run has ended. A run its Profile's park dropped mid-way ends nowhere, so it can be
     /// older than [`Self::last_fired_at`] with no run in flight.
     pub last_run: Option<(Instant, RunEnd)>,
-}
-
-/// How a terminus entered a template's match set — what a mint's Seed owes, and what
-/// [`crate::Diagnostic::DiscoveryMinted`] says of it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MintEntry {
-    /// Found by an enumeration — before the template holds a certified set, or in a branch the daemon
-    /// could not read until now. It may predate the watch, so its Seed pins cold.
-    Enumerated,
-    /// Missing from a set the template held certified, in a branch the daemon had read: it appeared
-    /// under watch, and its Seed owes the first fire.
-    Appeared,
 }
 
 /// A line a template makes once in its lifetime ([`SubRegistry::narrate_once`]).

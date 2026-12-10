@@ -1,9 +1,9 @@
 //! One fire cycle of a Profile: its two sides across the fire, their phases and timers, and the
 //! verdict a walk's answer folds to.
 
-use crate::diagnostic::SubRef;
+use crate::diagnostic::{SubRef, WindowTrigger};
 use crate::diff::{Diff, EntryRef};
-use crate::effect::Termination;
+use crate::effect::{Failures, Termination};
 use crate::ids::{CorrelationId, ResourceId, TimerId};
 use crate::input::FsEvent;
 use crate::op::{ProofAuthority, ProofObligation};
@@ -555,13 +555,6 @@ pub struct SubRun {
     failures: Option<Failures>,
 }
 
-/// How many of a Sub's commands of one fire failed, and how the last of them ended.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct Failures {
-    pub count: NonZeroU32,
-    pub last: Termination,
-}
-
 /// How a Sub's commands of one fire ended: how many there were, and the failures among them.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct RunEnd {
@@ -657,15 +650,6 @@ pub enum AwaitVerdict {
     /// No run awaits it: the Profile is not `Active(PostFire(Awaiting))`, or no share of the run it
     /// awaits holds this Effect — another run's, or one whose share has ended.
     Unawaited,
-}
-
-/// What last asked a burst for quiet.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum WindowTrigger {
-    /// The kernel spoke: an event, a bind's finding, or the listing a first-seen entry came by.
-    Event,
-    /// A read found what the kernel had not said.
-    Surprise,
 }
 
 /// When a burst's window last opened, by what, and at which entry. The window closes a `settle` after

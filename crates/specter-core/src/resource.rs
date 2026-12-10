@@ -25,7 +25,7 @@
 //! setter would buy nothing.
 
 use crate::ids::{ProfileId, ResourceId};
-use crate::snapshot::EntryKind;
+use crate::snapshot::ResourceKind;
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -104,9 +104,9 @@ pub struct Resource {
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` and descent scaffolds start
     /// here. The engine writes the classified kind via [`crate::Tree::set_kind`] once a probe
     /// response or reconcile pass observes the inode; a slot read as a symlink or a special file
-    /// stays `Unknown` ([`UnwatchableKind`]), so an attach descends to it rather than taking it for
-    /// an anchor or a prefix. Read via [`Resource::kind`] (returns `Option<ResourceKind>`, with
-    /// `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown → File).
+    /// stays `Unknown` ([`crate::UnwatchableKind`]), so an attach descends to it rather than taking
+    /// it for an anchor or a prefix. Read via [`Resource::kind`] (returns `Option<ResourceKind>`,
+    /// with `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown → File).
     pub(crate) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
@@ -118,47 +118,6 @@ pub struct Resource {
     /// [`ContribKey`], so removal is O(log k) by key, not O(registry).
     pub(crate) contributions: BTreeMap<ContribKey, ClassSet>,
     pub role: ResourceRole,
-}
-
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum ResourceKind {
-    File,
-    Dir,
-    #[default]
-    Unknown,
-}
-
-/// An entry no watch is put on, and so no kind of slot: a watch witnesses a regular file's bytes or
-/// a directory's entries, and these hold neither.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum UnwatchableKind {
-    Symlink,
-    /// A FIFO, a socket or a device.
-    Special,
-}
-
-impl TryFrom<EntryKind> for ResourceKind {
-    type Error = UnwatchableKind;
-
-    fn try_from(kind: EntryKind) -> Result<Self, UnwatchableKind> {
-        match kind {
-            EntryKind::File => Ok(Self::File),
-            EntryKind::Dir => Ok(Self::Dir),
-            EntryKind::Symlink => Err(UnwatchableKind::Symlink),
-            EntryKind::Special => Err(UnwatchableKind::Special),
-        }
-    }
-}
-
-impl ResourceKind {
-    /// File-shape for a slot not yet classified: [`Self::Unknown`] collapses to [`Self::File`].
-    #[must_use]
-    pub const fn effective(self) -> Self {
-        match self {
-            Self::Unknown => Self::File,
-            other => other,
-        }
-    }
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]

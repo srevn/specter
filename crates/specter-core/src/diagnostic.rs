@@ -1,13 +1,10 @@
 //! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
-use crate::burst::{Failures, WindowTrigger};
-use crate::effect::EffectOutcome;
+use crate::effect::{EffectOutcome, Failures};
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::input::FsEvent;
 use crate::op::{ProbeFailure, WatchFailure};
-use crate::profile::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
-use crate::resource::{ResourceKind, UnwatchableKind};
-use crate::sub::MintEntry;
+use crate::snapshot::{ResourceKind, UnwatchableKind};
 use compact_str::CompactString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -57,6 +54,27 @@ pub enum BurstHelper {
     /// `Engine::transition_to_rebasing` — Awaiting → Rebasing: the run is over, and its one read is
     /// sent.
     TransitionToRebasing,
+}
+
+/// Variant tag for [`crate::ProfileState`], carried on diagnostics that report state-machine routing
+/// breaches without copying the payload.
+///
+/// The five variants match the routing classes the engine's burst helpers branch on. They are coarser
+/// than the full state enum (`Active(PreFire(Batching{settle_timer}))` collapses to `ActivePreFire`)
+/// — for diagnostic triage; see [`crate::StateLabel`] for operator display. Stable against future
+/// phase additions.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ProfileStateDiscriminant {
+    /// [`crate::ProfileState::Idle`].
+    Idle,
+    /// [`crate::ProfileState::Parked`].
+    Parked,
+    /// [`crate::ProfileState::Pending`].
+    Pending,
+    /// [`crate::ProfileState::Active`] with [`crate::ActiveBurst::PreFire`].
+    ActivePreFire,
+    /// [`crate::ProfileState::Active`] with [`crate::ActiveBurst::PostFire`].
+    ActivePostFire,
 }
 
 /// Structural cause behind a [`Diagnostic::SpliceCrossedUncovered`] emission.
@@ -120,6 +138,78 @@ pub enum DetachReason {
     TemplateDetached,
 }
 
+/// Trigger that drove a Profile's reap, threaded into [`Diagnostic::ProfileReaped`]. Two paths
+/// converge on the same `reap_profile` machinery:
+///
+/// - [`Self::Immediate`]: `detach_sub` on an Idle/Pending Profile whose last Sub just detached. No
+///   burst to wait on, so reap runs inline.
+/// - [`Self::DeferredFromBurst`]: `finish_burst_to_idle` honouring the [`crate::BurstFinish::Reap`]
+///   directive at burst-end. The Profile spent time as a zombie burst before reaching reap.
+///
+/// Operators distinguish the two for incident triage: a flood of `DeferredFromBurst` reaps signals
+/// churn on Active Profiles, whereas `Immediate` is the steady-state detach path.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum ReapTrigger {
+    /// Reap runs inline at refcount→0 — no burst to drain.
+    Immediate,
+    /// Reap runs at burst-end via [`crate::BurstFinish::Reap`] honour.
+    DeferredFromBurst,
+}
+
+/// Why a descent began ([`crate::DescentState::entry`]); its witness starts from it
+/// ([`crate::DescentState::new`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DescentEntry {
+    /// A watch attached through a path the tree does not hold.
+    Attach,
+    /// The anchor was seen to go.
+    Loss,
+    /// A parked watch tries its anchor again.
+    Park,
+}
+
+/// What a descent has observed of its anchor's appearance ([`crate::DescentState::witness`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DescentWitness {
+    /// No probe has seen the anchor's path incomplete: what a terminus finds may have been there
+    /// all along, so its Seed pins cold.
+    Unobserved,
+    /// A probe saw the path incomplete, or the prefix's own departure did; one finding the awaited
+    /// segment present completes the witness.
+    Absent,
+    /// The anchor's appearance was observed — an absence, then a presence; or the loss that entered
+    /// the descent, which is the absence half itself. The terminus's Seed owes a fire.
+    Appeared,
+}
+
+/// How an [`crate::AbsorbWindow`] retires.
+///
+/// Set by [`crate::Profile::arm_absorb`] from the operator's `absorb` signal: a bare `absorb` (no
+/// duration) is [`Self::ConsumeOnFirst`] — a one-shot cover for the single expected replication;
+/// `absorb --for <dur>` is [`Self::PersistUntil`] — a time-boxed window covering a run of them.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum AbsorbMode {
+    /// Retire on the first *folded fire*. The window clears the moment a would-have-fired burst
+    /// folds. A burst whose view equals its baseline would have run nothing, and does **not** consume
+    /// it — the window survives for the first burst that would genuinely have fired.
+    ConsumeOnFirst,
+    /// Persist until `expiry`, folding every fireable burst in between. Untouched by burst completion
+    /// — rides across sequential bursts and goes inert by time alone.
+    PersistUntil,
+}
+
+/// How a terminus entered a template's match set — what a mint's Seed owes, and what
+/// [`Diagnostic::DiscoveryMinted`] says of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MintEntry {
+    /// Found by an enumeration — before the template holds a certified set, or in a branch the daemon
+    /// could not read until now. It may predate the watch, so its Seed pins cold.
+    Enumerated,
+    /// Missing from a set the template held certified, in a branch the daemon had read: it appeared
+    /// under watch, and its Seed owes the first fire.
+    Appeared,
+}
+
 /// Who a line about a Sub the engine holds is about, as the step that made the line held it: a reader
 /// after the step cannot ask the registry, which the same step may have taken the Sub out of.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,6 +219,15 @@ pub struct SubRef {
     pub name: CompactString,
     /// The template that minted it; `None` for a declared Sub.
     pub minted_by: Option<SubId>,
+}
+
+/// What last asked a burst for quiet.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum WindowTrigger {
+    /// The kernel spoke: an event, a bind's finding, or the listing a first-seen entry came by.
+    Event,
+    /// A read found what the kernel had not said.
+    Surprise,
 }
 
 /// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
@@ -329,10 +428,10 @@ pub enum Diagnostic {
     ReapPendingCancelled { profile: ProfileId },
     /// A Profile was reaped — its [`crate::ProfileMap`] entry is gone, every watch contribution
     /// released. `via` distinguishes the trigger so operators can tell a steady-state detach
-    /// ([`crate::ReapTrigger::Immediate`]) from a deferred burst-end reap
-    /// ([`crate::ReapTrigger::DeferredFromBurst`], honouring a prior [`crate::BurstFinish::Reap`]).
+    /// ([`ReapTrigger::Immediate`]) from a deferred burst-end reap
+    /// ([`ReapTrigger::DeferredFromBurst`], honouring a prior [`crate::BurstFinish::Reap`]).
     /// Informational — not an error.
-    ProfileReaped { profile: ProfileId, via: crate::ReapTrigger },
+    ProfileReaped { profile: ProfileId, via: ReapTrigger },
     /// A Profile entered [`crate::ProfileState::Parked`] — anchorless, awaiting recovery or operator
     /// action. Emitted once per operational park entry (a path-fatal probe failure, a kernel watch
     /// rejection purge, a descent-prefix purge / abandon, an observed loss with no recovery parent);

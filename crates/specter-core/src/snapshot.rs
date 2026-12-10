@@ -410,6 +410,51 @@ const fn entry_kind_from_flags(is_file: bool, is_symlink: bool) -> EntryKind {
 }
 
 // ---------------------------------------------------------------------------
+// ResourceKind
+// ---------------------------------------------------------------------------
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum ResourceKind {
+    File,
+    Dir,
+    #[default]
+    Unknown,
+}
+
+/// An entry no watch is put on, and so no kind of slot: a watch witnesses a regular file's bytes or
+/// a directory's entries, and these hold neither.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum UnwatchableKind {
+    Symlink,
+    /// A FIFO, a socket or a device.
+    Special,
+}
+
+impl TryFrom<EntryKind> for ResourceKind {
+    type Error = UnwatchableKind;
+
+    fn try_from(kind: EntryKind) -> Result<Self, UnwatchableKind> {
+        match kind {
+            EntryKind::File => Ok(Self::File),
+            EntryKind::Dir => Ok(Self::Dir),
+            EntryKind::Symlink => Err(UnwatchableKind::Symlink),
+            EntryKind::Special => Err(UnwatchableKind::Special),
+        }
+    }
+}
+
+impl ResourceKind {
+    /// File-shape for a slot not yet classified: [`Self::Unknown`] collapses to [`Self::File`].
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        match self {
+            Self::Unknown => Self::File,
+            other => other,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // DirChild
 // ---------------------------------------------------------------------------
 

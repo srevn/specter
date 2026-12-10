@@ -27,18 +27,20 @@ mod sub;
 mod tree;
 
 pub use burst::{
-    ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet,
-    PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual,
-    Run, RunEnd, StableReason, SubRun, TimerKind, Window, WindowOpening, WindowReopening,
-    WindowTrigger, quiescence_verdict, reopens,
+    ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFireBurst,
+    PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
+    StableReason, SubRun, TimerKind, Window, WindowOpening, WindowReopening, quiescence_verdict,
+    reopens,
 };
 pub use diagnostic::{
-    BurstHelper, ClaimKind, DetachReason, Diagnostic, ForcedWindow, LossyPath, SpliceFailureCause,
-    SubRef,
+    AbsorbMode, BurstHelper, ClaimKind, DescentEntry, DescentWitness, DetachReason, Diagnostic,
+    ForcedWindow, LossyPath, MintEntry, ProfileStateDiscriminant, ReapTrigger, SpliceFailureCause,
+    SubRef, WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
-    Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, SendError, Termination,
+    Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, Failures, SendError,
+    Termination,
 };
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use inode::FsIdentity;
@@ -51,25 +53,24 @@ pub use output::{ProbeOps, SortedEffects, StepOutput, StepOutputParts};
 pub use pattern::{PatternError, PatternSpec};
 pub use probe::ProbeSlot;
 pub use profile::{
-    AbsorbMode, AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentEntry, DescentRemaining,
-    DescentState, DescentWitness, DetachLifecycle, Profile, ProfileMap, ProfileState,
-    ProfileStateDiscriminant, ReapTrigger, StateLabel,
+    AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentRemaining, DescentState,
+    DetachLifecycle, Profile, ProfileMap, ProfileState, StateLabel,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
-pub use resource::{ContribKey, Resource, ResourceKind, ResourceRole, UnwatchableKind};
+pub use resource::{ContribKey, Resource, ResourceRole};
 pub use scan::{
     DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, ScanPath,
     SubtreeScan, SubtreeScanBuilder,
 };
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
-    SpliceResult, Stamp, TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, keeping, splice,
-    subtree_at_dir,
+    ResourceKind, SpliceResult, Stamp, TreeSnapshot, UnwatchableKind, diff_dir_pair, diff_leaf,
+    diff_tree, keeping, splice, subtree_at_dir,
 };
 pub use sub::{
-    ClassSet, EffectScope, FireHistory, MintEntry, MintNarration, MintSpec, MintState, Reaction,
-    RemovedSub, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters,
-    SubRegistry, SubRegistryDiff,
+    ClassSet, EffectScope, FireHistory, MintNarration, MintSpec, MintState, Reaction, RemovedSub,
+    SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry,
+    SubRegistryDiff,
 };
 pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, Tree, TreePath};
 

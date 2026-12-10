@@ -9,13 +9,13 @@ use crate::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
     Residual, TimerKind,
 };
+use crate::diagnostic::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
 use crate::diff::Diff;
 use crate::effect::Termination;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
-use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::scan::{ProfileIdentity, ScanConfig};
-use crate::snapshot::TreeSnapshot;
+use crate::snapshot::{ResourceKind, TreeSnapshot, UnwatchableKind};
 use crate::sub::ClassSet;
 use crate::tree::Tree;
 use compact_str::CompactString;
@@ -63,24 +63,6 @@ pub enum DetachLifecycle {
     ReapNow,
     /// Profile has an Active burst — mark for reap, drain runs first.
     DeferToBurstEnd,
-}
-
-/// Trigger that drove a Profile's reap, threaded into [`crate::Diagnostic::ProfileReaped`]. Two paths
-/// converge on the same `reap_profile` machinery:
-///
-/// - [`Self::Immediate`]: `detach_sub` on an Idle/Pending Profile whose last Sub just detached. No
-///   burst to wait on, so reap runs inline.
-/// - [`Self::DeferredFromBurst`]: `finish_burst_to_idle` honouring the [`BurstFinish::Reap`]
-///   directive at burst-end. The Profile spent time as a zombie burst before reaching reap.
-///
-/// Operators distinguish the two for incident triage: a flood of `DeferredFromBurst` reaps signals
-/// churn on Active Profiles, whereas `Immediate` is the steady-state detach path.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum ReapTrigger {
-    /// Reap runs inline at refcount→0 — no burst to drain.
-    Immediate,
-    /// Reap runs at burst-end via [`BurstFinish::Reap`] honour.
-    DeferredFromBurst,
 }
 
 /// Profile state machine.
@@ -424,27 +406,6 @@ impl ProfileState {
     }
 }
 
-/// Variant tag for [`ProfileState`], carried on diagnostics that report state-machine routing
-/// breaches without copying the payload.
-///
-/// The five variants match the routing classes the engine's burst helpers branch on. They are coarser
-/// than the full state enum (`Active(PreFire(Batching{settle_timer}))` collapses to `ActivePreFire`)
-/// — for diagnostic triage; see [`StateLabel`] for operator display. Stable against future phase
-/// additions.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ProfileStateDiscriminant {
-    /// [`ProfileState::Idle`].
-    Idle,
-    /// [`ProfileState::Parked`].
-    Parked,
-    /// [`ProfileState::Pending`].
-    Pending,
-    /// [`ProfileState::Active`] with [`ActiveBurst::PreFire`].
-    ActivePreFire,
-    /// [`ProfileState::Active`] with [`ActiveBurst::PostFire`].
-    ActivePostFire,
-}
-
 /// Operator-display label for a [`ProfileState`] — the eight visible phases an operator reading
 /// `specter status` / `specter list` would expect to see.
 ///
@@ -476,31 +437,6 @@ pub enum StateLabel {
     Awaiting,
     /// [`PostFirePhase::Rebasing`] — the run's one read.
     Rebasing,
-}
-
-/// Why a descent began ([`DescentState::entry`]); its witness starts from it ([`DescentState::new`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DescentEntry {
-    /// A watch attached through a path the tree does not hold.
-    Attach,
-    /// The anchor was seen to go.
-    Loss,
-    /// A parked watch tries its anchor again.
-    Park,
-}
-
-/// What a descent has observed of its anchor's appearance ([`DescentState::witness`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DescentWitness {
-    /// No probe has seen the anchor's path incomplete: what a terminus finds may have been there
-    /// all along, so its Seed pins cold.
-    Unobserved,
-    /// A probe saw the path incomplete, or the prefix's own departure did; one finding the awaited
-    /// segment present completes the witness.
-    Absent,
-    /// The anchor's appearance was observed — an absence, then a presence; or the loss that entered
-    /// the descent, which is the absence half itself. The terminus's Seed owes a fire.
-    Appeared,
 }
 
 /// State for a Profile undergoing pending-path descent.
@@ -1079,22 +1015,6 @@ struct TreeContributions {
     /// `discard_anchor_state`; released only by reap / a refused watch op's purge. A stale cache
     /// here leaks the old parent's `+1`.
     watch_root_parent: Option<ResourceId>,
-}
-
-/// How an [`AbsorbWindow`] retires.
-///
-/// Set by [`Profile::arm_absorb`] from the operator's `absorb` signal: a bare `absorb` (no duration)
-/// is [`Self::ConsumeOnFirst`] — a one-shot cover for the single expected replication; `absorb --for
-/// <dur>` is [`Self::PersistUntil`] — a time-boxed window covering a run of them.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum AbsorbMode {
-    /// Retire on the first *folded fire*. The window clears the moment a would-have-fired burst
-    /// folds. A burst whose view equals its baseline would have run nothing, and does **not** consume
-    /// it — the window survives for the first burst that would genuinely have fired.
-    ConsumeOnFirst,
-    /// Persist until `expiry`, folding every fireable burst in between. Untouched by burst completion
-    /// — rides across sequential bursts and goes inert by time alone.
-    PersistUntil,
 }
 
 /// Operator `absorb` window — the per-Profile record of intent that *outlives* individual bursts (a
@@ -2142,10 +2062,11 @@ mod tests {
     use crate::inode::FsIdentity;
     use crate::pattern::PatternSpec;
     use crate::probe::ProbeSlot;
-    use crate::resource::{ResourceKind, ResourceRole};
+    use crate::resource::ResourceRole;
     use crate::scan::hash_config;
     use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
+    use crate::snapshot::ResourceKind;
     use crate::snapshot::{ChildEntry, DirMetadata, DirSnapshot, LeafEntry, TreeSnapshot};
     use crate::tree::Tree;
     use compact_str::CompactString;
@@ -2622,7 +2543,7 @@ mod tests {
 
         assert_eq!(
             profile.kind(),
-            Some(crate::resource::ResourceKind::Dir),
+            Some(crate::snapshot::ResourceKind::Dir),
             "kind is the sum discriminant after the graft",
         );
         assert!(profile.view_dir().is_some(), "Dir view borrowable");
@@ -2637,7 +2558,7 @@ mod tests {
 
         profile.install_view_file(empty_leaf_entry());
 
-        assert_eq!(profile.kind(), Some(crate::resource::ResourceKind::File));
+        assert_eq!(profile.kind(), Some(crate::snapshot::ResourceKind::File));
         assert!(matches!(profile.view(), Some(TreeSnapshot::File(_))));
         assert!(profile.view_dir().is_none(), "File has no Dir borrow");
     }
@@ -2742,8 +2663,8 @@ mod tests {
     use crate::burst::{
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
         PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, WindowOpening,
-        WindowTrigger,
     };
+    use crate::diagnostic::WindowTrigger;
     use crate::ids::{CorrelationId, ProbeCorrelation};
     use crate::op::ProofObligation;
     use crate::testkit::{
@@ -3297,7 +3218,7 @@ mod tests {
 
         let asked = crate::burst::WindowOpening {
             at: Instant::now(),
-            by: crate::burst::WindowTrigger::Event,
+            by: crate::diagnostic::WindowTrigger::Event,
             path: None,
         };
         profile.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);

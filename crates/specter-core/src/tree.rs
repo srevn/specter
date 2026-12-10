@@ -14,7 +14,8 @@
 //! Borrow<str>`), and a segment string is materialised only when a slot is actually created.
 
 use crate::ids::{ProfileId, ResourceId};
-use crate::resource::{ContribKey, Resource, ResourceKind, ResourceRole};
+use crate::resource::{ContribKey, Resource, ResourceRole};
+use crate::snapshot::ResourceKind;
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use slotmap::SlotMap;

@@ -19,7 +19,7 @@
 
 use crate::hash::hasher;
 use crate::pattern::PatternSpec;
-use crate::resource::ResourceKind;
+use crate::snapshot::ResourceKind;
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use globset::{Glob, GlobMatcher};

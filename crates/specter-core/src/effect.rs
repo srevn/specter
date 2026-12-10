@@ -12,9 +12,10 @@
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, ProfileId, ResourceId, SubId};
 use crate::program::ActionProgram;
-use crate::resource::ResourceKind;
+use crate::snapshot::ResourceKind;
 use compact_str::CompactString;
 use std::borrow::Cow;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -182,6 +183,13 @@ pub enum Termination {
     /// Told to stop by the daemon, however its process then ended: a process that traps the signal
     /// and exits 0 may have left its work unfinished.
     Stopped,
+}
+
+/// How many of a Sub's commands of one fire failed, and how the last of them ended.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Failures {
+    pub count: NonZeroU32,
+    pub last: Termination,
 }
 
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
