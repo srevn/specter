@@ -331,21 +331,6 @@ mod tests {
         }
     }
 
-    /// A field with no value is left out of the line, where the table's lines each print theirs.
-    #[test]
-    fn a_field_with_no_value_is_left_out() {
-        let mut rendered = String::new();
-        let declared = WireDiagnostic::SubAttached {
-            sub: WireSubRef { sub: WireId(1), name: "watch".into(), minted_by: None },
-            profile: WireId(2),
-        };
-        render(&mut rendered, &WireLine::new(WireTime::from(UNIX_EPOCH), declared), Styler::Plain);
-        assert_eq!(
-            rendered,
-            "1970-01-01T00:00:00Z  info   sub_attached  watch=watch  sub=1  profile=2\n"
-        );
-    }
-
     /// Under `Styler::Active` a line's level word and its tag wear its level's hue, and a fire's
     /// tag its own green; stripping every escape reproduces the `Plain` line byte-for-byte (color
     /// is purely additive).

@@ -2466,21 +2466,17 @@ mod tests {
     use super::{
         KNOWN_WIRE_VARIANTS, WireAbsorbMode, WireBurstHelper, WireClaimKind, WireClassSet,
         WireDeparture, WireDescentEntry, WireDescentWitness, WireDetachReason, WireDiagnostic,
-        WireEffectOutcome, WireEffectScope, WireForcedWindow, WireFsEvent, WireLevel, WireLine,
-        WireMintEntry, WireOverflowScope, WirePath, WireProbeFailure, WireProfileStateDiscriminant,
-        WireReactionKind, WireReapTrigger, WireReloadTrigger, WireResourceKind, WireSome,
-        WireSpliceFailureCause, WireStateLabel, WireSubRef, WireTermination, WireTime,
-        WireUnwatchableKind, WireWatchFailure, WireWindowTrigger,
+        WireEffectScope, WireFsEvent, WireLevel, WireLine, WireMintEntry, WirePath,
+        WireProfileStateDiscriminant, WireReactionKind, WireReapTrigger, WireReloadTrigger,
+        WireResourceKind, WireSome, WireSpliceFailureCause, WireStateLabel, WireTime,
+        WireUnwatchableKind, WireWindowTrigger,
     };
-    use crate::ipc::protocol::WireId;
     use crate::testkit::{diagnostic_lines, stream_lines};
     use serde_json::Value;
-    use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-        DetachReason, EffectOutcome, EffectScope, FsEvent, MintEntry, OverflowScope, ProbeFailure,
-        ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, StateLabel,
-        Termination, UnwatchableKind, WatchFailure, WindowTrigger,
+        DetachReason, EffectScope, FsEvent, MintEntry, ProfileStateDiscriminant, ReapTrigger,
+        ResourceKind, SpliceFailureCause, StateLabel, UnwatchableKind, WindowTrigger,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -2572,84 +2568,6 @@ mod tests {
         assert_eq!(back, wire);
     }
 
-    /// [`WireOverflowScope`]'s `Display` is asymmetric by design — the `Resource` arm carries an id
-    /// (`resource/<n>`), the `Global` arm is the bare tag. Operators reading `scope=` on
-    /// `SensorOverflow` lines distinguish daemon-wide overflow from a single-resource queue overrun
-    /// by the absence of the trailing `/<id>`.
-    #[test]
-    fn wire_overflow_scope_display_resource_carries_id_global_is_bare() {
-        assert_eq!(WireOverflowScope::Resource { resource: WireId(13) }.to_string(), "resource/13");
-        assert_eq!(WireOverflowScope::Global.to_string(), "global");
-    }
-
-    /// [`WireWatchFailure`]'s `Display` carries `(errno=<n>)` for every arm — the raw kernel errno
-    /// is the operator's index into `errno.h` and stays paired with the failure class in the rendered
-    /// `failure=` field.
-    #[test]
-    fn wire_watch_failure_display_includes_errno() {
-        assert_eq!(WireWatchFailure::Pressure { errno: 24 }.to_string(), "pressure(errno=24)");
-        assert_eq!(
-            WireWatchFailure::Unwatchable { errno: 28 }.to_string(),
-            "unwatchable(errno=28)"
-        );
-        assert_eq!(WireWatchFailure::Invariant { errno: 22 }.to_string(), "invariant(errno=22)");
-    }
-
-    /// How a command ended crosses the wire as a tagged word, one token on a line and an object in
-    /// JSON, and comes back as itself: a failure as its termination's word, success as `ok`.
-    #[test]
-    fn an_ending_crosses_the_wire_as_its_tagged_word() {
-        for (ended, token, json) in [
-            (WireTermination::Internal, "internal", r#"{"kind":"internal"}"#),
-            (WireTermination::Exit { code: 3 }, "exit(3)", r#"{"kind":"exit","code":3}"#),
-            (
-                WireTermination::Signal { signal: 15 },
-                "signal(15)",
-                r#"{"kind":"signal","signal":15}"#,
-            ),
-            (WireTermination::Stopped, "stopped", r#"{"kind":"stopped"}"#),
-        ] {
-            assert_eq!(ended.to_string(), token);
-            assert_eq!(serde_json::to_string(&ended).expect("serialize"), json);
-            let back: WireTermination = serde_json::from_str(json).expect("deserialize");
-            assert_eq!(back, ended);
-        }
-        let exited = WireEffectOutcome::Failed(WireTermination::Exit { code: 3 });
-        for (outcome, token, json) in [
-            (WireEffectOutcome::Ok, "ok", r#"{"kind":"ok"}"#),
-            (exited, "exit(3)", r#"{"kind":"exit","code":3}"#),
-        ] {
-            assert_eq!(outcome.to_string(), token);
-            assert_eq!(serde_json::to_string(&outcome).expect("serialize"), json);
-            let back: WireEffectOutcome = serde_json::from_str(json).expect("deserialize");
-            assert_eq!(back, outcome);
-        }
-    }
-
-    /// What a deadline cut short crosses the wire as one token on a line, its entry in parentheses
-    /// where one opened the window, and as an object in JSON, and comes back as itself.
-    #[test]
-    fn a_forced_run_crosses_the_wire_as_its_word_and_entry() {
-        let log = WirePath::from(Path::new("/srv/a/log"));
-        for (forced, token, json) in [
-            (
-                WireForcedWindow { by: WireWindowTrigger::Event, path: Some(log) },
-                "event(/srv/a/log)",
-                r#"{"by":"event","path":"/srv/a/log"}"#,
-            ),
-            (
-                WireForcedWindow { by: WireWindowTrigger::Surprise, path: None },
-                "surprise",
-                r#"{"by":"surprise","path":null}"#,
-            ),
-        ] {
-            assert_eq!(forced.to_string(), token);
-            assert_eq!(serde_json::to_string(&forced).expect("serialize"), json);
-            let back: WireForcedWindow = serde_json::from_str(json).expect("deserialize");
-            assert_eq!(back, forced);
-        }
-    }
-
     /// Each diagnostic crosses the wire as the line the table spells for it, each field under its
     /// own key.
     #[test]
@@ -2675,37 +2593,6 @@ mod tests {
             assert!(bytes.starts_with(r#"{"at":"#) && bytes.contains(r#","level":"#), "{bytes}");
             let back: WireLine = serde_json::from_str(&bytes).expect("the bytes parse back");
             assert_eq!(serde_json::to_string(&back).expect("re-serialize"), bytes);
-        }
-    }
-
-    /// A line is as loud as its diagnostic's fork, where the table holds one of each: a refused watch
-    /// by its failure's class, an attach by whether a template minted it, a descent's terminus by
-    /// why the descent began and what it saw.
-    #[test]
-    fn a_line_takes_its_level_by_its_fork() {
-        let refused = |failure| WireDiagnostic::WatchOpRejected { resource: WireId(1), failure };
-        let found = |entry, witness| WireDiagnostic::PendingPathMaterialized {
-            profile: WireId(1),
-            anchor: WireId(2),
-            entry,
-            witness,
-        };
-        let attached = |minted_by| WireDiagnostic::SubAttached {
-            sub: WireSubRef { sub: WireId(1), name: "watch".into(), minted_by },
-            profile: WireId(2),
-        };
-        for (diagnostic, level) in [
-            (refused(WireWatchFailure::Pressure { errno: 24 }), WireLevel::Debug),
-            (refused(WireWatchFailure::Unwatchable { errno: 13 }), WireLevel::Warn),
-            (refused(WireWatchFailure::Invariant { errno: 9 }), WireLevel::Error),
-            (attached(None), WireLevel::Info),
-            (attached(Some(WireId(2))), WireLevel::Debug),
-            (found(WireDescentEntry::Attach, WireDescentWitness::Unobserved), WireLevel::Debug),
-            (found(WireDescentEntry::Attach, WireDescentWitness::Appeared), WireLevel::Info),
-            (found(WireDescentEntry::Loss, WireDescentWitness::Appeared), WireLevel::Info),
-            (found(WireDescentEntry::Park, WireDescentWitness::Unobserved), WireLevel::Info),
-        ] {
-            assert_eq!(diagnostic.level(), level, "{diagnostic:?}");
         }
     }
 
@@ -2916,49 +2803,6 @@ mod tests {
         onto([EffectScope::SubtreeRoot, EffectScope::PerStableFile], WireEffectScope::ALL);
         onto([WindowTrigger::Event, WindowTrigger::Surprise], WireWindowTrigger::ALL);
         onto([AbsorbMode::ConsumeOnFirst, AbsorbMode::PersistUntil], WireAbsorbMode::ALL);
-        // Five words carry a payload and have no `ALL`: each is spelled whole.
-        onto(
-            [EffectOutcome::Ok, EffectOutcome::Failed(Termination::Exit(3))],
-            [WireEffectOutcome::Ok, WireEffectOutcome::Failed(WireTermination::Exit { code: 3 })],
-        );
-        onto(
-            [
-                Termination::Internal,
-                Termination::Exit(3),
-                Termination::Signal(15),
-                Termination::Stopped,
-            ],
-            [
-                WireTermination::Internal,
-                WireTermination::Exit { code: 3 },
-                WireTermination::Signal { signal: 15 },
-                WireTermination::Stopped,
-            ],
-        );
-        onto(
-            [ProbeFailure::Denied { errno: 13 }, ProbeFailure::Pressure { errno: 24 }],
-            [WireProbeFailure::Denied { errno: 13 }, WireProbeFailure::Pressure { errno: 24 }],
-        );
-        onto(
-            [
-                WatchFailure::Pressure { errno: 24 },
-                WatchFailure::Unwatchable { errno: 13 },
-                WatchFailure::Invariant { errno: 9 },
-            ],
-            [
-                WireWatchFailure::Pressure { errno: 24 },
-                WireWatchFailure::Unwatchable { errno: 13 },
-                WireWatchFailure::Invariant { errno: 9 },
-            ],
-        );
-        let resource = key(13);
-        onto(
-            [OverflowScope::Resource(resource), OverflowScope::Global],
-            [
-                WireOverflowScope::Resource { resource: WireId::from(resource) },
-                WireOverflowScope::Global,
-            ],
-        );
     }
 
     #[test]
@@ -3063,13 +2907,13 @@ mod tests {
         assert_snake_round_trip(&WireLevel::ALL, WireLevel::as_str);
     }
 
-    /// [`KNOWN_WIRE_VARIANTS`] lists the stream's tags in the table's order, each once, and a line's
-    /// `diag` is its variant's [`WireDiagnostic::variant_name`]: a variant without its tag or its
-    /// line fails here.
+    /// [`KNOWN_WIRE_VARIANTS`] lists the stream's tags in the table's order, a variant's rows
+    /// together counted once, and a line's `diag` is its variant's [`WireDiagnostic::variant_name`]:
+    /// a variant without its tag or its line fails here, and so does a row apart from its variant's.
     #[test]
     fn known_wire_variants_matches_variant_name() {
         let lines = stream_lines();
-        let tags: Vec<&str> = lines
+        let mut tags: Vec<&str> = lines
             .iter()
             .map(|(line, _)| {
                 let wire: WireLine = serde_json::from_value(line.clone()).expect("the line parses");
@@ -3078,6 +2922,7 @@ mod tests {
                 tag
             })
             .collect();
+        tags.dedup();
         assert_eq!(tags, KNOWN_WIRE_VARIANTS);
     }
 
