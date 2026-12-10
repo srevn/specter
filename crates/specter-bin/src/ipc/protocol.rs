@@ -1,5 +1,5 @@
-//! Operator IPC protocol — wire-side request shape, response carriers, wire-id newtype, and the
-//! [`WireErrorCode`] closed-vocabulary enum.
+//! Operator IPC protocol — wire-side request shape, response carriers, and the [`WireErrorCode`]
+//! closed-vocabulary enum.
 //!
 //! # Single-type request shape
 //!
@@ -498,7 +498,7 @@ pub(crate) enum WireReaction {
         /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it.
         unwatched: WireUnwatchedEntries,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
-        /// (`specter-bin`'s `ipc::project::program`); this field pins only the shape.
+        /// (`crate::driver::ipc::project::program`); this field pins only the shape.
         program: Vec<String>,
         /// Wall-clock projection of the last Effect emission. `None` until the first fire.
         last_fired_at: Option<WireTime>,

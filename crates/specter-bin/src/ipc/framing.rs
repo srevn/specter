@@ -26,14 +26,13 @@
 //!
 //! # Infallible serialization discipline
 //!
-//! Every production send path threads a wire type whose `Serialize` impl cannot fail in practice —
-//! the carriers are derive-Serialize over plain-data fields, with no custom adapters that could panic
-//! or error mid-emit. [`InfallibleSerialize`] is the marker trait that captures the property at the
-//! type level; [`encode_line`] is the `Vec<u8>`-returning wrapper every production caller routes
-//! through. The fallible primitive [`serialize_line`] is module-private, so a future caller cannot
-//! reach the wire bytes without either marking their type `InfallibleSerialize` or lifting the
-//! primitive's visibility — both explicit, reviewed moves rather than a silent
-//! `.expect`-at-a-distance scattered across the binary.
+//! Every production send path threads a wire type whose `Serialize` impl cannot fail in practice.
+//! [`InfallibleSerialize`] is the marker trait that captures the property at the type level, and
+//! says what it rests on; [`encode_line`] is the `Vec<u8>`-returning wrapper every production caller
+//! routes through. The fallible primitive [`serialize_line`] is module-private, so a line is framed
+//! for the wire through the marker alone: a type marked `InfallibleSerialize`, or the primitive's
+//! visibility lifted — both explicit, reviewed moves rather than a silent `.expect`-at-a-distance
+//! scattered across the binary.
 //!
 //! # Visibility
 //!

@@ -1,5 +1,5 @@
 //! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`]: each diagnostic logged as
-//! the line `tail` prints, and sent to operator-IPC subscribers.
+//! `tail` prints it after its time and level, and sent to operator-IPC subscribers.
 //!
 //! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → [`answer_watch_ops`]
 //! (inline against the owned watcher, each refusal stepped at once and its output taken in);
@@ -76,8 +76,8 @@ impl<W: FsWatcher> EngineDriver<W> {
         ControlFlow::Continue(())
     }
 
-    /// Log each [`Diagnostic`] as the line `tail` prints, and send that line to live IPC subscribers
-    /// through [`crate::driver::Hub::dispatch_to_subscribers`].
+    /// Log each [`Diagnostic`] as `tail` prints it after its time and level, and send its line to
+    /// live IPC subscribers through [`crate::driver::Hub::dispatch_to_subscribers`].
     ///
     /// **Nothing is built for the log.** The log formats a diagnostic only where it takes its level;
     /// the stream lends each to one line, serialized once for every subscriber.

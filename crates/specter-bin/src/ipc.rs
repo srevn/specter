@@ -1,5 +1,5 @@
-//! Operator IPC vocabulary — request/response shapes, diagnostic projection, socket lifecycle, client
-//! verbs, human rendering.
+//! Operator IPC vocabulary — request/response shapes, the diagnostic stream's line, socket lifecycle,
+//! client verbs, human rendering.
 //!
 //! True leaf: nothing here imports [`crate::driver`]. The wire surface lives here so an external
 //! CLI (today's in-bin client, a hypothetical out-of-process tool tomorrow) could reuse the same
