@@ -1531,7 +1531,6 @@ fn delete_child_during_graft_recompute_skips_releasing_profile() {
     // `ContribKey::Descendant(profile_p)`.
     let response = Arc::new(DirSnapshot::new(
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-        0,
         BTreeMap::new(),
     ));
     let _out = answer_probe(&mut engine, profile_p, proven(response), t2);

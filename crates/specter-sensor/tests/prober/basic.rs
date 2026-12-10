@@ -23,7 +23,6 @@ fn subtree_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -
         target_path,
         anchor_path,
         scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
-        captured_with: 0,
         prior: None,
         obligation: ProofObligation::WholeSubtree,
     }

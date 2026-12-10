@@ -663,7 +663,7 @@ mod tests {
             );
             dir_snapshot_nested_at(
                 100,
-                &[("sub", covered(Arc::new(DirSnapshot::new(stamp, 0, [].into()))))],
+                &[("sub", covered(Arc::new(DirSnapshot::new(stamp, [].into()))))],
             )
         };
         profiles.get_mut(profile).unwrap().install_view_dir(view(0));
@@ -800,7 +800,7 @@ mod tests {
         let mut graft_held = |entries: &[(&str, ChildEntry)]| {
             let entries = entries.iter().map(|(name, entry)| ((*name).into(), entry.clone()));
             let stamp = DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(2, 1));
-            let held = covered(Arc::new(DirSnapshot::new(stamp, 0, entries.collect())));
+            let held = covered(Arc::new(DirSnapshot::new(stamp, entries.collect())));
             let mut out = StepOutput::default();
             graft(
                 profile,

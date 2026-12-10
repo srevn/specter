@@ -88,9 +88,6 @@ struct Subdir<'p> {
 struct WalkContext<'a> {
     anchor_path: &'a Path,
     scan_config: &'a ScanConfig,
-    /// Stamped on every listing, so that two Profiles sharing a directory under different shapes
-    /// never share a `dir_hash`.
-    captured_with: u64,
     obligation: &'a ProofObligation,
     /// The walk root's device, which a subtree watch does not leave.
     root_dev: u64,
@@ -236,7 +233,7 @@ pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
 /// The walk of the directory at `target_path` under `scan_config`, measured from `anchor_path`, over
 /// `prior`, the Profile's earlier listing of it.
 pub(super) fn probe_subtree(
-    target_path: &Path, anchor_path: &Path, scan_config: &ScanConfig, captured_with: u64,
+    target_path: &Path, anchor_path: &Path, scan_config: &ScanConfig,
     prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
 ) -> ProbeOutcome {
     let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
@@ -251,7 +248,6 @@ pub(super) fn probe_subtree(
     let context = WalkContext {
         anchor_path,
         scan_config,
-        captured_with,
         obligation,
         root_dev: root_metadata.fs_id().device(),
     };
@@ -325,11 +321,7 @@ fn read_dir(
                 // The earlier listing is the Profile's own, taken under this walk's scan: one that
                 // holds what the read took and found is the listing the read would build.
                 Some(listing) if listing.holds(stamp, &entries) => Arc::clone(listing),
-                _ => Arc::new(DirSnapshot::new(
-                    stamp,
-                    context.captured_with,
-                    entries.into_iter().collect(),
-                )),
+                _ => Arc::new(DirSnapshot::new(stamp, entries.into_iter().collect())),
             })
         }
         ReachedDir::Gone => ReachedDir::Gone,
@@ -512,8 +504,7 @@ mod tests {
         root: &'a Path, scan_config: &'a ScanConfig, obligation: &'a ProofObligation,
     ) -> (WalkContext<'a>, Frame) {
         let root_dev = std::fs::symlink_metadata(root).expect("the root").dev();
-        let context =
-            WalkContext { anchor_path: root, scan_config, captured_with: 0, obligation, root_dev };
+        let context = WalkContext { anchor_path: root, scan_config, obligation, root_dev };
         (context, Frame::new(root, root).expect("a root is under itself"))
     }
 
@@ -658,7 +649,6 @@ mod tests {
         let chain = WalkContext {
             anchor_path: Path::new("/srv"),
             scan_config: &chain_scan_config,
-            captured_with: 0,
             obligation: &obligation,
             root_dev: 1,
         };
@@ -692,7 +682,7 @@ mod tests {
 
     /// The walk of `root`, its own anchor, from no earlier listing.
     fn first_walk(root: &Path, scan_config: &ScanConfig) -> ProbeOutcome {
-        probe_subtree(root, root, scan_config, 0, None, &chain_elsewhere())
+        probe_subtree(root, root, scan_config, None, &chain_elsewhere())
     }
 
     /// The listing and certificate of a walk that answered.
@@ -1124,7 +1114,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &chain_elsewhere(),
         );
@@ -1146,14 +1135,12 @@ mod tests {
         // Forge a prior with a different mtime; walker enumerates fresh.
         let forged = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(std::time::UNIX_EPOCH, prior.root_metadata().fs_id()),
-            prior.captured_with(),
             prior.entries().clone(),
         ));
         let result = probe_subtree(
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&forged),
             &chain_elsewhere(),
         );
@@ -1181,14 +1168,12 @@ mod tests {
                     prior.root_metadata().fs_id().device(),
                 ),
             ),
-            prior.captured_with(),
             prior.entries().clone(),
         ));
         let result = probe_subtree(
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&forged),
             &chain_elsewhere(),
         );
@@ -1211,14 +1196,12 @@ mod tests {
                     prior.root_metadata().fs_id().device().wrapping_add(1),
                 ),
             ),
-            prior.captured_with(),
             prior.entries().clone(),
         ));
         let result = probe_subtree(
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&forged),
             &chain_elsewhere(),
         );
@@ -1242,7 +1225,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &obligation,
         );
@@ -1268,7 +1250,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &obligation,
         );
@@ -1300,7 +1281,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &obligation,
         );
@@ -1332,7 +1312,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &obligation,
         );
@@ -1359,7 +1338,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &obligation,
         );
@@ -1387,7 +1365,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &ProofObligation::WholeSubtree,
         );
@@ -1420,7 +1397,6 @@ mod tests {
         entries.insert(CompactString::new("a.c"), ChildEntry::Leaf(overlay));
         Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(std::time::UNIX_EPOCH, real.root_metadata().fs_id()),
-            real.captured_with(),
             entries,
         ))
     }
@@ -1442,7 +1418,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &chain_elsewhere(),
         );
@@ -1487,7 +1462,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &chain_elsewhere(),
         );
@@ -1525,7 +1499,6 @@ mod tests {
 
         let prior_sub = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(std::time::UNIX_EPOCH, real_sub.root_metadata().fs_id()),
-            real_sub.captured_with(),
             real_sub.entries().clone(),
         ));
         let mut root_entries = real.entries().clone();
@@ -1535,7 +1508,6 @@ mod tests {
         );
         let prior = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(std::time::UNIX_EPOCH, real.root_metadata().fs_id()),
-            real.captured_with(),
             root_entries,
         ));
 
@@ -1543,7 +1515,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &chain_elsewhere(),
         );
@@ -1569,25 +1540,6 @@ mod tests {
         let (snapshot, _) = proven(first_walk(temp_dir.path(), &scan_config));
         assert_eq!(snapshot.root_metadata().fs_id().inode(), raw.ino());
         assert_eq!(snapshot.root_metadata().fs_id().device(), raw.dev());
-    }
-
-    #[test]
-    fn dir_snapshot_captured_with_carries_request_value() {
-        const STAMP: u64 = 0xCAFE_BABE_DEAD_BEEF;
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::write(temp_dir.path().join("a.c"), b"x").unwrap();
-        let scan_config =
-            ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        let result = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            STAMP,
-            None,
-            &chain_elsewhere(),
-        );
-        let (snapshot, _) = proven(result);
-        assert_eq!(snapshot.captured_with(), STAMP);
     }
 
     #[test]
@@ -1718,7 +1670,7 @@ mod tests {
         // on-chain leaf was observed, not filtered.
         let temp_dir = TempDir::new().unwrap();
         let (target, scan_config, obligation) = nested_secret_fixture(&temp_dir);
-        let outcome = probe_subtree(&target, temp_dir.path(), &scan_config, 0, None, &obligation);
+        let outcome = probe_subtree(&target, temp_dir.path(), &scan_config, None, &obligation);
         let (snapshot, authority) = proven(outcome);
         let mut paths = Vec::new();
         collect_paths(&snapshot, "", &mut paths);
@@ -1751,7 +1703,7 @@ mod tests {
         let scan_config =
             ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
         let outcome =
-            probe_subtree(&target, temp_dir.path(), &scan_config, 0, None, &chain_elsewhere());
+            probe_subtree(&target, temp_dir.path(), &scan_config, None, &chain_elsewhere());
         let paths = relative_paths(&outcome);
         assert!(
             paths.is_empty(),
@@ -1766,14 +1718,8 @@ mod tests {
     fn a_root_that_is_gone_is_vanished_whatever_its_anchor() {
         let temp_dir = TempDir::new().unwrap();
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
-        let outcome = probe_subtree(
-            Path::new(""),
-            temp_dir.path(),
-            &scan_config,
-            0,
-            None,
-            &chain_elsewhere(),
-        );
+        let outcome =
+            probe_subtree(Path::new(""), temp_dir.path(), &scan_config, None, &chain_elsewhere());
         assert!(matches!(outcome, ProbeOutcome::Vanished), "got {outcome:?}");
     }
 
@@ -1789,14 +1735,8 @@ mod tests {
         let anchor = temp_dir.path().join("anchor");
         // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
         // `Failed`.
-        let _ = probe_subtree(
-            temp_dir.path(),
-            &anchor,
-            &scan_config,
-            0,
-            Some(&prior),
-            &chain_elsewhere(),
-        );
+        let _ =
+            probe_subtree(temp_dir.path(), &anchor, &scan_config, Some(&prior), &chain_elsewhere());
     }
 
     // ---------------------------------------------------------------- on-chain filter-drop tripwire
@@ -1818,7 +1758,7 @@ mod tests {
         let (target, scan_config, obligation) = nested_secret_fixture(&temp_dir);
         // Called directly, not through the pool, whose `catch_unwind` would turn the panic into
         // `Failed`.
-        let _ = probe_subtree(&target, &target, &scan_config, 0, None, &obligation);
+        let _ = probe_subtree(&target, &target, &scan_config, None, &obligation);
     }
 
     #[cfg(not(debug_assertions))]
@@ -1826,7 +1766,7 @@ mod tests {
     fn on_chain_filter_drop_stops_the_walk_in_release() {
         let tmp = TempDir::new().unwrap();
         let (target, cfg, obligation) = nested_secret_fixture(&tmp);
-        let outcome = probe_subtree(&target, &target, &cfg, 0, None, &obligation);
+        let outcome = probe_subtree(&target, &target, &cfg, None, &obligation);
         assert!(
             matches!(outcome, ProbeOutcome::Failed(ProbeFailure::Denied { errno: libc::EIO })),
             "a walker fault answers as a worker panic does; got {outcome:?}",
@@ -1855,7 +1795,7 @@ mod tests {
         );
         let obligation = chain(&temp_dir.path().join("build"));
         let outcome =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, 0, None, &obligation);
+            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &obligation);
 
         let (snapshot, authority) = proven(outcome);
         assert!(
@@ -1909,7 +1849,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             None,
             &ProofObligation::WholeSubtree,
         );
@@ -1964,7 +1903,7 @@ mod tests {
         let scan_config = ScanConfig::from(SubtreeScan::builder().build());
         let leaf = on_chain.join("inside.c");
         let walk =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, 0, None, &chain(&leaf));
+            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &chain(&leaf));
         let (snapshot, authority) = proven(walk);
 
         assert_eq!(
@@ -1997,7 +1936,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &chain(&r.join("f")),
         );
@@ -2024,7 +1962,6 @@ mod tests {
         let real_d = real.find_covered_dir("d").unwrap();
         let moved_d = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(std::time::UNIX_EPOCH, real_d.root_metadata().fs_id()),
-            real_d.captured_with(),
             real_d.entries().clone(),
         ));
         let mut entries = real.entries().clone();
@@ -2032,7 +1969,7 @@ mod tests {
             CompactString::new("d"),
             ChildEntry::Dir(DirChild::Covered(Arc::clone(&moved_d))),
         );
-        let prior = Arc::new(DirSnapshot::new(real.root_metadata(), real.captured_with(), entries));
+        let prior = Arc::new(DirSnapshot::new(real.root_metadata(), entries));
         let _locked = Mode::set(&d, 0o000);
 
         // The chain names a sibling: the root is read, and `d` lies off every chain.
@@ -2041,7 +1978,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &chain(&sibling),
         );
@@ -2070,7 +2006,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &ProofObligation::WholeSubtree,
         );
@@ -2098,14 +2033,8 @@ mod tests {
         let new_id = FsIdentity::from_metadata(&std::fs::symlink_metadata(&d).unwrap());
         let _locked = Mode::set(&d, 0o000);
 
-        let walk = probe_subtree(
-            temp_dir.path(),
-            temp_dir.path(),
-            &scan_config,
-            0,
-            Some(&prior),
-            &chain(&d),
-        );
+        let walk =
+            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, Some(&prior), &chain(&d));
         let (snapshot, authority) = proven(walk);
 
         assert_ne!(old_id, new_id);
@@ -2148,7 +2077,7 @@ mod tests {
         // The obligation references a leaf that does not exist on disk.
         let obligation = chain(&temp_dir.path().join("deleted.c"));
         let outcome =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, 0, None, &obligation);
+            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &obligation);
         let (snapshot, authority) = proven(outcome);
         assert!(
             !snapshot.entries().contains_key("deleted.c"),
@@ -2225,7 +2154,7 @@ mod tests {
         let scan_config = chain_scan_config("/srv/app*/log");
         let obligation = chain(&temp_dir.path().join("app1/log"));
         let outcome =
-            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, 0, None, &obligation);
+            probe_subtree(temp_dir.path(), temp_dir.path(), &scan_config, None, &obligation);
         let (_, authority) = proven(outcome);
         assert_eq!(
             authority,
@@ -2255,7 +2184,6 @@ mod tests {
             temp_dir.path(),
             temp_dir.path(),
             &scan_config,
-            0,
             Some(&prior),
             &obligation,
         );
@@ -2285,7 +2213,7 @@ mod tests {
         std::fs::write(target.join("box1/current"), b"x").unwrap();
         let scan_config = chain_scan_config("/srv/*/data/*/log");
         let outcome =
-            probe_subtree(&target, temp_dir.path(), &scan_config, 0, None, &chain_elsewhere());
+            probe_subtree(&target, temp_dir.path(), &scan_config, None, &chain_elsewhere());
         let paths = relative_paths(&outcome);
         assert_eq!(
             paths,

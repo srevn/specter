@@ -62,7 +62,6 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
             target_path: Arc::clone(&target),
             anchor_path: Arc::clone(&target),
             scan_config: Arc::clone(&scan_config),
-            captured_with: 0,
             prior,
             obligation: ProofObligation::WholeSubtree,
         };

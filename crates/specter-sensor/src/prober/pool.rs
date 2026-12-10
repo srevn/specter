@@ -295,21 +295,8 @@ fn run_probe(request: &ProbeRequest) -> ProbeOutcome {
     match request {
         ProbeRequest::AnchorFile { target_path, .. } => probe_anchor_file(target_path),
         ProbeRequest::Subtree {
-            target_path,
-            anchor_path,
-            scan_config,
-            captured_with,
-            prior,
-            obligation,
-            ..
-        } => probe_subtree(
-            target_path,
-            anchor_path,
-            scan_config,
-            *captured_with,
-            prior.as_ref(),
-            obligation,
-        ),
+            target_path, anchor_path, scan_config, prior, obligation, ..
+        } => probe_subtree(target_path, anchor_path, scan_config, prior.as_ref(), obligation),
         ProbeRequest::Descent { target_path, segment, .. } => probe_descent(target_path, segment),
     }
 }
@@ -904,7 +891,6 @@ mod tests {
             target_path: Arc::clone(&root),
             anchor_path: root,
             scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
-            captured_with: 0,
             prior: None,
             obligation: ProofObligation::WholeSubtree,
         });

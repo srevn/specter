@@ -396,8 +396,8 @@ impl Engine {
     ///    armed-iff-emitted property), and resolve the target from the same match.
     /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
     ///    head segment; a proof walk kind-dispatches — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
-    ///    with the Profile's `(config, config_hash)`, `prior`, and the proof obligation its phase
-    ///    holds, written with its root when the walk was sent.
+    ///    with the Profile's `config`, `prior`, and the proof obligation its phase holds, written
+    ///    with its root when the walk was sent.
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
         // `Copy` carrier classification: which carrier, and — for a proof walk's — its root and a
         // borrow of the obligation its phase holds, all read off state. The borrow is tied to the
@@ -468,7 +468,6 @@ impl Engine {
                 // obligation's chains are shared with the phase that holds them, not copied.
                 _ => {
                     let scan_config = Arc::clone(profile.config_shared());
-                    let captured_with = profile.config_hash();
                     let prior = profile
                         .view_dir()
                         .and_then(|root| subtree_at_dir(root, anchor, target, &self.tree));
@@ -489,7 +488,6 @@ impl Engine {
                         target_path,
                         anchor_path,
                         scan_config,
-                        captured_with,
                         prior,
                         obligation: obligation.clone(),
                     }

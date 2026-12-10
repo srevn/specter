@@ -47,7 +47,6 @@ pub fn dir_snapshot(children: &[(&str, EntryKind, u64)]) -> Arc<DirSnapshot> {
     }
     Arc::new(DirSnapshot::new(
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-        0,
         entries,
     ))
 }
@@ -131,7 +130,6 @@ pub fn dir_snapshot_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Ar
     }
     Arc::new(DirSnapshot::new(
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
-        0,
         entries,
     ))
 }

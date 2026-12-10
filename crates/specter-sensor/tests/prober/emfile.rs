@@ -42,7 +42,6 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
             target_path: Arc::clone(&root),
             anchor_path: Arc::clone(&root),
             scan_config: Arc::new(ScanConfig::from(SubtreeScan::builder().build())),
-            captured_with: 0,
             prior: None,
             obligation: ProofObligation::WholeSubtree,
         });

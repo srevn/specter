@@ -2373,7 +2373,6 @@ mod tests {
     fn empty_dir_snapshot() -> Arc<DirSnapshot> {
         Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            0,
             BTreeMap::new(),
         ))
     }
@@ -2396,7 +2395,6 @@ mod tests {
     fn listing<'a>(entries: impl IntoIterator<Item = (&'a str, ChildEntry)>) -> Arc<DirSnapshot> {
         Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
-            0,
             entries.into_iter().map(|(name, entry)| (CompactString::new(name), entry)).collect(),
         ))
     }
@@ -2452,7 +2450,6 @@ mod tests {
         let listing = |f, g| {
             Arc::new(DirSnapshot::new(
                 DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(1, 0)),
-                0,
                 BTreeMap::from_iter([(CompactString::new("f"), f), (CompactString::new("g"), g)]),
             ))
         };

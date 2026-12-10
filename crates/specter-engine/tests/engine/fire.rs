@@ -56,11 +56,7 @@ fn sized_file_snapshot(
             FsIdentity::synthetic(inode, 0),
         )),
     );
-    Arc::new(DirSnapshot::new(
-        DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-        0,
-        map,
-    ))
+    Arc::new(DirSnapshot::new(DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)), map))
 }
 
 /// Drive a fresh attach (with the supplied request) through the cold Seed proof → Idle. Asserts the

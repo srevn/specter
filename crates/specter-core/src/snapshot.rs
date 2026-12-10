@@ -4,9 +4,8 @@
 //! ## Identity model
 //!
 //! - Snapshots are tree-shaped. Each `DirSnapshot` owns one directory's `lstat` triple
-//!   ([`DirMetadata`]), the `ScanConfig` hash they were captured under (`captured_with`), and a
-//!   `BTreeMap<CompactString, ChildEntry>` of direct children (string-keyed — keeps the hash
-//!   cross-process stable).
+//!   ([`DirMetadata`]) and a `BTreeMap<CompactString, ChildEntry>` of direct children (string-keyed
+//!   — keeps the hash cross-process stable).
 //! - Children are either [`LeafEntry`] (file/symlink/other; no recursion) or [`DirChild`] (directory;
 //!   a sum type of the three things a walk can truthfully say of one — `Covered(Arc<DirSnapshot>)`,
 //!   `Uncovered(FsIdentity)` and `Denied(FsIdentity)`). `Uncovered` means the shape does not list
@@ -22,16 +21,16 @@
 //!
 //! - [`LeafEntry::leaf_hash`] folds the leaf's kind, its [`Stamp`] where it holds one, and its
 //!   `fs_id`.
-//! - [`DirSnapshot::dir_hash`] folds `captured_with`, the directory's own `fs_id`, an entry-count
-//!   length-prefix, then each `(name, ChildEntry)` pair in lex order, with a per-variant tag
-//!   distinguishing the four child shapes: `Leaf` contributes `leaf_hash`, `Dir(Covered)` contributes
-//!   the subtree's `dir_hash`, and `Dir(Uncovered)` and `Dir(Denied)` each contribute the raw `fs_id`
-//!   under their own tag (the walk holds no observation beyond the directory's identity, and a
-//!   boundary and a denied directory of one identity fold apart). `root_metadata.mtime` is **not**
-//!   folded — `dir_hash` is filter-aware identity ("are these snapshots observably the same to the
-//!   user?"), and a directory's mtime bumps on every dirent-block change including filtered-out
-//!   entries (`.DS_Store`, hidden files, excluded paths) the user-configured filter would never
-//!   present. The walker's mtime-skip optimisation reads `root_metadata.mtime` as a struct field on
+//! - [`DirSnapshot::dir_hash`] folds the directory's own `fs_id`, an entry-count length-prefix, then
+//!   each `(name, ChildEntry)` pair in lex order, with a per-variant tag distinguishing the four
+//!   child shapes: `Leaf` contributes `leaf_hash`, `Dir(Covered)` contributes the subtree's
+//!   `dir_hash`, and `Dir(Uncovered)` and `Dir(Denied)` each contribute the raw `fs_id` under their
+//!   own tag (the walk holds no observation beyond the directory's identity, and a boundary and a
+//!   denied directory of one identity fold apart). `root_metadata.mtime` is **not** folded —
+//!   `dir_hash` is filter-aware identity ("are these snapshots observably the same to the user?"),
+//!   and a directory's mtime bumps on every dirent-block change including filtered-out entries
+//!   (`.DS_Store`, hidden files, excluded paths) the user-configured filter would never present.
+//!   The walker's mtime-skip optimisation reads `root_metadata.mtime` as a struct field on
 //!   [`DirSnapshot`] (its own kernel-aware identity); no consumer needs the value composed into the
 //!   hash.
 //! - Both hashes are computed **eagerly at construction** and stored as plain `u128` fields. The
@@ -636,7 +635,6 @@ impl ChildEntry {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DirSnapshot {
     root_metadata: DirMetadata,
-    captured_with: u64,
     entries: BTreeMap<CompactString, ChildEntry>,
     dir_hash: u128,
 }
@@ -647,12 +645,9 @@ impl DirSnapshot {
     /// `Arc<DirSnapshot>` in `entries` already carries its own eagerly-computed hash, so the fold
     /// is a pure read.
     #[must_use]
-    pub fn new(
-        root_metadata: DirMetadata, captured_with: u64,
-        entries: BTreeMap<CompactString, ChildEntry>,
-    ) -> Self {
-        let dir_hash = hash_dir(&root_metadata, captured_with, &entries);
-        Self { root_metadata, captured_with, entries, dir_hash }
+    pub fn new(root_metadata: DirMetadata, entries: BTreeMap<CompactString, ChildEntry>) -> Self {
+        let dir_hash = hash_dir(root_metadata.fs_id, &entries);
+        Self { root_metadata, entries, dir_hash }
     }
 
     /// The directory's atomic `lstat` pair ([`DirMetadata`]) at capture time. `DirMetadata` is
@@ -662,13 +657,6 @@ impl DirSnapshot {
         self.root_metadata
     }
 
-    /// The `ScanConfig` hash this directory was captured under — equal values mean two snapshots
-    /// share one filter regime.
-    #[must_use]
-    pub const fn captured_with(&self) -> u64 {
-        self.captured_with
-    }
-
     /// The direct children, string-keyed and lex-ordered by `BTreeMap`. Borrowed read-only — the
     /// map is immutable post-construction.
     #[must_use]
@@ -676,11 +664,10 @@ impl DirSnapshot {
         &self.entries
     }
 
-    /// 128-bit fingerprint of `(captured_with, root_metadata.fs_id, entries)`. `root_metadata.mtime`
-    /// is intentionally absent from the fold — `dir_hash` is filter-aware identity, while the raw
+    /// 128-bit fingerprint of `(root_metadata.fs_id, entries)`. `root_metadata.mtime` is
+    /// intentionally absent from the fold — `dir_hash` is filter-aware identity, while the raw
     /// `lstat` mtime lives on the [`DirSnapshot::root_metadata`] struct field for kernel-aware
-    /// comparisons (the walker's mtime-skip). Computed at construction; this accessor is `const fn`
-    /// and reads the stored field.
+    /// comparisons (the walker's mtime-skip). Computed at construction.
     #[must_use]
     pub const fn dir_hash(&self) -> u128 {
         self.dir_hash
@@ -817,18 +804,9 @@ fn hash_leaf(body: LeafBody, fs_id: FsIdentity) -> u128 {
     hasher.finish_u128()
 }
 
-fn hash_dir(
-    root_metadata: &DirMetadata, captured_with: u64, entries: &BTreeMap<CompactString, ChildEntry>,
-) -> u128 {
+fn hash_dir(fs_id: FsIdentity, entries: &BTreeMap<CompactString, ChildEntry>) -> u128 {
     let mut hasher = hasher_128();
-
-    // Header: ScanConfig hash + the directory's own kernel identity. `root_metadata.mtime` is **not**
-    // folded — filter-aware identity is independent of kernel-side dirent-block churn (filtered-out
-    // entries bump mtime without changing the user-visible state). The walker reads
-    // `root_metadata.mtime` directly off the struct field for its mtime-skip; no consumer needs it
-    // via the hash.
-    hasher.put_u64(captured_with);
-    encode_into(root_metadata.fs_id, &mut hasher);
+    encode_into(fs_id, &mut hasher);
 
     // Length prefix: belt-and-suspenders alongside SipHash-2-4's prefix-freeness. Keeps the golden
     // test legible.
@@ -1088,10 +1066,7 @@ fn splice_dir(
         "entry at `name` is present in `new_entries` because the prior \
          `find_covered_dir(name)` resolution succeeded above",
     ) = ChildEntry::Dir(DirChild::Covered(new_child));
-    // Preserve prior's `captured_with` on the rebuilt parent: it is conceptually "still the same
-    // observation as prior, with one child subtree spliced in", and `captured_with` is constant
-    // within a Profile by construction.
-    Ok(Arc::new(DirSnapshot::new(prior.root_metadata, prior.captured_with, new_entries)))
+    Ok(Arc::new(DirSnapshot::new(prior.root_metadata, new_entries)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1178,9 +1153,7 @@ fn keep_listing(
     }
     match entries {
         Cow::Borrowed(_) => Arc::clone(view),
-        Cow::Owned(entries) => {
-            Arc::new(DirSnapshot::new(view.root_metadata, view.captured_with, entries))
-        }
+        Cow::Owned(entries) => Arc::new(DirSnapshot::new(view.root_metadata, entries)),
     }
 }
 
@@ -1691,10 +1664,9 @@ mod tests {
     }
 
     fn make_dir(
-        root_metadata: DirMetadata, captured_with: u64,
-        entries: BTreeMap<CompactString, ChildEntry>,
+        root_metadata: DirMetadata, entries: BTreeMap<CompactString, ChildEntry>,
     ) -> Arc<DirSnapshot> {
-        Arc::new(DirSnapshot::new(root_metadata, captured_with, entries))
+        Arc::new(DirSnapshot::new(root_metadata, entries))
     }
 
     fn name(segment: &str) -> CompactString {
@@ -1740,9 +1712,8 @@ mod tests {
     #[test]
     fn dir_snapshot_new_empty_well_formed() {
         let metadata = metadata(1, 100, 1);
-        let snapshot = make_dir(metadata, 7, BTreeMap::new());
+        let snapshot = make_dir(metadata, BTreeMap::new());
         assert_eq!(snapshot.root_metadata(), metadata);
-        assert_eq!(snapshot.captured_with(), 7);
         assert!(snapshot.entries().is_empty());
     }
 
@@ -1750,7 +1721,7 @@ mod tests {
     fn dir_snapshot_clone_preserves_dir_hash() {
         // Eager construction makes `dir_hash` a plain field on the snapshot; auto-derived `Clone`
         // copies the field. This test pins that the derived clone preserves the data-derived hash.
-        let snapshot = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
+        let snapshot = make_dir(metadata(1, 100, 1), BTreeMap::new());
         let hash = snapshot.dir_hash();
         let cloned = (*snapshot).clone();
         assert_eq!(cloned.dir_hash(), hash);
@@ -1801,14 +1772,14 @@ mod tests {
     fn dir_hash_deterministic_same_input() {
         let mut entries = BTreeMap::new();
         entries.insert(name("foo"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0)));
-        let first = make_dir(metadata(1, 100, 1), 0, entries.clone());
-        let second = make_dir(metadata(1, 100, 1), 0, entries);
+        let first = make_dir(metadata(1, 100, 1), entries.clone());
+        let second = make_dir(metadata(1, 100, 1), entries);
         assert_eq!(first.dir_hash(), second.dir_hash());
     }
 
     #[test]
     fn dir_hash_idempotent_across_calls() {
-        let snapshot = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
+        let snapshot = make_dir(metadata(1, 100, 1), BTreeMap::new());
         let hash1 = snapshot.dir_hash();
         let hash2 = snapshot.dir_hash();
         let hash3 = snapshot.dir_hash();
@@ -1821,31 +1792,24 @@ mod tests {
         // `root_metadata.mtime` is intentionally absent from the dir_hash fold: filter-aware identity
         // must be independent of the directory's own lstat-mtime, which the kernel bumps for any
         // dirent-block change (including filtered-out entries the user-configured filter removes
-        // from `entries`). Two snapshots whose `(captured_with, inode, device, entries)` agree must
-        // hash equal regardless of mtime.
-        let old = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
-        let new = make_dir(metadata(2, 100, 1), 0, BTreeMap::new());
+        // from `entries`). Two snapshots whose `(inode, device, entries)` agree must hash equal
+        // regardless of mtime.
+        let old = make_dir(metadata(1, 100, 1), BTreeMap::new());
+        let new = make_dir(metadata(2, 100, 1), BTreeMap::new());
         assert_eq!(old.dir_hash(), new.dir_hash());
     }
 
     #[test]
     fn dir_hash_distinguishes_root_metadata_inode() {
-        let old = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
-        let new = make_dir(metadata(1, 101, 1), 0, BTreeMap::new());
+        let old = make_dir(metadata(1, 100, 1), BTreeMap::new());
+        let new = make_dir(metadata(1, 101, 1), BTreeMap::new());
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
     #[test]
     fn dir_hash_distinguishes_root_metadata_device() {
-        let old = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
-        let new = make_dir(metadata(1, 100, 2), 0, BTreeMap::new());
-        assert_ne!(old.dir_hash(), new.dir_hash());
-    }
-
-    #[test]
-    fn dir_hash_distinguishes_captured_with() {
-        let old = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
-        let new = make_dir(metadata(1, 100, 1), 1, BTreeMap::new());
+        let old = make_dir(metadata(1, 100, 1), BTreeMap::new());
+        let new = make_dir(metadata(1, 100, 2), BTreeMap::new());
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
@@ -1855,8 +1819,8 @@ mod tests {
         old_entries.insert(name("foo"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0)));
         let mut new_entries = BTreeMap::new();
         new_entries.insert(name("bar"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0)));
-        let old = make_dir(metadata(1, 100, 1), 0, old_entries);
-        let new = make_dir(metadata(1, 100, 1), 0, new_entries);
+        let old = make_dir(metadata(1, 100, 1), old_entries);
+        let new = make_dir(metadata(1, 100, 1), new_entries);
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
@@ -1866,8 +1830,8 @@ mod tests {
         old_entries.insert(name("foo"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0)));
         let mut new_entries = old_entries.clone();
         new_entries.insert(name("bar"), ChildEntry::Leaf(leaf(EntryKind::File, 20, 2, 2, 0)));
-        let old = make_dir(metadata(1, 100, 1), 0, old_entries);
-        let new = make_dir(metadata(1, 100, 1), 0, new_entries);
+        let old = make_dir(metadata(1, 100, 1), old_entries);
+        let new = make_dir(metadata(1, 100, 1), new_entries);
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
@@ -1877,20 +1841,20 @@ mod tests {
         old_entries.insert(name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 1, 5, 0)));
         let mut new_entries = BTreeMap::new();
         new_entries.insert(name("x"), dir(5, 0, None));
-        let old = make_dir(metadata(1, 100, 1), 0, old_entries);
-        let new = make_dir(metadata(1, 100, 1), 0, new_entries);
+        let old = make_dir(metadata(1, 100, 1), old_entries);
+        let new = make_dir(metadata(1, 100, 1), new_entries);
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
     #[test]
     fn dir_hash_distinguishes_subtree_present_vs_none() {
-        let inner = make_dir(metadata(2, 200, 1), 0, BTreeMap::new());
+        let inner = make_dir(metadata(2, 200, 1), BTreeMap::new());
         let mut old_entries = BTreeMap::new();
         old_entries.insert(name("d"), dir(200, 1, Some(inner)));
         let mut new_entries = BTreeMap::new();
         new_entries.insert(name("d"), dir(200, 1, None));
-        let old = make_dir(metadata(1, 100, 1), 0, old_entries);
-        let new = make_dir(metadata(1, 100, 1), 0, new_entries);
+        let old = make_dir(metadata(1, 100, 1), old_entries);
+        let new = make_dir(metadata(1, 100, 1), new_entries);
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
@@ -1899,19 +1863,19 @@ mod tests {
         let mut left_inner_entries = BTreeMap::new();
         left_inner_entries
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)));
-        let left_inner = make_dir(metadata(2, 200, 1), 0, left_inner_entries);
+        let left_inner = make_dir(metadata(2, 200, 1), left_inner_entries);
         let mut right_inner_entries = BTreeMap::new();
         right_inner_entries.insert(
             name("file"),
             ChildEntry::Leaf(leaf(EntryKind::File, 99, 1, 7, 0)), // different size
         );
-        let right_inner = make_dir(metadata(2, 200, 1), 0, right_inner_entries);
+        let right_inner = make_dir(metadata(2, 200, 1), right_inner_entries);
         let mut old_entries = BTreeMap::new();
         old_entries.insert(name("d"), dir(200, 1, Some(left_inner)));
         let mut new_entries = BTreeMap::new();
         new_entries.insert(name("d"), dir(200, 1, Some(right_inner)));
-        let old = make_dir(metadata(1, 100, 1), 0, old_entries);
-        let new = make_dir(metadata(1, 100, 1), 0, new_entries);
+        let old = make_dir(metadata(1, 100, 1), old_entries);
+        let new = make_dir(metadata(1, 100, 1), new_entries);
         assert_ne!(old.dir_hash(), new.dir_hash());
     }
 
@@ -1935,13 +1899,12 @@ mod tests {
                 UNIX_EPOCH + Duration::from_secs(7),
                 FsIdentity::synthetic(1, 99),
             ),
-            13,
             entries,
         );
         assert_eq!(snapshot.dir_hash(), GOLDEN_DIR_HASH);
     }
 
-    const GOLDEN_DIR_HASH: u128 = 0x689b_b808_8bed_61eb_18e1_e6e8_675b_e51f;
+    const GOLDEN_DIR_HASH: u128 = 0x8be1_8c25_a522_2dce_a1eb_3157_dad2_41cb;
 
     // ---------------------------------------------------------------------------
     // LeafEntry leaf_hash
@@ -1985,7 +1948,7 @@ mod tests {
 
         let holding = |fifo| {
             let entries = BTreeMap::from([(name("p"), ChildEntry::Leaf(fifo))]);
-            TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, entries))
+            TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), entries))
         };
         let diff = diff_tree(&holding(fifo(0, 1, 7)), &holding(fifo(100, 2, 7)));
         assert!(diff.is_empty(), "a FIFO whose mtime moved diffs as unchanged: {diff:?}");
@@ -2077,17 +2040,17 @@ mod tests {
 
     #[test]
     fn find_covered_dir_returns_inner_arc_when_covered() {
-        let inner = make_dir(metadata(2, 200, 1), 0, BTreeMap::new());
+        let inner = make_dir(metadata(2, 200, 1), BTreeMap::new());
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), dir(200, 1, Some(Arc::clone(&inner))));
-        let parent = make_dir(metadata(1, 100, 1), 0, entries);
+        let parent = make_dir(metadata(1, 100, 1), entries);
         let got = parent.find_covered_dir("d").expect("covered dir present");
         assert!(Arc::ptr_eq(got, &inner));
     }
 
     #[test]
     fn find_covered_dir_returns_none_when_missing() {
-        let parent = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
+        let parent = make_dir(metadata(1, 100, 1), BTreeMap::new());
         assert!(parent.find_covered_dir("missing").is_none());
     }
 
@@ -2095,7 +2058,7 @@ mod tests {
     fn find_covered_dir_returns_none_for_uncovered_dir() {
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), dir(200, 1, None));
-        let parent = make_dir(metadata(1, 100, 1), 0, entries);
+        let parent = make_dir(metadata(1, 100, 1), entries);
         assert!(parent.find_covered_dir("d").is_none());
     }
 
@@ -2103,7 +2066,7 @@ mod tests {
     fn find_covered_dir_returns_none_for_leaf_entry() {
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)));
-        let parent = make_dir(metadata(1, 100, 1), 0, entries);
+        let parent = make_dir(metadata(1, 100, 1), entries);
         assert!(parent.find_covered_dir("d").is_none());
     }
 
@@ -2117,12 +2080,12 @@ mod tests {
     fn entry_at_walks_the_listings_to_its_entry() {
         let mut below = BTreeMap::new();
         below.insert(name("f"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 1)));
-        let inner = make_dir(metadata(2, 200, 1), 0, below);
+        let inner = make_dir(metadata(2, 200, 1), below);
         let mut entries = BTreeMap::new();
         entries.insert(name("d"), dir(200, 1, Some(Arc::clone(&inner))));
         entries.insert(name("f"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 8, 1)));
         entries.insert(name("u"), dir(300, 1, None));
-        let root = make_dir(metadata(1, 100, 1), 0, entries);
+        let root = make_dir(metadata(1, 100, 1), entries);
 
         let (listing, entry) = root.entry_at("d/f").expect("f, below d");
         assert!(std::ptr::eq(listing, Arc::as_ptr(&inner)));
@@ -2145,10 +2108,9 @@ mod tests {
     #[test]
     fn holds_a_listed_directory_by_its_own_allocation() {
         let entry_listing =
-            make_dir(metadata(2, 200, 1), 0, BTreeMap::from_iter([(name("f"), file(1, 7))]));
+            make_dir(metadata(2, 200, 1), BTreeMap::from_iter([(name("f"), file(1, 7))]));
         let listing = make_dir(
             metadata(1, 100, 1),
-            0,
             BTreeMap::from_iter([(name("d"), dir(200, 1, Some(Arc::clone(&entry_listing))))]),
         );
         let read = |entry_listing| [(name("d"), dir(200, 1, Some(entry_listing)))];
@@ -2169,7 +2131,7 @@ mod tests {
 
     #[test]
     fn dirchild_fs_id_covered_sources_from_root_metadata() {
-        let inner = make_dir(metadata(2, 200, 1), 0, BTreeMap::new());
+        let inner = make_dir(metadata(2, 200, 1), BTreeMap::new());
         let dir_child = DirChild::Covered(inner);
         assert_eq!(dir_child.fs_id(), FsIdentity::synthetic(200, 1));
     }
@@ -2202,13 +2164,13 @@ mod tests {
         // Covered with an empty subtree at fs_id (200, 1) — `dir_hash` of the inner is *not* equal
         // to 0 in general, but specifically it differs from the raw fs_id fold the Uncovered arm
         // emits.
-        let inner_empty = make_dir(metadata(2, 200, 1), 0, BTreeMap::new());
+        let inner_empty = make_dir(metadata(2, 200, 1), BTreeMap::new());
         let mut old_entries = BTreeMap::new();
         old_entries.insert(name("d"), dir(200, 1, Some(inner_empty)));
         let mut new_entries = BTreeMap::new();
         new_entries.insert(name("d"), dir(200, 1, None));
-        let old = make_dir(metadata(1, 100, 1), 0, old_entries);
-        let new = make_dir(metadata(1, 100, 1), 0, new_entries);
+        let old = make_dir(metadata(1, 100, 1), old_entries);
+        let new = make_dir(metadata(1, 100, 1), new_entries);
         assert_ne!(
             old.dir_hash(),
             new.dir_hash(),
@@ -2227,20 +2189,20 @@ mod tests {
         let ids = ensure_chain(&mut tree, &["anchor", "a", "b", "c"]);
 
         // c (leaf dir, no children)
-        let snapshot_c = make_dir(metadata(4, 4, 0), 7, BTreeMap::new());
+        let snapshot_c = make_dir(metadata(4, 4, 0), BTreeMap::new());
         // b contains c
         let mut entries_b = BTreeMap::new();
         entries_b.insert(name("c"), dir(4, 0, Some(Arc::clone(&snapshot_c))));
-        let snapshot_b = make_dir(metadata(3, 3, 0), 7, entries_b);
+        let snapshot_b = make_dir(metadata(3, 3, 0), entries_b);
         // a contains b
         let mut entries_a = BTreeMap::new();
         entries_a.insert(name("b"), dir(3, 0, Some(Arc::clone(&snapshot_b))));
-        let snapshot_a = make_dir(metadata(2, 2, 0), 7, entries_a);
+        let snapshot_a = make_dir(metadata(2, 2, 0), entries_a);
         // anchor contains a + a sibling leaf for off-path testing
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
         root_entries.insert(name("z_leaf"), ChildEntry::Leaf(leaf(EntryKind::File, 99, 1, 99, 0)));
-        let root = make_dir(metadata(1, 1, 0), 7, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
 
         (TreeSnapshot::Dir(root), tree, ids)
     }
@@ -2328,7 +2290,7 @@ mod tests {
         // "a" but did not recurse. Asking for `b` (under uncovered `a`) must return None.
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, None));
-        let root = make_dir(metadata(1, 1, 0), 7, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
         let snapshot = TreeSnapshot::Dir(root);
         assert!(snapshot.subtree_at(anchor, a, &tree).is_none());
         assert!(snapshot.subtree_at(anchor, b, &tree).is_none());
@@ -2345,7 +2307,7 @@ mod tests {
         // Build snapshot with anchor → a (no subtree).
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, None));
-        let root = make_dir(metadata(1, 1, 0), 7, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
         let snapshot = TreeSnapshot::Dir(root);
 
         // Vacate a and try to reap (children=0, profiles=0 ⇒ reaps clean).
@@ -2383,7 +2345,7 @@ mod tests {
     fn splice_no_prior_returns_replacement() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("anchor", ResourceRole::User);
-        let replacement = make_dir(metadata(1, 1, 0), 0, BTreeMap::new());
+        let replacement = make_dir(metadata(1, 1, 0), BTreeMap::new());
         let new_root = unwrap_spliced(splice(None, id, id, Arc::clone(&replacement), &tree));
         assert!(Arc::ptr_eq(&new_root, &replacement));
     }
@@ -2394,8 +2356,8 @@ mod tests {
     fn splice_at_anchor_replaces_root() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("anchor", ResourceRole::User);
-        let prior = make_dir(metadata(1, 1, 0), 0, BTreeMap::new());
-        let replacement = make_dir(metadata(2, 1, 0), 0, BTreeMap::new());
+        let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
+        let replacement = make_dir(metadata(2, 1, 0), BTreeMap::new());
         assert_eq!(prior.dir_hash(), replacement.dir_hash());
         let new_root =
             unwrap_spliced(splice(Some(&prior), id, id, Arc::clone(&replacement), &tree));
@@ -2411,19 +2373,19 @@ mod tests {
 
         // Sibling subtree "off_path"; we'll splice at `a` and assert the sibling's Arc inside the
         // rebuilt root is the *same* Arc as before.
-        let off_path = make_dir(metadata(99, 99, 0), 0, BTreeMap::new());
-        let prior_a = make_dir(metadata(2, 2, 0), 0, BTreeMap::new());
+        let off_path = make_dir(metadata(99, 99, 0), BTreeMap::new());
+        let prior_a = make_dir(metadata(2, 2, 0), BTreeMap::new());
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))));
         root_entries.insert(name("off_path"), dir(99, 0, Some(Arc::clone(&off_path))));
-        let root = make_dir(metadata(1, 1, 0), 0, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
 
         // Replacement at `a` carries a child the prior didn't — observably different snapshots,
         // distinct dir_hash.
         let mut replacement_entries = BTreeMap::new();
         replacement_entries
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
-        let replacement = make_dir(metadata(2, 2, 0), 0, replacement_entries);
+        let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
         assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
         let new_root = unwrap_spliced(splice(Some(&root), anchor, a, replacement, &tree));
         let off_path_after = dir_subtree(new_root.entries().get("off_path").unwrap());
@@ -2444,23 +2406,23 @@ mod tests {
             tree.ensure_child(anchor, "top_sib", ResourceRole::User).expect("test live parent");
         let _mid_sib =
             tree.ensure_child(a, "mid_sib", ResourceRole::User).expect("test live parent");
-        let top_sib = make_dir(metadata(91, 91, 0), 0, BTreeMap::new());
-        let mid_sib = make_dir(metadata(92, 92, 0), 0, BTreeMap::new());
+        let top_sib = make_dir(metadata(91, 91, 0), BTreeMap::new());
+        let mid_sib = make_dir(metadata(92, 92, 0), BTreeMap::new());
 
-        let prior_c = make_dir(metadata(4, 4, 0), 0, BTreeMap::new());
+        let prior_c = make_dir(metadata(4, 4, 0), BTreeMap::new());
         let mut entries_b = BTreeMap::new();
         entries_b.insert(name("c"), dir(4, 0, Some(Arc::clone(&prior_c))));
-        let snapshot_b = make_dir(metadata(3, 3, 0), 0, entries_b);
+        let snapshot_b = make_dir(metadata(3, 3, 0), entries_b);
         let mut entries_a = BTreeMap::new();
         entries_a.insert(name("b"), dir(3, 0, Some(Arc::clone(&snapshot_b))));
         entries_a.insert(name("mid_sib"), dir(92, 0, Some(Arc::clone(&mid_sib))));
-        let snapshot_a = make_dir(metadata(2, 2, 0), 0, entries_a);
+        let snapshot_a = make_dir(metadata(2, 2, 0), entries_a);
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
         root_entries.insert(name("top_sib"), dir(91, 0, Some(Arc::clone(&top_sib))));
-        let root = make_dir(metadata(1, 1, 0), 0, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
 
-        let replacement_c = make_dir(metadata(40, 4, 0), 0, BTreeMap::new());
+        let replacement_c = make_dir(metadata(40, 4, 0), BTreeMap::new());
         let new_root = unwrap_spliced(splice(Some(&root), anchor, c, replacement_c, &tree));
         let top_sib_after = dir_subtree(new_root.entries().get("top_sib").unwrap());
         assert!(Arc::ptr_eq(top_sib_after, &top_sib), "top-level sibling Arc preserved");
@@ -2477,13 +2439,13 @@ mod tests {
         let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
         let anchor = ids[0];
         let b = ids[2];
-        let snapshot_b = make_dir(metadata(3, 3, 0), 0, BTreeMap::new());
+        let snapshot_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
         let mut entries_a = BTreeMap::new();
         entries_a.insert(name("b"), dir(3, 0, Some(Arc::clone(&snapshot_b))));
-        let snapshot_a = make_dir(metadata(2, 2, 0), 0, entries_a);
+        let snapshot_a = make_dir(metadata(2, 2, 0), entries_a);
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
-        let root = make_dir(metadata(1, 1, 0), 0, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
 
         let new_root = unwrap_spliced(splice(Some(&root), anchor, b, snapshot_b, &tree));
         assert!(Arc::ptr_eq(&new_root, &root));
@@ -2495,10 +2457,10 @@ mod tests {
         let ids = ensure_chain(&mut tree, &["anchor", "a"]);
         let anchor = ids[0];
         let a = ids[1];
-        let prior_a = make_dir(metadata(2, 2, 0), 0, BTreeMap::new());
+        let prior_a = make_dir(metadata(2, 2, 0), BTreeMap::new());
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))));
-        let root = make_dir(metadata(1, 1, 0), 0, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
         let prior_root_hash = root.dir_hash();
 
         // Replacement at `a` carries a child the prior didn't — observably different, so the spine
@@ -2506,7 +2468,7 @@ mod tests {
         let mut replacement_entries = BTreeMap::new();
         replacement_entries
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
-        let replacement_a = make_dir(metadata(2, 2, 0), 0, replacement_entries);
+        let replacement_a = make_dir(metadata(2, 2, 0), replacement_entries);
         let new_root = unwrap_spliced(splice(Some(&root), anchor, a, replacement_a, &tree));
         // The new root must have a fresh dir_hash that differs from prior.
         assert_ne!(new_root.dir_hash(), prior_root_hash);
@@ -2521,8 +2483,8 @@ mod tests {
         let ids = ensure_chain(&mut tree, &["anchor"]);
         let anchor = ids[0];
         let stranger = tree.ensure_root("stranger", ResourceRole::User);
-        let prior = make_dir(metadata(1, 1, 0), 0, BTreeMap::new());
-        let replacement = make_dir(metadata(2, 2, 0), 0, BTreeMap::new());
+        let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
+        let replacement = make_dir(metadata(2, 2, 0), BTreeMap::new());
         let result = splice(Some(&prior), anchor, stranger, replacement, &tree);
         assert!(
             matches!(
@@ -2544,9 +2506,9 @@ mod tests {
 
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, None));
-        let root = make_dir(metadata(1, 1, 0), 0, root_entries);
+        let root = make_dir(metadata(1, 1, 0), root_entries);
 
-        let replacement_b = make_dir(metadata(3, 3, 0), 0, BTreeMap::new());
+        let replacement_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
         let result = splice(Some(&root), anchor, b, replacement_b, &tree);
         assert!(
             matches!(
@@ -2570,7 +2532,7 @@ mod tests {
     fn listing<'a>(
         inode: u64, entries: impl IntoIterator<Item = (&'a str, ChildEntry)>,
     ) -> Arc<DirSnapshot> {
-        make_dir(metadata(1, inode, 0), 0, entries.into_iter().map(|(n, e)| (name(n), e)).collect())
+        make_dir(metadata(1, inode, 0), entries.into_iter().map(|(n, e)| (name(n), e)).collect())
     }
 
     /// `paths` below `/w`, the base every `keeping` pin reads them under.
@@ -2718,7 +2680,7 @@ mod tests {
 
     #[test]
     fn diff_tree_self_is_empty() {
-        let snapshot = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, BTreeMap::new()));
+        let snapshot = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
         let diff = diff_tree(&snapshot, &snapshot);
         assert!(diff.is_empty());
     }
@@ -2729,7 +2691,6 @@ mod tests {
         // of how deep the tree is.
         let inner_a = make_dir(
             metadata(2, 2, 0),
-            0,
             BTreeMap::from_iter([(
                 name("file"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2737,7 +2698,6 @@ mod tests {
         );
         let inner_b = make_dir(
             metadata(2, 2, 0),
-            0,
             BTreeMap::from_iter([(
                 name("file"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2745,12 +2705,10 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner_a)))]),
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner_b)))]),
         ));
         let diff = diff_tree(&old, &new);
@@ -2764,7 +2722,6 @@ mod tests {
         }
         let listed = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("a"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)))]),
         ));
         let filed = TreeSnapshot::File(leaf(EntryKind::File, 1, 1, 9, 0));
@@ -2784,7 +2741,6 @@ mod tests {
     fn diff_tree_single_leaf_modified() {
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2792,7 +2748,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 7, 0)), // mtime bumped
@@ -2809,10 +2764,9 @@ mod tests {
 
     #[test]
     fn diff_tree_single_leaf_created() {
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, BTreeMap::new()));
+        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2830,13 +2784,12 @@ mod tests {
     fn diff_tree_single_leaf_deleted() {
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
             )]),
         ));
-        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), 0, BTreeMap::new()));
+        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), BTreeMap::new()));
         let diff = diff_tree(&old, &new);
         assert_eq!(diff.deleted.len(), 1);
         assert_eq!(diff.deleted[0].relative.as_str(), "foo");
@@ -2847,16 +2800,14 @@ mod tests {
     fn diff_tree_single_dir_created_emits_descendants() {
         let inner = make_dir(
             metadata(2, 2, 0),
-            0,
             BTreeMap::from_iter([(
                 name("file"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
             )]),
         );
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, BTreeMap::new()));
+        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
         ));
         let diff = diff_tree(&old, &new);
@@ -2870,7 +2821,6 @@ mod tests {
     fn diff_tree_single_dir_deleted_emits_descendants() {
         let inner = make_dir(
             metadata(2, 2, 0),
-            0,
             BTreeMap::from_iter([(
                 name("file"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2878,10 +2828,9 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
         ));
-        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), 0, BTreeMap::new()));
+        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), BTreeMap::new()));
         let diff = diff_tree(&old, &new);
         let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
         assert_eq!(deleted, vec!["d", "d/file"]);
@@ -2892,7 +2841,6 @@ mod tests {
         // Same inode at name "foo" in `old` → name "bar" in `new`.
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2900,7 +2848,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("bar"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2919,7 +2866,6 @@ mod tests {
         // Baseline: /a/foo (inode 7). Current: /b/foo (same inode).
         let inner_a = make_dir(
             metadata(2, 2, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2927,7 +2873,6 @@ mod tests {
         );
         let inner_b = make_dir(
             metadata(2, 3, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2935,12 +2880,10 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("a"), dir(2, 0, Some(inner_a)))]),
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("b"), dir(3, 0, Some(inner_b)))]),
         ));
         let diff = diff_tree(&old, &new);
@@ -2962,7 +2905,6 @@ mod tests {
         // Created+Deleted unpaired in their lists.
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -2970,7 +2912,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 8, 0)), // new inode
@@ -2989,10 +2930,9 @@ mod tests {
     #[test]
     fn diff_tree_same_name_kind_change() {
         // Same name "x", file in `old`, dir in `new`.
-        let new_dir = make_dir(metadata(2, 8, 0), 0, BTreeMap::new());
+        let new_dir = make_dir(metadata(2, 8, 0), BTreeMap::new());
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("x"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -3000,7 +2940,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(name("x"), dir(8, 0, Some(new_dir)))]),
         ));
         let diff = diff_tree(&old, &new);
@@ -3018,7 +2957,6 @@ mod tests {
         // per-stable-file emission path.
         let new_dir = make_dir(
             metadata(2, 8, 0),
-            0,
             BTreeMap::from_iter([
                 (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
                 (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
@@ -3026,7 +2964,6 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
@@ -3034,7 +2971,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(name("foo"), dir(8, 0, Some(new_dir)))]),
         ));
         let diff = diff_tree(&old, &new);
@@ -3056,7 +2992,6 @@ mod tests {
         // subtree's descendants must surface as Deleted so consumers see they're gone.
         let prior_dir = make_dir(
             metadata(1, 8, 0),
-            0,
             BTreeMap::from_iter([
                 (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
                 (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
@@ -3064,12 +2999,10 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("foo"), dir(8, 0, Some(prior_dir)))]),
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 7, 0)),
@@ -3095,15 +3028,13 @@ mod tests {
         // "Rename".
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
-                dir(100, 0, Some(make_dir(metadata(1, 100, 0), 0, BTreeMap::new()))),
+                dir(100, 0, Some(make_dir(metadata(1, 100, 0), BTreeMap::new()))),
             )]),
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("foo"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 100, 0)),
@@ -3129,8 +3060,8 @@ mod tests {
         // side under its own kind — not the file modified.
         let entries =
             |kind| BTreeMap::from_iter([(name("p"), ChildEntry::Leaf(leaf(kind, 0, 1, 100, 0)))]);
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, entries(EntryKind::File)));
-        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), 0, entries(EntryKind::Special)));
+        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), entries(EntryKind::File)));
+        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), entries(EntryKind::Special)));
         let diff = diff_tree(&old, &new);
         assert!(diff.modified.is_empty() && diff.renamed.is_empty(), "got {diff:?}");
         assert_eq!(diff.deleted.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::File]);
@@ -3143,7 +3074,6 @@ mod tests {
         // Must NOT be paired as a "Rename file → dir".
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("alpha"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 100, 0)),
@@ -3151,10 +3081,9 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(
                 name("beta"),
-                dir(100, 0, Some(make_dir(metadata(2, 100, 0), 0, BTreeMap::new()))),
+                dir(100, 0, Some(make_dir(metadata(2, 100, 0), BTreeMap::new()))),
             )]),
         ));
         let diff = diff_tree(&old, &new);
@@ -3179,7 +3108,6 @@ mod tests {
         // are new.
         let prior_inner = make_dir(
             metadata(1, 200, 0),
-            0,
             BTreeMap::from_iter([
                 (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
                 (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
@@ -3187,7 +3115,6 @@ mod tests {
         );
         let new_inner = make_dir(
             metadata(2, 300, 0),
-            0,
             BTreeMap::from_iter([
                 (name("p"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 2, 20, 0))),
                 (name("q"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 2, 21, 0))),
@@ -3195,12 +3122,10 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("foo"), dir(200, 0, Some(prior_inner)))]),
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(name("foo"), dir(300, 0, Some(new_inner)))]),
         ));
         let diff = diff_tree(&old, &new);
@@ -3228,7 +3153,6 @@ mod tests {
     fn coverage_flip_same_fs_id_pair() -> (TreeSnapshot, TreeSnapshot) {
         let inner = make_dir(
             metadata(1, 500, 0),
-            0,
             BTreeMap::from_iter([(
                 name("k"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 77, 0)),
@@ -3236,12 +3160,10 @@ mod tests {
         );
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([(name("dir"), dir(500, 0, Some(inner)))]),
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([(name("dir"), dir(500, 0, None))]),
         ));
         (old, new)
@@ -3286,7 +3208,7 @@ mod tests {
         dir(
             inode,
             0,
-            Some(make_dir(metadata(1, inode, 0), 0, BTreeMap::from_iter([(name("k"), leaf_k)]))),
+            Some(make_dir(metadata(1, inode, 0), BTreeMap::from_iter([(name("k"), leaf_k)]))),
         )
     }
 
@@ -3297,7 +3219,6 @@ mod tests {
         let z = ChildEntry::Leaf(leaf(EntryKind::File, size_z, 1, 90, 0));
         make_dir(
             metadata(1, 1, 0),
-            0,
             child.map(|c| (name("d"), c)).into_iter().chain([(name("z"), z)]).collect(),
         )
     }
@@ -3357,10 +3278,9 @@ mod tests {
     #[test]
     fn prior_dir_matches_by_identity_and_knows_nothing_below_a_denied_directory() {
         let id = |inode| FsIdentity::synthetic(inode, 0);
-        let listing = make_dir(metadata(1, 5, 0), 0, BTreeMap::from_iter([(name("g"), denied(7))]));
+        let listing = make_dir(metadata(1, 5, 0), BTreeMap::from_iter([(name("g"), denied(7))]));
         let root = make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("s"), ChildEntry::Dir(DirChild::Covered(Arc::clone(&listing)))),
                 (name("x"), denied(6)),
@@ -3398,7 +3318,6 @@ mod tests {
         // or collapsed by the staging architecture.
         let new_inner = make_dir(
             metadata(2, 200, 0),
-            0,
             BTreeMap::from_iter([(
                 name("x"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 500, 0)),
@@ -3406,16 +3325,14 @@ mod tests {
         );
         let prior_something = make_dir(
             metadata(1, 999, 0),
-            0,
             BTreeMap::from_iter([(
                 name("dir"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 500, 0)),
             )]),
         );
-        let new_something = make_dir(metadata(2, 999, 0), 0, BTreeMap::new());
+        let new_something = make_dir(metadata(2, 999, 0), BTreeMap::new());
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("old"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 100, 0))),
                 (name("something"), dir(999, 0, Some(prior_something))),
@@ -3423,7 +3340,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("old"), dir(200, 0, Some(new_inner))),
                 (name("something"), dir(999, 0, Some(new_something))),
@@ -3474,7 +3390,6 @@ mod tests {
     fn diff_tree_modified_lists_in_lex_order() {
         let old = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0))),
                 (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 2, 0))),
@@ -3483,7 +3398,6 @@ mod tests {
         ));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(1, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 1, 0))),
                 (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 2, 0))),
@@ -3497,10 +3411,9 @@ mod tests {
 
     #[test]
     fn diff_tree_created_lists_in_lex_order() {
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, BTreeMap::new()));
+        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
         let new = TreeSnapshot::Dir(make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 3, 0))),
                 (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 1, 0))),
@@ -3525,16 +3438,14 @@ mod tests {
         // contract.
         let inner = make_dir(
             metadata(1, 2, 0),
-            0,
             BTreeMap::from_iter([(
                 name("file"),
                 ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 9, 0)),
             )]),
         );
-        let old = make_dir(metadata(1, 1, 0), 0, BTreeMap::new());
+        let old = make_dir(metadata(1, 1, 0), BTreeMap::new());
         let new = make_dir(
             metadata(2, 1, 0),
-            0,
             BTreeMap::from_iter([
                 (name("d"), dir(2, 0, Some(inner))),
                 (name("d.txt"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
@@ -3591,20 +3502,15 @@ mod tests {
         fn build(top_mtime: u64, leaf_mtime: u64) -> TreeSnapshot {
             let b = make_dir(
                 metadata(3, 3, 0),
-                0,
                 BTreeMap::from_iter([(
                     name("file"),
                     ChildEntry::Leaf(leaf(EntryKind::File, 10, leaf_mtime, 7, 0)),
                 )]),
             );
-            let a = make_dir(
-                metadata(2, 2, 0),
-                0,
-                BTreeMap::from_iter([(name("b"), dir(3, 0, Some(b)))]),
-            );
+            let a =
+                make_dir(metadata(2, 2, 0), BTreeMap::from_iter([(name("b"), dir(3, 0, Some(b)))]));
             let other = make_dir(
                 metadata(2, 99, 0),
-                0,
                 BTreeMap::from_iter([(
                     name("untouched"),
                     ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 1, 0)),
@@ -3612,7 +3518,6 @@ mod tests {
             );
             TreeSnapshot::Dir(make_dir(
                 metadata(top_mtime, 1, 0),
-                0,
                 BTreeMap::from_iter([
                     (name("a"), dir(2, 0, Some(a))),
                     (name("other"), dir(99, 0, Some(other))),
@@ -3638,14 +3543,14 @@ mod tests {
 
     #[test]
     fn diff_all_created_empty_snapshot_yields_empty_diff() {
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, BTreeMap::new());
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), BTreeMap::new());
         let diff = Diff::all_created(&snapshot);
         assert!(diff.is_empty());
     }
 
     #[test]
     fn diff_all_deleted_empty_snapshot_yields_empty_diff() {
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, BTreeMap::new());
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), BTreeMap::new());
         let diff = Diff::all_deleted(&snapshot);
         assert!(diff.is_empty());
     }
@@ -3654,7 +3559,7 @@ mod tests {
     fn diff_all_created_single_leaf_emits_one_created_entry() {
         let mut entries = BTreeMap::new();
         entries.insert(name("a.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 42, 0)));
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, entries);
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), entries);
 
         let diff = Diff::all_created(&snapshot);
         assert_eq!(diff.created.len(), 1);
@@ -3670,7 +3575,7 @@ mod tests {
     fn diff_all_deleted_single_leaf_emits_one_deleted_entry() {
         let mut entries = BTreeMap::new();
         entries.insert(name("a.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 42, 0)));
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, entries);
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), entries);
 
         let diff = Diff::all_deleted(&snapshot);
         assert_eq!(diff.deleted.len(), 1);
@@ -3688,7 +3593,7 @@ mod tests {
         // emits the Dir entry itself but cannot synthesise descendants it never saw.
         let mut entries = BTreeMap::new();
         entries.insert(name("sub"), dir(7, 0, None));
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, entries);
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), entries);
 
         let diff = Diff::all_created(&snapshot);
         assert_eq!(diff.created.len(), 1);
@@ -3704,12 +3609,12 @@ mod tests {
         // case is pinned by `diff_dir_pair_created_is_depth_first_preorder_not_flat_lex`).
         let mut inner = BTreeMap::new();
         inner.insert(name("b.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0)));
-        let inner_snapshot = make_dir(metadata(1, 7, 0), 0, inner);
+        let inner_snapshot = make_dir(metadata(1, 7, 0), inner);
 
         let mut entries = BTreeMap::new();
         entries.insert(name("a"), dir(7, 0, Some(Arc::clone(&inner_snapshot))));
         entries.insert(name("c.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 22, 0)));
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, entries);
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), entries);
 
         let diff = Diff::all_created(&snapshot);
         let created: Vec<&str> = diff.created.iter().map(|e| e.relative.as_str()).collect();
@@ -3721,12 +3626,12 @@ mod tests {
         // Symmetric to `diff_all_created_covered_dir_emits_recursive_entries_depth_first_lex`.
         let mut inner = BTreeMap::new();
         inner.insert(name("b.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0)));
-        let inner_snapshot = make_dir(metadata(1, 7, 0), 0, inner);
+        let inner_snapshot = make_dir(metadata(1, 7, 0), inner);
 
         let mut entries = BTreeMap::new();
         entries.insert(name("a"), dir(7, 0, Some(Arc::clone(&inner_snapshot))));
         entries.insert(name("c.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 22, 0)));
-        let snapshot = DirSnapshot::new(metadata(1, 100, 0), 0, entries);
+        let snapshot = DirSnapshot::new(metadata(1, 100, 0), entries);
 
         let diff = Diff::all_deleted(&snapshot);
         let deleted: Vec<&str> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
@@ -3738,15 +3643,15 @@ mod tests {
         // Three-level deep nesting: r/{x (Dir)/{y (Dir)/{leaf.rs}}}.
         let mut entries3 = BTreeMap::new();
         entries3.insert(name("leaf.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 13, 0)));
-        let snapshot3 = make_dir(metadata(1, 12, 0), 0, entries3);
+        let snapshot3 = make_dir(metadata(1, 12, 0), entries3);
 
         let mut entries2 = BTreeMap::new();
         entries2.insert(name("y"), dir(12, 0, Some(snapshot3)));
-        let snapshot2 = make_dir(metadata(1, 11, 0), 0, entries2);
+        let snapshot2 = make_dir(metadata(1, 11, 0), entries2);
 
         let mut entries1 = BTreeMap::new();
         entries1.insert(name("x"), dir(11, 0, Some(snapshot2)));
-        let snapshot = DirSnapshot::new(metadata(1, 10, 0), 0, entries1);
+        let snapshot = DirSnapshot::new(metadata(1, 10, 0), entries1);
 
         let diff = Diff::all_created(&snapshot);
         let created: Vec<&str> = diff.created.iter().map(|e| e.relative.as_str()).collect();
@@ -3760,14 +3665,14 @@ mod tests {
         // differences).
         let mut inner = BTreeMap::new();
         inner.insert(name("file.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0)));
-        let inner_snapshot = make_dir(metadata(1, 7, 0), 0, inner);
+        let inner_snapshot = make_dir(metadata(1, 7, 0), inner);
 
         let mut entries = BTreeMap::new();
         entries.insert(name("sub"), dir(7, 0, Some(inner_snapshot)));
         entries.insert(name("top.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 22, 0)));
-        let snapshot = make_dir(metadata(1, 100, 0), 0, entries);
+        let snapshot = make_dir(metadata(1, 100, 0), entries);
 
-        let empty = make_dir(metadata(1, 100, 0), 0, BTreeMap::new());
+        let empty = make_dir(metadata(1, 100, 0), BTreeMap::new());
         let canonical =
             diff_tree(&TreeSnapshot::Dir(empty), &TreeSnapshot::Dir(Arc::clone(&snapshot)));
         let shorthand = Diff::all_created(&snapshot);
@@ -3799,8 +3704,8 @@ mod tests {
         // Diff::all_deleted(snap).deleted.
         let mut entries = BTreeMap::new();
         entries.insert(name("top.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 22, 0)));
-        let snapshot = make_dir(metadata(1, 100, 0), 0, entries);
-        let empty = make_dir(metadata(1, 100, 0), 0, BTreeMap::new());
+        let snapshot = make_dir(metadata(1, 100, 0), entries);
+        let empty = make_dir(metadata(1, 100, 0), BTreeMap::new());
 
         let canonical =
             diff_tree(&TreeSnapshot::Dir(Arc::clone(&snapshot)), &TreeSnapshot::Dir(empty));
@@ -3825,7 +3730,7 @@ mod tests {
 
     #[test]
     fn tree_snapshot_hash_returns_dir_hash_for_dir_variant() {
-        let listing = make_dir(metadata(1, 100, 1), 0, BTreeMap::new());
+        let listing = make_dir(metadata(1, 100, 1), BTreeMap::new());
         let tree_snapshot = TreeSnapshot::Dir(Arc::clone(&listing));
         assert_eq!(tree_snapshot.hash(), listing.dir_hash());
     }
@@ -3870,12 +3775,11 @@ mod tests {
         fn prop_dir_hash_deterministic(
             mtime_secs in 0u64..100,
             inode in 1u64..1000,
-            captured_with in 0u64..16,
             entries in arb_simple_entries(),
         ) {
             let metadata = metadata(mtime_secs, inode, 0);
-            let first = make_dir(metadata, captured_with, entries.clone());
-            let second = make_dir(metadata, captured_with, entries);
+            let first = make_dir(metadata, entries.clone());
+            let second = make_dir(metadata, entries);
             prop_assert_eq!(first.dir_hash(), second.dir_hash());
         }
 
@@ -3887,12 +3791,12 @@ mod tests {
             entries in arb_simple_entries(),
         ) {
             let metadata = metadata(1, 1, 0);
-            let first = make_dir(metadata, 0, entries.clone());
+            let first = make_dir(metadata, entries.clone());
             let mut reversed: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
             for (name, entry) in entries.into_iter().rev() {
                 reversed.insert(name, entry);
             }
-            let second = make_dir(metadata, 0, reversed);
+            let second = make_dir(metadata, reversed);
             prop_assert_eq!(first.dir_hash(), second.dir_hash());
         }
 
@@ -3907,14 +3811,14 @@ mod tests {
         fn prop_dir_hash_distinguishes_root_metadata_inode_field(
             entries in arb_simple_entries(),
         ) {
-            let old = make_dir(metadata(1, 100, 0), 0, entries.clone());
-            let new = make_dir(metadata(1, 101, 0), 0, entries);
+            let old = make_dir(metadata(1, 100, 0), entries.clone());
+            let new = make_dir(metadata(1, 101, 0), entries);
             prop_assert_ne!(old.dir_hash(), new.dir_hash());
         }
 
         #[test]
         fn prop_diff_tree_self_is_empty(entries in arb_simple_entries()) {
-            let snapshot = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, entries));
+            let snapshot = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), entries));
             let diff = diff_tree(&snapshot, &snapshot);
             prop_assert!(diff.is_empty());
         }
@@ -3926,8 +3830,8 @@ mod tests {
             old_entries in arb_simple_entries(),
             new_entries in arb_simple_entries(),
         ) {
-            let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), 0, old_entries));
-            let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), 0, new_entries));
+            let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), old_entries));
+            let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), new_entries));
             let forward = diff_tree(&old, &new);
             let reverse = diff_tree(&new, &old);
 
@@ -3968,7 +3872,7 @@ mod tests {
             let anchor = ids[0];
             let a = ids[1];
 
-            let prior_a = make_dir(metadata(2, 2, 0), 0, BTreeMap::new());
+            let prior_a = make_dir(metadata(2, 2, 0), BTreeMap::new());
             let mut root_entries = BTreeMap::new();
             root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))));
             let mut siblings: Vec<Arc<DirSnapshot>> = Vec::new();
@@ -3979,14 +3883,13 @@ mod tests {
                     .expect("test live parent");
                 let sib = make_dir(
                     metadata(50 + index as u64, 50 + index as u64, 0),
-                    0,
                     BTreeMap::new(),
                 );
                 siblings.push(Arc::clone(&sib));
                 root_entries
                     .insert(CompactString::new(sib_name), dir(50 + index as u64, 0, Some(sib)));
             }
-            let root = make_dir(metadata(1, 1, 0), 0, root_entries);
+            let root = make_dir(metadata(1, 1, 0), root_entries);
 
             // Replacement carries a child whose size is proptest-driven; this yields a structurally
             // distinct snapshot whose dir_hash differs from the empty prior_a regardless of
@@ -3996,7 +3899,7 @@ mod tests {
                 name("file"),
                 ChildEntry::Leaf(leaf(EntryKind::File, leaf_size, 1, 7, 0)),
             );
-            let replacement = make_dir(metadata(2, 2, 0), 0, replacement_entries);
+            let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
             prop_assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
             let result = splice(Some(&root), anchor, a, replacement, &tree);
             let SpliceResult::Spliced(new_root) = result else { unreachable!() };
@@ -4019,22 +3922,20 @@ mod tests {
             let anchor = ids[0];
             let b = ids[2];
 
-            let prior_b = make_dir(metadata(3, 3, 0), 0, BTreeMap::new());
+            let prior_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
             let snapshot_a = make_dir(
                 metadata(2, 2, 0),
-                0,
                 BTreeMap::from_iter([(name("b"), dir(3, 0, Some(Arc::clone(&prior_b))))]),
             );
             let root = make_dir(
                 metadata(1, 1, 0),
-                0,
                 BTreeMap::from_iter([(name("a"), dir(2, 0, Some(snapshot_a)))]),
             );
             let entries = file
                 .map(|size| (name("file"), ChildEntry::Leaf(leaf(EntryKind::File, size, 1, 7, 0))))
                 .into_iter()
                 .collect();
-            let replacement = make_dir(metadata(stamp_secs, 3, 0), 0, entries);
+            let replacement = make_dir(metadata(stamp_secs, 3, 0), entries);
             let result = splice(Some(&root), anchor, b, Arc::clone(&replacement), &tree);
             let SpliceResult::Spliced(view) = result else { unreachable!() };
             let got = subtree_at_dir(&view, anchor, b, &tree).expect("b resolves after splice");

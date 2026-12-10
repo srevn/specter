@@ -29,7 +29,6 @@ fn relative_paths(
         target_path,
         anchor_path,
         scan_config: Arc::new(scan_config),
-        captured_with: 0,
         prior: None,
         obligation: ProofObligation::WholeSubtree,
     });

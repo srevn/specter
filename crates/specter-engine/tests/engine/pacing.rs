@@ -187,7 +187,6 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
         );
         let degraded_snapshot = Arc::new(DirSnapshot::new(
             DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            0,
             entries,
         ));
         let _ = engine.step(

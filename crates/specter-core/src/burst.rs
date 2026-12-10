@@ -1976,7 +1976,6 @@ mod tests {
         fn listing(inode: u64, children: &[(&str, ChildEntry)]) -> Arc<DirSnapshot> {
             Arc::new(DirSnapshot::new(
                 DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
-                0,
                 children
                     .iter()
                     .map(|(name, child)| (CompactString::new(name), child.clone()))

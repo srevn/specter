@@ -706,7 +706,6 @@ impl World {
                     target_path: Arc::clone(&anchor),
                     anchor_path: anchor,
                     scan_config: Arc::clone(profile.config_shared()),
-                    captured_with: profile.config_hash(),
                     prior: None,
                     obligation: ProofObligation::WholeSubtree,
                 },

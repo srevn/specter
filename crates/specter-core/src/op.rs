@@ -130,10 +130,6 @@ pub enum ProbeRequest {
         /// The scan the walk honours: the Profile's frozen config behind its sharing handle — a
         /// refcount bump at emit time; workers read the same allocation concurrently across probes.
         scan_config: Arc<ScanConfig>,
-        /// `Profile.config_hash` at emission time. Walker stamps every `DirSnapshot.captured_with`
-        /// so two Profiles sharing a Resource with different filters cannot produce identical
-        /// `dir_hash` for divergent in-scope content.
-        captured_with: u64,
         /// The Profile's listing of `target_path`, matched to each directory's earlier self by name
         /// and identity ([`crate::PriorDir`]). It stands in for a directory the walk owes no fresh
         /// read and for one it could not read, and is itself the answer for one the walk reads and

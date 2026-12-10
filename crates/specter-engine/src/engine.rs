@@ -1488,7 +1488,6 @@ mod tests {
         );
         let dir = DirSnapshot::new(
             DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            0,
             entries,
         );
         engine.profiles.get_mut(profile).expect("Profile alive").install_view_dir(Arc::new(dir));
