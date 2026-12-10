@@ -5,14 +5,14 @@
 //!
 //! The lowered rlimit is the process's; nextest runs each test in a process of its own.
 
-use super::sink;
 use crossbeam::channel::unbounded;
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use specter_core::testkit::{key, non_zero};
 use specter_core::{
-    Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProofObligation, ScanConfig,
+    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProofObligation, ScanConfig,
     SubtreeScan,
 };
+use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WALK_DESCRIPTORS, WorkerProber};
 use std::fs::File;
 use std::path::Path;
@@ -25,8 +25,8 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
     let temp_dir = TempDir::new().unwrap();
     std::fs::create_dir_all(temp_dir.path().join("a/b")).unwrap();
     std::fs::write(temp_dir.path().join("a/b/f"), b"x").unwrap();
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let owner = key(1);
     let root: Arc<Path> = Arc::from(temp_dir.path());
 
@@ -49,10 +49,7 @@ fn a_walk_reads_with_its_descriptors_free_and_fails_under_pressure_with_none() {
         // The descriptors go back before the next walk, and before `TempDir` needs one to remove
         // the tree.
         drop(held);
-        match response {
-            Ok(Input::ProbeResponse(response)) => response.outcome,
-            other => panic!("expected a probe response, got {other:?}"),
-        }
+        response.expect("a probe response").outcome
     };
 
     let read = walk_with_free(WALK_DESCRIPTORS, 1);

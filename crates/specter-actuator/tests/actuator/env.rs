@@ -7,7 +7,6 @@ use specter_actuator::testkit::{per_file_effect, steps_program, subtree_effect};
 use specter_core::testkit::non_zero;
 use specter_core::{
     CorrelationId, Diff, Effect, EffectOutcome, EffectTarget, EntryKind, EntryRef, FsIdentity,
-    Input,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -57,10 +56,7 @@ fn assert_env_var_received(
     let expected = expected_for(dir.path());
     harness.submit(effect);
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
-    match &completions[0] {
-        Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
-        other => panic!("expected Ok; got {other:?}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, expected);
@@ -155,10 +151,7 @@ fn child_receives_specter_created_newline_separated() {
     };
     harness.submit(effect);
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
-    match &completions[0] {
-        Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
-        other => panic!("expected Ok; got {other:?}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "a.rs\nsrc/b.rs");
@@ -205,12 +198,7 @@ fn child_receives_specter_diff_path_when_diff_present() {
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     let debug_content =
         std::fs::read_to_string(&debug_path).unwrap_or_else(|e| format!("read dbg: {e}"));
-    match &completions[0] {
-        Input::EffectComplete(completion) => {
-            assert_eq!(completion.outcome, EffectOutcome::Ok, "dbg: {debug_content}");
-        }
-        other => panic!("expected Ok; got {other:?}; dbg: {debug_content}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok, "dbg: {debug_content}");
     harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "created\ta.rs\t7\n");
@@ -230,10 +218,7 @@ fn child_does_not_receive_specter_diff_path_without_diff() {
         subtree_effect(1, 1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
     harness.submit(effect);
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
-    match &completions[0] {
-        Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
-        other => panic!("expected Ok; got {other:?}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
     let captured = std::fs::read_to_string(&out_path).expect("read captured");
     assert_eq!(captured, "", "SPECTER_DIFF_PATH unset when the effect carries no diff");

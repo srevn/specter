@@ -12,8 +12,8 @@
 
 use super::{Harness, next_correlation};
 use specter_actuator::testkit::{per_file_effect, steps_program};
+use specter_core::EffectOutcome;
 use specter_core::testkit::non_zero;
-use specter_core::{EffectOutcome, Input};
 use std::time::Duration;
 
 /// A 2-step `plan_a` is in flight; a fresh submit for the same Sub arrives with `plan_b` carrying a
@@ -76,16 +76,7 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
 
     let completions = harness.wait_for_effect_completes(2, Duration::from_secs(10));
     for completion in &completions {
-        match completion {
-            Input::EffectComplete(effect_completion) => {
-                assert_eq!(
-                    effect_completion.outcome,
-                    EffectOutcome::Ok,
-                    "every plan terminus is Ok"
-                );
-            }
-            other => panic!("expected EffectComplete; got {other:?}"),
-        }
+        assert_eq!(completion.outcome, EffectOutcome::Ok, "every plan terminus is Ok");
     }
     harness.shutdown();
 

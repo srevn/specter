@@ -3,7 +3,7 @@
 use super::Harness;
 use specter_actuator::testkit::{per_file_effect, steps_program};
 use specter_core::testkit::non_zero;
-use specter_core::{EffectOutcome, Input, Termination};
+use specter_core::{EffectOutcome, Termination};
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,12 +19,7 @@ fn non_existent_command_returns_failed() {
         &std::env::temp_dir(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
-    match &completions[0] {
-        Input::EffectComplete(completion) => {
-            assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
-        }
-        other => panic!("expected EffectComplete::Failed; got {other:?}"),
-    }
+    assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
     harness.shutdown();
 }
 
@@ -40,15 +35,7 @@ fn non_zero_exit_returns_failed_with_exit_code() {
         &std::env::temp_dir(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
-    match &completions[0] {
-        Input::EffectComplete(c) => match &c.outcome {
-            EffectOutcome::Failed(Termination::Exit { code }) => {
-                assert_eq!(*code, 42);
-            }
-            other => panic!("expected an exit with code 42; got {other:?}"),
-        },
-        other => panic!("expected EffectComplete; got {other:?}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 42 }));
     harness.shutdown();
 }
 
@@ -64,10 +51,7 @@ fn zero_exit_returns_ok() {
         &std::env::temp_dir(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
-    match &completions[0] {
-        Input::EffectComplete(c) => assert_eq!(c.outcome, EffectOutcome::Ok),
-        other => panic!("expected EffectComplete; got {other:?}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
 }
 
@@ -83,12 +67,7 @@ fn nonexistent_cwd_returns_failed() {
         Path::new("/this/path/does/not/exist"),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
-    match &completions[0] {
-        Input::EffectComplete(completion) => {
-            assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
-        }
-        other => panic!("expected EffectComplete::Failed; got {other:?}"),
-    }
+    assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
     harness.shutdown();
 }
 
@@ -104,11 +83,6 @@ fn empty_argv_returns_failed() {
         &std::env::temp_dir(),
     ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(2));
-    match &completions[0] {
-        Input::EffectComplete(completion) => {
-            assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
-        }
-        other => panic!("expected Failed; got {other:?}"),
-    }
+    assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
     harness.shutdown();
 }

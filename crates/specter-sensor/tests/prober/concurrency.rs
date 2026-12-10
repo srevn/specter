@@ -2,10 +2,11 @@
 //! through a `Barrier`-coordinated probe — but the prober is a black box, so we use a *real-fs* slow
 //! probe (a deeply-recursive walk) instead of a test seam.
 
-use super::{anchor_request, sink};
+use super::anchor_request;
 use crossbeam::channel::unbounded;
+use specter_core::ProbeCorrelation;
 use specter_core::testkit::{key, non_zero};
-use specter_core::{Input, ProbeCorrelation};
+use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -16,8 +17,8 @@ fn single_worker_drains_more_than_concurrency_serially() {
     let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
     for number in 1..=5 {
         prober.submit(anchor_request(key(number), path.clone(), number));
@@ -27,7 +28,7 @@ fn single_worker_drains_more_than_concurrency_serially() {
     let mut order = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline && order.len() < 5 {
-        if let Ok(Input::ProbeResponse(response)) = rx.recv_timeout(Duration::from_millis(300)) {
+        if let Ok(response) = rx.recv_timeout(Duration::from_millis(300)) {
             order.push(response.correlation);
         }
     }
@@ -52,8 +53,8 @@ fn pool_with_four_workers_handles_burst() {
     let path = temp_dir.path().join("f");
     std::fs::write(&path, b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(4)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(4)).unwrap();
 
     for number in 1..=20 {
         prober.submit(anchor_request(key(number), path.clone(), number));
@@ -62,7 +63,7 @@ fn pool_with_four_workers_handles_burst() {
     let mut received = 0;
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline && received < 20 {
-        if let Ok(Input::ProbeResponse(_)) = rx.recv_timeout(Duration::from_millis(300)) {
+        if rx.recv_timeout(Duration::from_millis(300)).is_ok() {
             received += 1;
         }
     }

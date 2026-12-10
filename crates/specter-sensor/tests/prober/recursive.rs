@@ -1,13 +1,13 @@
 //! Real-fs recursive walks with `max_depth`, `exclude`, `pattern`, `hidden`. Pins the walker
-//! semantics through the `WorkerProber` → `engine_inbound` channel surface.
+//! semantics through a `WorkerProber`, read off the channel it answers on.
 
-use super::sink;
 use crossbeam::channel::unbounded;
 use specter_core::testkit::{key, non_zero};
 use specter_core::{
-    ChildEntry, DirChild, DirSnapshot, GlobPattern, Input, ProbeCorrelation, ProbeOutcome,
-    ProbeRequest, ProofObligation, ScanConfig, SubtreeScan,
+    ChildEntry, DirChild, DirSnapshot, GlobPattern, ProbeCorrelation, ProbeOutcome, ProbeRequest,
+    ProbeResponse, ProofObligation, ScanConfig, SubtreeScan,
 };
+use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn relative_paths(
-    prober: &WorkerProber, rx: &crossbeam::channel::Receiver<Input>, anchor: PathBuf,
+    prober: &WorkerProber, rx: &crossbeam::channel::Receiver<ProbeResponse>, anchor: PathBuf,
     scan_config: ScanConfig,
 ) -> BTreeSet<String> {
     let profile = key(1);
@@ -32,10 +32,7 @@ fn relative_paths(
         prior: None,
         obligation: ProofObligation::WholeSubtree,
     });
-    let response = match rx.recv_timeout(Duration::from_secs(2)).expect("response") {
-        Input::ProbeResponse(r) => r,
-        other => panic!("unexpected: {other:?}"),
-    };
+    let response = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     let ProbeOutcome::SubtreeProven { snapshot, .. } = response.outcome else {
         panic!("expected SubtreeProven");
     };
@@ -61,8 +58,8 @@ fn recursive_walk_with_max_depth_three_collects_three_levels() {
     std::fs::create_dir_all(temp_dir.path().join("a/b/c")).unwrap();
     std::fs::write(temp_dir.path().join("a/b/c/file.c"), b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let scan_config =
         ScanConfig::from(SubtreeScan::builder().max_depth(NonZeroU32::new(3)).build());
     let paths = relative_paths(&prober, &rx, temp_dir.path().to_path_buf(), scan_config);
@@ -84,8 +81,8 @@ fn exclude_target_dir_omits_subtree_contents() {
     std::fs::create_dir(temp_dir.path().join("src")).unwrap();
     std::fs::write(temp_dir.path().join("src/main.c"), b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let scan_config = ScanConfig::from(
         SubtreeScan::builder().exclude(GlobPattern::compile("target/**").unwrap()).build(),
     );
@@ -106,8 +103,8 @@ fn pattern_double_star_matches_recursive_files() {
     std::fs::write(temp_dir.path().join("src/main.c"), b"x").unwrap();
     std::fs::write(temp_dir.path().join("src/foo.txt"), b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let scan_config = ScanConfig::from(
         SubtreeScan::builder().pattern(GlobPattern::compile("**/*.c").unwrap()).build(),
     );
@@ -127,8 +124,8 @@ fn hidden_false_skips_dot_subtree_entirely() {
     std::fs::write(temp_dir.path().join(".git/HEAD"), b"x").unwrap();
     std::fs::write(temp_dir.path().join("main.c"), b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let scan_config = ScanConfig::from(SubtreeScan::builder().hidden(false).build());
     let paths = relative_paths(&prober, &rx, temp_dir.path().to_path_buf(), scan_config);
     assert!(!paths.contains(".git"));
@@ -144,8 +141,8 @@ fn hidden_true_includes_dot_subtree() {
     std::fs::create_dir(temp_dir.path().join(".git")).unwrap();
     std::fs::write(temp_dir.path().join(".git/HEAD"), b"x").unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let scan_config = ScanConfig::from(SubtreeScan::builder().hidden(true).build());
     let paths = relative_paths(&prober, &rx, temp_dir.path().to_path_buf(), scan_config);
     assert!(paths.contains(".git"));

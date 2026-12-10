@@ -3,7 +3,6 @@
 
 use super::Harness;
 use specter_actuator::testkit::{per_file_effect, steps_program};
-use specter_core::Input;
 use specter_core::testkit::non_zero;
 use std::time::{Duration, Instant};
 
@@ -116,7 +115,4 @@ fn engine_receives_one_effect_complete_per_spawn() {
     let completions = harness.wait_for_effect_completes(2, Duration::from_secs(5));
     harness.shutdown();
     assert_eq!(completions.len(), 2);
-    for completion in &completions {
-        assert!(matches!(completion, Input::EffectComplete(_)));
-    }
 }

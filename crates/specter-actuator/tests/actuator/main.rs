@@ -11,7 +11,7 @@ mod shutdown;
 use crossbeam::channel::{Receiver, RecvTimeoutError, Sender, bounded, never, unbounded};
 use specter_actuator::testkit::EngineIn;
 use specter_actuator::{RunWiring, SubprocessActuator};
-use specter_core::{Effect, Input};
+use specter_core::{Effect, EffectCompletion};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -29,7 +29,7 @@ fn next_correlation() -> u64 {
 struct Harness {
     effects_tx: Sender<Effect>,
     shutdown_tx: Sender<()>,
-    engine_in: Receiver<Input>,
+    engine_in: Receiver<EffectCompletion>,
     join: Option<thread::JoinHandle<()>>,
 }
 
@@ -40,7 +40,7 @@ impl Harness {
         // No test stops the actuator hard: its hard stop is `never()`, not a channel whose sender
         // is dropped, which `run` reads as a hard stop. So the pulse that ends one has no reader.
         let (hard_shutdown_done_tx, _) = bounded::<()>(1);
-        let (engine_tx, engine_rx) = unbounded::<Input>();
+        let (engine_tx, engine_rx) = unbounded();
         let engine_in = EngineIn(engine_tx);
         let join = thread::Builder::new()
             .name("test-actuator-controller".into())
@@ -71,12 +71,12 @@ impl Harness {
         }
     }
 
-    fn wait_for_effect_completes(&self, count: usize, duration: Duration) -> Vec<Input> {
+    fn wait_for_effect_completes(&self, count: usize, duration: Duration) -> Vec<EffectCompletion> {
         let deadline = Instant::now() + duration;
         let mut received = Vec::new();
         while received.len() < count {
             match self.engine_in.recv_deadline(deadline) {
-                Ok(i) => received.push(i),
+                Ok(completion) => received.push(completion),
                 Err(RecvTimeoutError::Timeout) => {
                     panic!("expected {count} EffectCompletes; saw {}", received.len())
                 }

@@ -51,20 +51,20 @@ pub use scenario::{At, Command, Op, Scenario, Watch};
 use crate::driver::forward::answer_watch_ops;
 use answer::{End, Event, RunTarget, Side};
 use compact_str::CompactString;
+use crossbeam::channel::{Receiver, unbounded};
 use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, Input, PatternSpec, Placeholder, ProbeCorrelation,
     ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId,
-    ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
-    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRegistryDiff,
-    Termination, TreeSnapshot, WatchFailure,
+    ProofAuthority, ProofObligation, ResourceId, SpawnSpec, StateLabel, Sub, SubAttachAnchor,
+    SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRegistryDiff, Termination,
+    TreeSnapshot, WatchFailure,
 };
 use specter_engine::Engine;
-use specter_sensor::{
-    DefaultWatcher, FsWatcher, Prober, ProberResponseSender, WatcherEvent, WorkerProber,
-};
+use specter_sensor::testkit::EngineIn;
+use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WatcherEvent, WorkerProber};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -73,7 +73,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 /// How long the world waits for the walker before it calls the walker stuck.
@@ -141,9 +140,9 @@ struct Walker {
 
 impl Walker {
     fn new() -> Self {
-        let (sink, answers) = mpsc::channel();
-        let prober =
-            WorkerProber::new(Sink(sink), NonZeroUsize::MIN).expect("the walker's worker starts");
+        let (sink, answers) = unbounded();
+        let prober = WorkerProber::new(EngineIn(sink), NonZeroUsize::MIN)
+            .expect("the walker's worker starts");
         Self { prober, answers }
     }
 
@@ -906,15 +905,6 @@ impl Drop for Root {
             }
         }
         let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The walker's answers, onto the world's channel.
-struct Sink(Sender<ProbeResponse>);
-
-impl ProberResponseSender for Sink {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.0.send(response).map_err(|_| SendError)
     }
 }
 

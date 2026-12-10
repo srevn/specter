@@ -3,7 +3,7 @@
 use super::Harness;
 use specter_actuator::testkit::{per_file_effect, steps_program};
 use specter_core::testkit::non_zero;
-use specter_core::{EffectOutcome, Input, Termination};
+use specter_core::{EffectOutcome, Termination};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -31,12 +31,7 @@ fn shutdown_sigkills_term_resistant_child() {
         handle.join().expect("controller join");
     }
     assert_eq!(completions.len(), 1);
-    match &completions[0] {
-        Input::EffectComplete(completion) => {
-            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Stopped));
-        }
-        other => panic!("expected EffectComplete; got {other:?}"),
-    }
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Stopped));
     // Within the 5s grace + a bit (CI slack).
     assert!(
         elapsed >= Duration::from_secs(4),

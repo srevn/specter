@@ -14,7 +14,7 @@ use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody}
 use specter_core::testkit::{effect, key};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, Effect, EffectCompletion, EffectOutcome, EffectTarget,
-    ExecAction, Input,
+    ExecAction,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -194,14 +194,13 @@ impl Child for MockChild {
     }
 }
 
-/// The engine's end of the actuator, as a test holds it: each completion sent on as the
-/// `Input::EffectComplete` the engine steps.
+/// The engine's end of the actuator, as a test holds it: each completion sent on as it came.
 #[derive(Debug)]
-pub struct EngineIn(pub Sender<Input>);
+pub struct EngineIn(pub Sender<EffectCompletion>);
 
 impl EffectCompleteSender for EngineIn {
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
-        self.0.send(Input::EffectComplete(completion)).map_err(|_| SendError)
+        self.0.send(completion).map_err(|_| SendError)
     }
 }
 

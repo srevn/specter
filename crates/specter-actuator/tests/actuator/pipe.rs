@@ -5,7 +5,7 @@
 use super::{Harness, next_correlation};
 use specter_actuator::testkit::{per_file_effect, pipe_program};
 use specter_core::testkit::{key, non_zero};
-use specter_core::{EffectOutcome, Input, Termination};
+use specter_core::{EffectOutcome, Termination};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -30,20 +30,15 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
     let start = Instant::now();
     // Generous upper bound: stage 1 exits at ~2s and its failure stops stage 0 at once; anywhere
     // near 60s, nothing stopped it.
-    let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(30));
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(30));
     let elapsed = start.elapsed();
     assert!(
         elapsed < Duration::from_secs(30),
         "pipe drain exceeded sanity bound (elapsed = {elapsed:?})",
     );
 
-    match &inputs[0] {
-        Input::EffectComplete(completion) => {
-            assert_eq!(completion.key.sub(), key(sub_seed));
-            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit { code: 7 }));
-        }
-        other => panic!("expected EffectComplete, got {other:?}"),
-    }
+    assert_eq!(completions[0].key.sub(), key(sub_seed));
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 7 }));
     harness.shutdown();
 }
 
@@ -62,13 +57,8 @@ fn pipe_drain_all_ok_completes_ok() {
         program,
         Path::new("/tmp"),
     ));
-    let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(10));
-    match &inputs[0] {
-        Input::EffectComplete(completion) => {
-            assert_eq!(completion.outcome, EffectOutcome::Ok);
-        }
-        other => panic!("expected EffectComplete, got {other:?}"),
-    }
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(10));
+    assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
 }
 
@@ -96,12 +86,7 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
         program,
         Path::new("/tmp"),
     ));
-    let inputs = harness.wait_for_effect_completes(1, Duration::from_secs(20));
-    match &inputs[0] {
-        Input::EffectComplete(completion) => {
-            assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Exit { code: 3 }));
-        }
-        other => panic!("expected EffectComplete, got {other:?}"),
-    }
+    let completions = harness.wait_for_effect_completes(1, Duration::from_secs(20));
+    assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 3 }));
     harness.shutdown();
 }

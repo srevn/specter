@@ -533,7 +533,7 @@ mod tests {
     use crate::{EffectCompleteSender, SendError};
     use crossbeam::channel::{Receiver, bounded, unbounded};
     use specter_core::testkit::{empty_program, key, non_zero};
-    use specter_core::{EffectCompletion, EffectOutcome, Input, SubId, Termination};
+    use specter_core::{EffectCompletion, EffectOutcome, SubId, Termination};
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -544,7 +544,7 @@ mod tests {
         actuator: SubprocessActuator,
         spawner: MockSpawner,
         engine: EngineIn,
-        completions: Receiver<Input>,
+        completions: Receiver<EffectCompletion>,
     }
 
     impl Rig {
@@ -579,10 +579,7 @@ mod tests {
 
         /// The next completion the engine was sent.
         fn completion(&self) -> EffectCompletion {
-            match self.completions.try_recv() {
-                Ok(Input::EffectComplete(completion)) => completion,
-                other => panic!("expected a completion; got {other:?}"),
-            }
+            self.completions.try_recv().expect("the engine was sent a completion")
         }
 
         /// The correlation of each step spawned, in the order the steps spawned.

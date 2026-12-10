@@ -12,14 +12,14 @@
 //! Real `WorkerProber`, real `reopens`: the off-chain in-place write landing between two closing
 //! reads is a surprise (no false quiet), and once the writer stops, the next read reopens nothing.
 
-use super::sink;
 use crossbeam::channel::unbounded;
 use specter_core::testkit::{key, non_zero};
 use specter_core::{
-    ClassSet, EntryNote, EntryNotes, Input, PathScope, ProbeCorrelation, ProbeOutcome,
-    ProbeRequest, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, TreeSnapshot,
+    ClassSet, EntryNote, EntryNotes, PathScope, ProbeCorrelation, ProbeOutcome, ProbeRequest,
+    ProbeResponse, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, TreeSnapshot,
     WindowReopening, WindowTrigger, diff_dir_pair, reopens,
 };
+use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
 use std::path::Path;
 use std::sync::Arc;
@@ -27,14 +27,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn recv_snapshot(
-    rx: &crossbeam::channel::Receiver<Input>,
+    rx: &crossbeam::channel::Receiver<ProbeResponse>,
 ) -> (Arc<specter_core::DirSnapshot>, ProofAuthority) {
-    match rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout") {
-        Input::ProbeResponse(r) => match r.outcome {
-            ProbeOutcome::SubtreeProven { snapshot, authority } => (snapshot, authority),
-            other => panic!("expected SubtreeProven, got {other:?}"),
-        },
-        other => panic!("unexpected input: {other:?}"),
+    match rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout").outcome {
+        ProbeOutcome::SubtreeProven { snapshot, authority } => (snapshot, authority),
+        other => panic!("expected SubtreeProven, got {other:?}"),
     }
 }
 
@@ -46,8 +43,8 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
     std::fs::write(root.join("data/blob.bin"), b"AAAA").unwrap();
     std::fs::create_dir(root.join("incoming")).unwrap();
 
-    let (tx, rx) = unbounded::<Input>();
-    let mut prober = WorkerProber::new(sink(tx), non_zero(1)).unwrap();
+    let (tx, rx) = unbounded();
+    let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
     let profile = key(1);
     let scan_config = Arc::new(ScanConfig::from(SubtreeScan::builder().build()));
     let target: Arc<Path> = Arc::from(root.to_path_buf());

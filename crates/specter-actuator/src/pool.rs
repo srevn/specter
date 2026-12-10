@@ -262,12 +262,12 @@ impl SubprocessActuator {
 #[cfg(test)]
 mod tests {
     use super::RunWiring;
+    use crate::SubprocessActuator;
     use crate::env::EnvSnapshot;
     use crate::testkit::{
         EngineIn, MockSpawner, SignalRecord, SpawnRecord, actuator, per_file_effect, pipe_program,
         steps_program, subtree_effect,
     };
-    use crate::{EffectCompleteSender, SubprocessActuator};
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
@@ -275,8 +275,8 @@ mod tests {
         empty_program, non_zero, predicate_then_program, single_exec_program,
     };
     use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectOutcome, EffectTarget, ExecAction,
-        Input, Termination,
+        ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
+        EffectTarget, ExecAction, Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::Path;
@@ -293,7 +293,7 @@ mod tests {
         shutdown_tx: Sender<()>,
         hard_shutdown_tx: Sender<()>,
         hard_shutdown_done_rx: Receiver<()>,
-        engine_in: Receiver<Input>,
+        engine_in: Receiver<EffectCompletion>,
         spawner: Arc<MockSpawner>,
         join: Option<thread::JoinHandle<()>>,
     }
@@ -309,8 +309,8 @@ mod tests {
             let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_tx, hard_shutdown_rx) = bounded::<()>(1);
             let (hard_shutdown_done_tx, hard_shutdown_done_rx) = bounded::<()>(1);
-            let (engine_tx, engine_rx) = unbounded::<Input>();
-            let engine_in: Box<dyn EffectCompleteSender> = Box::new(EngineIn(engine_tx));
+            let (engine_tx, engine_rx) = unbounded();
+            let engine_in = EngineIn(engine_tx);
             let spawner = Arc::new(MockSpawner::new());
             let spawner_clone = Arc::clone(&spawner);
             let join = thread::Builder::new()
@@ -322,7 +322,7 @@ mod tests {
                         hard_shutdown_rx,
                         hard_shutdown_done_tx,
                     };
-                    actuator.run_with(wiring, &*engine_in, spawner_clone.as_ref());
+                    actuator.run_with(wiring, &engine_in, spawner_clone.as_ref());
                 })
                 .expect("spawn controller");
             Self {
@@ -375,12 +375,14 @@ mod tests {
         }
 
         /// Block until the engine receives at least `count` `EffectComplete` messages.
-        fn wait_for_effect_completes(&self, count: usize, duration: Duration) -> Vec<Input> {
+        fn wait_for_effect_completes(
+            &self, count: usize, duration: Duration,
+        ) -> Vec<EffectCompletion> {
             let deadline = Instant::now() + duration;
             let mut received = Vec::new();
             while received.len() < count {
                 match self.engine_in.recv_deadline(deadline) {
-                    Ok(i) => received.push(i),
+                    Ok(completion) => received.push(completion),
                     Err(crossbeam::channel::RecvTimeoutError::Timeout) => {
                         panic!("expected {count} EffectCompletes; saw {}", received.len())
                     }
@@ -419,12 +421,7 @@ mod tests {
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        match &completions[0] {
-            Input::EffectComplete(completion) => {
-                assert!(matches!(completion.outcome, EffectOutcome::Ok));
-            }
-            other => panic!("expected EffectComplete; got {other:?}"),
-        }
+        assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
         harness.shutdown();
     }
 
@@ -671,11 +668,7 @@ mod tests {
 
         // Only the running effect's EffectComplete should arrive — pending is silently dropped on
         // shutdown.
-        let mut received = Vec::new();
-        while let Ok(input) = harness.engine_in.try_recv() {
-            received.push(input);
-        }
-        assert_eq!(received.len(), 1, "only running's reap was emitted");
+        assert_eq!(harness.engine_in.try_iter().count(), 1, "only running's reap was emitted");
         // Total spawns: 1 (pending was never spawned).
         assert_eq!(harness.spawner.spawns().len(), 1);
     }
@@ -688,12 +681,7 @@ mod tests {
         harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
         harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        match &completions[0] {
-            Input::EffectComplete(completion) => {
-                assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
+        assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
         // No actual spawn was recorded (inject_spawn_error short-circuits).
         assert_eq!(harness.spawner.spawns(), [] as [SpawnRecord; 0]);
         harness.shutdown();
@@ -862,12 +850,7 @@ mod tests {
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert_eq!(completions.len(), 1, "exactly one EffectComplete per Effect");
-        match &completions[0] {
-            Input::EffectComplete(completion) => {
-                assert!(matches!(completion.outcome, EffectOutcome::Ok));
-            }
-            other => panic!("expected EffectComplete::Ok; got {other:?}"),
-        }
+        assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
         // Verify no extra EffectCompletes are queued.
         thread::sleep(Duration::from_millis(50));
         assert!(harness.engine_in.try_recv().is_err(), "no extra EffectComplete after terminal");
@@ -895,15 +878,10 @@ mod tests {
         assert_eq!(harness.spawner.spawns().len(), 2, "step 2 was not spawned");
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        match &completions[0] {
-            Input::EffectComplete(completion) => {
-                assert!(matches!(
-                    completion.outcome,
-                    EffectOutcome::Failed(Termination::Exit { code: 7 })
-                ));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
+        assert!(matches!(
+            completions[0].outcome,
+            EffectOutcome::Failed(Termination::Exit { code: 7 })
+        ));
         harness.shutdown();
     }
 
@@ -1027,17 +1005,9 @@ mod tests {
 
         // The shutdown reap path uses Drop policy: step 0's reap emits its EffectComplete, and the
         // later steps never spawn.
-        let mut received = Vec::new();
-        while let Ok(input) = harness.engine_in.try_recv() {
-            received.push(input);
-        }
+        let received: Vec<_> = harness.engine_in.try_iter().collect();
         assert_eq!(received.len(), 1, "exactly one EffectComplete from drained step 0");
-        match &received[0] {
-            Input::EffectComplete(completion) => {
-                assert_eq!(completion.outcome, EffectOutcome::Failed(Termination::Stopped));
-            }
-            other => panic!("expected EffectComplete; got {other:?}"),
-        }
+        assert_eq!(received[0].outcome, EffectOutcome::Failed(Termination::Stopped));
         // Total spawns: 1 (only step 0 — no step 1 under Drop).
         assert_eq!(harness.spawner.spawns().len(), 1);
     }
@@ -1070,12 +1040,7 @@ mod tests {
             Path::new("/"),
         ));
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        match &completions[0] {
-            Input::EffectComplete(completion) => {
-                assert!(matches!(completion.outcome, EffectOutcome::Failed(Termination::Internal)));
-            }
-            other => panic!("expected EffectComplete::Failed; got {other:?}"),
-        }
+        assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
         // Resolver failed before the spawner was reached.
         assert!(harness.spawner.spawns().is_empty(), "no spawn recorded for unresolved env");
         harness.shutdown();
@@ -1285,10 +1250,7 @@ mod tests {
 
         // After then-exec reaps, the Jump (cursor 2) skips else; cursor 4 is past end → terminate Ok.
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(matches!(
-            &completions[0],
-            Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-        ));
+        assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
         // Else-exec was never spawned.
         thread::sleep(Duration::from_millis(50));
         assert_eq!(harness.spawner.spawns().len(), 2, "else-exec must not run when predicate Ok");
@@ -1317,10 +1279,7 @@ mod tests {
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(
-            matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-            ),
+            matches!(completions[0].outcome, EffectOutcome::Ok),
             "predicate Failed must not propagate to EffectComplete; got {:?}",
             completions[0],
         );
@@ -1344,10 +1303,7 @@ mod tests {
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(
-            matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-            ),
+            matches!(completions[0].outcome, EffectOutcome::Ok),
             "predicate Failed past plan end must terminate Ok; got {:?}",
             completions[0],
         );
@@ -1379,7 +1335,7 @@ mod tests {
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(10));
         assert!(
-            matches!(&completions[0], Input::EffectComplete(c) if c.outcome == EffectOutcome::Ok),
+            completions[0].outcome == EffectOutcome::Ok,
             "a predicate's failure does not propagate; got {:?}",
             completions[0],
         );
@@ -1413,10 +1369,7 @@ mod tests {
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(
-            matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-            ),
+            matches!(completions[0].outcome, EffectOutcome::Ok),
             "predicate spawn-failure must terminate Ok via dispatch; got {:?}",
             completions[0],
         );
@@ -1496,10 +1449,7 @@ mod tests {
 
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(
-            matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-            ),
+            matches!(completions[0].outcome, EffectOutcome::Ok),
             "plan terminates Ok — predicate's resolver-failure does not propagate; \
              got {:?}",
             completions[0],
@@ -1559,10 +1509,7 @@ mod tests {
             assert_eq!(spawns2[2].argv, vec!["/bin/c".to_string()]);
             harness.spawner.complete(spawns2[2].pid, EffectOutcome::Ok).unwrap();
             let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-            assert!(matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-            ));
+            assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
             harness.shutdown();
         }
 
@@ -1582,10 +1529,7 @@ mod tests {
             assert_eq!(harness.spawner.spawns().len(), 2, "C must not run when predicate B fails");
             let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
             assert!(
-                matches!(
-                    &completions[0],
-                    Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-                ),
+                matches!(completions[0].outcome, EffectOutcome::Ok),
                 "predicate Failed past plan end ⇒ Ok terminus; got {:?}",
                 completions[0],
             );
@@ -1616,10 +1560,7 @@ mod tests {
         harness.spawner.complete(spawns[1].pid, EffectOutcome::Ok).unwrap();
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert_eq!(completions.len(), 1, "exactly one EffectComplete per pipe");
-        assert!(matches!(
-            &completions[0],
-            Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-        ));
+        assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
         harness.shutdown();
     }
 
@@ -1635,10 +1576,7 @@ mod tests {
         harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
         harness.submit(per_file_effect(52, 52, 52, 1, program, Path::new("/")));
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-        assert!(matches!(
-            &completions[0],
-            Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Failed(Termination::Internal))
-        ));
+        assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
         // No stages recorded — the injected error short-circuits `MockSpawner::spawn` before it
         // records a stage.
         assert_eq!(harness.spawner.spawns().len(), 0, "no stages recorded when pipe spawn fails");
@@ -1681,10 +1619,7 @@ mod tests {
             assert_eq!(after_spawns[2].argv, vec!["/bin/after".to_string()]);
             harness.spawner.complete(after_spawns[2].pid, EffectOutcome::Ok).unwrap();
             let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-            assert!(matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Ok)
-            ));
+            assert!(matches!(completions[0].outcome, EffectOutcome::Ok));
             harness.shutdown();
         }
 
@@ -1699,10 +1634,7 @@ mod tests {
                 .unwrap();
             harness.spawner.complete(pipe_spawns[1].pid, EffectOutcome::Ok).unwrap();
             let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
-            assert!(matches!(
-                &completions[0],
-                Input::EffectComplete(c) if matches!(c.outcome, EffectOutcome::Failed(_))
-            ));
+            assert!(matches!(completions[0].outcome, EffectOutcome::Failed(_)));
             // /bin/after must not have spawned. Recorded spawns = 2 (the two pipe stages); a third
             // would mean stop-on-fail broke for SpawnPipe.
             thread::sleep(Duration::from_millis(50));

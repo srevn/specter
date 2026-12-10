@@ -9,25 +9,9 @@ mod recursive;
 mod seam;
 mod shutdown;
 
-use crossbeam::channel::Sender;
-use specter_core::{Input, ProbeCorrelation, ProbeRequest, ProfileId};
-use specter_sensor::{ProbeResponse, ProberResponseSender, SendError};
+use specter_core::{ProbeCorrelation, ProbeRequest, ProfileId};
 use std::path::PathBuf;
 use std::sync::Arc;
-
-/// Mirror of the bin's `DriverProberSender` — wraps a single `Sender<Input>` clone and rewraps each
-/// `ProbeResponse` as `Input::ProbeResponse(_)` on the wire.
-struct Sink(Sender<Input>);
-
-impl ProberResponseSender for Sink {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.0.send(Input::ProbeResponse(response)).map_err(|_| SendError)
-    }
-}
-
-const fn sink(tx: Sender<Input>) -> Sink {
-    Sink(tx)
-}
 
 fn anchor_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
     ProbeRequest::AnchorFile {

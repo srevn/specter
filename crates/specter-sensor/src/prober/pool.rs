@@ -354,13 +354,14 @@ mod tests {
     //! coverage without relying on multi-thread scheduling.
 
     use super::{ExpectedMap, WorkerProber, lock_expected, run_probe, run_worker};
-    use crate::{Prober, ProberResponseSender, SendError};
+    use crate::Prober;
+    use crate::testkit::EngineIn;
     use compact_str::CompactString;
-    use crossbeam::channel::{Receiver, Sender, unbounded};
+    use crossbeam::channel::{Receiver, unbounded};
     use specter_core::testkit::{key, non_zero};
     use specter_core::{
-        EntryKind, Input, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
-        ProbeResponse, ProfileId, ProofObligation, ScanConfig, SubtreeScan,
+        EntryKind, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
+        ProfileId, ProofObligation, ScanConfig, SubtreeScan,
     };
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -375,20 +376,6 @@ mod tests {
 
     fn seed(map: &ExpectedMap, profile: ProfileId, correlation: u64) {
         map.lock().unwrap().insert(profile, ProbeCorrelation::from(correlation));
-    }
-
-    /// Test-side [`ProberResponseSender`] — wraps a single `Sender<Input>` clone and forwards each
-    /// `ProbeResponse` wrapped in `Input::ProbeResponse(_)`, mirroring the bin's
-    /// `DriverProberSender`. Sender refcount is identical to production: one clone per sink, no
-    /// per-worker fan-out.
-    struct TestProberSink {
-        tx: Sender<Input>,
-    }
-
-    impl ProberResponseSender for TestProberSink {
-        fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-            self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError)
-        }
     }
 
     // ---------------------------------------------------------------- helpers
@@ -453,26 +440,19 @@ mod tests {
     // ---------------------------------------------------------------- run_worker
 
     /// Drive a synchronous run of `run_worker` until `rx` disconnects; returns every `ProbeResponse`
-    /// shipped through the sink. The helper moves `out_tx` into a [`TestProberSink`] that survives
-    /// `run_worker`, then explicitly drops the sink before draining `out_rx` so the receive loop
-    /// terminates on `Disconnected` rather than blocking on a still-live sender.
+    /// shipped through the sink. The sink drops before the answers are read, so the read ends at
+    /// `Disconnected` rather than blocking on a live sender.
     fn drain_worker_with<F>(
-        rx: &Receiver<ProbeRequest>, out_tx: Sender<Input>, out_rx: &Receiver<Input>,
-        expected: &ExpectedMap, probe: F,
+        rx: &Receiver<ProbeRequest>, expected: &ExpectedMap, probe: F,
     ) -> Vec<ProbeResponse>
     where
         F: Fn(&ProbeRequest) -> ProbeOutcome,
     {
-        let sink = TestProberSink { tx: out_tx };
+        let (tx, responses) = unbounded();
+        let sink = EngineIn(tx);
         run_worker(rx, &sink, expected, probe);
         drop(sink);
-        let mut responses = Vec::new();
-        while let Ok(input) = out_rx.recv() {
-            if let Input::ProbeResponse(response) = input {
-                responses.push(response);
-            }
-        }
-        responses
+        responses.iter().collect()
     }
 
     #[test]
@@ -480,7 +460,6 @@ mod tests {
         let profile = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
 
         // Pre-seed expected with a different correlation than the request carries — simulates "cancel
@@ -492,7 +471,7 @@ mod tests {
 
         let probe_calls = Arc::new(AtomicUsize::new(0));
         let probe_calls_clone = Arc::clone(&probe_calls);
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_request| {
+        let responses = drain_worker_with(&in_rx, &expected, move |_request| {
             probe_calls_clone.fetch_add(1, Ordering::SeqCst);
             ProbeOutcome::Vanished
         });
@@ -506,15 +485,13 @@ mod tests {
         let profile = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
 
         seed(&expected, profile, 7);
         in_tx.send(anchor_request(profile, 7)).unwrap();
         drop(in_tx);
 
-        let responses =
-            drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| ProbeOutcome::Vanished);
+        let responses = drain_worker_with(&in_rx, &expected, |_| ProbeOutcome::Vanished);
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0].owner, profile);
         assert_eq!(responses[0].correlation, ProbeCorrelation::from(7));
@@ -526,14 +503,13 @@ mod tests {
         let profile = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
         seed(&expected, profile, 1);
 
         in_tx.send(anchor_request(profile, 1)).unwrap();
         drop(in_tx);
 
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| {
+        let responses = drain_worker_with(&in_rx, &expected, |_| {
             panic!("simulated probe panic");
         });
         assert_eq!(responses.len(), 1);
@@ -548,7 +524,6 @@ mod tests {
         let profiles = [key(1), key(2)];
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
         seed(&expected, profiles[0], 1);
         seed(&expected, profiles[1], 2);
@@ -558,7 +533,7 @@ mod tests {
         drop(in_tx);
 
         let panic_for = profiles[0];
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |request| {
+        let responses = drain_worker_with(&in_rx, &expected, move |request| {
             assert!(request.owner() != panic_for, "simulated panic on first request");
             ProbeOutcome::Vanished
         });
@@ -577,7 +552,6 @@ mod tests {
         let profile = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
         seed(&expected, profile, 5);
 
@@ -585,8 +559,7 @@ mod tests {
         drop(in_tx);
 
         let inner = Arc::clone(&expected);
-        let responses =
-            drain_worker_with(&in_rx, out_tx, &out_rx, &expected, |_| ProbeOutcome::Vanished);
+        let responses = drain_worker_with(&in_rx, &expected, |_| ProbeOutcome::Vanished);
         assert_eq!(responses.len(), 1);
         // Cleanup removed the entry.
         assert_eq!(inner.lock().unwrap().len(), 0);
@@ -597,7 +570,6 @@ mod tests {
         let profile = key(1);
 
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
         let expected = fresh_expected();
         seed(&expected, profile, 1);
 
@@ -608,7 +580,7 @@ mod tests {
         let inner_for_probe = Arc::clone(&inner);
         // Inside the probe, simulate a fresh `submit(c2)` that overwrites the expectation. Post-run
         // cleanup must NOT clobber c2.
-        let responses = drain_worker_with(&in_rx, out_tx, &out_rx, &expected, move |_request| {
+        let responses = drain_worker_with(&in_rx, &expected, move |_request| {
             inner_for_probe.lock().unwrap().insert(profile, ProbeCorrelation::from(2));
             ProbeOutcome::Vanished
         });
@@ -627,7 +599,7 @@ mod tests {
     fn run_worker_exits_cleanly_when_sink_disconnects() {
         let profile = key(1);
         let (in_tx, in_rx) = unbounded::<ProbeRequest>();
-        let (out_tx, out_rx) = unbounded::<Input>();
+        let (out_tx, out_rx) = unbounded();
         let expected = fresh_expected();
         seed(&expected, profile, 1);
 
@@ -636,7 +608,7 @@ mod tests {
         // Close the receiver before the worker tries to ship its response.
         drop(out_rx);
 
-        let sink = TestProberSink { tx: out_tx };
+        let sink = EngineIn(out_tx);
         run_worker(&in_rx, &sink, &expected, |_| ProbeOutcome::Vanished);
         // Clean return from `run_worker` is the assertion — the worker observed sink disconnect and
         // exited.
@@ -676,11 +648,6 @@ mod tests {
 
     // ---------------------------------------------------------------- WorkerProber
 
-    /// The sink a `WorkerProber` under test answers on.
-    const fn sink(tx: Sender<Input>) -> TestProberSink {
-        TestProberSink { tx }
-    }
-
     #[test]
     fn worker_prober_submit_records_expectation_and_runs_probe() {
         let profile = key(1);
@@ -688,8 +655,8 @@ mod tests {
         let path = temp_dir.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
 
-        let (out_tx, out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
+        let (out_tx, out_rx) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         let request = ProbeRequest::AnchorFile {
             owner: profile,
@@ -699,10 +666,7 @@ mod tests {
         prober.submit(request);
 
         let response =
-            match out_rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout") {
-                Input::ProbeResponse(r) => r,
-                other => panic!("unexpected: {other:?}"),
-            };
+            out_rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout");
         assert_eq!(response.owner, profile);
         assert_eq!(response.correlation, ProbeCorrelation::from(42));
         assert!(matches!(response.outcome, ProbeOutcome::AnchorOk(_)));
@@ -716,8 +680,8 @@ mod tests {
     #[test]
     fn worker_prober_cancel_removes_expectation() {
         let profile = key(1);
-        let (out_tx, _out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
+        let (out_tx, _out_rx) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         // Cancel without submit is a no-op — verify no panic.
         prober.cancel(profile);
@@ -728,8 +692,8 @@ mod tests {
 
     #[test]
     fn worker_prober_shutdown_returns_indexed_join_results() {
-        let (out_tx, _out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), non_zero(4)).expect("spawn 4 workers");
+        let (out_tx, _out_rx) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(4)).expect("spawn 4 workers");
         let results = prober.shutdown();
         assert_eq!(results.len(), 4);
         let indices: Vec<usize> = results.iter().map(|(i, _)| *i).collect();
@@ -751,8 +715,8 @@ mod tests {
         let path = temp_dir.path().join("file.c");
         std::fs::write(&path, b"x").unwrap();
 
-        let (out_tx, out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
+        let (out_tx, out_rx) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
 
         // Submit c1, cancel, submit c2. Expect: c1 either runs or skips (race), c2 runs
         // deterministically (its expectation is fresh and won't be cleared by anything before the
@@ -770,9 +734,7 @@ mod tests {
         let mut total = 0;
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < deadline && !got_c2 {
-            if let Ok(Input::ProbeResponse(response)) =
-                out_rx.recv_timeout(Duration::from_millis(200))
-            {
+            if let Ok(response) = out_rx.recv_timeout(Duration::from_millis(200)) {
                 total += 1;
                 if response.correlation == ProbeCorrelation::from(2) {
                     got_c2 = true;
@@ -786,8 +748,8 @@ mod tests {
 
     #[test]
     fn worker_prober_concurrent_submit_is_safe() {
-        let (out_tx, out_rx) = unbounded::<Input>();
-        let prober = Arc::new(WorkerProber::new(sink(out_tx), non_zero(2)).unwrap());
+        let (out_tx, out_rx) = unbounded();
+        let prober = Arc::new(WorkerProber::new(EngineIn(out_tx), non_zero(2)).unwrap());
         let temp_dir = Arc::new(TempDir::new().unwrap());
         let path = temp_dir.path().join("f.c");
         std::fs::write(&path, b"x").unwrap();
@@ -826,7 +788,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let mut received = 0;
         while std::time::Instant::now() < deadline && received < 15 {
-            if let Ok(Input::ProbeResponse(_)) = out_rx.recv_timeout(Duration::from_millis(200)) {
+            if out_rx.recv_timeout(Duration::from_millis(200)).is_ok() {
                 received += 1;
             }
         }
@@ -871,8 +833,8 @@ mod tests {
             "fixture must be deep enough to exercise the recursion (got depth {depth})",
         );
 
-        let (out_tx, out_rx) = unbounded::<Input>();
-        let mut prober = WorkerProber::new(sink(out_tx), non_zero(1)).unwrap();
+        let (out_tx, out_rx) = unbounded();
+        let mut prober = WorkerProber::new(EngineIn(out_tx), non_zero(1)).unwrap();
         let profile = key(1);
         let root: Arc<Path> = Arc::from(temp_dir.path());
         prober.submit(ProbeRequest::Subtree {
@@ -897,8 +859,7 @@ mod tests {
         }
 
         let response = match recv_result {
-            Ok(Input::ProbeResponse(r)) => r,
-            Ok(other) => panic!("unexpected input: {other:?}"),
+            Ok(response) => response,
             Err(error) => panic!(
                 "deep-tree probe did not complete ({error:?}); a worker stack overflow \
                  aborts the whole process, so reaching this means the walk is wedged \

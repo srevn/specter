@@ -1,5 +1,5 @@
-//! Test fixtures: pure-Rust mocks of the watcher and the prober, and [`kernel`], what a test makes
-//! the kernel do that `std` has no call for.
+//! Test fixtures: pure-Rust mocks of the watcher and the prober, the engine's end a real prober
+//! answers on, and [`kernel`], what a test makes the kernel do that `std` has no call for.
 //!
 //! The mock watcher holds the watches it installed; tests inject events for `drain_ready` to deliver
 //! synchronously. It owns a `UnixStream::pair()` readiness substrate: every `inject` /
@@ -14,11 +14,15 @@
 
 pub mod kernel;
 
-use crate::{FsWatcher, Prober, WatchCount, WatchFailure, WatcherEvent, uninterrupted};
+use crate::{
+    FsWatcher, Prober, ProberResponseSender, SendError, WatchCount, WatchFailure, WatcherEvent,
+    uninterrupted,
+};
+use crossbeam::channel::Sender;
 use slotmap::SecondaryMap;
 use specter_core::{
-    ClassSet, DirMetadata, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
-    WatchOutcome,
+    ClassSet, DirMetadata, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProbeResponse, ProfileId,
+    ResourceId, WatchOutcome,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -295,5 +299,15 @@ impl Prober for MockProber {
 
     fn cancel(&self, owner: ProfileId) {
         self.cancelled.lock().expect("MockProber poisoned").push(owner);
+    }
+}
+
+/// The engine's end of the prober, as a test holds it: each response sent on as it came.
+#[derive(Debug)]
+pub struct EngineIn(pub Sender<ProbeResponse>);
+
+impl ProberResponseSender for EngineIn {
+    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
+        self.0.send(response).map_err(|_| SendError)
     }
 }
