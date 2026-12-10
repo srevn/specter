@@ -23,9 +23,8 @@
 //!    `socket::precheck_bind_parent` checks its parent dir before `socket::bind_socket_atomic` writes
 //!    the socket file with the correct permissions; the returned [`UnlinkGuard`](socket::UnlinkGuard)
 //!    cleans up on graceful shutdown or panic.
-//! 5. **Channels** — [`ActuatorIO::pair`] for the actuator seam, plus two `unbounded::<Input>()`
-//!    channels paired with the Reactor's [`WakeHandle`](crate::driver::WakeHandle) for the prober +
-//!    actuator wake'd-channels.
+//! 5. **Channels** — [`ActuatorIO::pair`] for the actuator seam, plus two unbounded channels: the
+//!    prober's answers and the actuator's completions.
 //! 6. **Reactor construction** — [`Reactor::new`] consumes the watcher, config watcher,
 //!    [`signals::SignalPipe`], and the two channel receivers; the Reactor anchors the canonical
 //!    [`WakeHandle`](crate::driver::WakeHandle) internally and emits clones via
@@ -34,11 +33,10 @@
 //! 7. **Hub construction** — [`Hub::new`] consumes the bound listener and the Registry clone;
 //!    registers the listener against the shared selector and owns the per-conn map for every accepted
 //!    client.
-//! 8. **Waking senders + worker spawns** — [`WakingProberResponseSender`] and
-//!    [`WakingEffectCompleteSender`] are constructed with [`WakingSink`]s holding
-//!    [`WakeHandle`](crate::driver::WakeHandle) clones minted via [`Reactor::wake_handle`]; the
-//!    prober pool + actuator thread spawn after the Reactor is built so they hold a clone of the
-//!    one Waker the Reactor anchors.
+//! 8. **Waking sinks + worker spawns** — a [`WakingSink`] over each channel's sender holds a
+//!    [`WakeHandle`](crate::driver::WakeHandle) clone minted via [`Reactor::wake_handle`]; the prober
+//!    pool and the actuator thread spawn after the Reactor is built, so their sinks hold a clone of
+//!    the one Waker the Reactor anchors.
 //! 9. **Engine driver** — [`EngineDriver::new`] takes ownership of every preceding piece; runs on
 //!    the main thread.
 //!
@@ -58,14 +56,11 @@ use crate::ipc::{resolve, socket};
 use crate::loader::Loader;
 use crate::log;
 use crate::signals;
-use specter_actuator::{EffectCompleteSender, RunWiring, SubprocessActuator};
+use specter_actuator::{RunWiring, SubprocessActuator};
 use specter_config::{Config, DaemonArgs, FileMetadata};
-use specter_core::{EffectCompletion, Input, SendError};
+use specter_core::EffectCompletion;
 use specter_engine::Engine;
-use specter_sensor::{
-    Descriptors, ProbeResponse, ProberResponseSender, WorkerProber, default_config_watcher,
-    default_watcher,
-};
+use specter_sensor::{Descriptors, WorkerProber, default_config_watcher, default_watcher};
 use std::io;
 use std::num::NonZeroUsize;
 use std::process::ExitCode;
@@ -252,12 +247,12 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //    stream; one bundle-pair for the actuator's effects + shutdown legs.
     //
     //    The wake'd channels are `unbounded` because the wake edge is the back-pressure surface — a
-    //    bounded channel would require a `try_send` arm in the sender wrappers, which adds a drop
-    //    path nothing recovers: a dropped `ProbeResponse` would leak a probe correlation, and a
-    //    dropped completion would leave its run awaited for good.
+    //    bounded channel would require a `try_send` arm in the sinks, which adds a drop path nothing
+    //    recovers: a dropped `ProbeResponse` would leak a probe correlation, and a dropped completion
+    //    would leave its run awaited for good.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
-    let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded::<Input>();
-    let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded::<Input>();
+    let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
+    let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
 
     // 9. Build the Reactor first. It mints the Poll, registers every static fd source (watcher,
     //    config-watcher, signal pipe), and anchors the canonical [`WakeHandle`] as the `waker` field
@@ -282,19 +277,11 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let ipc = Hub::new(listener, registry)
         .map_err(|error| tracing::error!(?error, "Hub construction failed"))?;
 
-    // 10. Build wrapped senders sharing the Reactor's [`WakeHandle`]. mio mandates one Waker per
-    //     Poll — both adapters mint a fresh clone via [`Reactor::wake_handle`]. The Reactor anchors
-    //     the canonical `Arc<mio::Waker>` via its `waker` field, so the Waker's lifetime is bounded
-    //     BELOW by the Reactor's; external clone-drop orderings cannot strand a pending wake. See
-    //     [`Reactor`]'s module rustdoc ("Lifetime anchoring") for the cross-platform rationale. The
-    //     [`crate::driver::wake`] module's `WakeHandle::new` is the sole `mio::Waker::new` site in
-    //     the bin; constructing `WakingSink` requires holding a `WakeHandle`, so a future
-    //     wake-bearing sink inherits the "one Waker" invariant by typing rather than convention.
-    let prober_sink =
-        WakingProberResponseSender(WakingSink::new(prober_response_tx, reactor.wake_handle()));
-    let effect_sink: Box<dyn EffectCompleteSender> = Box::new(WakingEffectCompleteSender(
-        WakingSink::new(effect_complete_tx, reactor.wake_handle()),
-    ));
+    // 10. The two sinks, each over a clone of the Reactor's one [`WakeHandle`]: mio allows a Poll
+    //     one Waker, and the Reactor's own handle keeps it alive as long as the Poll ([`Reactor`]'s
+    //     module rustdoc, "Lifetime anchoring").
+    let prober_sink = WakingSink::new(prober_response_tx, reactor.wake_handle());
+    let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
 
     // 11. Spawn the prober pool, whose workers share its sink: each probe response wakes the Reactor.
     let prober = Arc::new(
@@ -302,8 +289,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
             .map_err(|error| tracing::error!(?error, "prober init failed"))?,
     );
 
-    // 12. Spawn the actuator thread. Its `effect_complete_tx` wrapper wakes the Reactor on every
-    //     reaped completion.
+    // 12. Spawn the actuator thread, which owns its sink: each completion wakes the Reactor, and so
+    //     does the sink's drop as the thread ends.
     let actuator_concurrency = concurrency.unwrap_or_else(specter_actuator::default_concurrency);
     let actuator_handle = spawn_actuator_thread(
         actuator_concurrency,
@@ -377,12 +364,12 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //     engine is probe-free and the driver is safe to drop below.
     //
     //     `driver.run()` returns only when (a) the actuator's `WakingSink` dropped (closing its
-    //     `Sender<Input>` clone) and the driver's next tick observed `DrainedTick.actuator_gone ==
-    //     true`, OR (b) a second-within-window SIGINT/SIGTERM escalated through `resolve_signal`'s
-    //     HardExit arm (production's `exit_fn` is `std::process::exit`, which does not return — the
-    //     join below is unreachable in that arm). The first SIGINT does not break the loop; the
-    //     driver keeps ticking through the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline
-    //     so `SignalPipe` stays installed for the entire window — no second-tap handshake is orphaned
+    //     channel) and the driver's next tick observed `DrainedTick.actuator_gone == true`, OR (b)
+    //     a second-within-window SIGINT/SIGTERM escalated through `resolve_signal`'s HardExit arm
+    //     (production's `exit_fn` is `std::process::exit`, which does not return — the join below
+    //     is unreachable in that arm). The first SIGINT does not break the loop; the driver keeps
+    //     ticking through the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline so
+    //     `SignalPipe` stays installed for the entire window — no second-tap handshake is orphaned
     //     mid-grace.
     if initial_attach_break || drift_break {
         tracing::info!("shutdown observed during boot; engine drained");
@@ -392,16 +379,16 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     }
 
     // 17. Shutdown sequence. By the time we get here the actuator thread has already exited (its
-    //     `WakingSink::Drop` was the load-bearing edge that unblocked `driver.run()` via
+    //     sink's drop was the load-bearing edge that unblocked `driver.run()` via
     //     `DrainedTick.actuator_gone`). The drop chain below is pure cleanup — no further
     //     cross-thread coordination.
     //
     //     `drop(driver)` runs the driver's field-order drop: `actuator_io` (its `effects_tx` clone)
     //     → `ipc` (Hub's Drop deregisters listener + conns from the still-live Poll selector) →
     //     `reactor` (deregisters watcher / config-watcher / signal pipe; closes the Poll). The waker
-    //     drop decrements the `Arc<Waker>` refcount; the prober's wrapper still holds its clone,
-    //     but it's inert once Poll is gone (mio's `wake()` returns Err on a destroyed Poll, which
-    //     the wrapper ignores).
+    //     drop decrements the `Arc<Waker>` refcount; the prober's sink still holds its clone, but
+    //     it's inert once Poll is gone (mio's `wake()` returns Err on a destroyed Poll, which the
+    //     sink ignores).
     //
     //     `effects_tx` dropping after the actuator already exited is moot — there's no receiver to
     //     disconnect. The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released,
@@ -416,11 +403,11 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
 
     // Actuator: `join()` is immediate here on every non-panic path. The actuator-gone signal that
     // closed `driver.run()` IS the thread's exit — the closure has already returned by the time we
-    // reach this join. On a panic that unwound the closure, the unwind also drops the `Box<dyn
-    // EffectCompleteSender>` (which fires the same `WakingSink::Drop`), so the closed-channel edge
-    // surfaces identically and `driver.run()` exits the same way. Either way, `join()` returns
-    // immediately — clean exits return `Ok(())`; panics return `Err(payload)` so the operator log
-    // carries the actual panic text rather than a Debug-formatted `Box<dyn Any>` shell.
+    // reach this join. On a panic that unwound the closure, the unwind also drops the thread's sink,
+    // so the closed-channel edge surfaces identically and `driver.run()` exits the same way. Either
+    // way, `join()` returns immediately — clean exits return `Ok(())`; panics return `Err(payload)`
+    // so the operator log carries the actual panic text rather than a Debug-formatted `Box<dyn Any>`
+    // shell.
     if let Err(payload) = actuator_handle.join() {
         let message = payload
             .downcast_ref::<&'static str>()
@@ -469,50 +456,12 @@ pub(crate) struct CliLogOverrides {
     pub path: Option<std::path::PathBuf>,
 }
 
-/// Bin's [`ProberResponseSender`] impl — content-lift over a single [`WakingSink`].
-///
-/// The sensor crate does not name [`Input`] (it would couple worker code to the engine's inbound
-/// vocabulary); this newtype is the one place the [`ProbeResponse`] payload lifts into the engine's
-/// `Input::ProbeResponse(_)` envelope before crossing the sink's send-then-wake protocol.
-///
-/// One instance per process — held inside the prober's `Arc` so every worker shares the single
-/// underlying transport + waker. Drops when the pool's last worker exits (the workers' `Arc` clones
-/// are the only refs once `App::run` returns).
-struct WakingProberResponseSender(WakingSink);
-
-impl ProberResponseSender for WakingProberResponseSender {
-    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.0.send(Input::ProbeResponse(response))
-    }
-}
-
-/// Bin's [`EffectCompleteSender`] impl — content-lift over a single [`WakingSink`].
-///
-/// Mirror-shape of [`WakingProberResponseSender`] for the actuator's [`EffectCompletion`] envelope:
-/// lifts into `Input::EffectComplete(_)` before crossing the sink's send-then-wake protocol. The
-/// two adapters share the same [`WakingSink`] shape — a third wake-bearing sink drops in as a
-/// one-line content lift with the same structural guarantees.
-///
-/// One instance per actuator-thread spawn — boxed into the actuator's `Box<dyn EffectCompleteSender>`
-/// constructor argument. Drops when the actuator's `run` returns at shutdown.
-struct WakingEffectCompleteSender(WakingSink);
-
-impl EffectCompleteSender for WakingEffectCompleteSender {
-    fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
-        self.0.send(Input::EffectComplete(completion))
-    }
-}
-
 /// Spawn the actuator thread. Constructs [`SubprocessActuator`] with the resolved concurrency and
 /// the open-file limit its commands start with, runs the controller blocking until either
 /// `wiring.effects_rx` disconnects or `wiring.shutdown_rx` fires.
 ///
-/// `engine_in` is the wake-bearing [`EffectCompleteSender`] — production passes a boxed
-/// [`WakingEffectCompleteSender`] constructed at `App::run` wiring time with a clone of the Reactor's
-/// [`WakeHandle`](crate::driver::WakeHandle) minted via [`Reactor::wake_handle`]. The actuator's
-/// controller borrows the sink via `&dyn` so it never names the engine's `Input` vocabulary on its
-/// own thread. The closure here owns the `Box<dyn>` for the actuator-thread lifetime and passes
-/// `&*engine_in` into `run`; on closure exit the Box drops cleanly.
+/// `engine_in` is the actuator's sink, which the thread owns: its drop as the thread ends, cleanly
+/// or by a panic's unwind, closes the completions' channel and wakes the driver.
 ///
 /// `wiring.hard_shutdown_done_tx` is the back-channel the actuator pulses after phase 3 SIGKILL
 /// fanout; the driver's hard-exit path (running inside the reactor thread) waits on its paired
@@ -522,7 +471,7 @@ impl EffectCompleteSender for WakingEffectCompleteSender {
 /// init failure in [`try_run`] does.
 fn spawn_actuator_thread(
     concurrency: NonZeroUsize, open_file_limit: Option<usize>, wiring: RunWiring,
-    engine_in: Box<dyn EffectCompleteSender>,
+    engine_in: WakingSink<EffectCompletion>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("act-pool".into()).spawn(move || {
         let actuator = SubprocessActuator::new(concurrency, open_file_limit);
@@ -531,93 +480,6 @@ fn spawn_actuator_thread(
         // intact. The caller's `actuator_handle.join()` becomes the load-bearing observation point
         // — its `Err(payload)` arm extracts the panic message for operator logs (see `run`'s
         // teardown).
-        actuator.run(wiring, &*engine_in);
+        actuator.run(wiring, &engine_in);
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{WakingEffectCompleteSender, WakingProberResponseSender};
-    use crate::driver::{WakeHandle, WakingSink};
-    use mio::{Events, Poll, Token};
-    use specter_actuator::EffectCompleteSender;
-    use specter_core::{
-        CorrelationId, EffectCompletion, EffectKey, EffectOutcome, Input, ProbeCorrelation,
-        ProbeOutcome, ProbeResponse, ProfileId, SubId,
-    };
-    use specter_sensor::ProberResponseSender;
-    use std::time::Duration;
-
-    /// Constructing a [`WakingProberResponseSender`] manually + sending a [`ProbeResponse`] through
-    /// it deposits the `Input::ProbeResponse` on the channel AND fires the paired `mio::Waker` so a
-    /// subsequent `Poll::poll` returns immediately with `TOKEN_WAKER` ready. Pins the send-THEN-wake
-    /// protocol the reactor depends on for cross-thread liveness.
-    #[test]
-    fn waking_prober_response_sender_pulses_waker_after_send() {
-        let mut poll = Poll::new().expect("mio Poll");
-        let waker_token = Token(0xABC);
-        let wake = WakeHandle::new(poll.registry(), waker_token).expect("WakeHandle");
-        let (tx, rx) = crossbeam::channel::unbounded::<Input>();
-        let sender = WakingProberResponseSender(WakingSink::new(tx, wake));
-
-        // Construct a minimal ProbeResponse. `Vanished` is the narrowest outcome (no payload). The
-        // owner/correlation are arbitrary — the wrapper threads the value through verbatim.
-        let response = ProbeResponse {
-            owner: ProfileId::default(),
-            correlation: ProbeCorrelation::from(7),
-            outcome: ProbeOutcome::Vanished,
-        };
-        sender.send(response).expect("send into wake'd channel");
-
-        // The channel must hold the lifted Input.
-        match rx.try_recv().expect("Input on channel post-send") {
-            Input::ProbeResponse(_) => {}
-            other => panic!("expected Input::ProbeResponse, got {other:?}"),
-        }
-
-        // The wake edge must be live: a poll with a generous timeout returns immediately with
-        // TOKEN_WAKER ready.
-        let mut events = Events::with_capacity(4);
-        poll.poll(&mut events, Some(Duration::from_secs(2))).expect("poll unblocks via wake");
-        let observed: Vec<Token> = events.iter().map(mio::event::Event::token).collect();
-        assert!(
-            observed.contains(&waker_token),
-            "TOKEN_WAKER must fire post-send; got {observed:?}",
-        );
-    }
-
-    /// Mirror-shape proof for [`WakingEffectCompleteSender`]. The two adapters share one
-    /// [`WakeHandle`] in production; this test constructs a separate handle to keep the two adapters'
-    /// contracts independently testable.
-    #[test]
-    fn waking_effect_complete_sender_pulses_waker_after_send() {
-        let mut poll = Poll::new().expect("mio Poll");
-        let waker_token = Token(0xDEF);
-        let wake = WakeHandle::new(poll.registry(), waker_token).expect("WakeHandle");
-        let (tx, rx) = crossbeam::channel::unbounded::<Input>();
-        let sender = WakingEffectCompleteSender(WakingSink::new(tx, wake));
-
-        let sub = SubId::default();
-        let profile = ProfileId::default();
-        sender
-            .send(EffectCompletion {
-                key: EffectKey::Subtree { sub, profile },
-                correlation: CorrelationId::default(),
-                outcome: EffectOutcome::Ok,
-            })
-            .expect("send into wake'd channel");
-
-        match rx.try_recv().expect("Input on channel post-send") {
-            Input::EffectComplete(_) => {}
-            other => panic!("expected Input::EffectComplete, got {other:?}"),
-        }
-
-        let mut events = Events::with_capacity(4);
-        poll.poll(&mut events, Some(Duration::from_secs(2))).expect("poll unblocks via wake");
-        let observed: Vec<Token> = events.iter().map(mio::event::Event::token).collect();
-        assert!(
-            observed.contains(&waker_token),
-            "TOKEN_WAKER must fire post-send; got {observed:?}",
-        );
-    }
 }

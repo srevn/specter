@@ -301,11 +301,10 @@ pub trait ConfigWatcher: Send + AsFd {
 
 /// Multi-threaded probe worker pool.
 ///
-/// `submit` is fire-and-forget; the response lands on the bin's `engine_inbound` channel as
-/// `Input::ProbeResponse(...)`. `cancel` is best-effort: queued probes whose `(owner, correlation)`
-/// pair no longer matches the prober's per-owner expectation are skipped silently at worker-recv
-/// time. In-flight probes complete; the engine discards their responses via stale-correlation
-/// discipline.
+/// `submit` is fire-and-forget; the response goes to the prober's [`ProberResponseSender`]. `cancel`
+/// is best-effort: queued probes whose `(owner, correlation)` pair no longer matches the prober's
+/// per-owner expectation are skipped silently at worker-recv time. In-flight probes complete; the
+/// engine discards their responses via stale-correlation discipline.
 ///
 /// # Threading
 ///
@@ -332,9 +331,8 @@ pub trait Prober: Send + Sync {
 
 /// Sink for probe responses produced by a [`Prober`] implementation.
 ///
-/// The sensor crate owns *what* it delivers ([`ProbeResponse`]); the bin owns *where* it lands (the
-/// engine's `Input::ProbeResponse(_)` channel). This trait is the seam: implementors translate the
-/// sensor's response vocabulary into whatever transport the bin holds.
+/// The sensor crate owns *what* it delivers ([`ProbeResponse`]); the bin owns *where* it lands, and
+/// implements this trait over its transport.
 ///
 /// # Threading
 ///

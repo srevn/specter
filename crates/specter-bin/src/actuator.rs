@@ -18,15 +18,14 @@
 //!   [`specter_actuator::SubprocessActuator::run`] for the lifetime of the call. There is no bin-side
 //!   mirror name: the actuator's own contract is the one struct that crosses the seam.
 //!
-//! `effect_complete_tx` is NOT in either struct — it's lifted into a
-//! [`specter_actuator::EffectCompleteSender`] trait object (the bin's `WakingEffectCompleteSender`)
-//! at `App::run`'s wiring point so the actuator never names [`specter_core::Input`]. The trait object
+//! `effect_complete_tx` is NOT in either struct — `App::run` puts it in a
+//! [`crate::driver::WakingSink`], the actuator's [`specter_actuator::EffectCompleteSender`], which
 //! is passed alongside the [`RunWiring`] into the actuator-thread spawn.
 //!
 //! Prober traffic does NOT live here. The prober's response channel pairs the driver's
-//! [`crate::driver::Reactor`] `prober_response_rx` with the bin's `WakingProberResponseSender`
-//! wrapper — the pair is allocated inline in `App::run` because both halves are wrapped before they
-//! cross any constructor boundary.
+//! [`crate::driver::Reactor`] `prober_response_rx` with a [`crate::driver::WakingSink`] — the pair
+//! is allocated inline in `App::run`, where the sender is put in its sink before it crosses any
+//! constructor boundary.
 //!
 //! # Capacities
 //!

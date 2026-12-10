@@ -83,18 +83,16 @@ pub enum TickOutcome {
 ///
 /// **Shutdown is co-owned with the actuator.** [`Self::run`] exits only when (a) `effect_complete_rx`
 /// observes [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator thread exited — clean
-/// or crashed — and its `Box<dyn EffectCompleteSender>` adapter dropped the inner
-/// [`wake::WakingSink`], which closes its `Sender<Input>` clone via the [`wake::WakingSink::drop`]
-/// close-then-wake protocol), or (b) the operator escalates a second SIGINT/SIGTERM within
-/// [`crate::signals::HARD_EXIT_WINDOW`] and [`resolve_signal`] reaches the `HardExit` arm. The first
-/// SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb
-/// gate); the driver keeps ticking — mutating IPC verbs refuse with
-/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]; effect completions and probe responses
-/// arriving during the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline continue to flow
-/// through [`EngineDriver::forward`]. [`crate::signals::SignalPipe`] lives inside
-/// [`reactor::Reactor`] lives inside this driver — all three stay alive until the actuator-gone
-/// signal lands — so the second-tap hard-exit handshake stays installed across the entire
-/// actuator-grace window, leaving no handshake orphaned mid-grace.
+/// or crashed — and its [`wake::WakingSink`] dropped, closing the channel before it pulsed the wake),
+/// or (b) the operator escalates a second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`]
+/// and [`resolve_signal`] reaches the `HardExit` arm. The first SIGINT/SIGTERM pulses
+/// `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb gate); the driver keeps
+/// ticking — mutating IPC verbs refuse with [`crate::ipc::protocol::WireErrorCode::ShuttingDown`];
+/// effect completions and probe responses arriving during the actuator's SIGTERM → grace → SIGKILL
+/// → reap-drain pipeline continue to flow through [`EngineDriver::forward`].
+/// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
+/// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
+/// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
 pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
@@ -310,8 +308,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb gate; see
     /// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]) but does NOT exit the loop. The driver
     /// keeps ticking through the actuator's SIGTERM → grace → SIGKILL → reap-drain phases; the
-    /// actuator's eventual exit drops its `WakingSink`'s `Sender<Input>` clone, which surfaces on
-    /// the driver's next `try_recv` as Disconnected → `DrainedTick.actuator_gone = true` → tick body
+    /// actuator's eventual exit drops its `WakingSink`, closing the channel, which surfaces on the
+    /// driver's next `try_recv` as Disconnected → `DrainedTick.actuator_gone = true` → tick body
     /// routes through [`Self::begin_shutdown`]. `SignalPipe` lives inside the Reactor (inside this
     /// driver), so the second-tap hard-exit handshake stays installed across the entire
     /// actuator-grace window — no handshake is orphaned mid-grace.
@@ -454,7 +452,7 @@ mod tests {
     //! directly (real signals would race nextest's process-wide handlers), and exercise IPC through
     //! a real bound socket on a tempdir path.
 
-    use super::WakeHandle;
+    use super::WakingSink;
     use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
     use super::state::ReloadTrigger;
@@ -466,7 +464,6 @@ mod tests {
     use crate::loader::Loader;
     use crate::testkit::mint;
     use compact_str::CompactString;
-    use crossbeam::channel::Sender;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMetadata, LogConfig};
@@ -474,9 +471,10 @@ mod tests {
         covered_at, dir_snapshot, dir_snapshot_nested, effect, key, leaf, proven, segment_observed,
     };
     use specter_core::{
-        ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
-        ProbeRequest, ProfileId, ResourceId, Stamp, StateLabel, StepOutput, Sub, SubAttachAnchor,
-        SubId, SubRef, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
+        ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EntryKind, EntryStat, FsEvent,
+        FsIdentity, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+        ResourceId, Stamp, StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubRef,
+        SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
@@ -530,25 +528,12 @@ mod tests {
         /// Shared `Arc<MockProber>` clone the driver received as the `Arc<dyn Prober>`. Tests use
         /// this clone to drain `take_submitted` / `take_cancelled` recordings.
         prober: Arc<MockProber>,
-        /// Producer-side handle for the prober response channel. Tests `send` here followed by
-        /// `waker.wake()` to simulate the production [`crate::app::WakingProberResponseSender`]'s
-        /// send-then-wake protocol.
-        prober_response_tx: Sender<Input>,
-        /// Producer-side handle for the effect completion channel. Same send-then-wake protocol as
-        /// `prober_response_tx`.
-        ///
-        /// Wrapped in [`Option`] so [`TestRig::drop_effect_complete_tx`] can take the sender out —
-        /// simulating the production `WakingSink::Drop` close-then-wake edge that closes the channel
-        /// when the actuator thread exits. Production code reaches via
-        /// [`TestRig::effect_complete_tx`]; the take helper drops the only sender so the reactor's
-        /// `effect_complete_rx` observes Disconnected on the next `try_recv`.
-        effect_complete_tx: Option<Sender<Input>>,
-        /// Shared [`WakeHandle`] clone minted via [`Reactor::wake_handle`]. The Reactor's `waker`
-        /// field is the canonical anchor; the rig holds this clone, the prober + effect sinks (when
-        /// wired by individual tests) hold further clones. Tests fire `waker.wake()` after writing
-        /// to `prober_response_tx` / `effect_complete_tx` to mirror the production wake-after-send
-        /// semantics.
-        waker: WakeHandle,
+        /// The prober's sink, as the pool holds it: a send lands on the channel the reactor drains,
+        /// then wakes it.
+        prober_sink: WakingSink<ProbeResponse>,
+        /// The actuator's sink, as its thread holds it, until [`TestRig::drop_effect_sink`] drops
+        /// it as the thread's end does.
+        effect_sink: Option<WakingSink<EffectCompletion>>,
         /// Bound socket path. Tests may [`UnixStream::connect`] here to drive IPC clients. Lives
         /// through the rig's lifetime so the socket file survives until `_temp_dir` drops.
         socket_path: PathBuf,
@@ -565,22 +550,23 @@ mod tests {
     /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`. Every other
     /// kernel-side resource is freshly allocated per call: a bound `UnixListener`, a fresh
     /// `mio::Poll` (via [`Reactor::new`]), the Hub's `Registry` clone (via
-    /// [`Reactor::registry_clone`]), a [`WakeHandle`] clone (via [`Reactor::wake_handle`]), a fresh
-    /// `Signals` iterator, and two unbounded crossbeam channels for the wake'd Input streams.
+    /// [`Reactor::registry_clone`]), a fresh `Signals` iterator, and the two channels the actors
+    /// answer on, each behind a [`WakingSink`] over a [`Reactor::wake_handle`] clone.
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
         let socket_path = temp_dir.path().join("specter-test.sock");
         let listener =
             std::os::unix::net::UnixListener::bind(&socket_path).expect("bind tmp ipc socket");
         let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
-        let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded::<Input>();
-        let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded::<Input>();
+        let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
+        let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
         let reactor = Reactor::new(watcher, None, signals, prober_response_rx, effect_complete_rx)
             .expect("reactor init");
-        // Mint the Registry clone + WakeHandle BEFORE the reactor moves into the driver constructor
+        // Mint the Registry clone + the sinks BEFORE the reactor moves into the driver constructor
         // — once moved, the borrows are no longer reachable.
         let registry_for_ipc = reactor.registry_clone().expect("registry clone");
-        let waker = reactor.wake_handle();
+        let prober_sink = WakingSink::new(prober_response_tx, reactor.wake_handle());
+        let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
         let ipc = Hub::new(listener, registry_for_ipc).expect("ipc server init");
         let prober: Arc<MockProber> = Arc::new(MockProber::new());
         let (actuator_io, actuator_side) = ActuatorIO::pair();
@@ -610,31 +596,25 @@ mod tests {
             driver,
             actuator_side,
             prober,
-            prober_response_tx,
-            effect_complete_tx: Some(effect_complete_tx),
-            waker,
+            prober_sink,
+            effect_sink: Some(effect_sink),
             socket_path,
             _temp_dir: temp_dir,
         }
     }
 
     impl<W: FsWatcher> TestRig<W> {
-        /// Borrow the effect-complete sender for test injection. Panics if the sender has already
-        /// been taken via [`Self::drop_effect_complete_tx`].
-        fn effect_complete_tx(&self) -> &Sender<Input> {
-            self.effect_complete_tx.as_ref().expect("effect_complete_tx already taken")
+        /// The actuator's sink. Panics once [`Self::drop_effect_sink`] has dropped it.
+        fn effect_sink(&self) -> &WakingSink<EffectCompletion> {
+            self.effect_sink.as_ref().expect("the actuator's sink was dropped")
         }
 
-        /// Simulate the actuator-thread closure exiting: drop the rig's `effect_complete_tx` clone,
-        /// the same edge the production [`super::WakingSink::Drop`] lands. The Reactor's
-        /// `effect_complete_rx` observes [`crossbeam::channel::TryRecvError::Disconnected`] on the
-        /// next `try_recv`, surfacing as [`super::reactor::DrainedTick::actuator_gone`] `== true`.
-        ///
-        /// Call [`super::WakeHandle::wake`] (via `rig.waker.wake()`) after this to mirror the
-        /// Drop-fired wake edge that production's `WakingSink::Drop` pulses post-close. Panics if
-        /// already taken.
-        fn drop_effect_complete_tx(&mut self) {
-            self.effect_complete_tx.take().expect("effect_complete_tx already taken");
+        /// End the actuator as its thread's exit does: drop its sink, which closes the channel and
+        /// wakes the reactor. The Reactor's `effect_complete_rx` observes
+        /// [`crossbeam::channel::TryRecvError::Disconnected`] on the next `try_recv`, surfacing as
+        /// [`super::reactor::DrainedTick::actuator_gone`] `== true`. Panics if already dropped.
+        fn drop_effect_sink(&mut self) {
+            self.effect_sink.take().expect("the actuator's sink was dropped");
         }
     }
 
@@ -750,10 +730,10 @@ settle    = "50ms"
     /// [`ControlFlow::Continue`] (NOT `Break`) and arms [`EngineDriver::first_termination`]. The
     /// first termination signal keeps the loop running — the actuator's grace pipeline runs to
     /// completion, and the loop only closes via the actuator-gone signal
-    /// ([`super::reactor::DrainedTick::actuator_gone`]), surfaced when the actuator-thread's
-    /// `WakingSink::Drop` closes the effect-completion channel and `try_recv` observes Disconnected.
-    /// The pure dispatch-classification path is also pinned by `resolve_signal` below; this test
-    /// covers the method-level wrapper from the rig's surface.
+    /// ([`super::reactor::DrainedTick::actuator_gone`]), surfaced when the actuator thread's
+    /// `WakingSink` drops, closing the effect-completion channel, and `try_recv` observes
+    /// Disconnected. The pure dispatch-classification path is also pinned by `resolve_signal` below;
+    /// this test covers the method-level wrapper from the rig's surface.
     #[test]
     fn dispatch_signal_first_sigterm_continues_loop_and_arms_first_termination() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -902,11 +882,11 @@ settle    = "50ms"
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// The actuator-gone signal: dropping the effect-completion channel's last sender (the production
-    /// `WakingSink::Drop` close edge) and firing the wake (the production Drop-fired wake edge)
-    /// surfaces as [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which
-    /// routes through [`EngineDriver::begin_shutdown`] and returns [`TickOutcome::Shutdown`]. This
-    /// is the load-bearing close edge that makes [`EngineDriver::run`] exit when the actuator thread
+    /// The actuator-gone signal: dropping the actuator's sink, which closes its channel and then
+    /// pulses the wake as the actuator thread's exit does, surfaces as
+    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which routes
+    /// through [`EngineDriver::begin_shutdown`] and returns [`TickOutcome::Shutdown`]. This is the
+    /// load-bearing close edge that makes [`EngineDriver::run`] exit when the actuator thread
     /// terminates — the structural foundation of the driver-owns-shutdown-lifecycle refactor.
     #[test]
     fn effect_complete_disconnect_with_wake_surfaces_tick_outcome_shutdown() {
@@ -915,8 +895,7 @@ settle    = "50ms"
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.drop_effect_complete_tx();
-        rig.waker.wake().expect("fire wake edge");
+        rig.drop_effect_sink();
 
         arm_zero_timeout(&mut rig);
         let outcome = rig.driver.tick();
@@ -3723,9 +3702,7 @@ actions    = [{{ exec = ["true"] }}]
     // Channel wake-after-send: prober + effect senders
     // ============================================================
 
-    /// The prober/effect senders' send-then-wake protocol is provable through the rig's
-    /// `prober_response_tx` + `waker.wake()` pair: a send-then-wake fires the `TOKEN_WAKER` edge
-    /// and the next `next_inputs` call drains the message.
+    /// A send on the prober's sink fires the `TOKEN_WAKER` edge, and the next tick drains it.
     #[test]
     fn prober_response_send_then_wake_drains_through_token_waker() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -3733,14 +3710,13 @@ actions    = [{{ exec = ["true"] }}]
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.prober_response_tx
-            .send(Input::TimerExpired {
-                profile: specter_core::ProfileId::default(),
-                kind: specter_core::TimerKind::Settle,
-                id: specter_core::TimerId::default(),
+        rig.prober_sink
+            .send(ProbeResponse {
+                owner: ProfileId::default(),
+                correlation: ProbeCorrelation::default(),
+                outcome: ProbeOutcome::Vanished,
             })
             .expect("send into wake'd channel");
-        rig.waker.wake().expect("fire wake edge");
 
         let start = Instant::now();
         arm_zero_timeout(&mut rig);
@@ -3750,12 +3726,11 @@ actions    = [{{ exec = ["true"] }}]
             elapsed < Duration::from_millis(500),
             "wake should unblock immediately, took {elapsed:?}",
         );
-        // The message is consumed by `tick`'s drain pass; the rig's prober_response_tx clone keeps
-        // the channel alive.
+        // The message is consumed by `tick`'s drain pass; the rig's sink keeps the channel alive.
     }
 
-    /// The effect-complete sender protocol mirrors the prober one. Pin the channel routing —
-    /// send-then-wake delivers an `Input::EffectComplete` through the Reactor's `TOKEN_WAKER` arm.
+    /// The effect-complete sink mirrors the prober's. Pin the channel routing — send-then-wake
+    /// delivers a completion through the Reactor's `TOKEN_WAKER` arm.
     #[test]
     fn effect_complete_send_then_wake_drains_through_token_waker() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -3763,17 +3738,16 @@ actions    = [{{ exec = ["true"] }}]
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        rig.effect_complete_tx()
-            .send(Input::EffectComplete(specter_core::EffectCompletion {
+        rig.effect_sink()
+            .send(EffectCompletion {
                 key: specter_core::EffectKey::Subtree {
                     sub: SubId::default(),
-                    profile: specter_core::ProfileId::default(),
+                    profile: ProfileId::default(),
                 },
                 correlation: specter_core::CorrelationId::default(),
                 outcome: specter_core::EffectOutcome::Ok,
-            }))
+            })
             .expect("send into wake'd channel");
-        rig.waker.wake().expect("fire wake edge");
 
         arm_zero_timeout(&mut rig);
         let _ = rig.driver.tick();
@@ -3809,17 +3783,16 @@ actions    = [{{ exec = ["true"] }}]
         let resource = ResourceId::default();
         rig.driver.reactor.watcher_mut().inject(resource, FsEvent::Changed(ClassSet::CONTENT));
         // Queue an EffectComplete via the wake'd channel.
-        rig.effect_complete_tx()
-            .send(Input::EffectComplete(specter_core::EffectCompletion {
+        rig.effect_sink()
+            .send(EffectCompletion {
                 key: specter_core::EffectKey::Subtree {
                     sub: SubId::default(),
-                    profile: specter_core::ProfileId::default(),
+                    profile: ProfileId::default(),
                 },
                 correlation: specter_core::CorrelationId::default(),
                 outcome: specter_core::EffectOutcome::Ok,
-            }))
+            })
             .expect("queue effect complete");
-        rig.waker.wake().expect("wake");
 
         // Both inputs reach the engine in one tick. The drain order (sensor before effects) is
         // enforced inside `tick`; observation is the absence of a panic / hang and the tick returning

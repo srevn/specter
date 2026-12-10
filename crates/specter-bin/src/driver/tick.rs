@@ -57,10 +57,9 @@
 //! producer-driven seams.
 //!
 //! - **`effect_complete_rx` Disconnected** is the load-bearing actuator-gone signal. The actuator
-//!   thread's `Box<dyn EffectCompleteSender>` adapter holds a [`super::WakingSink`] whose [`Drop`]
-//!   closes the `Sender<Input>` clone BEFORE pulsing the wake edge (the close-then-wake symmetry of
-//!   the send-then-wake protocol). The Reactor's drain surfaces the Disconnected as
-//!   [`super::reactor::DrainedTick::actuator_gone`]; the tick body routes through
+//!   thread owns a [`super::WakingSink`], whose drop closes the channel BEFORE pulsing the wake edge
+//!   (the close-then-wake symmetry of the send-then-wake protocol). The Reactor's drain surfaces
+//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`]; the tick body routes through
 //!   [`super::EngineDriver::begin_shutdown`]. This is how a clean actuator exit (its `run` returned)
 //!   AND a crash (panic unwound the closure) converge on one shutdown path.
 //! - **`prober_response_rx` Disconnected** is benign — the prober pool's workers disconnect only at
@@ -170,23 +169,23 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
 
         // 5. Effect completions — already drained off the TOKEN_WAKER arm into
-        //    `drained.effect_completions`. Each entry is an `Input::EffectComplete { .. }` envelope.
-        for input in drained.effect_completions.drain(..) {
-            if self.step(input, now).is_break() {
+        //    `drained.effect_completions`.
+        for completion in drained.effect_completions.drain(..) {
+            if self.step(Input::EffectComplete(completion), now).is_break() {
                 return self.begin_shutdown();
             }
         }
 
         // 5b. Actuator-gone signal. The drain above set `drained.actuator_gone` iff
-        // `effect_complete_rx` observed Disconnected (the actuator thread's `Box<dyn
-        // EffectCompleteSender>` dropped, closing its `Sender<Input>` clone via `WakingSink::Drop`).
-        // The check sits AFTER the completion drain so any in-flight completions queued ahead of
-        // the disconnect still flow through `engine.step` — losing those would orphan post-fire
-        // transitions on the way out. `begin_shutdown` is idempotent over an empty in-flight probe
-        // set; the same path covers both the clean exit (actuator finished shutdown phases naturally)
-        // and the crash exit (actuator panic). The hard-exit handshake stays installed up to and
-        // through this point because the SignalPipe lives on the Reactor lives on this driver — the
-        // second-SIGINT escalation reaches `resolve_signal`'s HardExit arm naturally.
+        // `effect_complete_rx` observed Disconnected (the actuator thread's sink dropped, closing
+        // its channel). The check sits AFTER the completion drain so any in-flight completions queued
+        // ahead of the disconnect still flow through `engine.step` — losing those would orphan
+        // post-fire transitions on the way out. `begin_shutdown` is idempotent over an empty
+        // in-flight probe set; the same path covers both the clean exit (actuator finished shutdown
+        // phases naturally) and the crash exit (actuator panic). The hard-exit handshake stays
+        // installed up to and through this point because the SignalPipe lives on the Reactor lives
+        // on this driver — the second-SIGINT escalation reaches `resolve_signal`'s HardExit arm
+        // naturally.
         if drained.actuator_gone {
             return self.begin_shutdown();
         }
@@ -241,7 +240,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 
     /// Step the sensor's inputs, in the order the tick reads them: the watcher's events as its drain
-    /// handed them over, then the prober's answers, each an [`Input`] as it came.
+    /// handed them over, then the prober's answers, each lifted into an [`Input`] here.
     ///
     /// An overflow follows its drain's events ([`FsWatcher::drain_ready`]), so the reseed an
     /// `IN_Q_OVERFLOW` starts sees the freshest engine state. Answers follow the watcher's events,
@@ -259,7 +258,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 WatcherEvent::Fs { resource, event } => Input::FsEvent { resource, event },
                 WatcherEvent::Overflow => Input::SensorOverflow,
             })
-            .chain(drained.probe_responses.drain(..))
+            .chain(drained.probe_responses.drain(..).map(Input::ProbeResponse))
             .try_for_each(|input| self.step(input, now))
     }
 }

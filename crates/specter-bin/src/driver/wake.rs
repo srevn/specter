@@ -1,29 +1,11 @@
-//! Wake-bearing cross-thread sinks to the engine.
-//!
-//! Two `pub(crate)` primitives:
-//!
-//! - [`WakeHandle`] — newtype around `Arc<mio::Waker>`. The only call to [`mio::Waker::new`] in the
-//!   bin lives in [`WakeHandle::new`], making mio's "one Waker per Poll" a structural property: a
-//!   second construction site requires a fresh `use mio::Waker` import, which `grep "use mio::Waker"`
-//!   makes a code-review red flag.
-//! - [`WakingSink`] — a `Sender<Input>` paired with a [`WakeHandle`]. The single body of the
-//!   send-THEN-wake protocol — every wake-bearing crossing of the cross-thread boundary into the
-//!   engine routes through one method ([`WakingSink::send`]). The sink's [`Drop`] is the structural
-//!   dual on the *channel close* edge: it closes the `Sender<Input>` BEFORE pulsing the wake, so
-//!   the driver's next `try_recv` observes `Disconnected` and the actuator-gone path in
-//!   [`crate::driver::Reactor::poll_and_drain`] routes through to
-//!   [`crate::driver::EngineDriver::begin_shutdown`] without a race window where the driver wakes
-//!   on an Empty channel and re-sleeps before the disconnect lands.
-//!
-//! Adapters in [`crate::app`] wrap a `WakingSink` to implement
-//! [`specter_sensor::ProberResponseSender`] / [`specter_actuator::EffectCompleteSender`]: each
-//! adapter is one content-lift line, the wake-and-send protocol stays single-sourced. A future
-//! wake-bearing sink drops in as a third adapter with the same shape — single-Waker stays structural
-//! by typing, not by convention.
+//! The driver's wake: the reactor's one [`mio::Waker`], and the sinks an actor's answers cross to
+//! the driver's thread through.
 
 use crossbeam::channel::Sender;
 use mio::{Registry, Token, Waker};
-use specter_core::{Input, SendError};
+use specter_actuator::EffectCompleteSender;
+use specter_core::{EffectCompletion, ProbeResponse, SendError};
+use specter_sensor::ProberResponseSender;
 use std::io;
 use std::sync::Arc;
 
@@ -58,97 +40,56 @@ impl WakeHandle {
     ///
     /// Errors only when the paired Poll has been destroyed — the shutdown path; every production
     /// caller threads the result through `let _ = ...` because the next surviving wake (none, once
-    /// Poll is gone) is the right reader. The bin's only production wake source is
-    /// [`WakingSink::send`] post-channel send.
+    /// Poll is gone) is the right reader. The bin's production wakes are a [`WakingSink`]'s: after
+    /// each send, and as it drops.
     pub(crate) fn wake(&self) -> io::Result<()> {
         self.0.wake()
     }
 }
 
-/// Wake-bearing cross-thread sink to the engine's [`Input`] channel.
+/// The sink an actor's answers cross to the driver's thread through: each put on the channel, then
+/// the driver woken to read it.
 ///
-/// Sealed primitive: a [`Sender<Input>`] paired with a [`WakeHandle`]. [`Self::send`] runs the
-/// send-THEN-wake protocol — the channel must hold the message before the wake edge fires, or the
-/// driver's `try_recv` after `Poll::poll` returns sees `Empty` and the message strands until the
-/// next unrelated wake.
-///
-/// **Drop runs close-THEN-wake**, the symmetric protocol on the channel-close edge. The bin's
-/// actuator-thread closure owns a `Box<dyn EffectCompleteSender>` whose inner sink is this struct;
-/// when that closure exits (clean or panic), the Box drops, the adapter drops, and this [`Drop`]
-/// fires. The [`Sender<Input>`] closes FIRST (via [`Option::take`] + implicit end-of-statement drop),
-/// so by the time the wake edge fires the driver's next `try_recv` on the paired `Receiver` is
-/// guaranteed to see `TryRecvError::Disconnected` — the actuator-gone signal in
-/// [`crate::driver::Reactor::poll_and_drain`] (via
-/// [`crate::driver::reactor::DrainedTick::actuator_gone`]) lands on the next tick body. Reversing
-/// the order opens a race window where the driver wakes, observes `Empty`, sleeps again, and strands
-/// on Disconnected until an unrelated wake fires.
-///
-/// The `Option<Sender<Input>>` wrapper is layout-free for the channel-sender shape ([`Sender<Input>`]
-/// is a thin `Arc<Channel<Input>>` internally, so `Option<Sender<Input>>` gets the null-pointer
-/// optimization). The cost on the hot [`Self::send`] path is one register-resident, well-predicted
-/// `Option::as_ref` branch per send — well below the noise floor for the cross-thread channel hop.
-///
-/// Construction requires a [`WakeHandle`], obtainable from [`crate::driver::Reactor::wake_handle`].
-/// New wake-bearing sinks drop in as `WakingSink::new(tx, reactor.wake_handle())` — the mio "one
-/// Waker per Poll" invariant stays structural.
-pub(crate) struct WakingSink {
-    /// Wrapped in [`Option`] so [`Drop`] can [`Option::take`] the inner [`Sender<Input>`] and drop
-    /// it BEFORE pulsing the wake edge. The drop-then-wake ordering is the structural floor of the
-    /// actuator-gone signal — see the struct rustdoc for the race-window rationale. Steady-state
-    /// [`Self::send`] reads via [`Option::as_ref`]; the only call site that takes the inner value
-    /// is the [`Drop`] impl below.
-    tx: Option<Sender<Input>>,
+/// Dropped, it closes the channel, then wakes the driver once more, so the driver's next read finds
+/// `Disconnected` (for the actuator's sink, [`super::reactor::DrainedTick::actuator_gone`]). A wake
+/// before the close could find the channel empty, and the driver would sleep on past the end.
+pub(crate) struct WakingSink<T> {
+    /// Taken by the drop, so the channel closes before its wake.
+    tx: Option<Sender<T>>,
     waker: WakeHandle,
 }
 
-impl WakingSink {
-    /// Wrap a [`Sender<Input>`] and a [`WakeHandle`] into the wake-bearing sink. The `waker` argument
-    /// is typically a [`WakeHandle`] clone minted via [`crate::driver::Reactor::wake_handle`].
-    pub(crate) const fn new(tx: Sender<Input>, waker: WakeHandle) -> Self {
+impl<T> WakingSink<T> {
+    pub(crate) const fn new(tx: Sender<T>, waker: WakeHandle) -> Self {
         Self { tx: Some(tx), waker }
     }
 
-    /// Push an [`Input`] onto the channel then pulse the wake edge.
-    ///
-    /// `tx.send` on the wrapped unbounded crossbeam channel is non-blocking — it fails only once
-    /// the driver-side receiver drops, at which point the calling worker surfaces the error and exits
-    /// its loop.
-    ///
-    /// The post-send `wake` is best-effort: it errors only on a destroyed Poll (the shutdown path),
-    /// and the next surviving wake's drain picks up our message — nothing to propagate.
-    ///
-    /// The [`Option::as_ref`] branch surfaces [`SendError`] if the sink's [`Drop`] has already run
-    /// (only reachable from a hypothetical post-Drop send — every production caller holds the sink
-    /// by reference for the call's lifetime, so the branch is unreachable in steady state and
-    /// well-predicted regardless).
-    pub(crate) fn send(&self, input: Input) -> Result<(), SendError> {
+    /// Put `message` on the channel, then wake the driver: woken first, the driver could find the
+    /// channel empty and sleep on past it.
+    pub(crate) fn send(&self, message: T) -> Result<(), SendError> {
         let tx = self.tx.as_ref().ok_or(SendError)?;
-        tx.send(input).map_err(|_| SendError)?;
+        tx.send(message).map_err(|_| SendError)?;
         let _ = self.waker.wake();
         Ok(())
     }
 }
 
-impl Drop for WakingSink {
-    /// Close the channel BEFORE pulsing the wake edge.
-    ///
-    /// [`Option::take`] returns the inner [`Sender<Input>`] in an [`Option`]; the returned value is
-    /// dropped at the end of the statement (no binding) which drops the sender. The drop transitions
-    /// the paired [`crossbeam::channel::Receiver`] into the disconnected state — the driver's next
-    /// `try_recv` returns [`crossbeam::channel::TryRecvError::Disconnected`] rather than `Empty`.
-    ///
-    /// The subsequent [`WakeHandle::wake`] pulse is best-effort: a destroyed Poll (the shutdown path)
-    /// returns Err which we discard. The next surviving wake's drain picks up the disconnect; mio's
-    /// late-wake-on-destroyed-Poll contract is a silent no-op so there's nothing to propagate on
-    /// the way out.
-    ///
-    /// Ordering matters: if the wake fired BEFORE the sender drop, the driver could wake, observe
-    /// `Empty` on the still-connected channel, sleep again, and strand on the eventual Disconnected
-    /// until an unrelated wake fired. Wake-after-close collapses the race — the wake-and-disconnect
-    /// pair lands as one atomic observation from the driver's side.
+impl<T> Drop for WakingSink<T> {
     fn drop(&mut self) {
         self.tx.take();
         let _ = self.waker.wake();
+    }
+}
+
+impl ProberResponseSender for WakingSink<ProbeResponse> {
+    fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
+        Self::send(self, response)
+    }
+}
+
+impl EffectCompleteSender for WakingSink<EffectCompletion> {
+    fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
+        Self::send(self, completion)
     }
 }
 
@@ -157,14 +98,66 @@ mod tests {
     use super::{WakeHandle, WakingSink};
     use crossbeam::channel::{TryRecvError, unbounded};
     use mio::{Events, Poll, Token};
-    use specter_core::{Input, ProfileId, TimerId, TimerKind};
+    use specter_actuator::EffectCompleteSender;
+    use specter_core::{
+        CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation, ProbeOutcome,
+        ProbeResponse, ProfileId, SubId,
+    };
+    use specter_sensor::ProberResponseSender;
     use std::time::{Duration, Instant};
 
-    // Both tests below construct a [`WakeHandle`] directly (no Reactor) and clone it test-side so
-    // the underlying [`mio::Waker`] outlives the [`WakingSink::Drop`]. The clone is the test's
-    // analogue of the production anchor in [`super::super::Reactor`]: there the Reactor's `waker`
-    // field holds one Arc reference for the Poll's lifetime; here the test's `wake` binding holds
-    // one Arc reference for the test function's lifetime. Both encode the same invariant —
+    /// What either actor sends through its trait lands on its sink's channel, and the send pulses
+    /// the wake: the reactor, woken, finds it queued.
+    #[test]
+    fn send_lands_on_channel_then_pulses_wake() {
+        let mut poll = Poll::new().expect("Poll");
+        let waker_token = Token(0xABC);
+        let wake = WakeHandle::new(poll.registry(), waker_token).expect("WakeHandle");
+        let (response_tx, responses) = unbounded();
+        let (completion_tx, completions) = unbounded();
+        // Alive past the poll below: a sink's drop pulses the wake too, which would answer it.
+        let prober_sink = WakingSink::new(response_tx, wake.clone());
+        let effect_sink = WakingSink::new(completion_tx, wake);
+
+        // Through each trait: on the concrete type, `send` is the sink's own.
+        let prober: &dyn ProberResponseSender = &prober_sink;
+        prober
+            .send(ProbeResponse {
+                owner: ProfileId::default(),
+                correlation: ProbeCorrelation::from(7),
+                outcome: ProbeOutcome::Vanished,
+            })
+            .expect("send a response");
+        let actuator: &dyn EffectCompleteSender = &effect_sink;
+        actuator
+            .send(EffectCompletion {
+                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
+                correlation: CorrelationId::default(),
+                outcome: EffectOutcome::Ok,
+            })
+            .expect("send a completion");
+
+        assert_eq!(
+            responses.try_recv().map(|response| response.correlation),
+            Ok(ProbeCorrelation::from(7))
+        );
+        assert_eq!(
+            completions.try_recv().map(|completion| completion.outcome),
+            Ok(EffectOutcome::Ok)
+        );
+        let mut events = Events::with_capacity(4);
+        poll.poll(&mut events, Some(Duration::from_secs(2))).expect("poll unblocks via wake");
+        assert!(
+            events.iter().any(|event| event.token() == waker_token),
+            "a send pulses TOKEN_WAKER",
+        );
+    }
+
+    // The drop tests below construct a [`WakeHandle`] directly (no Reactor) and clone it test-side
+    // so the underlying [`mio::Waker`] outlives the sink's drop. The clone is the test's analogue
+    // of the production anchor in [`super::super::Reactor`]: there the Reactor's `waker` field holds
+    // one Arc reference for the Poll's lifetime; here the test's `wake` binding holds one Arc
+    // reference for the test function's lifetime. Both encode the same invariant —
     // [`Arc<mio::Waker>`] refcount ≥ 1 across the [`WakingSink`]'s drop edge — which mio's contract
     // requires for the post-drop wake to be observable.
     //
@@ -186,17 +179,12 @@ mod tests {
         let mut poll = Poll::new().expect("Poll");
         let waker_token = Token(0xABC);
         let wake = WakeHandle::new(poll.registry(), waker_token).expect("WakeHandle");
-        let (tx, rx) = unbounded::<Input>();
+        let (tx, rx) = unbounded();
 
         let sink = WakingSink::new(tx, wake.clone());
-        // Send one Input so the channel has a queued message; the Drop-fired Disconnected must
+        // Send one message so the channel has a queued message; the Drop-fired Disconnected must
         // surface AFTER the drain.
-        sink.send(Input::TimerExpired {
-            profile: ProfileId::default(),
-            kind: TimerKind::Settle,
-            id: TimerId::default(),
-        })
-        .expect("send");
+        sink.send("queued").expect("send");
         // Drain the prior send-then-wake pulse so the assertion below observes the Drop-fired edge
         // in isolation.
         let mut events = Events::with_capacity(4);
@@ -223,12 +211,14 @@ mod tests {
         // The queued send arrives normally (Ok), then the receiver observes Disconnected on the next
         // try_recv — proving the sender drop ran BEFORE the wake (and therefore happens-before any
         // consumer reaction to the wake edge).
-        assert!(
-            matches!(rx.try_recv(), Ok(Input::TimerExpired { .. })),
-            "queued send drains cleanly before Disconnected lands",
+        assert_eq!(
+            rx.try_recv(),
+            Ok("queued"),
+            "queued send drains cleanly before Disconnected lands"
         );
-        assert!(
-            matches!(rx.try_recv(), Err(TryRecvError::Disconnected)),
+        assert_eq!(
+            rx.try_recv(),
+            Err(TryRecvError::Disconnected),
             "post-drain try_recv observes Disconnected, NOT Empty",
         );
 
@@ -243,14 +233,15 @@ mod tests {
         let mut poll = Poll::new().expect("Poll");
         let waker_token = Token(0xDEF);
         let wake = WakeHandle::new(poll.registry(), waker_token).expect("WakeHandle");
-        let (tx, rx) = unbounded::<Input>();
+        let (tx, rx) = unbounded::<&str>();
 
         let sink = WakingSink::new(tx, wake.clone());
         drop(sink);
 
         // Disconnected lands immediately — no queued sends to drain.
-        assert!(
-            matches!(rx.try_recv(), Err(TryRecvError::Disconnected)),
+        assert_eq!(
+            rx.try_recv(),
+            Err(TryRecvError::Disconnected),
             "empty-channel drop surfaces Disconnected on the next try_recv",
         );
         // Wake edge fired on Drop, so the next poll returns immediately with TOKEN_WAKER ready.

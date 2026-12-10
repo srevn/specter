@@ -9,10 +9,9 @@
 //! bin --(shutdown, bounded(1) broadcast)--> Controller
 //! ```
 //!
-//! The engine-bound completion edge is a trait ([`crate::EffectCompleteSender`]) rather than a
-//! concrete channel — the actuator does not name the engine's `Input` vocabulary. The bin owns the
-//! wrapper that lifts the [`crate::EffectCompletion`] envelope into `Input::EffectComplete`; the
-//! pool builds each envelope from its Effect when the Effect's plan ends.
+//! The engine-bound completion edge is a trait ([`crate::EffectCompleteSender`]), which the bin
+//! implements, rather than a concrete channel; the pool builds each [`crate::EffectCompletion`] from
+//! its Effect when the Effect's plan ends.
 //!
 //! Shutdown sequence: SIGTERM all running, drain reaps for 5s, SIGKILL stragglers, drain remaining
 //! reaps.
@@ -141,10 +140,8 @@ impl SubprocessActuator {
     /// this pulse (or the sender-drop that follows thread exit) before `process::exit(130)`, so the
     /// parent never aborts mid-fanout and leaves orphans on PID 1.
     ///
-    /// `engine_in` is `&dyn` — the controller borrows the sink for the duration of [`Self::run`]
-    /// without owning it; the bin's spawn-site closure keeps the `Box<dyn EffectCompleteSender>`
-    /// owned for the call's lifetime. Only the controller calls `engine_in.send(...)`, so a
-    /// single-threaded `&dyn` is sufficient.
+    /// `engine_in` is borrowed for the call; its owner keeps it past the call's end. Only the
+    /// controller calls `engine_in.send(...)`, so a single-threaded `&dyn` is sufficient.
     pub fn run(&self, wiring: RunWiring, engine_in: &dyn EffectCompleteSender) {
         self.run_with(wiring, engine_in, &OsSpawner { open_file_limit: self.open_file_limit });
     }

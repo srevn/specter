@@ -14,8 +14,7 @@
 //! Process I/O sits behind a seam of the crate's own — a spawner, and each process it hands back as
 //! one handle — so the queue, concurrency and shutdown logic is tested without forking real children,
 //! against the `testkit` Cargo feature's `testkit::MockSpawner`. The engine-facing completion sink
-//! is a trait ([`EffectCompleteSender`]), so the actuator never names the engine's `Input`
-//! vocabulary; the bin's `WakingEffectCompleteSender` implements it.
+//! is a trait ([`EffectCompleteSender`]) the bin implements, so the actuator names no transport.
 
 // The actuator spawns, waits on and signals processes on the workspace's three targets. The crate
 // states them here, once: another unix would build it untested, and any other target stop at its
@@ -48,10 +47,8 @@ pub use specter_core::{EffectCompletion, SendError};
 
 /// Sink for effect completions produced by the actuator.
 ///
-/// The actuator crate owns *what* it delivers (one [`EffectCompletion`] envelope per completed
-/// effect). The bin owns *where* it lands — the engine's [`specter_core::Input::EffectComplete`]
-/// channel. This trait is the seam: implementors translate the actuator's completion vocabulary into
-/// whatever transport the bin holds.
+/// The actuator crate owns *what* it delivers (one [`EffectCompletion`] per completed effect); the
+/// bin owns *where* it lands, and implements this trait over its transport.
 ///
 /// # Threading
 ///

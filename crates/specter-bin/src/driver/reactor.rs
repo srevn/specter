@@ -67,7 +67,7 @@ use crate::driver::WakeHandle;
 use crossbeam::channel::Receiver;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Registry, Token};
-use specter_core::Input;
+use specter_core::{EffectCompletion, ProbeResponse};
 use specter_sensor::{
     ConfigWatcher, DefaultConfigWatcher, DefaultWatcher, FsWatcher, WatcherEvent,
 };
@@ -133,9 +133,9 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     /// Sources can finalize their fd close ahead of the underlying selector's invalidation.
     poll: Poll,
     /// Receiver for the prober pool's wake'd channel. Drained on the `TOKEN_WAKER` arm.
-    prober_response_rx: Receiver<Input>,
+    prober_response_rx: Receiver<ProbeResponse>,
     /// Receiver for the actuator's wake'd channel. Drained on the `TOKEN_WAKER` arm.
-    effect_complete_rx: Receiver<Input>,
+    effect_complete_rx: Receiver<EffectCompletion>,
 }
 
 /// What ends a poll for the watcher: its descriptor's edge, or, while drains keep reading records
@@ -163,6 +163,8 @@ enum WatcherWake {
 /// appends to the matching `DrainedTick` field. The caller ([`super::EngineDriver::tick`]) then
 /// consumes each field in the canonical order — listener accept → sensor inputs → signals → effects
 /// → IPC — to preserve the per-tick drain discipline the engine's lossy-hint contract depends on.
+/// The watcher's events, the prober's answers and the actuator's completions each keep their source's
+/// type; the tick lifts each into the engine's input where it steps it.
 ///
 /// Consumption discipline: every field is drained with `std::mem::take` (or by-value `drain`) so a
 /// second read returns an empty Vec, making "drain each source at most once per tick" structurally
@@ -171,13 +173,11 @@ enum WatcherWake {
 #[derive(Default)]
 pub(super) struct DrainedTick {
     /// The watcher's events, in the order its drain handed them over ([`FsWatcher::drain_ready`]).
-    /// The tick lifts each into an [`Input`] where it steps it.
     pub(super) watcher_events: Vec<WatcherEvent>,
-    /// Drained prober responses. The wake'd channel preserves the engine's per-response Input shape,
-    /// so each entry is already an `Input::ProbeResponse(_)`.
-    pub(super) probe_responses: Vec<Input>,
-    /// Drained effect completions. Each entry is already an `Input::EffectComplete { .. }` envelope.
-    pub(super) effect_completions: Vec<Input>,
+    /// The prober's answers, in the order its channel took them.
+    pub(super) probe_responses: Vec<ProbeResponse>,
+    /// The actuator's completions, in the order its channel took them.
+    pub(super) effect_completions: Vec<EffectCompletion>,
     /// Signals queued on the signal-hook pipe since the last `poll_and_drain` call. The tick walks
     /// them in arrival order; dispatch on each is one `EngineDriver::dispatch_signal` call.
     pub(super) signals: Vec<i32>,
@@ -191,13 +191,11 @@ pub(super) struct DrainedTick {
     /// `true` iff `Reactor::drain_effect_completions` observed
     /// [`crossbeam::channel::TryRecvError::Disconnected`] this tick.
     ///
-    /// The actuator thread's `Box<dyn EffectCompleteSender>` adapter wraps a [`super::WakingSink`];
-    /// when the actuator's `run` closure exits (clean or panic), the Box drops, the inner
-    /// [`super::WakingSink`] drops, and its [`Drop`] closes the `Sender<Input>` BEFORE pulsing the
-    /// wake edge. The driver's next `try_recv` on the paired `effect_complete_rx` returns
-    /// Disconnected, surfacing here as `true`. The tick body then routes through
-    /// [`super::EngineDriver::begin_shutdown`] — the actuator-gone signal that closes the
-    /// [`super::EngineDriver::run`] loop end-to-end.
+    /// The actuator thread owns its [`super::WakingSink`]: when the thread's closure exits (clean
+    /// or panic), the sink drops, closing the channel before it pulses the wake edge. The driver's
+    /// next `try_recv` on the paired `effect_complete_rx` returns Disconnected, surfacing here as
+    /// `true`. The tick body then routes through [`super::EngineDriver::begin_shutdown`] — the
+    /// actuator-gone signal that closes the [`super::EngineDriver::run`] loop end-to-end.
     ///
     /// `false` in steady state and after a no-op drain (Empty arm). The drain visits queued
     /// completions FIRST (Ok arm) and only sets this flag when the Disconnected variant lands, so a
@@ -218,9 +216,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// `MockFsWatcher`). `config_watcher` is the platform default type — the bin does not currently
     /// mock it. `signals` is the bin's [`SignalPipe`] returned from
     /// [`crate::signals::register_signal_handlers`]. `prober_response_rx` / `effect_complete_rx`
-    /// are the consumer halves of the wake'd channels paired with the `WakingProberResponseSender`
-    /// / `WakingEffectCompleteSender` adapters built at `App::run` time using [`Self::wake_handle`]
-    /// clones.
+    /// are the consumer halves of the wake'd channels whose [`super::WakingSink`]s `App::run` builds
+    /// over [`Self::wake_handle`] clones.
     ///
     /// The constructor mints the [`WakeHandle`] (the sole call site of [`WakeHandle::new`] in the
     /// bin, which is itself the sole call site of [`mio::Waker::new`] — making mio's "one Waker per
@@ -235,7 +232,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// on the Waker fd) — the caller treats any error as startup-fatal.
     pub(crate) fn new(
         watcher: W, config_watcher: Option<DefaultConfigWatcher>, signals: SignalPipe,
-        prober_response_rx: Receiver<Input>, effect_complete_rx: Receiver<Input>,
+        prober_response_rx: Receiver<ProbeResponse>,
+        effect_complete_rx: Receiver<EffectCompletion>,
     ) -> io::Result<Self> {
         let poll = Poll::new()?;
         let waker = WakeHandle::new(poll.registry(), TOKEN_WAKER)?;
@@ -459,15 +457,15 @@ impl<W: FsWatcher> Reactor<W> {
     }
 
     /// Drain the prober response channel. Loops `try_recv` until `Empty`; `Disconnected` is ignored
-    /// here (the channel's senders are the prober pool's `WakingProberResponseSender` clones, which
-    /// disconnect only on pool shutdown — observed elsewhere via the Reactor's drop).
+    /// here (the channel's sender is the prober pool's sink, which goes only with the pool, shut
+    /// down once the driver is gone).
     ///
     /// Takes `&self` because [`crossbeam::channel::Receiver::try_recv`] only needs a shared borrow
     /// — the receiver's internal state is thread-safe. The `&mut DrainedTick` is the only mutable
     /// surface.
     fn drain_prober_responses(&self, out: &mut DrainedTick) {
-        while let Ok(input) = self.prober_response_rx.try_recv() {
-            out.probe_responses.push(input);
+        while let Ok(response) = self.prober_response_rx.try_recv() {
+            out.probe_responses.push(response);
         }
     }
 
@@ -479,11 +477,11 @@ impl<W: FsWatcher> Reactor<W> {
     /// for the load-bearing rationale), so the drain sets the flag and breaks.
     ///
     /// Queued completions drain BEFORE the flag is set — the loop continues until `try_recv` reports
-    /// either `Empty` (steady-state pause) or `Disconnected` (actuator's `Box<dyn
-    /// EffectCompleteSender>` adapter has dropped). A post-disconnect tick that observes any leftover
-    /// Ok arms first is the correct behavior: the actuator's late completions are still valid engine
-    /// input, and the tick body routes the shutdown decision through
-    /// [`super::EngineDriver::begin_shutdown`] after the standard drain pass anyway.
+    /// either `Empty` (steady-state pause) or `Disconnected` (the actuator's sink has dropped). A
+    /// post-disconnect tick that observes any leftover Ok arms first is the correct behavior: the
+    /// actuator's late completions are still valid engine input, and the tick body routes the
+    /// shutdown decision through [`super::EngineDriver::begin_shutdown`] after the standard drain
+    /// pass anyway.
     ///
     /// Takes `&self` because [`crossbeam::channel::Receiver::try_recv`] only needs a shared borrow
     /// — the receiver's internal state is thread-safe. The `&mut DrainedTick` is the only mutable
@@ -492,7 +490,7 @@ impl<W: FsWatcher> Reactor<W> {
         use crossbeam::channel::TryRecvError;
         loop {
             match self.effect_complete_rx.try_recv() {
-                Ok(input) => out.effect_completions.push(input),
+                Ok(completion) => out.effect_completions.push(completion),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     out.actuator_gone = true;
@@ -585,8 +583,8 @@ mod tests {
     fn poll_and_drain_zero_timeout_returns_empty() {
         let watcher = MockFsWatcher::new();
         let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded::<Input>();
-        let (_effect_tx, effect_rx) = unbounded::<Input>();
+        let (_prober_tx, prober_rx) = unbounded();
+        let (_effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
             Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
@@ -605,15 +603,14 @@ mod tests {
 
     /// Dropping the effect-completion channel's last sender clone surfaces as
     /// `DrainedTick.actuator_gone == true` on the next `poll_and_drain`. Models the production
-    /// actuator-thread closure exit: the thread's `Box<dyn EffectCompleteSender>` drops, the inner
-    /// `WakingSink::Drop` closes its `Sender<Input>` clone, and the driver-side `try_recv` returns
-    /// `Disconnected`.
+    /// actuator-thread closure exit: the thread's `WakingSink` drops, closing its channel, and the
+    /// driver-side `try_recv` returns `Disconnected`.
     #[test]
     fn drain_effect_completions_sets_actuator_gone_on_disconnect() {
         let watcher = MockFsWatcher::new();
         let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded::<Input>();
-        let (effect_tx, effect_rx) = unbounded::<Input>();
+        let (_prober_tx, prober_rx) = unbounded();
+        let (effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
             Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
@@ -644,18 +641,18 @@ mod tests {
     fn drain_effect_completions_drains_queued_before_signalling_disconnect() {
         let watcher = MockFsWatcher::new();
         let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded::<Input>();
-        let (effect_tx, effect_rx) = unbounded::<Input>();
+        let (_prober_tx, prober_rx) = unbounded();
+        let (effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
             Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
         let waker = reactor.wake_handle();
 
         effect_tx
-            .send(Input::TimerExpired {
-                profile: specter_core::ProfileId::default(),
-                kind: specter_core::TimerKind::Settle,
-                id: specter_core::TimerId::default(),
+            .send(EffectCompletion {
+                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
+                correlation: CorrelationId::default(),
+                outcome: EffectOutcome::Ok,
             })
             .expect("queue completion");
         drop(effect_tx);
@@ -681,21 +678,21 @@ mod tests {
     fn waker_wake_unblocks_poll_and_drain() {
         let watcher = MockFsWatcher::new();
         let signals = register_signal_handlers().expect("signal pipe init");
-        let (prober_tx, prober_rx) = unbounded::<Input>();
-        let (_effect_tx, effect_rx) = unbounded::<Input>();
+        let (prober_tx, prober_rx) = unbounded();
+        let (_effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
             Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
         let waker = reactor.wake_handle();
 
-        // Push an Input into the prober channel — without a wake, the poll wouldn't see it (it polls
+        // Push an answer onto the prober channel — without a wake, the poll wouldn't see it (it polls
         // fd-readiness, not channel-non-emptiness). The wake fires the TOKEN_WAKER edge, the drain
         // helper try_recv's the message.
         prober_tx
-            .send(Input::TimerExpired {
-                profile: specter_core::ProfileId::default(),
-                kind: specter_core::TimerKind::Settle,
-                id: specter_core::TimerId::default(),
+            .send(ProbeResponse {
+                owner: ProfileId::default(),
+                correlation: ProbeCorrelation::default(),
+                outcome: ProbeOutcome::Vanished,
             })
             .expect("send into wake'd channel");
         waker.wake().expect("wake");
@@ -715,8 +712,8 @@ mod tests {
     /// probe answers and completions.
     struct ReadAfterChannels {
         inner: MockFsWatcher,
-        probe_answers: Receiver<Input>,
-        completions: Receiver<Input>,
+        probe_answers: Receiver<ProbeResponse>,
+        completions: Receiver<EffectCompletion>,
         reads: Vec<(bool, bool)>,
     }
 
@@ -757,8 +754,8 @@ mod tests {
     /// though the poll never reported the watcher: read once, after both channels were emptied.
     #[test]
     fn poll_and_drain_reads_the_watcher_after_the_channels_ready_or_not() {
-        let (prober_tx, prober_rx) = unbounded::<Input>();
-        let (effect_tx, effect_rx) = unbounded::<Input>();
+        let (prober_tx, prober_rx) = unbounded();
+        let (effect_tx, effect_rx) = unbounded();
         let mut inner = MockFsWatcher::new();
         // Queued with no readiness byte, so the poll cannot report the watcher.
         inner.queued_events.push((ResourceId::default(), FsEvent::Changed(ClassSet::CONTENT)));
@@ -773,18 +770,18 @@ mod tests {
             Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
 
         prober_tx
-            .send(Input::ProbeResponse(ProbeResponse {
+            .send(ProbeResponse {
                 owner: ProfileId::default(),
                 correlation: ProbeCorrelation::default(),
                 outcome: ProbeOutcome::Vanished,
-            }))
+            })
             .expect("send a probe answer");
         effect_tx
-            .send(Input::EffectComplete(EffectCompletion {
+            .send(EffectCompletion {
                 key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
-            }))
+            })
             .expect("send a completion");
         reactor.wake_handle().wake().expect("wake");
 
@@ -807,8 +804,8 @@ mod tests {
     /// A reactor over a [`PacedMockFsWatcher`], its descriptor on its edge.
     fn paced() -> Reactor<PacedMockFsWatcher> {
         let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded::<Input>();
-        let (_effect_tx, effect_rx) = unbounded::<Input>();
+        let (_prober_tx, prober_rx) = unbounded();
+        let (_effect_tx, effect_rx) = unbounded();
         Reactor::new(PacedMockFsWatcher::default(), None, signals, prober_rx, effect_rx)
             .expect("reactor init")
     }

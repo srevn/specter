@@ -1,8 +1,8 @@
 //! Multi-threaded probe worker pool.
 //!
 //! `WorkerProber` owns N worker threads consuming `ProbeRequest`s from a single crossbeam unbounded
-//! channel. Each worker performs a recursive walk against the filesystem and ships the resulting
-//! `ProbeResponse` back to the engine's `engine_inbound` channel as `Input::ProbeResponse(...)`.
+//! channel. Each worker performs a recursive walk against the filesystem and sends the resulting
+//! `ProbeResponse` to the pool's [`crate::ProberResponseSender`].
 //!
 //! Layered:
 //! - [`pool`]: `WorkerProber` lifecycle, the cancellation expectation map, and the shared
