@@ -116,8 +116,8 @@ impl Engine {
             Input::EffectComplete(completion) => {
                 self.on_effect_complete(completion, now, &mut out);
             }
-            Input::WatchResponse(response) => {
-                self.on_watch_response(response, now, &mut out);
+            Input::WatchResponse { resource, asker, outcome } => {
+                self.on_watch_response(resource, asker, outcome, now, &mut out);
             }
             Input::ConfigDiff(diff) => {
                 self.on_config_diff(diff, now, &mut out);

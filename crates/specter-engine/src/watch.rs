@@ -30,7 +30,7 @@ pub enum WatchOp {
     /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
     /// ([`specter_core::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor
     /// alone. `asker` is the claim whose arrival asked, none where a release narrowed the union;
-    /// its answer echoes it ([`WatchResponse`]).
+    /// its answer echoes it ([`crate::Input::WatchResponse`]).
     Watch {
         resource: ResourceId,
         path: Arc<Path>,
@@ -51,14 +51,6 @@ impl WatchOp {
             Self::Watch { resource, .. } | Self::Unwatch { resource } => *resource,
         }
     }
-}
-
-/// Sensor→engine answer to a [`WatchOp::Watch`], its `resource` and `asker` echoed from the op.
-#[derive(Copy, Clone, Debug)]
-pub struct WatchResponse {
-    pub resource: ResourceId,
-    pub asker: Option<ContribKey>,
-    pub outcome: WatchOutcome,
 }
 
 /// `key` claims `resource`'s watch with `mask`, in place of what it claimed there before, and the
@@ -311,11 +303,11 @@ impl Engine {
         }
     }
 
-    /// Step a watch op's answer. A slot reaped, or one no claim leans on any more, since its op was
-    /// emitted has nothing left to tell.
+    /// Step `outcome`, the answer to `resource`'s watch, which `asker` asked for. A slot reaped, or
+    /// one no claim leans on any more, since its op was emitted has nothing left to tell.
     pub(crate) fn on_watch_response(
-        &mut self, WatchResponse { resource, asker, outcome }: WatchResponse, now: Instant,
-        out: &mut StepOutput,
+        &mut self, resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
+        now: Instant, out: &mut StepOutput,
     ) {
         match outcome {
             // The watch stood: only a claim that read its entry before it asked holds a read the

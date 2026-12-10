@@ -1,12 +1,13 @@
-//! What a step is handed: what a watch or an actor says, a timer's expiry, or an operator's command.
+//! The input a step consumes.
 
-use crate::watch::WatchResponse;
 use specter_core::{
-    EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest, SubId,
-    SubRegistryDiff, TimerId, TimerKind,
+    ContribKey, EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest,
+    SubId, SubRegistryDiff, TimerId, TimerKind, WatchOutcome,
 };
 use std::time::Duration;
 
+/// What one step is handed: what a watch or an actor says, a timer's expiry, or an operator's
+/// command.
 #[derive(Debug)]
 pub enum Input {
     FsEvent {
@@ -24,9 +25,13 @@ pub enum Input {
     },
     /// One Effect's completion, as the actuator answers it.
     EffectComplete(EffectCompletion),
-    /// A watch op's answer, stepped in the forward that applied the op: every op's, kept, placed,
-    /// vanished or failed.
-    WatchResponse(WatchResponse),
+    /// What a [`crate::WatchOp::Watch`] found, stepped in the forward that applied it: the op's
+    /// `resource` and `asker`, and the watcher's `outcome`.
+    WatchResponse {
+        resource: ResourceId,
+        asker: Option<ContribKey>,
+        outcome: WatchOutcome,
+    },
     /// Hot-reload diff payload. **Name-keyed**: the loader carries operator names, never engine ids.
     /// The engine's `on_config_diff` resolves each name to its live id through the registry's
     /// `by_name` index, then applies the buckets atomically in one step — removals → modifications

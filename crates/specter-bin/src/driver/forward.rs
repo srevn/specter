@@ -17,7 +17,7 @@ use super::ipc::conns::DiagnosticSub;
 use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use specter_core::Diagnostic;
-use specter_engine::{Engine, Input, ProbeOp, StepOutput, WatchOp, WatchResponse};
+use specter_engine::{Engine, Input, ProbeOp, StepOutput, WatchOp};
 use specter_sensor::FsWatcher;
 use std::mem;
 use std::ops::ControlFlow;
@@ -137,20 +137,18 @@ pub(crate) fn answer_watch_ops<W: FsWatcher>(
     while !out.watch_ops.is_empty() {
         rounds += 1;
         debug_assert!(rounds <= bound, "the answers' steps keep asking: {rounds} rounds");
-        let answers: Vec<WatchResponse> =
+        let answers: Vec<Input> =
             mem::take(&mut out.watch_ops).into_iter().filter_map(|op| apply(watcher, op)).collect();
-        out.extend(
-            answers.into_iter().map(|answer| engine.step(Input::WatchResponse(answer), now)),
-        );
+        out.extend(answers.into_iter().map(|answer| engine.step(answer, now)));
     }
 }
 
 /// Apply `op` to `watcher`: the answer to step, where it asks for a watch.
-fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
+fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<Input> {
     match op {
         WatchOp::Watch { resource, path, events, asker } => {
             let outcome = watcher.watch(resource, &path, events);
-            Some(WatchResponse { resource, asker, outcome })
+            Some(Input::WatchResponse { resource, asker, outcome })
         }
         WatchOp::Unwatch { resource } => {
             watcher.unwatch(resource);

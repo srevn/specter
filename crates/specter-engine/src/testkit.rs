@@ -9,7 +9,7 @@
 //! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
 //! test's claim stay at the call site — the harness drives, the test proves.
 
-use crate::{Engine, Input, ProbeOp, StepOutput, WatchResponse};
+use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::{proven, target_path};
 use specter_core::{
     ActiveBurst, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
@@ -75,7 +75,7 @@ pub fn answer_probe(
 pub const fn watch_response(
     resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
 ) -> Input {
-    Input::WatchResponse(WatchResponse { resource, asker, outcome })
+    Input::WatchResponse { resource, asker, outcome }
 }
 
 /// The sensor's refusal of `resource`'s watch, an op no claim's arrival asked for.

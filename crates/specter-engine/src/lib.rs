@@ -27,7 +27,7 @@ pub use input::Input;
 pub use output::StepOutput;
 pub use probe::ProbeOp;
 pub use timer::TimerEntry;
-pub use watch::{WatchOp, WatchResponse};
+pub use watch::WatchOp;
 
 #[cfg(feature = "testkit")]
 pub mod testkit;
