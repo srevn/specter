@@ -11,9 +11,9 @@
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the SIGHUP + auto-reload settle pipeline.
-//! - [`forward`] — steps an input and ships its `StepOutput` downstream, the watch ops' answers
-//!   stepped first; maps a `Diagnostic` to tracing, and fans diagnostics out to live IPC subscribers
-//!   via [`ipc::Hub::dispatch_to_subscribers`].
+//! - [`forward`] — steps an input and ships its `StepOutput` downstream, its watch ops answered first
+//!   by the engine's round; maps a `Diagnostic` to tracing, and fans diagnostics out to live IPC
+//!   subscribers via [`ipc::Hub::dispatch_to_subscribers`].
 //! - [`state`] — driver-owned process facts (startup instants, reload counters, socket path) consumed
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
@@ -27,7 +27,7 @@
 //! forwarding the resulting output immediately so the watcher / prober see work as it lands. `run`
 //! wraps [`EngineDriver::tick`] until shutdown. All file I/O is on this thread — no Mutex.
 
-pub(crate) mod forward;
+mod forward;
 mod ipc;
 mod reactor;
 mod reload;
@@ -477,9 +477,9 @@ mod tests {
         SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, WatchFailure, WatchOutcome,
     };
     use specter_engine::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach,
-        attach_request, attach_returning, attach_seeded, conclude_with, drain_due, pre_place_dir,
-        probe_requests, profile_of, seed_to_idle, verify,
+        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach_request,
+        attach_returning, attach_seeded, conclude_with, drain_due, pre_place_dir, probe_requests,
+        profile_of, seed_to_idle, verify,
     };
     use specter_engine::{Engine, Input, StepOutput, WatchOp};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
@@ -2407,97 +2407,6 @@ actions   = [{{ exec = ["true"] }}]
             "its cancel reaches the prober in its place"
         );
         assert_eq!(label(&rig, profile), StateLabel::Parked);
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// A descent asks for its prefix's watch beside its walk there. The sensor finds nothing at the
-    /// prefix: the answer is stepped in that forward and rewinds the descent before the walk leaves,
-    /// so the walk the prober is handed is the parent's.
-    #[test]
-    fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let now = Instant::now();
-        let engine = &mut rig.driver.engine;
-        let _ = pre_place_dir(engine, &["w"]);
-        let (_, profile, attach) = attach_returning(
-            engine,
-            "a",
-            SubAttachAnchor::Path(PathBuf::from("/w/a")),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        rig.driver.reactor.watcher_mut().answer_next_watch(WatchOutcome::Vanished);
-
-        assert_eq!(rig.driver.forward(attach, now), ControlFlow::Continue(()));
-
-        let walks = rig.prober.take_submitted();
-        assert!(
-            matches!(
-                walks.as_slice(),
-                [ProbeRequest::Descent { target_path, segment, .. }]
-                    if target_path.as_ref() == Path::new("/") && segment == "w"
-            ),
-            "one walk, at the parent: {walks:?}",
-        );
-        assert_eq!(label(&rig, profile), StateLabel::Pending);
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// An outer watch's first read widens what an inner watch's anchor and one of its files are
-    /// watched for, in one batch; the sensor refuses the anchor's. Its answer parks the inner watch,
-    /// which lets its claim on the file go: that narrowing lands after the batch's widening of the
-    /// same file, so the file is left watched for what the outer watch asks alone.
-    #[test]
-    fn an_answers_release_lands_after_the_op_of_its_batch_it_narrows() {
-        let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let mut rig =
-            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let now = Instant::now();
-        let engine = &mut rig.driver.engine;
-        let w = pre_place_dir(engine, &["p", "w"]);
-        let p = engine.tree().parent(w).expect("w's parent");
-        let (_, inner, _) = attach_seeded(
-            engine,
-            "inner",
-            SubAttachAnchor::Resource(w),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot(&[("f", EntryKind::File, 7)]),
-            now,
-        );
-        let f = engine.tree().find(Some(w), "f").expect("the inner watch's read holds f");
-        let (_, outer) = attach(
-            engine,
-            "outer",
-            SubAttachAnchor::Resource(p),
-            SubtreeScan::builder().build(),
-            outer_mask,
-            MAX_SETTLE,
-            now,
-        );
-        let read = dir_snapshot_nested(&[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))]);
-        let first_read = answer_probe(engine, outer, specter_core::testkit::proven(read), now);
-        let asked: Vec<ResourceId> = first_read.watch_ops.iter().map(WatchOp::resource).collect();
-        assert_eq!(asked, [w, f], "the batch widens the inner anchor, then its file");
-        let watcher = rig.driver.reactor.watcher_mut();
-        watcher.fail_next_watch(WatchFailure::Pressure { errno: 24 });
-        watcher.serve("/p/w/f", read_file(7));
-
-        assert_eq!(rig.driver.forward(first_read, now), ControlFlow::Continue(()));
-        assert_eq!(label(&rig, inner), StateLabel::Parked);
-        let watcher = rig.driver.reactor.watcher_mut();
-        assert!(!watcher.installed.contains_key(w), "the refused anchor holds no watch");
-        assert_eq!(
-            watcher.installed.get(f).map(|entry| entry.events),
-            Some(outer_mask),
-            "the file is watched for what the outer watch asks alone",
-        );
         let _ = rig.driver.begin_shutdown();
     }
 

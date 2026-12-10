@@ -505,8 +505,8 @@ impl<W: FsWatcher> Reactor<W> {
         &self.watcher
     }
 
-    /// The owned watcher, for the driver to apply a step's watch ops on in the thread that steps
-    /// their answers ([`super::forward`]). Its drain stays [`Self::poll_and_drain`]'s.
+    /// The owned watcher, for the driver to lend the engine's round on the thread that steps
+    /// ([`specter_engine::Engine::answer_watches`]). Its drain stays [`Self::poll_and_drain`]'s.
     pub(super) const fn watcher_mut(&mut self) -> &mut W {
         &mut self.watcher
     }

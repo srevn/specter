@@ -1,10 +1,10 @@
 //! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`]: each diagnostic logged as
 //! `tail` prints it after its time and level, and sent to operator-IPC subscribers.
 //!
-//! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → [`answer_watch_ops`]
-//! (inline against the owned watcher, each refusal stepped at once and its output taken in);
-//! `probe_ops` → `prober.submit` / `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` →
-//! [`log`], each at its level, and, where an IPC subscriber stands, a [`WireLine`] each, which
+//! [`EngineDriver::forward`] ships every [`StepOutput`] onward: `watch_ops` → the engine's round
+//! ([`specter_engine::Engine::answer_watches`]), lent the owned watcher, each answer's output taken
+//! in; `probe_ops` → `prober.submit` / `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics`
+//! → [`log`], each at its level, and, where an IPC subscriber stands, a [`WireLine`] each, which
 //! [`crate::driver::Hub::dispatch_to_subscribers`] sends.
 //!
 //! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
@@ -17,9 +17,8 @@ use super::ipc::conns::DiagnosticSub;
 use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use specter_core::Diagnostic;
-use specter_engine::{Engine, Input, ProbeOp, StepOutput, WatchOp};
+use specter_engine::{Input, ProbeOp, StepOutput};
 use specter_sensor::FsWatcher;
-use std::mem;
 use std::ops::ControlFlow;
 use std::time::{Instant, SystemTime};
 
@@ -32,10 +31,11 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Push a [`StepOutput`], emitted at `now`, to its downstream consumers.
     ///
-    /// **`watch_ops` are answered first, at `now`** ([`answer_watch_ops`]), against the watcher the
-    /// driver thread owns — no channel between them. No later input is stepped by an engine that
-    /// holds a watch the sensor refused, and what leaves below carries the refusals' outputs: a walk
-    /// emitted beside a refused watch never leaves, its refusal's cancel in its place.
+    /// **`watch_ops` are answered first, at `now`**, by the engine's round
+    /// ([`specter_engine::Engine::answer_watches`]), lent the watcher the driver thread owns — no
+    /// channel between them. No later input is stepped by an engine that holds a watch the sensor
+    /// refused, and what leaves below carries the refusals' outputs: a walk emitted beside a refused
+    /// watch never leaves, its refusal's cancel in its place.
     ///
     /// **Every Effect reaches `effects_tx`, in the step's order.** The channel has no bound
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops; its one
@@ -51,7 +51,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// byte-identical `at` contract is documented there; the call site below is one line so the
     /// terminal-drain ordering above is unobstructed by it.
     pub(super) fn forward(&mut self, mut out: StepOutput, now: Instant) -> ControlFlow<()> {
-        answer_watch_ops(&mut self.engine, self.reactor.watcher_mut(), &mut out, now);
+        self.engine.answer_watches(self.reactor.watcher_mut(), now, &mut out);
         // Terminal-consumer drain: `out` is already resealed (every `StepOutput`-returning entry
         // point sorts before returning), so a single by-value destructure preserves the sort and
         // the dispatch order below without one clone per Effect.
@@ -109,50 +109,6 @@ impl<W: FsWatcher> EngineDriver<W> {
                     diagnostic_sub(diagnostic),
                 );
             }
-        }
-    }
-}
-
-/// Apply `out`'s watch ops to `watcher`, and step each answer at `now`, until no op is left: an
-/// answer's output is taken into `out` (`StepOutput`'s [`Extend`]), and its watch ops are the next
-/// round's.
-///
-/// A round applies its whole batch before it steps an answer: an answer's step may let go of what a
-/// later op of its batch asked for, and its op for that slot must land after the batch's.
-///
-/// It ends. An answer's step asks for a watch in two ways only. It lets a claim go — an anchor's
-/// loss, a refusal's purge, a descent's rewind from a slot — and removes one of the contributions
-/// that exist; or a descent arrives at a slot — at an anchor's loss, which comes to a Profile once,
-/// since nothing in the loop anchors one; at a rewind, a segment toward `/`, which nothing in the
-/// loop undoes; or at a park's end, which an answer at the park's parent or anchor slot brings —
-/// once to a park from before the loop, and to one the loop made only after the loss or rewind that
-/// made it. No step commits a view or fires. So the rounds are bounded by what each Profile can
-/// climb, and the loop asserts, in debug builds, a bound only a spin reaches: a climb from every
-/// slot, for every Profile, and back.
-pub(crate) fn answer_watch_ops<W: FsWatcher>(
-    engine: &mut Engine, watcher: &mut W, out: &mut StepOutput, now: Instant,
-) {
-    let bound = 2 * (engine.tree().len() + 1) * (engine.profiles().len() + 1);
-    let mut rounds = 0;
-    while !out.watch_ops.is_empty() {
-        rounds += 1;
-        debug_assert!(rounds <= bound, "the answers' steps keep asking: {rounds} rounds");
-        let answers: Vec<Input> =
-            mem::take(&mut out.watch_ops).into_iter().filter_map(|op| apply(watcher, op)).collect();
-        out.extend(answers.into_iter().map(|answer| engine.step(answer, now)));
-    }
-}
-
-/// Apply `op` to `watcher`: the answer to step, where it asks for a watch.
-fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<Input> {
-    match op {
-        WatchOp::Watch { resource, path, events, asker } => {
-            let outcome = watcher.watch(resource, &path, events);
-            Some(Input::WatchResponse { resource, asker, outcome })
-        }
-        WatchOp::Unwatch { resource } => {
-            watcher.unwatch(resource);
-            None
         }
     }
 }
@@ -251,24 +207,19 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_watch_ops, diagnostic_sub, log};
+    use super::{diagnostic_sub, log};
     use crate::driver::ipc::conns::DiagnosticSub;
     use crate::testkit::diagnostic_lines;
     use compact_str::CompactString;
     use specter_core::testkit::key;
     use specter_core::{
         CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, LossyPath,
-        ProbeCorrelation, StateLabel, SubAttachAnchor, SubRef, SubtreeScan, Termination,
-        WatchOutcome,
+        ProbeCorrelation, SubRef, Termination,
     };
-    use specter_engine::Engine;
-    use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
-    use specter_sensor::testkit::MockFsWatcher;
     use std::fmt::Debug;
     use std::num::NonZeroU32;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
     use tracing::field::{Field, Visit};
     use tracing::{Event, Level, Metadata, Subscriber, span};
 
@@ -329,36 +280,6 @@ mod tests {
             })
             .collect();
         assert_eq!(*logged.0.lock().expect("one test thread"), expected);
-    }
-
-    /// Every watch op finds nothing at its name. A descent rewinds a segment toward `/` at each
-    /// answer, and at `/`, which has no parent, it parks — once: the park is no carrier of the
-    /// departure that made it, so the loop ends with answers to spare.
-    #[test]
-    fn the_answer_loop_ends_where_no_watch_finds_anything() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let _ = pre_place_dir(&mut engine, &["x", "y"]);
-        let (_, profile, mut out) = attach_returning(
-            &mut engine,
-            "a",
-            SubAttachAnchor::Path(PathBuf::from("/x/y/a")),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        let mut watcher = MockFsWatcher::new();
-        for _ in 0..16 {
-            watcher.answer_next_watch(WatchOutcome::Vanished);
-        }
-
-        answer_watch_ops(&mut engine, &mut watcher, &mut out, now);
-
-        let state = engine.profiles().get(profile).expect("the watch's Profile").state().label();
-        assert_eq!(state, StateLabel::Parked);
-        assert_eq!(watcher.answers.len(), 13, "y, x and `/` each found empty, once");
-        let _ = engine.cancel_all_probes();
     }
 
     /// Every per-Sub [`Diagnostic`] variant projects to its Sub, a line about a Sub the engine holds

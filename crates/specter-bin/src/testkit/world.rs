@@ -8,21 +8,21 @@
 //!
 //! An instant steps its inputs in the driver's tick order (`World::instant`), its notes through the
 //! recency horizon of the driver's sensor drain (`World::drain`), and a step's watch ops through
-//! the driver's own loop (`driver::forward::answer_watch_ops`), each refusal stepped in the forward
-//! of the step that asked. A forward is observed whole: a rest it passes through is no arrival, since
-//! nothing outside the forward could see it. A command is not spawned. Each Effect is a command,
-//! and a Sub's commands run one at a time in the order the step emitted them, as the actuator runs
-//! a Sub's plans. Permits are not modelled: Subs run beside each other, as the actuator's do while
-//! it has a permit free. A command's completion is stepped when the scenario says it ends, or, where
-//! it would run past the deadline its watch's program sets, as it dies of its stop there
-//! ([`Command`]). A Sub fires only once its last command has ended: a refused anchor watch, parking
-//! its Profile mid-run, is the one way past that, and no scenario makes one, so a fire that meets
-//! its Sub's command still running panics. An overflow is the scenario's ([`Scenario::overflow`]),
-//! and the notes it loses have passed through the watcher first: what the watcher takes from a note
-//! for itself, an inotify descriptor's release, is never lost with it. The reactor's wake is not
-//! modelled: a note is stepped in the instant it was raised. A walk emitted at t is read by the
-//! walker at t + 1 and answered at t + 2; one cancelled or displaced before its read is never read,
-//! and one read before its cancel is answered, for the engine's response gate to drop.
+//! the engine's round (`Engine::answer_watches`), lent the world's watcher as the driver lends its
+//! own. A forward is observed whole: a rest it passes through is no arrival, since nothing outside
+//! the forward could see it. A command is not spawned. Each Effect is a command, and a Sub's commands
+//! run one at a time in the order the step emitted them, as the actuator runs a Sub's plans. Permits
+//! are not modelled: Subs run beside each other, as the actuator's do while it has a permit free. A
+//! command's completion is stepped when the scenario says it ends, or, where it would run past the
+//! deadline its watch's program sets, as it dies of its stop there ([`Command`]). A Sub fires only
+//! once its last command has ended: a refused anchor watch, parking its Profile mid-run, is the one
+//! way past that, and no scenario makes one, so a fire that meets its Sub's command still running
+//! panics. An overflow is the scenario's ([`Scenario::overflow`]), and the notes it loses have passed
+//! through the watcher first: what the watcher takes from a note for itself, an inotify descriptor's
+//! release, is never lost with it. The reactor's wake is not modelled: a note is stepped in the
+//! instant it was raised. A walk emitted at t is read by the walker at t + 1 and answered at t + 2;
+//! one cancelled or displaced before its read is never read, and one read before its cancel is
+//! answered, for the engine's response gate to drop.
 //!
 //! # The clock
 //!
@@ -48,7 +48,6 @@ mod scenario;
 pub use answer::Answer;
 pub use scenario::{At, Command, Op, Scenario, Watch};
 
-use crate::driver::forward::answer_watch_ops;
 use answer::{End, Event, RunTarget, Side};
 use compact_str::CompactString;
 use crossbeam::channel::{Receiver, unbounded};
@@ -507,14 +506,14 @@ impl World {
         );
     }
 
-    /// Step `input`, answer its watch ops through the driver's own loop, and take the rest where
-    /// the driver's forward would.
+    /// Step `input`, have the engine's round answer its watch ops, and take the rest where the
+    /// driver's forward would.
     fn step(&mut self, what: &str, input: Input) {
         let before: Vec<Option<StateLabel>> =
             self.tracked.iter().map(|tracked| self.label(tracked.profile)).collect();
         let now = self.clock.at(self.clock.now);
         let mut out = self.engine.step(input, now);
-        answer_watch_ops(&mut self.engine, &mut self.watcher, &mut out, now);
+        self.engine.answer_watches(&mut self.watcher, now, &mut out);
         let (_, probe_ops, effects, diagnostics) = out.into_parts();
         let mut notes = Vec::new();
         for op in probe_ops.into_values() {

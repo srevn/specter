@@ -3,15 +3,17 @@
 //!
 //! A claim's arrival or release, and an overflow, send the sensor what the Tree's edge says it is
 //! owed ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]), and a departure or a refusal unbinds
-//! the slot ([`Tree::depart`], [`Tree::refuse`]). Every answer is stepped in the forward that applied
-//! its op ([`Engine::on_watch_response`]). Nothing at the name is the slot's departure, not a
-//! failure; a failure routes one way, whatever the install met; and a watch that binds answers with
-//! the stat taken once its registration stood, which the engine compares with the views the
-//! registration cannot vouch for. A watch that stood vouches for every change after it was
-//! registered, so what it cannot vouch for is a read taken before: the view of a claim that read
-//! its entry first and has just asked, and — where the registration is new — every view on the slot.
+//! the slot ([`Tree::depart`], [`Tree::refuse`]). Every op is put to the watcher the engine is lent,
+//! and its answer stepped, in the step's round ([`Engine::answer_watches`]). Nothing at the name is
+//! the slot's departure, not a failure; a failure routes one way, whatever the install met; and a
+//! watch that binds answers with the stat taken once its registration stood, which the engine
+//! compares with the views the registration cannot vouch for. A watch that stood vouches for every
+//! change after it was registered, so what it cannot vouch for is a read taken before: the view of
+//! a claim that read its entry first and has just asked, and — where the registration is new — every
+//! view on the slot.
 
 use crate::Engine;
+use crate::input::Input;
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::transitions::{NoteOrigin, ParkNarration};
@@ -19,8 +21,9 @@ use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMetadata, EntryKind,
     EntryNote, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId,
-    Tree, TreeSnapshot, WatchFailure, WatchOutcome, listing_at,
+    Tree, TreeSnapshot, WatchFailure, WatchOutcome, Watcher, listing_at,
 };
+use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -300,6 +303,47 @@ impl Engine {
         }
         for &profile in &carriers.recoveries {
             self.retry_anchor(profile, out);
+        }
+    }
+
+    /// Put `out`'s watch ops to `watcher`, and step each answer at `now`, until no op is left: an
+    /// answer's output is taken into `out` (`StepOutput`'s [`Extend`]), and its watch ops are the
+    /// next round's.
+    ///
+    /// A round puts its whole batch before it steps an answer: an answer's step may let go of what
+    /// a later op of its batch asked for, and its op for that slot must land after the batch's.
+    ///
+    /// It ends. An answer's step asks for a watch in two ways only. It lets a claim go — an anchor's
+    /// loss, a refusal's purge, a descent's rewind from a slot — and removes one of the contributions
+    /// that exist; or a descent arrives at a slot — at an anchor's loss, which comes to a Profile
+    /// once, since nothing in the loop anchors one; at a rewind, a segment toward `/`, which nothing
+    /// in the loop undoes; or at a park's end, which an answer at the park's parent or anchor slot
+    /// brings — once to a park from before the loop, and to one the loop made only after the loss
+    /// or rewind that made it. No step commits a view or fires. So the rounds are bounded by what
+    /// each Profile can climb, and the loop asserts, in debug builds, a bound only a spin reaches:
+    /// a climb from every slot, for every Profile, and back.
+    pub fn answer_watches(
+        &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
+    ) {
+        let bound = 2 * (self.tree.len() + 1) * (self.profiles.len() + 1);
+        let mut rounds = 0;
+        while !out.watch_ops.is_empty() {
+            rounds += 1;
+            debug_assert!(rounds <= bound, "the answers' steps keep asking: {rounds} rounds");
+            let answers: Vec<Input> = mem::take(&mut out.watch_ops)
+                .into_iter()
+                .filter_map(|op| match op {
+                    WatchOp::Watch { resource, path, events, asker } => {
+                        let outcome = watcher.watch(resource, &path, events);
+                        Some(Input::WatchResponse { resource, asker, outcome })
+                    }
+                    WatchOp::Unwatch { resource } => {
+                        watcher.unwatch(resource);
+                        None
+                    }
+                })
+                .collect();
+            out.extend(answers.into_iter().map(|answer| self.step(answer, now)));
         }
     }
 
@@ -964,5 +1008,255 @@ mod tests {
         release_watch(&mut tree, resource, parent, &mut out);
         assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource: r }] if r == resource));
         assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
+    }
+
+    /// The round, over a watcher a test scripts.
+    mod round {
+        use super::*;
+        use crate::ProbeOp;
+        use crate::testkit::{attach, probe_requests, probes, seed_to_idle};
+        use specter_core::testkit::{leaf, proven};
+        use specter_core::{ProbeRequest, Watcher};
+        use std::collections::{BTreeMap, VecDeque};
+        use std::sync::Arc;
+
+        /// A watcher as a test scripts it: each ask answered by the next outcome set for it, else
+        /// kept where it holds the slot and placed where it does not, with the stat served at the
+        /// ask's path or a directory's at the zero identity, the root `dir_snapshot` lists under.
+        /// Only a kept or placed watch holds its slot; what it holds, and the slots it was asked to
+        /// watch, are read back.
+        #[derive(Default)]
+        struct MockWatcher {
+            answers: VecDeque<WatchOutcome>,
+            stats: BTreeMap<PathBuf, EntryStat>,
+            held: BTreeMap<ResourceId, ClassSet>,
+            asked: Vec<ResourceId>,
+        }
+
+        impl Watcher for MockWatcher {
+            fn watch(
+                &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
+            ) -> WatchOutcome {
+                self.asked.push(resource);
+                let stat = self.stats.get(path.as_ref()).copied().unwrap_or_else(|| dir(0, 0));
+                let outcome = self.answers.pop_front().unwrap_or_else(|| {
+                    if self.held.contains_key(&resource) {
+                        WatchOutcome::Kept(stat)
+                    } else {
+                        WatchOutcome::Placed(stat)
+                    }
+                });
+                if let WatchOutcome::Kept(_) | WatchOutcome::Placed(_) = outcome {
+                    self.held.insert(resource, events);
+                }
+                outcome
+            }
+
+            fn unwatch(&mut self, resource: ResourceId) {
+                self.held.remove(&resource);
+            }
+        }
+
+        /// Every watch finds nothing at its name. A descent rewinds a segment toward `/` at each
+        /// answer, and at `/`, which has no parent, it parks — once: the park is no carrier of the
+        /// departure that made it, so the round ends with answers to spare.
+        #[test]
+        fn the_round_ends_where_no_watch_finds_anything() {
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let y = pre_place_dir(&mut engine, &["x", "y"]);
+            let x = engine.tree().parent(y).expect("y's parent");
+            let root = engine.tree().parent(x).expect("x's parent");
+            let (_, profile, mut out) = attach_returning(
+                &mut engine,
+                "a",
+                SubAttachAnchor::Path(PathBuf::from("/x/y/a")),
+                SubtreeScan::builder().build(),
+                NO_EVENTS,
+                MAX_SETTLE,
+                now,
+            );
+            let mut watcher = MockWatcher {
+                answers: VecDeque::from([WatchOutcome::Vanished; 16]),
+                ..MockWatcher::default()
+            };
+
+            engine.answer_watches(&mut watcher, now, &mut out);
+
+            assert_eq!(label(&engine, profile), StateLabel::Parked);
+            assert_eq!(watcher.asked, [y, x, root], "y, x and `/` each found empty, once");
+            let _ = engine.cancel_all_probes();
+        }
+
+        /// The step in which a descent finds its anchor asks for the anchor's watch beside the Seed's
+        /// walk. The watcher refuses the watch, and the walk never leaves: the round takes in what
+        /// the refusal does, which parks the watch and cancels the walk in its place.
+        #[test]
+        fn a_refused_anchors_walk_never_leaves() {
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let _ = pre_place_dir(&mut engine, &["w"]);
+            let (_, profile, mut attach) = attach_returning(
+                &mut engine,
+                "a",
+                SubAttachAnchor::Path(PathBuf::from("/w/a")),
+                SubtreeScan::builder().build(),
+                DEFAULT_EVENTS,
+                MAX_SETTLE,
+                now,
+            );
+            let mut watcher = MockWatcher::default();
+            engine.answer_watches(&mut watcher, now, &mut attach);
+            let mut found =
+                answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), now);
+            let anchor = engine.profiles().get(profile).expect("the watch's Profile").resource();
+            assert!(
+                matches!(
+                    found.watch_ops.as_slice(),
+                    [WatchOp::Watch { resource, .. }] if *resource == anchor
+                ),
+                "the anchor's watch is the step's one op: {:?}",
+                found.watch_ops,
+            );
+            assert!(probes(&found, profile), "the Seed's walk is emitted beside it");
+            watcher.answers.push_back(WatchOutcome::Failed(PRESSURE));
+
+            engine.answer_watches(&mut watcher, now, &mut found);
+
+            assert!(!probes(&found, profile), "the Seed's walk never leaves");
+            assert!(
+                found
+                    .probe_ops()
+                    .iter()
+                    .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile)),
+                "its cancel leaves in its place",
+            );
+            assert_eq!(label(&engine, profile), StateLabel::Parked);
+            let _ = engine.cancel_all_probes();
+        }
+
+        /// A descent asks for its prefix's watch beside its walk there. The watcher finds nothing
+        /// at the prefix: the round takes in what the answer does before the walk leaves, which
+        /// rewinds the descent, so the walk the step hands on is the parent's.
+        #[test]
+        fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let _ = pre_place_dir(&mut engine, &["w"]);
+            let (_, profile, mut attach) = attach_returning(
+                &mut engine,
+                "a",
+                SubAttachAnchor::Path(PathBuf::from("/w/a")),
+                SubtreeScan::builder().build(),
+                DEFAULT_EVENTS,
+                MAX_SETTLE,
+                now,
+            );
+            let mut watcher = MockWatcher {
+                answers: VecDeque::from([WatchOutcome::Vanished]),
+                ..MockWatcher::default()
+            };
+
+            engine.answer_watches(&mut watcher, now, &mut attach);
+
+            let walks: Vec<&ProbeRequest> = probe_requests(&attach).collect();
+            assert!(
+                matches!(
+                    walks.as_slice(),
+                    [ProbeRequest::Descent { target_path, segment, .. }]
+                        if target_path.as_ref() == Path::new("/") && segment == "w"
+                ),
+                "one walk, at the parent: {walks:?}",
+            );
+            assert_eq!(label(&engine, profile), StateLabel::Pending);
+            let _ = engine.cancel_all_probes();
+        }
+
+        /// An outer watch's first read widens what an inner watch's anchor and one of its files are
+        /// watched for, in one round; the watcher refuses the anchor's. Its answer parks the inner
+        /// watch, which lets its claim on the file go: that narrowing is put after the round's
+        /// widening of the same file, so the file is left watched for what the outer watch asks
+        /// alone.
+        #[test]
+        fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
+            let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let w = pre_place_dir(&mut engine, &["p", "w"]);
+            let p = engine.tree().parent(w).expect("w's parent");
+            let (_, inner, _) = attach_seeded(
+                &mut engine,
+                "inner",
+                SubAttachAnchor::Resource(w),
+                SubtreeScan::builder().build(),
+                DEFAULT_EVENTS,
+                MAX_SETTLE,
+                &dir_snapshot(&[("f", EntryKind::File, 7)]),
+                now,
+            );
+            let f = engine.tree().find(Some(w), "f").expect("the inner watch's read holds f");
+            let (_, outer) = attach(
+                &mut engine,
+                "outer",
+                SubAttachAnchor::Resource(p),
+                SubtreeScan::builder().build(),
+                outer_mask,
+                MAX_SETTLE,
+                now,
+            );
+            let read =
+                dir_snapshot_nested(&[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))]);
+            let mut first_read = answer_probe(&mut engine, outer, proven(read), now);
+            let asked: Vec<ResourceId> =
+                first_read.watch_ops.iter().map(WatchOp::resource).collect();
+            assert_eq!(asked, [w, f], "the round widens the inner anchor, then its file");
+            let mut watcher = MockWatcher {
+                answers: VecDeque::from([WatchOutcome::Failed(PRESSURE)]),
+                stats: BTreeMap::from([(PathBuf::from("/p/w/f"), file(7, 0))]),
+                ..MockWatcher::default()
+            };
+
+            engine.answer_watches(&mut watcher, now, &mut first_read);
+
+            assert_eq!(label(&engine, inner), StateLabel::Parked);
+            assert!(!watcher.held.contains_key(&w), "the refused anchor holds no watch");
+            assert_eq!(
+                watcher.held.get(&f),
+                Some(&outer_mask),
+                "the file is watched for what the outer watch asks alone",
+            );
+            let _ = engine.cancel_all_probes();
+        }
+
+        /// A slot whose last claim goes is let go: the round puts the let-go to the watcher, which
+        /// held the watch until then.
+        #[test]
+        fn a_let_go_reaches_the_watcher() {
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let w = pre_place_dir(&mut engine, &["w"]);
+            let (sub, profile, mut attach) = attach_returning(
+                &mut engine,
+                "w",
+                SubAttachAnchor::Resource(w),
+                SubtreeScan::builder().build(),
+                NO_EVENTS,
+                MAX_SETTLE,
+                now,
+            );
+            let mut watcher = MockWatcher::default();
+            engine.answer_watches(&mut watcher, now, &mut attach);
+            let at = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
+            assert!(watcher.held.contains_key(&w), "the anchor holds its watch");
+            let mut detach = engine.step(Input::DetachSub(sub), at);
+
+            engine.answer_watches(&mut watcher, at, &mut detach);
+
+            assert!(
+                watcher.held.is_empty(),
+                "every watch the attach placed is let go: {:?}",
+                watcher.held
+            );
+        }
     }
 }
