@@ -216,13 +216,7 @@ mod tests {
     /// waiting for "this watch left" don't differentiate the cause.
     #[test]
     fn classify_detach_matches_subdetached_any_reason() {
-        for reason in [
-            DetachReason::ConfigDiffRemoved,
-            DetachReason::ConfigDiffIdentityChanged,
-            DetachReason::IpcDisabled,
-            DetachReason::MatchVanished,
-            DetachReason::TemplateDetached,
-        ] {
+        for reason in DetachReason::ALL {
             assert!(matches!(
                 classify(WaitKind::Detach, &sub_detached(reason), key(TARGET)),
                 Match::Matched,

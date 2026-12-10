@@ -342,15 +342,7 @@ mod tests {
     #[test]
     fn state_idle_is_default_others_hued() {
         assert_eq!(state(StateLabel::Idle), Style::new());
-        for label in [
-            StateLabel::Parked,
-            StateLabel::Pending,
-            StateLabel::Batching,
-            StateLabel::Verifying,
-            StateLabel::Draining,
-            StateLabel::Awaiting,
-            StateLabel::Rebasing,
-        ] {
+        for label in StateLabel::ALL.into_iter().filter(|label| *label != StateLabel::Idle) {
             assert_ne!(state(label), Style::new(), "{label:?} should carry a hue");
         }
     }
