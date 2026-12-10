@@ -4,7 +4,9 @@
 //! differ:
 //!
 //! - **`watch_ops`** — `pub SmallVec<[WatchOp; 2]>`. Sorted by [`WatchOp::resource`]; resealed at
-//!   the boundary by [`StepOutput::sort_for_emission`].
+//!   the boundary by [`StepOutput::sort_for_emission`]. The round answers them into the value it
+//!   takes them from, and leaves the stream empty ([`crate::Engine::answer_watches`]) before
+//!   [`StepOutput::into_parts`] takes the other three.
 //! - **`effects`** — private `SmallVec<[Effect; 2]>`. Sorted by [`Effect::sort_key`]; resealed at
 //!   the boundary by [`StepOutput::sort_for_emission`].
 //! - **`probe_ops`** — private [`ProbeOps`] (`BTreeMap`). Order is intrinsic to the [`ProfileId`]
@@ -69,14 +71,10 @@ impl ProbeOps {
     }
 }
 
-/// The four owned streams yielded by [`StepOutput::into_parts`], in dispatch order: watch ops, probe
-/// ops (owner-keyed), effects (emission-sorted), diagnostics.
-pub type StepOutputParts = (
-    SmallVec<[WatchOp; 2]>,
-    BTreeMap<ProfileId, ProbeOp>,
-    SmallVec<[Effect; 2]>,
-    SmallVec<[Diagnostic; 2]>,
-);
+/// The three owned streams yielded by [`StepOutput::into_parts`], in dispatch order: probe ops
+/// (owner-keyed), effects (emission-sorted), diagnostics.
+pub type StepOutputParts =
+    (BTreeMap<ProfileId, ProbeOp>, SmallVec<[Effect; 2]>, SmallVec<[Diagnostic; 2]>);
 
 /// What one step emits: the watches it asks for, the reads it sends and cancels, the Effects it runs
 /// and the lines it says.
@@ -121,14 +119,17 @@ impl StepOutput {
         &self.probe_ops
     }
 
-    /// Consume into the four owned streams, effects in emission order, probe ops owner-keyed.
+    /// Consume into the three streams a step hands on, owned: probe ops owner-keyed, effects in
+    /// emission order, diagnostics. Taken once the step's watches are answered
+    /// ([`crate::Engine::answer_watches`]).
     ///
     /// Terminal-consumer drain: `self` is owned, so this is only reachable on a fully built,
     /// already-resealed value (every `StepOutput`-returning entry point reseals before returning).
     /// Zero-copy — every stream moves out.
     #[must_use]
     pub fn into_parts(self) -> StepOutputParts {
-        (self.watch_ops, self.probe_ops.0, self.effects, self.diagnostics)
+        debug_assert!(self.watch_ops.is_empty(), "an output taken apart with watches unanswered");
+        (self.probe_ops.0, self.effects, self.diagnostics)
     }
 
     /// Seal the order-determined streams: `watch_ops` by [`WatchOp::resource`], `effects` by

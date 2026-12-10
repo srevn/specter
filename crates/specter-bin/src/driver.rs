@@ -11,9 +11,9 @@
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the SIGHUP + auto-reload settle pipeline.
-//! - [`forward`] — steps an input and ships its `StepOutput` downstream, its watch ops answered first
-//!   by the engine's round; maps a `Diagnostic` to tracing, and fans diagnostics out to live IPC
-//!   subscribers via [`ipc::Hub::dispatch_to_subscribers`].
+//! - [`forward`] — steps an input, has the engine's round answer its watch ops, and ships the rest
+//!   of its `StepOutput` downstream; maps a `Diagnostic` to tracing, and fans diagnostics out to
+//!   live IPC subscribers via [`ipc::Hub::dispatch_to_subscribers`].
 //! - [`state`] — driver-owned process facts (startup instants, reload counters, socket path) consumed
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
@@ -344,17 +344,13 @@ impl<W: FsWatcher> EngineDriver<W> {
         let out = self.engine.cancel_all_probes();
         // INVARIANT: cancel_all_probes emits exclusively `ProbeOp::Cancel` ops (see
         // `engine::probe::cancel_owner_probe` — the disarm-then-`Cancel` choke this drain iterates
-        // over). `watch_ops` and `effects` are therefore structurally empty: `forward` answers no
-        // watch op, so the instant it is handed is never read, and sends nothing to the actuator,
-        // so its `ControlFlow` is structurally `Continue`. The cancels dispatch through `forward`'s
-        // probe arm directly to the prober (no channel, no shutdown race), so the discard is
-        // intentional. A future refactor adding non-probe ops to `cancel_all_probes` must thread
-        // `Break` here.
-        debug_assert!(
-            out.watch_ops.is_empty() && out.effects().is_empty(),
-            "cancel_all_probes must emit only ProbeOp::Cancel",
-        );
-        let _ = self.forward(out, Instant::now());
+        // over), so it asks no watch for a round to answer and sends nothing to the actuator:
+        // `forward`'s `ControlFlow` is structurally `Continue`. The cancels dispatch through
+        // `forward`'s probe arm directly to the prober (no channel, no shutdown race), so the discard
+        // is intentional. A future refactor adding Effects to `cancel_all_probes` must thread `Break`
+        // here.
+        debug_assert!(out.effects().is_empty(), "cancel_all_probes must emit only ProbeOp::Cancel");
+        let _ = self.forward(out);
         TickOutcome::Shutdown
     }
 }
@@ -478,10 +474,9 @@ mod tests {
     };
     use specter_engine::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach_request,
-        attach_returning, attach_seeded, conclude_with, drain_due, pre_place_dir, probe_requests,
-        profile_of, seed_to_idle, verify,
+        attach_seeded, conclude_with, drain_due, pre_place_dir, profile_of, seed_to_idle, verify,
     };
-    use specter_engine::{Engine, Input, StepOutput, WatchOp};
+    use specter_engine::{Engine, Input, StepOutput};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
@@ -2248,9 +2243,10 @@ actions   = [{{ exec = ["true"] }}]
         );
         let replaced = dir_snapshot(&[("a", EntryKind::File, 2)]);
         let _ = drain_due(engine, seeded);
-        let look = answer_probe(engine, profile, proven(Arc::clone(&replaced)), seeded);
+        let mut look = answer_probe(engine, profile, proven(Arc::clone(&replaced)), seeded);
         assert!(look.effects().is_empty(), "a first-seen entry reopens the window");
-        assert_eq!(rig.driver.forward(look, seeded), ControlFlow::Continue(()));
+        rig.driver.engine.answer_watches(rig.driver.reactor.watcher_mut(), seeded, &mut look);
+        assert_eq!(rig.driver.forward(look), ControlFlow::Continue(()));
         let engine = &mut rig.driver.engine;
         let _ = drain_due(engine, seeded + SETTLE * 2);
         let Verify { out, at } = verify(engine, profile, &replaced, seeded + SETTLE * 2);
@@ -2300,13 +2296,13 @@ actions   = [{{ exec = ["true"] }}]
             Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             seeded,
         );
-        let Verify { out, at } =
+        let Verify { out, .. } =
             conclude_with(engine, profile, || proven(Arc::clone(&checkout)), seeded);
         let emitted: Vec<u64> =
             out.effects().iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
 
-        assert_eq!(rig.driver.forward(out, at), ControlFlow::Continue(()));
+        assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
 
         let sent: Vec<u64> =
             take_effects(&rig).iter().map(|effect| effect.correlation.as_u64()).collect();
@@ -2354,52 +2350,36 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     // ============================================================
-    // forward: a watch op's answer is stepped at once
+    // step: a watch op's answer is handled before anything leaves
     // ============================================================
 
     /// The step in which a watch's descent finds its anchor asks for the anchor's watch beside the
-    /// Seed's walk. The sensor refuses the watch, and the walk never reaches the prober: the refusal
-    /// is stepped in that forward, parks the watch and cancels the walk in its place.
+    /// Seed's walk. The sensor refuses the watch, and the walk never reaches the prober: the driver's
+    /// step has the engine's round answer the refusal before anything leaves, which parks the watch
+    /// and cancels the walk in its place.
     #[test]
     fn a_refused_anchors_walk_is_never_submitted() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
-        let engine = &mut rig.driver.engine;
-        let _ = pre_place_dir(engine, &["w"]);
-        let (_, profile, attach) = attach_returning(
-            engine,
-            "a",
-            SubAttachAnchor::Path(PathBuf::from("/w/a")),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        assert_eq!(rig.driver.forward(attach, now), ControlFlow::Continue(()));
+        let _ = pre_place_dir(&mut rig.driver.engine, &["w"]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/w/a"));
+        let request = SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", anchor) };
+        assert_eq!(rig.driver.step(Input::AttachSub(request), now), ControlFlow::Continue(()));
+        let sub = rig.driver.engine.subs().find_by_name("a").expect("the watch attached");
+        let profile = profile_of(&rig.driver.engine, sub);
+        let correlation = rig.driver.engine.pending_probe_for(profile).expect("the descent walks");
         let _ = rig.prober.take_submitted();
-
-        let found = answer_probe(
-            &mut rig.driver.engine,
-            profile,
-            segment_observed(Some(EntryKind::Dir)),
-            now,
-        );
-        let anchor =
-            rig.driver.engine.profiles().get(profile).expect("the watch's Profile").resource();
-        assert!(
-            matches!(
-                found.watch_ops.as_slice(),
-                [WatchOp::Watch { resource, .. }] if *resource == anchor
-            ),
-            "the anchor's watch is the step's one op: {:?}",
-            found.watch_ops,
-        );
-        assert!(probe_requests(&found).next().is_some(), "the Seed's walk is emitted beside it");
         rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
 
-        assert_eq!(rig.driver.forward(found, now), ControlFlow::Continue(()));
+        let found = ProbeResponse {
+            owner: profile,
+            correlation,
+            outcome: segment_observed(Some(EntryKind::Dir)),
+        };
+        assert_eq!(rig.driver.step(Input::ProbeResponse(found), now), ControlFlow::Continue(()));
+
         assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
         assert_eq!(
             rig.prober.take_cancelled(),
@@ -3591,7 +3571,7 @@ actions    = [{{ exec = ["true"] }}]
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         });
-        let _ = rig.driver.forward(out, Instant::now());
+        let _ = rig.driver.forward(out);
 
         // Drive ticks to flush the diagnostic.
         let deadline_diagnostic = Instant::now() + Duration::from_secs(2);
@@ -3799,7 +3779,7 @@ actions    = [{{ exec = ["true"] }}]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let (_, out, fired_at) = fired(&mut rig);
-        assert_eq!(rig.driver.forward(out, fired_at), ControlFlow::Continue(()));
+        assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 

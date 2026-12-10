@@ -514,7 +514,7 @@ impl World {
         let now = self.clock.at(self.clock.now);
         let mut out = self.engine.step(input, now);
         self.engine.answer_watches(&mut self.watcher, now, &mut out);
-        let (_, probe_ops, effects, diagnostics) = out.into_parts();
+        let (probe_ops, effects, diagnostics) = out.into_parts();
         let mut notes = Vec::new();
         for op in probe_ops.into_values() {
             self.probe_op(op, &mut notes);
