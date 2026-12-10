@@ -1186,12 +1186,11 @@ fn parse_events_field(
     let mut classes = ClassSet::EMPTY;
     for value in values {
         let Some(class) = ClassSet::named(value) else {
-            // Surface the whitespace-is-significant case explicitly: serde-toml preserves quoted
-            // whitespace, so a raw entry like `events = [" structure "]` reaches us with the padding
-            // intact and names no class. The hint catches the typo at first glance instead of forcing
-            // the operator to inspect quoting rules.
+            // serde-toml keeps the whitespace a quoted string holds, so `events = [" structure "]`
+            // reaches us padded and names no class: where the padding hides a class's word, the hint
+            // names that word at first glance, and never one the parser refuses.
             let trimmed = value.trim();
-            let hint = if trimmed != value && !trimmed.is_empty() {
+            let hint = if ClassSet::named(trimmed).is_some() {
                 format!("leading/trailing whitespace is significant — did you mean `{trimmed}`?")
             } else {
                 let [(_, structure), (_, content), (_, metadata)] = ClassSet::WORDS;
@@ -1894,19 +1893,21 @@ mod tests {
     }
 
     #[test]
-    fn events_field_non_whitespace_typo_omits_whitespace_hint() {
-        // Non-whitespace typos (`strucutre`) get the standard error, not the whitespace-specific
-        // hint — keeps the message tight for the common typo case.
-        let toml = minimal_toml("events = [\"strucutre\"]\n");
-        let error = Config::from_str(&toml).unwrap_err();
-        let errors = validation_errors(error);
-        assert_eq!(errors.len(), 1, "got {errors:?}");
-        assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
-        assert!(
-            !errors[0].detail.contains("whitespace"),
-            "non-whitespace typo should NOT mention whitespace; got `{}`",
-            errors[0].detail,
-        );
+    fn events_field_typo_omits_whitespace_hint() {
+        // A typo (`strucutre`), padded or not, gets the standard error and not the whitespace hint,
+        // which names only a word the parser takes.
+        for typo in ["strucutre", " strucutre "] {
+            let toml = minimal_toml(&format!("events = [\"{typo}\"]\n"));
+            let error = Config::from_str(&toml).unwrap_err();
+            let errors = validation_errors(error);
+            assert_eq!(errors.len(), 1, "got {errors:?}");
+            assert_eq!(errors[0].kind, IssueKind::InvalidEnum);
+            assert!(
+                !errors[0].detail.contains("whitespace"),
+                "typo `{typo}` should NOT mention whitespace; got `{}`",
+                errors[0].detail,
+            );
+        }
     }
 
     #[test]
