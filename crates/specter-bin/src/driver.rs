@@ -55,20 +55,7 @@ pub(crate) use reactor::Reactor;
 pub(crate) use state::{DriverState, ReloadTrigger};
 pub(crate) use wake::{WakeHandle, WakingSink};
 
-/// Reason the driver loop exited. Returned from [`EngineDriver::run`].
-///
-/// Its one variant is `Shutdown`: every path that could exit the loop without a shutdown signal
-/// (sensor channel disconnect) also routes through `TickOutcome::Shutdown` per
-/// [`EngineDriver::tick`].
-#[derive(Debug, Eq, PartialEq)]
-pub enum ExitReason {
-    /// SIGINT / SIGTERM dispatched (operator-driven, normal path), OR a downstream channel
-    /// disconnected (actuator thread crash), which shuts down the same way.
-    Shutdown,
-}
-
-/// Outcome of a single [`EngineDriver::tick`] call. The loop wrapper matches on this; explicit enum
-/// is friendlier than a bool.
+/// Outcome of a single [`EngineDriver::tick`] call; an explicit enum is friendlier than a bool.
 #[derive(Debug, Eq, PartialEq)]
 pub enum TickOutcome {
     /// Inputs drained; loop again.
@@ -281,13 +268,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence (`specter_core::probe`)
     /// depends on a mid-`step` panic being fatal — catching it here would let the daemon carry on
     /// with a probe-bearing state torn down mid-flight.
-    pub fn run(&mut self) -> ExitReason {
-        loop {
-            match self.tick() {
-                TickOutcome::Continue => {}
-                TickOutcome::Shutdown => return ExitReason::Shutdown,
-            }
-        }
+    pub fn run(&mut self) {
+        while self.tick() == TickOutcome::Continue {}
     }
 
     /// Inline dispatch for a single signal value drained off the Reactor's `TOKEN_SIGNAL` arm.

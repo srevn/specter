@@ -389,8 +389,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     if initial_attach_break || drift_break {
         tracing::info!("shutdown observed during boot; engine drained");
     } else {
-        let exit_reason = driver.run();
-        tracing::info!(?exit_reason, "engine driver exited");
+        driver.run();
+        tracing::info!("engine driver exited");
     }
 
     // 17. Shutdown sequence. By the time we get here the actuator thread has already exited (its
