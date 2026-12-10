@@ -55,9 +55,9 @@ use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, Input, OverflowScope, PatternSpec, Placeholder,
-    ProbeCorrelation, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile,
-    ProfileId, ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
+    EffectOutcome, EffectScope, EffectTarget, Input, PatternSpec, Placeholder, ProbeCorrelation,
+    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId,
+    ProofAuthority, ProofObligation, ResourceId, SendError, SpawnSpec, StateLabel, Sub,
     SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRegistryDiff,
     Termination, TreeSnapshot, WatchFailure,
 };
@@ -386,13 +386,11 @@ impl World {
                         Input::FsEvent { resource, event },
                     );
                 }
-                WatcherEvent::Overflow { scope } => {
-                    self.step("an overflow", Input::SensorOverflow { scope });
-                }
+                WatcherEvent::Overflow => self.step("an overflow", Input::SensorOverflow),
             }
         }
         if overflowed {
-            self.step("an overflow", Input::SensorOverflow { scope: OverflowScope::Global });
+            self.step("an overflow", Input::SensorOverflow);
         }
     }
 

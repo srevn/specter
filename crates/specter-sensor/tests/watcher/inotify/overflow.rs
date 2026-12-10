@@ -1,7 +1,7 @@
 //! `IN_Q_OVERFLOW` round-trip — when the per-instance event queue overflows, the kernel emits a
 //! synthetic record with `wd = -1` and `mask = IN_Q_OVERFLOW`. The watcher lifts it to
-//! [`WatcherEvent::Overflow`] (`scope: Global`); the bin then posts [`Input::SensorOverflow`] to
-//! the engine, which reseeds every in-scope Profile.
+//! [`WatcherEvent::Overflow`]; the bin then posts [`Input::SensorOverflow`] to the engine, which
+//! reseeds every Profile.
 //!
 //! The per-instance queue size is `/proc/sys/fs/inotify/max_queued_events` (default `16384`). To
 //! exercise overflow without root, we'd need to generate >16k events between drains — feasible but
@@ -14,7 +14,7 @@
 //! leaves it to the next drain. Where the cap is too high for a burst to reach, they skip cleanly.
 
 use specter_core::testkit::key;
-use specter_core::{ClassSet, OverflowScope, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, ResourceId, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, WatcherEvent};
 use std::path::Path;
 use std::sync::Arc;
@@ -81,8 +81,7 @@ fn massive_event_burst_emits_overflow() {
 
     let mut buf: Vec<WatcherEvent> = Vec::new();
     watcher.drain_ready(&mut buf).expect("drain");
-    let overflows =
-        buf.iter().filter(|event| matches!(event, WatcherEvent::Overflow { .. })).count();
+    let overflows = buf.iter().filter(|event| matches!(event, WatcherEvent::Overflow)).count();
     assert_eq!(
         overflows,
         1,
@@ -90,8 +89,8 @@ fn massive_event_burst_emits_overflow() {
         buf.len()
     );
     assert!(
-        matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
-        "a Global overflow, after what its drain heard: {buf:?}"
+        matches!(buf.last(), Some(WatcherEvent::Overflow)),
+        "an overflow, after what its drain heard: {buf:?}"
     );
 }
 
@@ -114,17 +113,16 @@ fn an_overflow_read_inside_a_run_of_asks_is_told_once_by_the_next_drain() {
 
     let mut buf: Vec<WatcherEvent> = Vec::new();
     watcher.drain_ready(&mut buf).expect("drain");
-    let overflows =
-        buf.iter().filter(|event| matches!(event, WatcherEvent::Overflow { .. })).count();
+    let overflows = buf.iter().filter(|event| matches!(event, WatcherEvent::Overflow)).count();
     assert_eq!(overflows, 1, "told once: {buf:?}");
     assert!(
-        matches!(buf.last(), Some(WatcherEvent::Overflow { scope: OverflowScope::Global })),
+        matches!(buf.last(), Some(WatcherEvent::Overflow)),
         "after the events read with it: {buf:?}"
     );
     buf.clear();
     watcher.drain_ready(&mut buf).expect("drain");
     assert!(
-        !buf.iter().any(|event| matches!(event, WatcherEvent::Overflow { .. })),
+        !buf.iter().any(|event| matches!(event, WatcherEvent::Overflow)),
         "and by no drain after: {buf:?}"
     );
 }

@@ -15,8 +15,8 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, Deadline, Denial, DescentEntry,
     DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey, EffectOutcome,
-    EntryNote, FsEvent, NonEmptyPathSet, OverflowScope, PathScope, PathSet, PostFirePhase,
-    PreFirePhase, ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
+    EntryNote, FsEvent, NonEmptyPathSet, PathScope, PathSet, PostFirePhase, PreFirePhase,
+    ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
     QuiescenceVerdict, Reach, ResourceId, ResourceKind, StepOutput, SubId, SubRef, SubRegistryDiff,
     TimerId, TimerKind, TreeSnapshot, WindowReopening, WindowTrigger, diff_leaf,
     quiescence_verdict, reopens,
@@ -788,11 +788,11 @@ impl Engine {
         // The single-StepOutput sort happens at `step`'s caller.
     }
 
-    /// The sensor dropped notes over `scope` (inotify's `IN_Q_OVERFLOW`), and a watch's departure
-    /// may be among them: each watch the Tree takes to be bound there is asked for again — at once,
-    /// or by the commit that still shows its entry ([`reask_watch`]) — and what its answer finds
-    /// takes its route ([`Self::on_watch_response`]). No Profile in scope stands on what it read
-    /// before the loss, and every burst in flight is kept.
+    /// The sensor dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
+    /// them: each watch the Tree takes to be bound is asked for again — at once, or by the commit
+    /// that still shows its entry ([`reask_watch`]) — and what its answer finds takes its route
+    /// ([`Self::on_watch_response`]). No Profile stands on what it read before the loss, and every
+    /// burst in flight is kept.
     ///
     /// # Per-Profile dispatch
     ///
@@ -820,37 +820,16 @@ impl Engine {
     ///   probe; the cold Seed the Idle arm runs would fabricate a baseline for a tree the Profile
     ///   no longer observes, closing the recovery channel forever.
     ///
-    /// # Scope
-    ///
-    /// [`OverflowScope::Global`] (the inotify backend's only emit) covers every slot and every
-    /// Profile. [`OverflowScope::Resource`] covers the slots at or under its root and the Profiles
-    /// anchored there — the `FSEvents` per-stream signal.
-    ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-Profile annotation that they were triggered by overflow.
-    pub(crate) fn on_sensor_overflow(
-        &mut self, scope: OverflowScope, now: Instant, out: &mut StepOutput,
-    ) {
-        let in_scope = |resource: ResourceId| match scope {
-            OverflowScope::Global => true,
-            OverflowScope::Resource(root) => {
-                resource == root || self.tree.ancestors(resource).any(|above| above == root)
-            }
-        };
-
+    pub(crate) fn on_sensor_overflow(&mut self, now: Instant, out: &mut StepOutput) {
         // Taken from the Tree as the overflow found it, so a claim the reseed makes — a park's
         // recovery descent — asks for itself alone. A slot the Tree holds unbound is not asked: a
         // refused one waits for a claim to arrive, a departed one for the commit that still shows
         // its entry.
-        let bound: Vec<ResourceId> =
-            self.tree.bound().filter(|&resource| in_scope(resource)).collect();
+        let bound: Vec<ResourceId> = self.tree.bound().collect();
         // Each arm below moves its own Profile alone, so the Profiles are taken once, up front.
-        let profiles: SmallVec<[ProfileId; 8]> = self
-            .profiles
-            .iter()
-            .filter(|(_, p)| in_scope(p.resource()))
-            .map(|(id, _)| id)
-            .collect();
+        let profiles: SmallVec<[ProfileId; 8]> = self.profiles.iter().map(|(id, _)| id).collect();
 
         for resource in bound {
             reask_watch(&mut self.tree, resource, out);
@@ -889,7 +868,7 @@ impl Engine {
             }
         }
 
-        out.diagnostics.push(Diagnostic::SensorOverflow { scope });
+        out.diagnostics.push(Diagnostic::SensorOverflow);
     }
 
     /// Note what `note` says, from `origin`, for `id`'s next read, as what the Profile is doing takes
@@ -1545,12 +1524,12 @@ mod tests {
         ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
         DirMetadata, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
         EntryKind, EntryNotes, ForcedWindow, FsEvent, FsIdentity, Input, LeafEntry,
-        NonEmptyPathSet, OverflowScope, PathScope, PathSet, Placeholder, PostFirePhase,
-        PreFireBurst, PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest,
-        ProbeResponse, ProbeSlot, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
-        ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest,
-        SubParameters, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp,
-        WindowOpening, WindowReopening, WindowTrigger,
+        NonEmptyPathSet, PathScope, PathSet, Placeholder, PostFirePhase, PreFireBurst,
+        PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot,
+        ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind,
+        ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest, SubParameters,
+        SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp, WindowOpening,
+        WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -3411,7 +3390,7 @@ mod tests {
         assert_eq!(purged_count, 2, "one ProfileClaimPurged{{DescentPrefix}} per descent");
     }
 
-    // ---- SensorOverflow reseeds in-scope Profiles ----
+    // ---- SensorOverflow reseeds every Profile ----
 
     #[test]
     fn sensor_overflow_global_idle_reseeds_to_active_seed() {
@@ -3421,8 +3400,7 @@ mod tests {
         complete_seed_burst(&mut engine, profile);
         assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
 
-        let out =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out = engine.step(Input::SensorOverflow, Instant::now());
 
         let burst = match engine.profiles.get(profile).unwrap().state() {
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
@@ -3435,10 +3413,8 @@ mod tests {
         );
         assert!(engine.pending_probe_for(profile).is_some(), "the reseed reads at its birth");
         assert!(
-            out.diagnostics
-                .iter()
-                .any(|d| matches!(d, Diagnostic::SensorOverflow { scope: OverflowScope::Global })),
-            "Diagnostic::SensorOverflow{{Global}} emitted exactly once per overflow input",
+            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SensorOverflow)),
+            "the overflow says Diagnostic::SensorOverflow",
         );
         let _ = engine.cancel_all_probes();
     }
@@ -3470,7 +3446,7 @@ mod tests {
         );
         let (opened, deadline) = (before.opened.clone(), before.deadline);
 
-        let out = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+        let out = engine.step(Input::SensorOverflow, at);
 
         let burst = engine
             .profiles
@@ -3525,8 +3501,7 @@ mod tests {
             "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
         );
 
-        let out =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out = engine.step(Input::SensorOverflow, Instant::now());
 
         // (b) The reseed's read at its birth is the owner's one op.
         assert!(probes(&out, profile), "the reseed emits its read at its birth");
@@ -3555,8 +3530,7 @@ mod tests {
         let now = Instant::now();
         let stable_out = drive_to_first_effect(&mut engine, profile, root, now);
 
-        let _ =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 3);
+        let _ = engine.step(Input::SensorOverflow, now + SETTLE * 3);
 
         let burst =
             engine.profiles.get(profile).unwrap().post_fire_burst().expect("the run is kept");
@@ -3594,8 +3568,7 @@ mod tests {
         let _ = crate::testkit::complete_effect_to_rebasing(&mut engine, effect, now + SETTLE * 3);
         let walk = engine.pending_probe_for(profile).expect("fixture: the rebase's walk is out");
 
-        let out =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, now + SETTLE * 4);
+        let out = engine.step(Input::SensorOverflow, now + SETTLE * 4);
 
         assert!(
             out.probe_ops().iter().all(|op| op.owner() != profile),
@@ -3632,8 +3605,7 @@ mod tests {
             "fixture: burst marked Reap by detaching the last Sub",
         );
 
-        let out =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out = engine.step(Input::SensorOverflow, Instant::now());
 
         assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
         assert!(
@@ -3673,8 +3645,7 @@ mod tests {
             engine.pending_probe_for(profile).expect("fixture: descent probe in flight");
 
         let pre_prefix = engine.descent_state(profile).unwrap().current_prefix();
-        let out =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out = engine.step(Input::SensorOverflow, Instant::now());
 
         let descent = engine.descent_state(profile).expect("Pending preserved across overflow");
         assert_eq!(
@@ -3699,7 +3670,7 @@ mod tests {
             "in-flight correlation preserved across overflow",
         );
         assert!(
-            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SensorOverflow { .. })),
+            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SensorOverflow)),
             "diagnostic still emitted regardless of per-Profile dispatch",
         );
 
@@ -3760,8 +3731,7 @@ mod tests {
         );
         assert!(engine.descent_state(profile).is_some(), "fixture: still descending");
 
-        let out =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, Instant::now());
+        let out = engine.step(Input::SensorOverflow, Instant::now());
 
         let path_a = engine.tree.path_of(a).expect("a path resolves");
         assert!(
@@ -3776,69 +3746,11 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
+    /// An overflow asks again at once, by no claim, for each bound watch that no read would ask for
+    /// — an anchor's, a parent's — and leaves a watch only views claim to the commit that still shows
+    /// its entry, which asks after the reseed's read; a refused slot is asked by neither.
     #[test]
-    fn sensor_overflow_resource_scope_filters_profiles() {
-        // OverflowScope::Resource(r) reseeds only Profiles whose anchor lies in the subtree rooted
-        // at r — the FSEvents per-stream signal. Set up two siblings under one root; overflow at
-        // the first sibling's resource reseeds only the first.
-        let mut engine = Engine::new();
-        let parent = engine.tree.ensure_root("parent", ResourceRole::User);
-        engine.tree.set_kind(parent, ResourceKind::Dir);
-        let a =
-            engine.tree.ensure_child(parent, "a", ResourceRole::User).expect("test live parent");
-        engine.tree.set_kind(a, ResourceKind::Dir);
-        let b =
-            engine.tree.ensure_child(parent, "b", ResourceRole::User).expect("test live parent");
-        engine.tree.set_kind(b, ResourceKind::Dir);
-        let now = Instant::now();
-        let (_, profile_a) = attach(
-            &mut engine,
-            "sub-a",
-            SubAttachAnchor::Resource(a),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        let (_, profile_b) = attach(
-            &mut engine,
-            "sub-b",
-            SubAttachAnchor::Resource(b),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        complete_seed_burst(&mut engine, profile_a);
-        complete_seed_burst(&mut engine, profile_b);
-        assert!(matches!(engine.profiles.get(profile_a).unwrap().state(), ProfileState::Idle));
-        assert!(matches!(engine.profiles.get(profile_b).unwrap().state(), ProfileState::Idle));
-
-        // Overflow scoped to `a` — only Profile A reseeds.
-        let _ = engine
-            .step(Input::SensorOverflow { scope: OverflowScope::Resource(a) }, Instant::now());
-
-        assert!(
-            matches!(
-                engine.profiles.get(profile_a).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(burst), _)
-                    if matches!(burst.owed, PathScope::Whole)
-            ),
-            "Profile A (anchor at a) reseeded",
-        );
-        assert!(
-            matches!(engine.profiles.get(profile_b).unwrap().state(), ProfileState::Idle),
-            "Profile B (anchor at b, sibling of a) untouched",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// An overflow asks again at once, by no claim, for each bound watch in its scope that no read
-    /// would ask for — an anchor's, a parent's — and leaves a watch only views claim to the commit
-    /// that still shows its entry, which asks after the reseed's read; a refused slot is asked by
-    /// neither, and an overflow scoped to a slot asks at or under it.
-    #[test]
-    fn an_overflow_asks_again_for_each_bound_watch_in_its_scope() {
+    fn an_overflow_asks_again_for_each_bound_watch() {
         let mut engine = Engine::new();
         let w = crate::testkit::pre_place_dir(&mut engine, &["w"]);
         let snapshot = specter_core::testkit::dir_snapshot_nested(&[
@@ -3873,7 +3785,7 @@ mod tests {
                 .collect()
         };
 
-        let overflow = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+        let overflow = engine.step(Input::SensorOverflow, at);
         let mut at_once = vec![(parent, None), (w, None)];
         at_once.sort();
         assert_eq!(asked(&overflow), at_once);
@@ -3883,10 +3795,6 @@ mod tests {
         let mut at_its_commit = vec![(viewed, view), (departed, view)];
         at_its_commit.sort();
         assert_eq!(asked(&reseed.out), at_its_commit);
-
-        let scoped =
-            engine.step(Input::SensorOverflow { scope: OverflowScope::Resource(w) }, reseed.at);
-        assert_eq!(asked(&scoped), [(w, None)]);
         let _ = engine.cancel_all_probes();
     }
 
@@ -3907,7 +3815,7 @@ mod tests {
             &specter_core::testkit::dir_snapshot_nested(&[]),
             Instant::now(),
         );
-        let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, at);
+        let _ = engine.step(Input::SensorOverflow, at);
         let reseed = engine.pending_probe_for(profile).expect("the reseed walks");
         let dir = |inode| {
             specter_core::EntryStat::Dir(DirMetadata::synthetic(
@@ -6339,7 +6247,7 @@ mod tests {
 
         // SensorOverflow reseeds the Idle Profile into a cold Seed burst, reading at its birth, born
         // fold-latched (the window is live at its birth).
-        let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, now);
+        let _ = engine.step(Input::SensorOverflow, now);
         assert!(
             engine.profiles.get(profile).unwrap().state().is_fold_latched(),
             "the cold Seed is born fold-latched under the live window",

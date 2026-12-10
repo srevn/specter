@@ -8,8 +8,8 @@
 
 use specter_core::testkit::{dir_snapshot, proven};
 use specter_core::{
-    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, OverflowScope,
-    PathScope, PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, PathScope,
+    PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
     ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, StepOutput,
     SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, WatchOp,
 };
@@ -905,7 +905,7 @@ fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtr
         "fixture: before the overflow, the ancestor's reconfirm owes the chains it was told",
     );
 
-    let out = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, parked_at);
+    let out = engine.step(Input::SensorOverflow, parked_at);
 
     assert!(
         out.probe_ops().iter().all(|op| op.owner() != parent_profile),

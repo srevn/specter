@@ -15,15 +15,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-// Re-exported alongside the trait so the bin can name `WatcherEvent` and its variant payloads
-// (`OverflowScope`, `WatchFailure`) via one crate path. `OverflowScope` lives in `core` because the
-// engine consumes it as `Input::SensorOverflow.scope`, but the sensor → bin call site never touches
-// `core` directly. The `pub use` doubles as the in-module import the trait + `WatcherEvent`
-// definitions below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries —
-// re-exported so implementors don't have to reach across the `specter_core` crate boundary to name
-// the type. [`SendError`] is the workspace-shared sender-error vocabulary — re-exported so
-// `sensor::SendError` is a stable path for callers.
-pub use specter_core::{OverflowScope, ProbeFailure, ProbeResponse, SendError, WatchFailure};
+// Re-exported alongside the traits so a caller names what a watch and a read meet (`WatchFailure`,
+// `ProbeFailure`) via one crate path. The `pub use` doubles as the in-module import the definitions
+// below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries — re-exported
+// so implementors don't have to reach across the `specter_core` crate boundary to name the type.
+// [`SendError`] is the workspace-shared sender-error vocabulary — re-exported so `sensor::SendError`
+// is a stable path for callers.
+pub use specter_core::{ProbeFailure, ProbeResponse, SendError, WatchFailure};
 
 /// Sensor-side extension on [`WatchFailure`] that classifies an `io::Error` from a watch-install
 /// syscall.
@@ -103,17 +101,15 @@ pub(crate) fn uninterrupted<T>(mut call: impl FnMut() -> io::Result<T>) -> io::R
 /// - [`Fs`](Self::Fs) — a per-resource filesystem event. The dominant variant; every `WatchOp::Watch`
 ///   install can produce these.
 /// - [`Overflow`](Self::Overflow) — a kernel-level "events were dropped" signal that has no
-///   `ResourceId` attached. inotify emits this on `IN_Q_OVERFLOW` (the `IDR` overflow → queue-wide
-///   → `Global` scope); kqueue never emits it because `EV_CLEAR` coalesces but never silently drops
-///   at the kernel level.
+///   `ResourceId` attached: the whole queue's. inotify emits this on `IN_Q_OVERFLOW`; kqueue never
+///   emits it because `EV_CLEAR` coalesces but never silently drops at the kernel level.
 ///
 /// The bin lifts each variant into the engine's input vocabulary: `Fs` → `Input::FsEvent`; `Overflow`
-/// → `Input::SensorOverflow`. The engine's response to `Overflow` is to reseed every in-scope
-/// Profile.
+/// → `Input::SensorOverflow`.
 #[derive(Debug, Clone)]
 pub enum WatcherEvent {
     Fs { resource: ResourceId, event: FsEvent },
-    Overflow { scope: OverflowScope },
+    Overflow,
 }
 
 /// Single-owner filesystem watcher. Its calls are the whole of its protocol: no call silences a

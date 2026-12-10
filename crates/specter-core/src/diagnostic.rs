@@ -3,7 +3,7 @@
 use crate::burst::{Failures, WindowTrigger};
 use crate::effect::EffectOutcome;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
-use crate::input::{FsEvent, OverflowScope};
+use crate::input::FsEvent;
 use crate::op::{ProbeFailure, WatchFailure};
 use crate::profile::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
 use crate::resource::{ResourceKind, UnwatchableKind};
@@ -400,13 +400,11 @@ pub enum Diagnostic {
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
     /// read.
     QuiescenceUnreadable { profile: ProfileId, unread: LossyPath },
-    /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
-    /// and the watcher surfaced the loss-of-trust signal. Every in-scope Profile reads its subtree
-    /// whole again: a burst in flight is kept and owes it — read at once where the burst is still
-    /// proving its quiet — and a Profile at rest is reseeded. One emission per overflow record; it
-    /// is the engine's only "we missed events" signal, so an operator seeing it should tune the load
-    /// condition (`max_queued_events` saturation, a slow actuator blocking the watcher's drain).
-    SensorOverflow { scope: OverflowScope },
+    /// [`crate::Input::SensorOverflow`] arrived: the kernel's event queue dropped records, so the
+    /// engine reads again what each Profile stands on. Said once an overflow, it is the engine's
+    /// only "we missed events" signal, so an operator seeing it should tune the load condition
+    /// (`max_queued_events` saturation, a slow actuator blocking the watcher's drain).
+    SensorOverflow,
     /// A Sub entered the registry on `profile`, a declared Sub or a minted one: the first line about
     /// it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
     SubAttached { sub: SubRef, profile: ProfileId },

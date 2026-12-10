@@ -7,9 +7,9 @@
 
 use specter_core::testkit::{denied, dir_snapshot, dir_snapshot_nested, leaf, proven};
 use specter_core::{
-    ClassSet, Diagnostic, EntryKind, FsEvent, Input, OverflowScope, ProbeOutcome, ProbeRequest,
-    ProbeResponse, ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubtreeScan,
+    ClassSet, Diagnostic, EntryKind, FsEvent, Input, ProbeOutcome, ProbeRequest, ProbeResponse,
+    ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, SubAttachAnchor,
+    SubtreeScan,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -218,7 +218,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
     // An overflow reseeds the Profile over what was parked: the evidence opens the window of the
     // Seed born over it.
     let t2 = t1 + Duration::from_secs(1);
-    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    let _ = engine.step(Input::SensorOverflow, t2);
     assert!(
         engine
             .profiles()

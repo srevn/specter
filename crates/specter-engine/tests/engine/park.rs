@@ -8,8 +8,8 @@
 use specter_core::testkit::{PRESSURE, dir_snapshot, refused, segment_observed};
 use specter_core::{
     AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent, Input,
-    OverflowScope, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel,
-    SubAttachAnchor, SubtreeScan, WatchOp,
+    ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel, SubAttachAnchor,
+    SubtreeScan, WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -151,7 +151,7 @@ fn overflow_reseed_of_park_reanchors_or_descends() {
 
     // Overflow: the Parked arm enters recovery descent at the cached channel.
     let t2 = t1 + SETTLE;
-    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    let _ = engine.step(Input::SensorOverflow, t2);
     assert!(
         matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "overflow re-enters recovery descent",
@@ -195,7 +195,7 @@ fn parent_event_after_overflow_recovery_reprobes_descent() {
     let t1 = t_seeded + SETTLE;
     let _ = engine.step(refused(src, PRESSURE), t1);
     let t2 = t1 + SETTLE;
-    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    let _ = engine.step(Input::SensorOverflow, t2);
     // The overflow's recovery descent observes the awaited segment absent — the descent parks
     // disarmed, awaiting the next prefix signal.
     let _ = answer_probe(&mut engine, profile, segment_observed(None), t2 + SETTLE);
@@ -589,7 +589,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
 
     // One descent attempt per overflow: prefix re-derived from the Tree, watch re-attempted.
     let t2 = t1 + SETTLE;
-    let out = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    let out = engine.step(Input::SensorOverflow, t2);
     assert!(
         matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
         "overflow re-enters recovery descent",

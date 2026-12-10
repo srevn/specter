@@ -53,9 +53,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
     DetachReason, Diagnostic, EffectOutcome, EffectScope, Failures, ForcedWindow, FsEvent,
-    MintEntry, OverflowScope, ProbeFailure, ProfileStateDiscriminant, Reaction, ReapTrigger,
-    ResourceKind, SpliceFailureCause, StateLabel, SubRef, Termination, UnwatchableKind,
-    WatchFailure, WindowTrigger,
+    MintEntry, ProbeFailure, ProfileStateDiscriminant, Reaction, ReapTrigger, ResourceKind,
+    SpliceFailureCause, StateLabel, SubRef, Termination, UnwatchableKind, WatchFailure,
+    WindowTrigger,
 };
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -466,9 +466,7 @@ pub(crate) enum WireDiagnostic {
         profile: WireId,
         unread: WirePath,
     },
-    SensorOverflow {
-        scope: WireOverflowScope,
-    },
+    SensorOverflow,
     SubAttached {
         #[serde(flatten)]
         sub: WireSubRef,
@@ -719,9 +717,7 @@ impl From<&Diagnostic> for WireDiagnostic {
                 profile: WireId::from(*profile),
                 unread: WirePath::from(&**unread),
             },
-            Diagnostic::SensorOverflow { scope } => {
-                Self::SensorOverflow { scope: WireOverflowScope::from(*scope) }
-            }
+            Diagnostic::SensorOverflow => Self::SensorOverflow,
             Diagnostic::SubAttached { sub, profile } => {
                 Self::SubAttached { sub: WireSubRef::from(sub), profile: WireId::from(*profile) }
             }
@@ -838,7 +834,7 @@ impl WireDiagnostic {
             Self::EventAbsorbedByRun { .. } => "event_absorbed_by_run",
             Self::QuiescenceCeilingUnreadable { .. } => "quiescence_ceiling_unreadable",
             Self::QuiescenceUnreadable { .. } => "quiescence_unreadable",
-            Self::SensorOverflow { .. } => "sensor_overflow",
+            Self::SensorOverflow => "sensor_overflow",
             Self::SubAttached { .. } => "sub_attached",
             Self::SubFired { .. } => "sub_fired",
             Self::RunFailed { .. } => "run_failed",
@@ -896,7 +892,7 @@ impl WireDiagnostic {
             | Self::SpliceCrossedUncovered { .. }
             | Self::QuiescenceCeilingUnreadable { .. }
             | Self::QuiescenceUnreadable { .. }
-            | Self::SensorOverflow { .. }
+            | Self::SensorOverflow
             | Self::RunFailed { .. }
             | Self::RebindUnknownSub { .. }
             | Self::DiscoveryUnsupportedAnchorKind { .. }
@@ -1199,36 +1195,6 @@ const _: () = {
 impl std::fmt::Display for WireDeparture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "scope", rename_all = "snake_case")]
-pub(crate) enum WireOverflowScope {
-    Resource { resource: WireId },
-    Global,
-}
-
-impl From<OverflowScope> for WireOverflowScope {
-    fn from(scope: OverflowScope) -> Self {
-        match scope {
-            OverflowScope::Resource(resource) => {
-                Self::Resource { resource: WireId::from(resource) }
-            }
-            OverflowScope::Global => Self::Global,
-        }
-    }
-}
-
-impl std::fmt::Display for WireOverflowScope {
-    /// Operator-visible label — `resource/<id>` for the per-resource arm, bare `global` for the
-    /// daemon-wide arm. Mirrors [`WireTime`] / [`WirePath`]: the renderer writes the projection
-    /// verbatim through the formatter, no per-event allocation.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Resource { resource } => write!(f, "resource/{}", resource.0),
-            Self::Global => f.write_str("global"),
-        }
     }
 }
 

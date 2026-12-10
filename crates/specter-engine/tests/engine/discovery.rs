@@ -15,12 +15,12 @@ use specter_core::testkit::{
     file_leaf, leaf, proven, segment_observed, uncovered,
 };
 use specter_core::{
-    ActiveBurst, ChildEntry, ClassSet, ContribKey, Departure, DetachReason, Diagnostic, DirChild,
-    DirSnapshot, EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent,
-    FsIdentity, Input, LeafEntry, MintEntry, OverflowScope, ProbeOutcome, ProbeResponse, Profile,
-    ProfileId, ProfileState, ProofAuthority, ResourceId, ResourceKind, ResourceRole, SpawnSpec,
-    StepOutput, Sub, SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, TimerKind,
-    UnwatchableKind, WatchOp,
+    ActiveBurst, ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, DirSnapshot,
+    EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity,
+    Input, LeafEntry, MintEntry, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileState,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
+    SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, TimerKind, UnwatchableKind,
+    WatchOp,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -571,7 +571,7 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     settle_minted_seeds(&mut engine, sub, at);
 
     let overflow_at = at + Duration::from_secs(1);
-    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, overflow_at);
+    let _ = engine.step(Input::SensorOverflow, overflow_at);
     // The reseed's read is sorted against the view it kept: the matches no event announced reopen
     // the window, and the pass runs on the closing read a discovery settle on.
     let reseeded = dir_snapshot_nested(&[
@@ -1537,7 +1537,7 @@ fn overflow_reseed_recovers_missed_mints() {
 
     // Idle arm: overflow reseeds; the Seed's read at its birth surfaces a match the lost events hid.
     let t1 = now + Duration::from_millis(10);
-    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t1);
+    let _ = engine.step(Input::SensorOverflow, t1);
     assert!(
         engine.pending_probe_for(profile).is_some(),
         "Idle overflow arm reseeds with a fresh cold probe",
@@ -1563,7 +1563,7 @@ fn overflow_reseed_recovers_missed_mints() {
     let _ = engine
         .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
     assert!(engine.pending_probe_for(profile).is_none());
-    let _ = engine.step(Input::SensorOverflow { scope: OverflowScope::Global }, t2);
+    let _ = engine.step(Input::SensorOverflow, t2);
     assert!(
         engine.pending_probe_for(profile).is_some(),
         "mid-burst overflow arm reseeds immediately"
@@ -1592,61 +1592,6 @@ fn overflow_reseed_recovers_missed_mints() {
             .and_then(Sub::fire_history)
             .is_some_and(|h| h.fire_count > 0),
         "a terminus that appeared inside the blind window fires on the reseed",
-    );
-    let _ = engine.cancel_all_probes();
-}
-
-/// Overflow membership is **anchors-only**, gap-case direction: a Profile holding descendant-FD
-/// contributions *inside* an `OverflowScope::Resource(r)` scope, anchor above `r`, is NOT reseeded
-/// — no probe, no burst — even though events under `r` are exactly what the overflow window may have
-/// dropped for it. Asserted as chosen: `profiles_in_subtree` walks anchor ancestry only. The
-/// alternative a per-stream backend will force is contribution-based membership — "does this Profile
-/// hold any contribution at-or-below `r`", enumerable off the Tree's per-Resource contribution map
-/// (`ContribKey` is fully Profile-keyed, no `covers` calls). The case stays latent today because
-/// the Profile anchored *below* `r` reseeds through the same rule, usually re-observing the shared
-/// subtree — the second half of the test pins that reach.
-#[test]
-fn overflow_resource_scope_skips_profile_holding_descendant_fds_inside_scope() {
-    let mut engine = Engine::new();
-    let srv = pre_place_dir(&mut engine, &["srv"]);
-    let now = Instant::now();
-    let (sub, disc_profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
-    let chain =
-        dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut engine, disc_profile, proven(Arc::clone(&chain)), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let a = engine.tree().find(Some(srv), "a").expect("chain dir slot");
-
-    // Premise — without this the pin pins nothing: the discovery Profile holds a descendant-FD
-    // contribution at `a` (the chain dir the reconciler watched on its behalf) while its anchor
-    // (`/srv`) sits above `a`.
-    assert!(
-        engine
-            .tree()
-            .get(a)
-            .unwrap()
-            .contributions()
-            .contains_key(&ContribKey::Descendant(disc_profile)),
-        "premise: discovery Profile holds a chain-dir contribution inside the overflow scope",
-    );
-
-    let out = engine.step(
-        Input::SensorOverflow { scope: OverflowScope::Resource(a) },
-        now + Duration::from_millis(10),
-    );
-
-    assert!(
-        matches!(engine.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
-        "anchors-only membership: the contribution-holding Profile is not reseeded",
-    );
-    assert!(!probes(&out, disc_profile), "no probe for the skipped Profile");
-    // The minted Profile (anchor at `a/log`, inside the scope) reseeds through the same rule — the
-    // scope itself was honoured, just anchor-scoped.
-    let minted_profile =
-        profile_of(&engine, *minted_subs_of(&engine, sub).values().next().expect("minted"));
-    assert!(
-        engine.pending_probe_for(minted_profile).is_some(),
-        "the Profile anchored below the scope root reseeds",
     );
     let _ = engine.cancel_all_probes();
 }

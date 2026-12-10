@@ -9,9 +9,9 @@ use specter_core::testkit::{dir_snapshot, key, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
     DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures,
-    ForcedWindow, FsEvent, Input, LossyPath, MintEntry, OverflowScope, ProbeCorrelation,
-    ProbeFailure, ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId,
-    SubRef, Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
+    ForcedWindow, FsEvent, Input, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
+    Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -554,17 +554,9 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967417  unread=/tmp/x/z\u{fffd}",
         ),
         (
-            Diagnostic::SensorOverflow { scope: OverflowScope::Global },
-            json!({"diag": "sensor_overflow", "level": "warn", "scope": {"scope": "global"}}),
-            "scope=global",
-        ),
-        (
-            Diagnostic::SensorOverflow { scope: OverflowScope::Resource(key(130)) },
-            json!({
-                "diag": "sensor_overflow", "level": "warn",
-                "scope": {"scope": "resource", "resource": id(130)},
-            }),
-            "scope=resource/4294967426",
+            Diagnostic::SensorOverflow,
+            json!({"diag": "sensor_overflow", "level": "warn"}),
+            "",
         ),
         (
             Diagnostic::SubAttached {

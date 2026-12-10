@@ -121,8 +121,8 @@ impl Engine {
             Input::ConfigDiff(diff) => {
                 self.on_config_diff(diff, now, &mut out);
             }
-            Input::SensorOverflow { scope } => {
-                self.on_sensor_overflow(scope, now, &mut out);
+            Input::SensorOverflow => {
+                self.on_sensor_overflow(now, &mut out);
             }
             Input::AttachSub(request) => self.attach_sub(request, now, &mut out),
             Input::DetachSub(sub) => {

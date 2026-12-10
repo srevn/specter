@@ -439,7 +439,7 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `reap_pending_cancelled` | debug | A watch attached to a tree being let go; the tree stays. |
 | `rebind_unknown_sub` | warn | A reload changed a watch the daemon does not hold: a daemon fault. Report it. |
 | `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), or `internal` (it could not be started or waited on). The watch runs what they were handed again at its next change. |
-| `sensor_overflow` | warn | The kernel dropped change notices (`scope`): each watch there reads its whole tree again. |
+| `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |

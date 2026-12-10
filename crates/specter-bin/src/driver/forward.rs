@@ -250,7 +250,7 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::EventAbsorbedByRun { .. }
         | D::QuiescenceCeilingUnreadable { .. }
         | D::QuiescenceUnreadable { .. }
-        | D::SensorOverflow { .. }
+        | D::SensorOverflow
         | D::QuiescenceAbsorbed { .. }
         | D::AbsorbArmed { .. }
         | D::InvalidBurstTransition { .. }
@@ -334,7 +334,8 @@ mod tests {
             .map(|(_, line, fields)| {
                 let level = line["level"].as_str().and_then(|l| l.parse().ok());
                 let tag = line["diag"].as_str().expect("a line names its tag");
-                (level.expect("a line's level is tracing's"), format!("{tag}  {fields}"))
+                let separator = if fields.is_empty() { "" } else { "  " };
+                (level.expect("a line's level is tracing's"), format!("{tag}{separator}{fields}"))
             })
             .collect();
         assert_eq!(*logged.0.lock().expect("one test thread"), expected);

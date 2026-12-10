@@ -42,7 +42,7 @@ const LEVEL_WIDTH: usize = 5;
 /// one [`String`] for the lifetime of the stream loop, symmetric with
 /// [`crate::ipc::client::subscribe::Subscription`]'s reused inbound `line_buf`. A 1000-evt/s tail
 /// carries no per-event allocation through the human path; the compound-enum Display impls
-/// ([`crate::ipc::wire::WireOverflowScope`] / [`crate::ipc::wire::WireWatchFailure`]) write through
+/// ([`crate::ipc::wire::WireProbeFailure`] / [`crate::ipc::wire::WireWatchFailure`]) write through
 /// the same formatter so the compound fields likewise carry no allocation.
 pub(crate) fn render(out: &mut String, line: &WireLine, styler: Styler) {
     let (level, diagnostic) = (line.level(), line.diagnostic());
@@ -238,7 +238,7 @@ fn write_fields(
             field(out, styler, "profile", profile.0)?;
             field(out, styler, "unread", unread)
         }
-        WireDiagnostic::SensorOverflow { scope } => field(out, styler, "scope", scope),
+        WireDiagnostic::SensorOverflow => Ok(()),
         WireDiagnostic::SubAttached { sub: WireSubRef { sub, name, minted_by }, profile } => {
             field(out, styler, "watch", name)?;
             field(out, styler, "sub", sub.0)?;
@@ -327,7 +327,11 @@ mod tests {
             let mut rendered = String::new();
             render(&mut rendered, &wire, Styler::Plain);
             let (level, tag) = (wire.level().as_str(), wire.diagnostic().variant_name());
-            assert_eq!(rendered, format!("1970-01-01T00:00:00Z  {level:<5}  {tag}  {fields}\n"));
+            let separator = if fields.is_empty() { "" } else { "  " };
+            assert_eq!(
+                rendered,
+                format!("1970-01-01T00:00:00Z  {level:<5}  {tag}{separator}{fields}\n")
+            );
         }
     }
 

@@ -79,7 +79,7 @@ fn drain(
         watcher.drain_ready(&mut drained).expect("the watcher drains");
         changes.extend(drained.into_iter().map(|event| match event {
             WatcherEvent::Fs { resource, event } => (resource, event),
-            WatcherEvent::Overflow { scope } => panic!("the watcher overflowed: {scope:?}"),
+            WatcherEvent::Overflow => panic!("the watcher overflowed"),
         }));
         if done(&changes) {
             return Ok(changes);

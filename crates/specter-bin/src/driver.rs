@@ -493,8 +493,8 @@ mod tests {
     };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EntryKind, EntryStat, FsEvent, FsIdentity, Input,
-        OverflowScope, ProbeRequest, ProfileId, ResourceId, Stamp, StateLabel, StepOutput, Sub,
-        SubAttachAnchor, SubId, SubRef, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
+        ProbeRequest, ProfileId, ResourceId, Stamp, StateLabel, StepOutput, Sub, SubAttachAnchor,
+        SubId, SubRef, SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
@@ -3870,7 +3870,7 @@ actions    = [{{ exec = ["true"] }}]
             &dir_snapshot(&[]),
             start,
         );
-        rig.driver.reactor.watcher_mut().inject_overflow(OverflowScope::Global);
+        rig.driver.reactor.watcher_mut().inject_overflow();
 
         arm_zero_timeout(&mut rig);
         assert_eq!(rig.driver.tick(), TickOutcome::Continue);

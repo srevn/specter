@@ -32,7 +32,7 @@ use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchCount, WatchFailure, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
-use specter_core::{ClassSet, Departure, FsEvent, OverflowScope, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -275,9 +275,8 @@ impl FsWatcher for InotifyWatcher {
     /// Reads the queue to empty (`InotifyWatcher::read_queue`), then makes one event a slot of every
     /// record read since the last drain, inside a call too. A slot whose watch another took is told
     /// its departure first (`Watches::place`). An `IN_Q_OVERFLOW` — the per-instance event queue
-    /// overflowed — lifts to one [`WatcherEvent::Overflow`] with [`OverflowScope::Global`], after
-    /// the drain's other events: the engine reseeds every Profile in scope, and a reseed's whole
-    /// read covers what they said.
+    /// overflowed — lifts to one [`WatcherEvent::Overflow`], after the drain's other events: the
+    /// engine reseeds every Profile, and a reseed's whole read covers what they said.
     ///
     /// **Errors.** `EINTR` retry lives inside `ffi::read_inotify`. Any other syscall error terminates
     /// the drain before it judges a record. The caller treats any `Err` as terminal for the watcher.
@@ -304,7 +303,7 @@ impl FsWatcher for InotifyWatcher {
             out.extend(event.map(|event| WatcherEvent::Fs { resource, event }));
         });
         if mem::take(&mut self.overflowed) {
-            out.push(WatcherEvent::Overflow { scope: OverflowScope::Global });
+            out.push(WatcherEvent::Overflow);
         }
         let total = out.len() - before;
         if total > 0 {

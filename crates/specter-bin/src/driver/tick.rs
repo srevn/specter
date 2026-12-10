@@ -257,7 +257,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             .drain(..)
             .map(|watcher_event| match watcher_event {
                 WatcherEvent::Fs { resource, event } => Input::FsEvent { resource, event },
-                WatcherEvent::Overflow { scope } => Input::SensorOverflow { scope },
+                WatcherEvent::Overflow => Input::SensorOverflow,
             })
             .chain(drained.probe_responses.drain(..))
             .try_for_each(|input| self.step(input, now))

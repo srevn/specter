@@ -14,9 +14,7 @@
 
 pub mod kernel;
 
-use crate::{
-    FsWatcher, OverflowScope, Prober, WatchCount, WatchFailure, WatcherEvent, uninterrupted,
-};
+use crate::{FsWatcher, Prober, WatchCount, WatchFailure, WatcherEvent, uninterrupted};
 use slotmap::SecondaryMap;
 use specter_core::{
     ClassSet, DirMetadata, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProfileId, ResourceId,
@@ -56,13 +54,11 @@ pub struct MockFsWatcher {
     /// the null `ResourceId::default()`, which `watch` still answers placed.
     pub installed: SecondaryMap<ResourceId, MockEntry>,
     /// Per-resource events queued for delivery on the next `drain_ready` call. Drained into
-    /// [`WatcherEvent::Fs`] before any queued overflow scopes (preserves the natural "events first,
-    /// kernel signals last" ordering the bin's loop expects).
+    /// [`WatcherEvent::Fs`] before an overflow, in the order [`FsWatcher::drain_ready`] states.
     pub queued_events: Vec<(ResourceId, FsEvent)>,
-    /// Overflow scopes queued for delivery on the next `drain_ready` call
-    /// ([`Self::inject_overflow`]). Drained into [`WatcherEvent::Overflow`] **after** the
-    /// per-resource events.
-    queued_overflow: Vec<OverflowScope>,
+    /// Whether the queue overflowed since the last `drain_ready` call ([`Self::inject_overflow`]),
+    /// as the inotify watcher holds it: the drain tells it once, after the per-resource events.
+    overflowed: bool,
     /// Events the mock owes, as a backend owes what a `watch` found of another slot: handed over
     /// first at the next `drain_ready`, announced by no readiness byte ([`Self::owe`]).
     owed: Vec<(ResourceId, FsEvent)>,
@@ -98,7 +94,7 @@ impl MockFsWatcher {
         Self {
             installed: SecondaryMap::new(),
             queued_events: Vec::new(),
-            queued_overflow: Vec::new(),
+            overflowed: false,
             owed: Vec::new(),
             answers: VecDeque::new(),
             stats: BTreeMap::new(),
@@ -115,16 +111,11 @@ impl MockFsWatcher {
         self.bump_fd();
     }
 
-    /// Queue an overflow signal for delivery on the next `drain_ready` call. Drained into
-    /// [`WatcherEvent::Overflow`] **after** any queued per-resource events on the same drain,
-    /// mirroring the inotify backend's natural ordering (`Fs` events for the records preceding the
-    /// overflow marker; `Overflow` once the kernel signals the queue ran dry). Bumps the readiness
-    /// substrate so a reactor on [`AsFd::as_fd`] sees the fd transition to readable.
-    ///
-    /// Useful for engine / bin tests that need to assert the `Overflow` routing path without spinning
-    /// up a real inotify instance and stressing it past `max_queued_events`.
-    pub fn inject_overflow(&mut self, scope: OverflowScope) {
-        self.queued_overflow.push(scope);
+    /// Overflow the queue: the next `drain_ready` call tells it once, as [`WatcherEvent::Overflow`]
+    /// after any queued per-resource events, however many overflows came before it. Bumps the
+    /// readiness substrate so a reactor on [`AsFd::as_fd`] sees the fd transition to readable.
+    pub fn inject_overflow(&mut self) {
+        self.overflowed = true;
         self.bump_fd();
     }
 
@@ -209,16 +200,16 @@ impl FsWatcher for MockFsWatcher {
         //    swallows, the queued-events path below delivering still.
         let mut sink = [0u8; 64];
         while uninterrupted(|| (&self.read_fd).read(&mut sink)).is_ok_and(|count| count > 0) {}
-        // 2. Hand over what the mock owes, then drain queued events, each injection a record read.
+        // 2. Hand over what the mock owes, then the queued events and the overflow, a record each.
         let owed = std::mem::take(&mut self.owed);
         out.extend(owed.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }));
         let events = std::mem::take(&mut self.queued_events);
-        let overflow = std::mem::take(&mut self.queued_overflow);
-        let read = events.len() + overflow.len();
+        let overflowed = std::mem::take(&mut self.overflowed);
+        let read = events.len() + usize::from(overflowed);
         out.extend(
             events.into_iter().map(|(resource, event)| WatcherEvent::Fs { resource, event }),
         );
-        out.extend(overflow.into_iter().map(|scope| WatcherEvent::Overflow { scope }));
+        out.extend(overflowed.then_some(WatcherEvent::Overflow));
         Ok(read)
     }
 }
