@@ -707,6 +707,7 @@ mod tests {
     use compact_str::CompactString;
     use serde::Deserialize;
     use slotmap::KeyData;
+    use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, ClassSet, EffectScope, ProfileId, ResourceId, StateLabel, SubId,
         UnwatchableKind, WindowTrigger,
@@ -880,9 +881,11 @@ mod tests {
         let ack = serde_json::to_string(&ResponsePayload::SubscribeAck { sub: None }).unwrap();
         assert_eq!(ack, r#"{"kind":"subscribe_ack","sub":null}"#);
 
-        let ack_some =
-            serde_json::to_string(&ResponsePayload::SubscribeAck { sub: Some(WireId(7)) }).unwrap();
-        assert_eq!(ack_some, r#"{"kind":"subscribe_ack","sub":7}"#);
+        let ack_some = serde_json::to_string(&ResponsePayload::SubscribeAck {
+            sub: Some(WireId::from(key::<SubId>(7))),
+        })
+        .unwrap();
+        assert_eq!(ack_some, r#"{"kind":"subscribe_ack","sub":4294967303}"#);
 
         let disabled = serde_json::to_string(&DisabledSource::Runtime).unwrap();
         assert_eq!(disabled, r#""runtime""#);
@@ -1264,7 +1267,7 @@ mod tests {
             shown,
             Shown {
                 name: "foo".to_string(),
-                sub: 1,
+                sub: 4_294_967_297,
                 anchor: "/srv/app".to_string(),
                 state: "idle".to_string(),
                 fire_count: 3,
@@ -1285,7 +1288,7 @@ mod tests {
                 settle_ms: Some(150),
                 reaction: Some(WireReactionKind::Spawn),
                 disabled: None,
-                sub: Some(WireId(1)),
+                sub: Some(WireId::from(key::<SubId>(1))),
                 profile: Some(WireId(2)),
                 minted_by: None,
             }],
@@ -1297,7 +1300,7 @@ mod tests {
             Listed {
                 rows: vec![Row {
                     name: "foo".to_string(),
-                    sub: 1,
+                    sub: 4_294_967_297,
                     anchor: "/srv/app".to_string(),
                     state: "idle".to_string(),
                     fire_count: 3,
@@ -1425,7 +1428,7 @@ mod tests {
     fn sample_details(reaction: WireReaction) -> SubDetails {
         SubDetails {
             name: "foo".to_string(),
-            sub: WireId(1),
+            sub: WireId::from(key::<SubId>(1)),
             profile: WireId(2),
             state: None,
             anchor: None,
