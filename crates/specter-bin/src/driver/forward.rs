@@ -16,7 +16,7 @@ use super::EngineDriver;
 use super::ipc::conns::DiagnosticSub;
 use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
-use specter_core::{Diagnostic, WatchOutcome};
+use specter_core::Diagnostic;
 use specter_engine::{Engine, Input, ProbeOp, StepOutput, WatchOp, WatchResponse};
 use specter_sensor::FsWatcher;
 use std::mem;
@@ -150,13 +150,6 @@ fn apply<W: FsWatcher>(watcher: &mut W, op: WatchOp) -> Option<WatchResponse> {
     match op {
         WatchOp::Watch { resource, path, events, asker } => {
             let outcome = watcher.watch(resource, &path, events);
-            if outcome == WatchOutcome::Vanished {
-                tracing::debug!(
-                    %resource,
-                    ?path,
-                    "watch found nothing at its name, or another object since"
-                );
-            }
             Some(WatchResponse { resource, asker, outcome })
         }
         WatchOp::Unwatch { resource } => {

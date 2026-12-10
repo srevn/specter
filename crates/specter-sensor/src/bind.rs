@@ -1,9 +1,10 @@
 //! What both backends' binds share: the stat of what a descriptor is on, the look at its name once
-//! a watch is registered through it, the answers a bind gives where it places no watch, and the
-//! warning a watcher gives at its first refusal for want of a resource.
+//! a watch is registered through it, the answers a bind gives where it places no watch, and what a
+//! watcher says of an answer: a warning at its first refusal for want of a resource, and a line where
+//! a bind finds nothing at its name.
 
 use crate::{WatchFailure, WatchFailureExt, uninterrupted};
-use specter_core::{EntryStat, FsIdentity, WatchOutcome};
+use specter_core::{EntryStat, FsIdentity, ResourceId, WatchOutcome};
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
@@ -53,6 +54,18 @@ impl PressureWarning {
                 tracing::warn!(errno, "the watcher refuses watches for want of a resource");
             });
         }
+    }
+}
+
+/// Say, at debug, that `outcome`, the answer of `resource`'s bind at `path`, found nothing to watch
+/// there: no object, or another since the bind resolved the name.
+pub(crate) fn note_vanished(resource: ResourceId, path: &Path, outcome: &WatchOutcome) {
+    if *outcome == WatchOutcome::Vanished {
+        tracing::debug!(
+            %resource,
+            ?path,
+            "watch found nothing at its name, or another object since"
+        );
     }
 }
 

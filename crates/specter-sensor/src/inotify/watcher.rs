@@ -241,6 +241,7 @@ impl Watcher for InotifyWatcher {
         self.read_when_due();
         let outcome = self.bind(resource, path, events).unwrap_or_else(identity);
         self.pressure_warning.note(&outcome);
+        bind::note_vanished(resource, path, &outcome);
         outcome
     }
 
