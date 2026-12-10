@@ -534,8 +534,8 @@ impl Engine {
     /// a directory's through [`graft`], which brings the claims under `target` to it; a file anchor's
     /// leaf in place ([`specter_core::Profile::install_view_file`]), its diff of the two leaves, or
     /// of the leaf alone where the view held none, and its watch asked for again where it departed
-    /// ([`claim_departed`]). Returns what it committed; `None` where the splice could not reach
-    /// `target`, which changes nothing.
+    /// ([`claim_departed`]). Returns what it committed; `None` where the view holds no place for
+    /// it, which changes nothing.
     ///
     /// The answer's kind is the Profile's: [`Engine::certify_probe_response`] checked it.
     #[must_use]

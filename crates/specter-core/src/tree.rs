@@ -19,6 +19,7 @@ use crate::snapshot::ResourceKind;
 use crate::sub::ClassSet;
 use compact_str::CompactString;
 use slotmap::SlotMap;
+use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -469,6 +470,25 @@ impl Tree {
     #[must_use]
     pub fn name(&self, id: ResourceId) -> Option<&str> {
         Some(self.resources.get(id)?.segment.as_str())
+    }
+
+    /// The names that lead from `ancestor` down to `id`, `id`'s own last: none where `id` is
+    /// `ancestor`, and `None` where `id` lies outside it or is gone.
+    #[must_use]
+    pub fn names_between(
+        &self, ancestor: ResourceId, id: ResourceId,
+    ) -> Option<SmallVec<[&str; 8]>> {
+        let mut names = SmallVec::new();
+        let mut current = id;
+        // Each step ascends, so the walk meets `ancestor` or leaves a root within `id`'s depth: the
+        // Tree holds no cycle, and a bound here would hide one.
+        while current != ancestor {
+            let resource = self.resources.get(current)?;
+            names.push(resource.segment.as_str());
+            current = resource.parent?;
+        }
+        names.reverse();
+        Some(names)
     }
 
     /// The slot's materialised path (`Arc::clone` of the field set at construction). O(1): a slotmap
@@ -969,6 +989,28 @@ mod tests {
 
         let chain: Vec<_> = tree.ancestors(resource3).collect();
         assert_eq!(chain, vec![resource2, resource1, resource0]);
+    }
+
+    #[test]
+    fn names_between_lead_down_from_the_ancestor() {
+        let mut tree = Tree::new();
+        let d = tree.ensure_path(&tree_path("/a/b/c/d"), ResourceRole::User);
+        let a = tree.ensure_path(&tree_path("/a"), ResourceRole::User);
+        assert_eq!(tree.names_between(a, d).as_deref(), Some(&["b", "c", "d"][..]));
+        assert_eq!(tree.names_between(d, d).as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn names_between_miss_a_slot_outside_the_ancestor_or_gone() {
+        let mut tree = Tree::new();
+        let b = tree.ensure_path(&tree_path("/a/b"), ResourceRole::User);
+        let c = tree.ensure_path(&tree_path("/a/c"), ResourceRole::User);
+        let a = tree.parent(b).expect("b lies under a");
+        assert_eq!(tree.names_between(a, b).as_deref(), Some(&["b"][..]));
+        assert!(tree.names_between(b, a).is_none(), "a lies above b: its walk up leaves a root");
+        assert_eq!(tree.names_between(a, c).as_deref(), Some(&["c"][..]));
+        assert!(tree.try_reap(c));
+        assert!(tree.names_between(a, c).is_none(), "c is gone");
     }
 
     #[test]

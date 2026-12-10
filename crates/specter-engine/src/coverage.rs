@@ -115,7 +115,7 @@ pub(crate) fn classify(
     // Termination relies on the `Tree` acyclicity invariant: each `parent()` step strictly ascends,
     // so the walk reaches `anchor` or bottoms out at a root (`None`) in at most `depth(target)`
     // steps. Intentionally not depth-bounded — a defensive cap here would mask a real
-    // `Tree`-construction cycle bug instead of surfacing it (mirrors `snapshot::ancestor_chain`).
+    // `Tree`-construction cycle bug instead of surfacing it.
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut current = target;
     while current != anchor {

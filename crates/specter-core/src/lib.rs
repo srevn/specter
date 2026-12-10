@@ -66,7 +66,7 @@ pub use scan::{
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
     ResourceKind, Stamp, TreeSnapshot, UnwatchableKind, diff_dir_pair, diff_leaf, diff_tree,
-    keeping, splice, subtree_at_dir,
+    keeping, listing_at, splice,
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintNarration, MintSpec, MintState, Reaction, RemovedSub,

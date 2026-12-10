@@ -44,7 +44,7 @@ use compact_str::CompactString;
 use specter_core::{
     ActiveBurst, DirSnapshot, EntryKind, LeafEntry, PostFirePhase, PreFirePhase, ProbeCorrelation,
     ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileId, ProfileState,
-    ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind, StepOutput, subtree_at_dir,
+    ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind, StepOutput, listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -468,9 +468,10 @@ impl Engine {
                 // obligation's chains are shared with the phase that holds them, not copied.
                 _ => {
                     let scan_config = Arc::clone(profile.config_shared());
-                    let prior = profile
-                        .view_dir()
-                        .and_then(|root| subtree_at_dir(root, anchor, target, &self.tree));
+                    let prior = self
+                        .tree
+                        .names_between(anchor, target)
+                        .and_then(|names| listing_at(profile.view_dir()?, &names).cloned());
                     // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
                     // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path`
                     // — a refcount bump, not a second tree walk; otherwise resolve the anchor's own

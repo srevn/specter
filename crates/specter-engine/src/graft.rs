@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 use specter_core::{
     Baseline, ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind,
     Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, StepOutput, Tree,
-    TreeSnapshot, diff_dir_pair, splice, subtree_at_dir,
+    TreeSnapshot, diff_dir_pair, splice,
 };
 use std::sync::Arc;
 
@@ -240,27 +240,25 @@ pub(crate) fn claim_departed(
 /// it still shows that the Tree holds departed ask again ([`claim_departed`]); and install the view
 /// ([`specter_core::Profile::install_view_dir`]).
 ///
-/// Returns what it committed; `None` where the splice could not reach `target`, which changes
-/// nothing.
+/// Returns what it committed; `None` where the view holds no place for it, which changes nothing.
 #[must_use]
 pub(crate) fn graft(
     id: ProfileId, target: ResourceId, answer: &Arc<DirSnapshot>, tree: &mut Tree,
     profiles: &mut ProfileMap, out: &mut StepOutput,
 ) -> Option<Commit> {
     let profile = profiles.get(id)?;
-    let (anchor, prior) = (profile.resource(), profile.view_dir());
-    let baseline = profile.baseline();
-
-    // At `target`, the base of every release and claim, so no entry walks the path to it again.
-    let at_target = prior.and_then(|root| subtree_at_dir(root, anchor, target, tree));
-    let diff = match &at_target {
-        Some(at_target) => diff_dir_pair(at_target, answer),
-        None => Diff::all_created(answer),
-    };
-    // Before any release or claim, so a splice that cannot reach `target` leaves the Tree as it is.
-    let Some(view) = splice(prior, anchor, target, Arc::clone(answer), tree) else {
+    // Before any release or claim, so an answer the view holds no place for leaves the Tree as it is.
+    let Some((view, replaced)) = tree
+        .names_between(profile.resource(), target)
+        .and_then(|names| splice(profile.view_dir(), &names, Arc::clone(answer)))
+    else {
         out.diagnostics.push(Diagnostic::SpliceCrossedUncovered { profile: id, target });
         return None;
+    };
+    // At `target`, the base of every release and claim, so no entry walks the path to it again.
+    let diff = match replaced {
+        Some(listing) => diff_dir_pair(listing, answer),
+        None => Diff::all_created(answer),
     };
     // Releases before claims: a name whose kind changed is a delete and a create of one segment,
     // and the release reaps the old slot, so the claim takes a fresh one; claimed first, the slot
@@ -271,7 +269,7 @@ pub(crate) fn graft(
     claim_departed(id, target, tree, out);
     let commit = Commit {
         diff,
-        prior: PriorView::new(at_target.map(TreeSnapshot::Dir), baseline),
+        prior: PriorView::new(replaced.cloned().map(TreeSnapshot::Dir), profile.baseline()),
         answer: TreeSnapshot::Dir(Arc::clone(answer)),
     };
     profiles.get_mut(id)?.install_view_dir(view);
@@ -890,11 +888,11 @@ mod tests {
     fn graft_emits_diagnostic_when_path_crosses_uncovered_intermediate() {
         // Setup: Tree has root → a → b (all live slots). The Profile's view is anchored at root with
         // entry "a" stored as `DirChild::Uncovered(_)` (engine never observed below "a"). A probe
-        // response arrives for target `b`. Splice navigates the tree chain anchor→a→b successfully
-        // but cannot navigate the *snapshot*'s coverage path — `prior.find_covered_dir("a")` returns
-        // `None` because "a" is `Uncovered`, not `Covered` — so splice returns `None`. Graft must
-        // emit Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view unchanged
-        // so the anchor-rooted invariant on `Profile::view` is preserved.
+        // response arrives for target `b`. The Tree gives the names a and b, but the splice cannot
+        // navigate the *snapshot*'s coverage path — `prior.find_covered_dir("a")` returns `None`
+        // because "a" is `Uncovered`, not `Covered` — so splice returns `None`. Graft must emit
+        // Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view unchanged so
+        // the anchor-rooted invariant on `Profile::view` is preserved.
         let (mut tree, mut profiles, root, profile) = anchor(false);
         let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         tree.set_kind(a, ResourceKind::Dir);

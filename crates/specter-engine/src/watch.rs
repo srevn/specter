@@ -18,8 +18,7 @@ use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMetadata, EntryKind,
     EntryNote, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId,
-    StepOutput, Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
-    subtree_at_dir,
+    StepOutput, Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -368,13 +367,9 @@ impl Engine {
                 TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_metadata(), bound),
             }),
             Viewer::Entry(_) => {
-                let listing = subtree_at_dir(
-                    profile.view_dir()?,
-                    profile.resource(),
-                    self.tree.parent(resource)?,
-                    &self.tree,
-                )?;
-                Some(match listing.entries().get(self.tree.name(resource)?)? {
+                let names = self.tree.names_between(profile.resource(), resource)?;
+                let (name, above) = names.split_last()?;
+                Some(match listing_at(profile.view_dir()?, above)?.entries().get(*name)? {
                     ChildEntry::Leaf(leaf) => ViewVerdict::leaf(leaf, bound),
                     ChildEntry::Dir(DirChild::Covered(entry_listing)) => {
                         ViewVerdict::dir(entry_listing.root_metadata(), bound)

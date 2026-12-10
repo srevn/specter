@@ -12,10 +12,8 @@
 //!   the directory (beyond `max_depth`, cross-filesystem, a chain terminus); `Denied` that the shape
 //!   lists it and the walk could not read it. The sum makes the discrimination structural rather
 //!   than `Option`-tagged.
-//! - A `DirSnapshot` carries no engine-side identity. The walker speaks paths; the engine speaks
-//!   resources; navigation helpers ([`subtree_at_dir`], [`TreeSnapshot::subtree_at`]) take an
-//!   explicit `anchor: ResourceId` so the caller's anchor invariant lives at the call site rather
-//!   than as a stamp on the wire payload.
+//! - A `DirSnapshot` carries no engine-side identity: a place in one is the names that lead there
+//!   from its root ([`listing_at`], [`splice`]), which its caller hands in.
 //!
 //! ## Hashing
 //!
@@ -58,9 +56,7 @@
 use crate::burst::PathSet;
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::hash::{hasher_128, put_systemtime_into};
-use crate::ids::ResourceId;
 use crate::inode::{FsIdentity, encode_into};
-use crate::tree::Tree;
 use compact_str::CompactString;
 use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;
@@ -746,28 +742,6 @@ impl TreeSnapshot {
             Self::File(leaf) => leaf.leaf_hash(),
         }
     }
-
-    /// Walk this snapshot down to the directory at `target`, following the segment chain
-    /// `tree.parent(target) → ... → anchor`. Returns `None` for any of:
-    ///
-    /// - `TreeSnapshot::File` (no recursion possible).
-    /// - `target` outside `anchor`'s subtree (the parent walk bottoms out before reaching `anchor`).
-    /// - The chain crosses a `Leaf`, or a directory the snapshot holds no listing of
-    ///   (`DirChild::Uncovered(_)` / `DirChild::Denied(_)`).
-    /// - Any segment fails to resolve via `tree.name` (slot reaped).
-    ///
-    /// `anchor` is the engine-side `ResourceId` the caller knows the snapshot is rooted at — for
-    /// [`crate::Profile::view`], this is `profile.resource`. Navigation uses `&Tree` exclusively;
-    /// `DirSnapshot` carries no engine identity of its own.
-    #[must_use]
-    pub fn subtree_at(
-        &self, anchor: ResourceId, target: ResourceId, tree: &Tree,
-    ) -> Option<Arc<DirSnapshot>> {
-        match self {
-            Self::Dir(root) => subtree_at_dir(root, anchor, target, tree),
-            Self::File(_) => None,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -853,161 +827,74 @@ fn hash_dir(fs_id: FsIdentity, entries: &BTreeMap<CompactString, ChildEntry>) ->
 }
 
 // ---------------------------------------------------------------------------
-// subtree_at_dir
+// listing_at
 // ---------------------------------------------------------------------------
 
-/// Descend from `root` (a Dir-shaped anchor snapshot) by following the segment chain to `target`
-/// and return the matching subtree (or `None` if navigation cannot reach `target`).
-///
-/// Same semantics as [`TreeSnapshot::subtree_at`] but typed for the Dir-only call sites — graft /
-/// splice plumbing — so they avoid the `TreeSnapshot::Dir(Arc::clone(root))` wrapper required to
-/// reach the `&TreeSnapshot`-keyed entry point. The `Arc::clone` at `chain.len() == 1` (target ==
-/// anchor) is intrinsic: the return type owns an `Arc<DirSnapshot>`, and at depth 1 we can either
-/// clone the input or have a degenerate path that consumes it. Cloning keeps the helper
-/// non-consuming.
-///
-/// `anchor` is supplied by the caller — typically `profile.resource` for navigation off
-/// [`crate::Profile::view`]. The snapshot itself carries no engine identity; navigation is
-/// `&Tree`-driven from `anchor` down to `target`.
-///
-/// `None` arms:
-/// - `target` is outside `anchor`'s tree subtree (ancestor walk bottoms out before reaching
-///   `anchor`).
-/// - The chain crosses a [`ChildEntry::Leaf`] (snapshot identity flip at an intermediate segment).
-/// - The chain crosses a directory the snapshot holds no listing of ([`DirChild::Uncovered`] or
-///   [`DirChild::Denied`]).
-/// - Any segment fails to resolve via [`Tree::name`] (slot reaped).
+/// The listing `names` lead to from `root`, borrowed; `None` where one of them is no directory the
+/// listing above it lists.
 #[must_use]
-pub fn subtree_at_dir(
-    root: &Arc<DirSnapshot>, anchor: ResourceId, target: ResourceId, tree: &Tree,
-) -> Option<Arc<DirSnapshot>> {
-    let chain = ancestor_chain(target, anchor, tree)?;
-
-    // Descend from `root` by following segment names. `chain[0] == anchor` matches `root` already,
-    // so we start at `chain[1]`. Any non-covered intermediate (Leaf, Uncovered / Denied Dir, or
-    // missing entry) yields None via `find_covered_dir`'s unified gate.
-    let mut listing: Arc<DirSnapshot> = Arc::clone(root);
-    for &id in chain.iter().skip(1) {
-        let name = tree.name(id)?;
-        let next = listing.find_covered_dir(name)?;
-        listing = Arc::clone(next);
-    }
-    Some(listing)
-}
-
-/// Walk `tree.parent` from `target` up to `anchor` and return the inclusive chain `[anchor, mid_1,
-/// ..., target]`. Returns `None` when `target` is not in `anchor`'s subtree (the parent walk bottoms
-/// out before reaching `anchor`).
-///
-/// Sole helper for navigation that needs to follow the path from an anchor down to one of its
-/// descendants — [`subtree_at_dir`] consumes it as the descent guide for snapshot navigation;
-/// [`splice`] consumes it to know which intermediate `DirSnapshot`s need rebuilding.
-///
-/// Termination relies on the [`Tree`] acyclicity invariant: each `tree.parent` step strictly ascends,
-/// so the walk reaches `anchor` or bottoms out at a root (`None`) in at most `depth(target)` steps.
-/// The loop is intentionally not depth-bounded here — the bound is a property of [`Tree`]
-/// construction, not a guard this hot path re-checks.
-fn ancestor_chain(
-    target: ResourceId, anchor: ResourceId, tree: &Tree,
-) -> Option<SmallVec<[ResourceId; 8]>> {
-    let mut chain: SmallVec<[ResourceId; 8]> = SmallVec::new();
-    let mut current = target;
-    loop {
-        chain.push(current);
-        if current == anchor {
-            chain.reverse();
-            return Some(chain);
-        }
-        current = tree.parent(current)?;
-    }
+pub fn listing_at<'a>(root: &'a Arc<DirSnapshot>, names: &[&str]) -> Option<&'a Arc<DirSnapshot>> {
+    names.iter().try_fold(root, |listing, name| listing.find_covered_dir(name))
 }
 
 // ---------------------------------------------------------------------------
 // splice
 // ---------------------------------------------------------------------------
 
-/// Tree-zipper splice that replaces the subtree at `target` within a Dir-shaped prior.
+/// `prior` with `replacement` at `names`, whatever its hash, and the listing `prior` held there;
+/// `None` where a name on the way is no directory `prior` lists.
 ///
-/// Produces a new view whose subtree at `target` is `replacement`, whatever its hash: the hash leaves
-/// a directory's stamp out, and a stamp left behind would have every later walk read that directory
-/// again. Off-path subtrees are shared with `prior` via `Arc`, and at most `depth(target)`
-/// `DirSnapshot`s are rebuilt along the path-to-anchor — none where `replacement` is `prior`'s own
-/// listing at `target`, as a walk hands back where it stood on that listing or read the directory
-/// and found it as held: the view is then `prior` itself.
+/// With no `prior`, `replacement` stands at no names alone: a view is placed whole at its root, and
+/// nothing is replaced.
 ///
-/// `anchor` is the Profile's anchor `ResourceId` — the engine-side identity the caller knows `prior`
-/// is rooted at. It drives `ancestor_chain`'s walk and isn't compared against any snapshot field;
-/// the wire payload is path-and-content only.
-///
-/// Returns `replacement` itself where `prior` is `None` (first graft) or `target` is the anchor;
-/// `None` where `target` lies outside `anchor`'s subtree, or the path from `anchor` to `target`
-/// crosses a directory the snapshot holds no listing of, a missing entry, or a `Leaf`. Neither is
-/// reachable through legitimate filesystem state: the engine roots every probe at a directory `prior`
-/// lists.
+/// The hash leaves a directory's stamp out, and a stamp left behind would have every later walk read
+/// that directory again. Off the way, `prior`'s listings are shared by `Arc`; on it, one listing a
+/// name is rebuilt — none where `replacement` is the listing `prior` holds at `names`, as a walk
+/// hands back where it stood on that listing or read the directory and found it as held: the view
+/// is then `prior` itself.
 #[must_use]
-pub fn splice(
-    prior: Option<&Arc<DirSnapshot>>, anchor: ResourceId, target: ResourceId,
-    replacement: Arc<DirSnapshot>, tree: &Tree,
-) -> Option<Arc<DirSnapshot>> {
+pub fn splice<'a>(
+    prior: Option<&'a Arc<DirSnapshot>>, names: &[&str], replacement: Arc<DirSnapshot>,
+) -> Option<(Arc<DirSnapshot>, Option<&'a Arc<DirSnapshot>>)> {
     match prior {
-        None => Some(replacement),
-        Some(root) => splice_dir_prior(root, anchor, target, replacement, tree),
+        Some(prior) => {
+            let (view, replaced) = splice_dir(prior, names, replacement)?;
+            Some((view, Some(replaced)))
+        }
+        None => names.is_empty().then_some((replacement, None)),
     }
 }
 
-/// Dir-prior splice path. Extracted so [`splice`]'s top-level match reads as one branch per `prior`
-/// shape rather than mixing Dir-only flow into the dispatcher.
-fn splice_dir_prior(
-    root: &Arc<DirSnapshot>, anchor: ResourceId, target: ResourceId, replacement: Arc<DirSnapshot>,
-    tree: &Tree,
-) -> Option<Arc<DirSnapshot>> {
-    if target == anchor {
-        return Some(replacement);
-    }
-
-    // `None` where the target is outside anchor's tree subtree. Wholesale-replacing with
-    // `replacement` would leave `Profile::view` rooted at `target` (not anchor) and violate the
-    // snapshot navigation invariants.
-    let chain = ancestor_chain(target, anchor, tree)?;
-
-    // chain is [anchor, mid_1, ..., mid_k, target]; we already consumed the anchor as `root`, so
-    // descend with chain[1..].
-    splice_dir(root, &chain[1..], replacement, tree)
-}
-
-/// Recursive splice helper. Returns this level rebuilt around its spliced child, or `prior` itself
-/// where that child is the one `prior` lists; `None` where `prior` holds no listing under the next
-/// segment's name (the entry is absent, a `Leaf`, or a `DirChild::Uncovered` / `DirChild::Denied`).
+/// [`splice`] below `prior`, a listing the view holds: `prior` rebuilt around `replacement` at
+/// `names`, or `prior` itself where the listing there is `replacement`; and the listing replaced.
 ///
-/// **Performance.** Each ancestor on the path-to-anchor clones its `BTreeMap<CompactString,
-/// ChildEntry>` to install one updated slot — `O(Σ fanout_per_ancestor)` per splice, plus one
-/// `hash_dir` fold per rebuilt ancestor. Worst-case for a 1000-entry directory at depth-3 splice:
-/// ~3000 `ChildEntry` clones plus the `BTreeMap`'s interior-node allocs (4-8 entries per node ⇒ ~150
-/// node allocs per level).
-fn splice_dir(
-    prior: &Arc<DirSnapshot>, rest: &[ResourceId], replacement: Arc<DirSnapshot>, tree: &Tree,
-) -> Option<Arc<DirSnapshot>> {
-    let Some((&next, deeper)) = rest.split_first() else {
-        return Some(replacement);
+/// **Performance.** Each listing on the way clones its `BTreeMap<CompactString, ChildEntry>` to
+/// install one updated entry — `O(Σ fanout)` over the way per splice, plus one `hash_dir` fold per
+/// rebuilt listing. Worst-case for a 1000-entry directory at depth-3 splice: ~3000 `ChildEntry`
+/// clones plus the `BTreeMap`'s interior-node allocs (4-8 entries per node ⇒ ~150 node allocs per
+/// level).
+fn splice_dir<'a>(
+    prior: &'a Arc<DirSnapshot>, names: &[&str], replacement: Arc<DirSnapshot>,
+) -> Option<(Arc<DirSnapshot>, &'a Arc<DirSnapshot>)> {
+    let Some((name, below)) = names.split_first() else {
+        return Some((replacement, prior));
     };
-    let name = tree.name(next)?;
-    // We don't synthesise empty intermediates — that would lie to `dir_hash`; the engine keeps its
-    // prior view and converges on the next probe.
-    let old_child: Arc<DirSnapshot> = Arc::clone(prior.find_covered_dir(name)?);
-    let new_child = splice_dir(&old_child, deeper, replacement, tree)?;
-    if Arc::ptr_eq(&new_child, &old_child) {
-        return Some(Arc::clone(prior));
+    // No listing is made up for a directory the view does not list: it would lie to `dir_hash`.
+    let held = prior.find_covered_dir(name)?;
+    let (child, replaced) = splice_dir(held, below, replacement)?;
+    if Arc::ptr_eq(&child, held) {
+        return Some((Arc::clone(prior), replaced));
     }
 
     // `prior.find_covered_dir(name)` above proved the key exists, so we mutate the cloned entry in
     // place — `BTreeMap::insert(K, V)` would drop a fresh `CompactString::new(name)` on the floor
     // here (insert updates the value but never the key when the key was already present in the map).
-    let mut new_entries = prior.entries.clone();
-    *new_entries.get_mut(name).expect(
-        "entry at `name` is present in `new_entries` because the prior \
+    let mut entries = prior.entries.clone();
+    *entries.get_mut(*name).expect(
+        "entry at `name` is present in `entries` because the prior \
          `find_covered_dir(name)` resolution succeeded above",
-    ) = ChildEntry::Dir(DirChild::Covered(new_child));
-    Some(Arc::new(DirSnapshot::new(prior.root_metadata, new_entries)))
+    ) = ChildEntry::Dir(DirChild::Covered(child));
+    Some((Arc::new(DirSnapshot::new(prior.root_metadata, entries)), replaced))
 }
 
 // ---------------------------------------------------------------------------
@@ -1561,14 +1448,11 @@ fn compose_relative(prefix: &str, name: &CompactString) -> CompactString {
 mod tests {
     use super::{
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, PriorDir,
-        TreeSnapshot, diff_dir_pair, diff_tree, keeping, splice, subtree_at_dir,
+        TreeSnapshot, diff_dir_pair, diff_tree, keeping, listing_at, splice,
     };
     use crate::burst::PathSet;
     use crate::diff::{Diff, EntryRef, Rename};
-    use crate::ids::ResourceId;
     use crate::inode::FsIdentity;
-    use crate::resource::ResourceRole;
-    use crate::tree::Tree;
     use compact_str::CompactString;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
@@ -1624,25 +1508,6 @@ mod tests {
             }
             ChildEntry::Leaf(_) => panic!("expected Dir entry, got Leaf"),
         }
-    }
-
-    /// Build a chain `anchor → a → b → c → ...` in the given Tree, returning the leaf id along with
-    /// each level's id. Each segment becomes a `User` role; this matches what `Tree::ensure_path`
-    /// does for the leaf, and is fine for tests that don't rely on the role distinction.
-    fn ensure_chain(tree: &mut Tree, segments: &[&str]) -> Vec<ResourceId> {
-        let mut ids = Vec::with_capacity(segments.len());
-        let mut current: Option<ResourceId> = None;
-        for segment in segments {
-            let id = match current {
-                None => tree.ensure_root(segment, ResourceRole::User),
-                Some(parent) => tree
-                    .ensure_child(parent, segment, ResourceRole::User)
-                    .expect("test live parent"),
-            };
-            ids.push(id);
-            current = Some(id);
-        }
-        ids
     }
 
     // ---------------------------------------------------------------------------
@@ -2119,187 +1984,53 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // TreeSnapshot::subtree_at
+    // listing_at
     // ---------------------------------------------------------------------------
 
-    /// Build a 4-level snapshot anchor → a → b → c, in lock-step with a Tree. Returns (snapshot,
-    /// tree, ids). Ids is `[anchor, a, b, c]`.
-    fn build_4_level_tree() -> (TreeSnapshot, Tree, Vec<ResourceId>) {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a", "b", "c"]);
-
-        // c (leaf dir, no children)
-        let snapshot_c = make_dir(metadata(4, 4, 0), BTreeMap::new());
-        // b contains c
-        let mut entries_b = BTreeMap::new();
-        entries_b.insert(name("c"), dir(4, 0, Some(Arc::clone(&snapshot_c))));
-        let snapshot_b = make_dir(metadata(3, 3, 0), entries_b);
-        // a contains b
-        let mut entries_a = BTreeMap::new();
-        entries_a.insert(name("b"), dir(3, 0, Some(Arc::clone(&snapshot_b))));
-        let snapshot_a = make_dir(metadata(2, 2, 0), entries_a);
-        // anchor contains a + a sibling leaf for off-path testing
-        let mut root_entries = BTreeMap::new();
-        root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
-        root_entries.insert(name("z_leaf"), ChildEntry::Leaf(leaf(EntryKind::File, 99, 1, 99, 0)));
-        let root = make_dir(metadata(1, 1, 0), root_entries);
-
-        (TreeSnapshot::Dir(root), tree, ids)
-    }
-
+    /// Names lead through the directories a snapshot lists, and no other, to the listing it holds
+    /// there by its own allocation: at no names, the root.
     #[test]
-    fn subtree_at_anchor_returns_root() {
-        let (snapshot, tree, ids) = build_4_level_tree();
-        let anchor = ids[0];
-        let got = snapshot.subtree_at(anchor, anchor, &tree).expect("anchor resolves");
-        if let TreeSnapshot::Dir(root) = &snapshot {
-            assert!(Arc::ptr_eq(&got, root));
-        } else {
-            panic!("expected Dir snapshot");
-        }
-    }
-
-    #[test]
-    fn subtree_at_one_level_deep() {
-        let (snapshot, tree, ids) = build_4_level_tree();
-        let anchor = ids[0];
-        let a = ids[1];
-        let got = snapshot.subtree_at(anchor, a, &tree).expect("a resolves");
-        assert!(got.entries().contains_key("b"));
-    }
-
-    #[test]
-    fn subtree_at_three_levels_deep() {
-        let (snapshot, tree, ids) = build_4_level_tree();
-        let anchor = ids[0];
-        let c = ids[3];
-        let got = snapshot.subtree_at(anchor, c, &tree).expect("c resolves");
-        assert!(got.entries().is_empty());
-    }
-
-    #[test]
-    fn subtree_at_returns_arc_ptr_eq_with_internal_subtree() {
-        let (snapshot, tree, ids) = build_4_level_tree();
-        let anchor = ids[0];
-        let b = ids[2];
-        let got = snapshot.subtree_at(anchor, b, &tree).expect("b resolves");
-        if let TreeSnapshot::Dir(root) = &snapshot {
-            let internal_a = dir_subtree(root.entries().get("a").unwrap());
-            let internal_b = dir_subtree(internal_a.entries().get("b").unwrap());
-            assert!(Arc::ptr_eq(&got, internal_b));
-        } else {
-            panic!("expected Dir snapshot");
-        }
-    }
-
-    #[test]
-    fn subtree_at_target_outside_anchor_returns_none() {
-        let (snapshot, mut tree, ids) = build_4_level_tree();
-        let anchor = ids[0];
-        // Add a sibling root with no relation to the anchor's chain.
-        let stranger = tree.ensure_root("stranger", ResourceRole::User);
-        assert!(snapshot.subtree_at(anchor, stranger, &tree).is_none());
-    }
-
-    #[test]
-    fn subtree_at_target_path_through_leaf_returns_none() {
-        let (snapshot, mut tree, ids) = build_4_level_tree();
-        let anchor = ids[0];
-        // Descend into z_leaf (a Leaf entry) — chain anchor → z_leaf — and ask for a child *of*
-        // z_leaf, which is impossible in tree terms. Synthesise a tree id under z_leaf to drive the
-        // path.
-        let z_leaf =
-            tree.ensure_child(anchor, "z_leaf", ResourceRole::User).expect("test live parent");
-        let inside_leaf =
-            tree.ensure_child(z_leaf, "inside", ResourceRole::User).expect("test live parent");
-        assert!(
-            snapshot.subtree_at(anchor, inside_leaf, &tree).is_none(),
-            "chain through Leaf must yield None",
-        );
-    }
-
-    #[test]
-    fn subtree_at_target_path_through_uncovered_returns_none() {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
-        let anchor = ids[0];
-        let a = ids[1];
-        let b = ids[2];
-
-        // TreeSnapshot represents anchor with `a` as `DirChild::Uncovered(_)` — the walker stored
-        // "a" but did not recurse. Asking for `b` (under uncovered `a`) must return None.
-        let mut root_entries = BTreeMap::new();
-        root_entries.insert(name("a"), dir(2, 0, None));
-        let root = make_dir(metadata(1, 1, 0), root_entries);
-        let snapshot = TreeSnapshot::Dir(root);
-        assert!(snapshot.subtree_at(anchor, a, &tree).is_none());
-        assert!(snapshot.subtree_at(anchor, b, &tree).is_none());
-    }
-
-    #[test]
-    fn subtree_at_stale_target_returns_none() {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a"]);
-        let anchor = ids[0];
-        let a = ids[1];
-        let stale = a;
-
-        // Build snapshot with anchor → a (no subtree).
-        let mut root_entries = BTreeMap::new();
-        root_entries.insert(name("a"), dir(2, 0, None));
-        let root = make_dir(metadata(1, 1, 0), root_entries);
-        let snapshot = TreeSnapshot::Dir(root);
-
-        // Vacate a and try to reap (children=0, profiles=0 ⇒ reaps clean).
-        let reaped = tree.try_reap(a);
-        assert!(reaped, "a is reapable in this fixture");
-        // Now stale is a fresh-looking id with no live slot.
-        assert!(snapshot.subtree_at(anchor, stale, &tree).is_none());
-    }
-
-    #[test]
-    fn subtree_at_file_snapshot_returns_none() {
-        let snapshot = TreeSnapshot::File(leaf(EntryKind::File, 0, 0, 0, 0));
-        let mut tree = Tree::new();
-        let id = tree.ensure_root("anything", ResourceRole::User);
-        assert!(snapshot.subtree_at(id, id, &tree).is_none());
+    fn listing_at_leads_through_the_listed_directories_alone() {
+        let c = listing(4, []);
+        let b = listing(3, [("c", dir(4, 0, Some(Arc::clone(&c))))]);
+        let a = listing(2, [("b", dir(3, 0, Some(b)))]);
+        let root = listing(1, [("a", dir(2, 0, Some(a))), ("u", dir(5, 0, None))]);
+        assert!(Arc::ptr_eq(listing_at(&root, &[]).expect("the root"), &root));
+        assert!(Arc::ptr_eq(listing_at(&root, &["a", "b", "c"]).expect("`c` is listed"), &c));
+        assert!(listing_at(&root, &["u", "c"]).is_none(), "below a boundary");
     }
 
     // ---------------------------------------------------------------------------
     // splice
     // ---------------------------------------------------------------------------
 
+    /// With no view, an answer is placed whole at no names, replacing nothing, and below them
+    /// nowhere.
     #[test]
-    fn splice_no_prior_returns_replacement() {
-        let mut tree = Tree::new();
-        let id = tree.ensure_root("anchor", ResourceRole::User);
+    fn splice_with_no_prior_places_the_answer_at_its_root_alone() {
         let replacement = make_dir(metadata(1, 1, 0), BTreeMap::new());
-        let new_root =
-            splice(None, id, id, Arc::clone(&replacement), &tree).expect("the answer is placed");
-        assert!(Arc::ptr_eq(&new_root, &replacement));
+        let (view, replaced) =
+            splice(None, &[], Arc::clone(&replacement)).expect("the answer is placed");
+        assert!(Arc::ptr_eq(&view, &replacement));
+        assert!(replaced.is_none());
+        assert!(splice(None, &["a"], replacement).is_none());
     }
 
     /// At the anchor the answer is the view, whatever its hash: here one equal to the prior's, its
     /// stamp moved.
     #[test]
     fn splice_at_anchor_replaces_root() {
-        let mut tree = Tree::new();
-        let id = tree.ensure_root("anchor", ResourceRole::User);
         let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
         let replacement = make_dir(metadata(2, 1, 0), BTreeMap::new());
         assert_eq!(prior.dir_hash(), replacement.dir_hash());
-        let new_root = splice(Some(&prior), id, id, Arc::clone(&replacement), &tree)
-            .expect("the answer is placed");
-        assert!(Arc::ptr_eq(&new_root, &replacement));
+        let (view, replaced) =
+            splice(Some(&prior), &[], Arc::clone(&replacement)).expect("the answer is placed");
+        assert!(Arc::ptr_eq(&view, &replacement));
+        assert!(Arc::ptr_eq(replaced.expect("the prior's root"), &prior));
     }
 
     #[test]
     fn splice_one_level_deep_off_path_arc_ptr_eq() {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a"]);
-        let anchor = ids[0];
-        let a = ids[1];
-
         // Sibling subtree "off_path"; we'll splice at `a` and assert the sibling's Arc inside the
         // rebuilt root is the *same* Arc as before.
         let off_path = make_dir(metadata(99, 99, 0), BTreeMap::new());
@@ -2316,26 +2047,17 @@ mod tests {
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
         let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
         assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-        let new_root =
-            splice(Some(&root), anchor, a, replacement, &tree).expect("the answer is placed");
+        let (new_root, replaced) =
+            splice(Some(&root), &["a"], replacement).expect("the answer is placed");
         let off_path_after = dir_subtree(new_root.entries().get("off_path").unwrap());
         assert!(Arc::ptr_eq(off_path_after, &off_path), "off-path sibling Arc preserved");
+        assert!(Arc::ptr_eq(replaced.expect("`a`'s listing"), &prior_a));
     }
 
     #[test]
     fn splice_three_levels_deep_off_path_arc_ptr_eq() {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a", "b", "c"]);
-        let anchor = ids[0];
-        let a = ids[1];
-        let c = ids[3];
-
         // Build a sibling "top_sib" under anchor, and "mid_sib" under a, to assert spine-rebuild
         // preserves both.
-        let _top_sib =
-            tree.ensure_child(anchor, "top_sib", ResourceRole::User).expect("test live parent");
-        let _mid_sib =
-            tree.ensure_child(a, "mid_sib", ResourceRole::User).expect("test live parent");
         let top_sib = make_dir(metadata(91, 91, 0), BTreeMap::new());
         let mid_sib = make_dir(metadata(92, 92, 0), BTreeMap::new());
 
@@ -2353,23 +2075,20 @@ mod tests {
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
         let replacement_c = make_dir(metadata(40, 4, 0), BTreeMap::new());
-        let new_root =
-            splice(Some(&root), anchor, c, replacement_c, &tree).expect("the answer is placed");
+        let (new_root, replaced) =
+            splice(Some(&root), &["a", "b", "c"], replacement_c).expect("the answer is placed");
         let top_sib_after = dir_subtree(new_root.entries().get("top_sib").unwrap());
         assert!(Arc::ptr_eq(top_sib_after, &top_sib), "top-level sibling Arc preserved");
         let new_a = dir_subtree(new_root.entries().get("a").unwrap());
         let mid_sib_after = dir_subtree(new_a.entries().get("mid_sib").unwrap());
         assert!(Arc::ptr_eq(mid_sib_after, &mid_sib), "mid-level sibling Arc preserved");
+        assert!(Arc::ptr_eq(replaced.expect("`c`'s listing"), &prior_c));
     }
 
     /// An answer that is the view's own listing at the target, as a walk hands back where nothing
     /// changed there, rebuilds nothing: the view is the prior itself.
     #[test]
     fn splice_of_the_views_own_listing_keeps_the_view() {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
-        let anchor = ids[0];
-        let b = ids[2];
         let snapshot_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
         let mut entries_a = BTreeMap::new();
         entries_a.insert(name("b"), dir(3, 0, Some(Arc::clone(&snapshot_b))));
@@ -2378,17 +2097,13 @@ mod tests {
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
-        let new_root =
-            splice(Some(&root), anchor, b, snapshot_b, &tree).expect("the answer is placed");
+        let (new_root, _) =
+            splice(Some(&root), &["a", "b"], snapshot_b).expect("the answer is placed");
         assert!(Arc::ptr_eq(&new_root, &root));
     }
 
     #[test]
     fn splice_replacement_changes_dir_hash_uncached_recompute_correct() {
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a"]);
-        let anchor = ids[0];
-        let a = ids[1];
         let prior_a = make_dir(metadata(2, 2, 0), BTreeMap::new());
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))));
@@ -2401,40 +2116,22 @@ mod tests {
         replacement_entries
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
         let replacement_a = make_dir(metadata(2, 2, 0), replacement_entries);
-        let new_root =
-            splice(Some(&root), anchor, a, replacement_a, &tree).expect("the answer is placed");
+        let (new_root, _) =
+            splice(Some(&root), &["a"], replacement_a).expect("the answer is placed");
         // The new root must have a fresh dir_hash that differs from prior.
         assert_ne!(new_root.dir_hash(), prior_root_hash);
-    }
-
-    #[test]
-    fn splice_target_outside_observed_returns_none() {
-        // Target is in the Tree but outside the prior anchor's subtree, so splice returns `None`
-        // rather than wholesale-replacing with `replacement` (which would corrupt the root).
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor"]);
-        let anchor = ids[0];
-        let stranger = tree.ensure_root("stranger", ResourceRole::User);
-        let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
-        let replacement = make_dir(metadata(2, 2, 0), BTreeMap::new());
-        assert!(splice(Some(&prior), anchor, stranger, replacement, &tree).is_none());
     }
 
     #[test]
     fn splice_target_chain_through_uncovered_returns_none() {
         // Snapshot has anchor → a, but a's subtree is None (uncovered). The splice path reaches the
         // uncovered intermediate and cannot navigate further: `None`.
-        let mut tree = Tree::new();
-        let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
-        let anchor = ids[0];
-        let b = ids[2];
-
         let mut root_entries = BTreeMap::new();
         root_entries.insert(name("a"), dir(2, 0, None));
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
         let replacement_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
-        assert!(splice(Some(&root), anchor, b, replacement_b, &tree).is_none());
+        assert!(splice(Some(&root), &["a", "b"], replacement_b).is_none());
     }
 
     // ---------------------------------------------------------------------------
@@ -3785,20 +3482,12 @@ mod tests {
             leaf_size in 1u64..10,
             sibling_count in 0usize..4,
         ) {
-            let mut tree = Tree::new();
-            let ids = ensure_chain(&mut tree, &["anchor", "a"]);
-            let anchor = ids[0];
-            let a = ids[1];
-
             let prior_a = make_dir(metadata(2, 2, 0), BTreeMap::new());
             let mut root_entries = BTreeMap::new();
             root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&prior_a))));
             let mut siblings: Vec<Arc<DirSnapshot>> = Vec::new();
             for index in 0..sibling_count {
                 let sib_name = format!("sib_{index}");
-                let _sib = tree
-                    .ensure_child(anchor, &sib_name, ResourceRole::User)
-                    .expect("test live parent");
                 let sib = make_dir(
                     metadata(50 + index as u64, 50 + index as u64, 0),
                     BTreeMap::new(),
@@ -3819,8 +3508,8 @@ mod tests {
             );
             let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
             prop_assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-            let new_root =
-                splice(Some(&root), anchor, a, replacement, &tree).expect("the answer is placed");
+            let (new_root, _) =
+                splice(Some(&root), &["a"], replacement).expect("the answer is placed");
             for (index, sib) in siblings.iter().enumerate() {
                 let key = format!("sib_{index}");
                 let after = dir_subtree(new_root.entries().get(key.as_str()).unwrap());
@@ -3828,18 +3517,13 @@ mod tests {
             }
         }
 
-        /// splice(prior, anchor, target, replacement) ⇒ subtree_at(target) is replacement, whatever
-        /// its hash: a file added, or no entry changed and its stamp moved or not.
+        /// splice(prior, names, replacement) ⇒ listing_at(names) is replacement, whatever its hash:
+        /// a file added, or no entry changed and its stamp moved or not.
         #[test]
-        fn prop_splice_then_subtree_at_returns_replacement(
+        fn prop_splice_then_listing_at_returns_replacement(
             stamp_secs in 3u64..50,
             file in proptest::option::of(1u64..50),
         ) {
-            let mut tree = Tree::new();
-            let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
-            let anchor = ids[0];
-            let b = ids[2];
-
             let prior_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
             let snapshot_a = make_dir(
                 metadata(2, 2, 0),
@@ -3854,10 +3538,10 @@ mod tests {
                 .into_iter()
                 .collect();
             let replacement = make_dir(metadata(stamp_secs, 3, 0), entries);
-            let view = splice(Some(&root), anchor, b, Arc::clone(&replacement), &tree)
+            let (view, _) = splice(Some(&root), &["a", "b"], Arc::clone(&replacement))
                 .expect("the answer is placed");
-            let got = subtree_at_dir(&view, anchor, b, &tree).expect("b resolves after splice");
-            prop_assert!(Arc::ptr_eq(&got, &replacement));
+            let got = listing_at(&view, &["a", "b"]).expect("b resolves after splice");
+            prop_assert!(Arc::ptr_eq(got, &replacement));
         }
     }
 }
