@@ -959,16 +959,32 @@ mod tests {
     }
 
     /// `docs/control.md`'s *Lines* holds one row for each tag the stream carries, in the order of
-    /// their names, so a line added, renamed or removed moves the reference with it.
+    /// their names, and a row's Level names each level the tag's pinned lines say and no other, so
+    /// a line added, renamed or removed, or a level moved, moves the reference with it.
     #[test]
     fn the_reference_says_what_each_line_means() {
         let reference = include_str!("../../../../docs/control.md");
         let lines = reference.split("\n## Lines\n").nth(1).expect("control.md has its Lines");
         let table = lines.split("\n## ").next().expect("Lines ends at the next section");
-        let tags: Vec<&str> =
-            table.lines().filter_map(|row| row.strip_prefix("| `")?.split('`').next()).collect();
+        let rows: Vec<(&str, &str)> = table
+            .lines()
+            .filter_map(|row| {
+                let (tag, cells) = row.strip_prefix("| `")?.split_once("` | ")?;
+                Some((tag, cells.split_once(" | ")?.0))
+            })
+            .collect();
         let mut known: Vec<&str> = LineBody::tags().collect();
         known.sort_unstable();
-        assert_eq!(tags, known);
+        assert_eq!(rows.iter().map(|&(tag, _)| tag).collect::<Vec<_>>(), known);
+        let pinned = stream_lines();
+        for (tag, cell) in rows {
+            for level in WireLevel::ALL {
+                let named = cell.split([' ', ',']).any(|word| word == level.as_str());
+                let said = pinned
+                    .iter()
+                    .any(|(line, _)| line["diag"] == tag && line["level"] == level.as_str());
+                assert_eq!(named, said, "`{tag}` at {level}: its Level is `{cell}`");
+            }
+        }
     }
 }
