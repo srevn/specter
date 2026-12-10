@@ -105,40 +105,6 @@ crate::words!(ProfileStateDiscriminant {
     ActivePostFire: "active_post_fire"
 });
 
-/// Structural cause behind a [`Diagnostic::SpliceCrossedUncovered`] emission.
-///
-/// Demuxes an otherwise-defensive diagnostic into operator-actionable classes without the operator
-/// having to re-trace the failure site. One variant per structural failure mode inside
-/// `splice_dir_prior` / `splice_dir`:
-///
-/// - [`Self::TargetOutsideAnchorSubtree`] — the parent walk from `target` did not reach the anchor
-///   (`ancestor_chain` bottomed out). Indicates a stale `ResourceId` upstream or a coverage
-///   contraction that revoked the target's covering Profile.
-/// - [`Self::SlotReapedMidGraft`] — an interior segment's `Tree::name(next_id)` returned `None`.
-///   The slot's generation advanced between burst start and graft commit (the Resource was reaped
-///   under another Profile's pass).
-/// - [`Self::IntermediateUncovered`] — an interior segment was stored as
-///   [`crate::DirChild::Uncovered`] or [`crate::DirChild::Denied`] (or absent, or as a
-///   [`crate::ChildEntry::Leaf`]) in the prior snapshot. The walk recorded the slot's identity but
-///   holds no listing of it, so the splice path cannot navigate through it.
-///
-/// None is reachable through legitimate filesystem state: the engine roots every Standard probe at
-/// a directory the Profile's snapshot lists, so each hop of the splice resolves through a listing
-/// of the snapshot it splices into. Reaching any of them signals an upstream target / Tree lifecycle
-/// regression.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SpliceFailureCause {
-    TargetOutsideAnchorSubtree,
-    SlotReapedMidGraft,
-    IntermediateUncovered,
-}
-
-crate::words!(SpliceFailureCause {
-    TargetOutsideAnchorSubtree: "target_outside_anchor_subtree",
-    SlotReapedMidGraft: "slot_reaped_mid_graft",
-    IntermediateUncovered: "intermediate_uncovered"
-});
-
 /// Why a Sub was detached from the engine.
 ///
 /// Carried on [`Diagnostic::SubDetached`] so operators can distinguish lifecycle paths without
@@ -575,12 +541,11 @@ pub enum Diagnostic {
     /// outcome matches by construction), so an emission signals a walker regression. The engine
     /// recovers by treating the anchor as lost and re-deriving from disk.
     AnchorKindMismatch { profile: ProfileId, prior_kind: ResourceKind, response_kind: ResourceKind },
-    /// `splice` could not navigate from the prior snapshot's anchor down to `target`; `cause` demuxes
-    /// the structural failure mode (see [`SpliceFailureCause`]). The engine contract is "graft only
-    /// into observed subtrees", so any emission is a contract breach: the engine keeps its prior
-    /// view and converges on the next probe. No cause is reachable through legitimate state; each
-    /// signals an upstream target / Tree lifecycle regression.
-    SpliceCrossedUncovered { profile: ProfileId, target: ResourceId, cause: SpliceFailureCause },
+    /// A walk's answer at `target` that `profile`'s view holds no place for: `target` lies outside
+    /// the anchor, or below a directory the view holds no listing of. A contract breach, since every
+    /// walk roots at its anchor or at a directory its view lists: the view stays, and the next walk
+    /// converges.
+    SpliceCrossedUncovered { profile: ProfileId, target: ResourceId },
     /// `FsEvent` arrived while the Profile's command runs ([`crate::PostFirePhase::Awaiting`]): it
     /// may be the command's own write, so the run absorbs it ([`crate::PostFireBurst::absorbed`]),
     /// and its rebase takes it into the baseline, but for what the run failed.

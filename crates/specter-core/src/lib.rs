@@ -35,8 +35,8 @@ pub use burst::{
 };
 pub use diagnostic::{
     AbsorbMode, BurstHelper, ClaimKind, DescentEntry, DescentWitness, DetachReason, Diagnostic,
-    ForcedWindow, LossyPath, MintEntry, ProfileStateDiscriminant, ReapTrigger, SpliceFailureCause,
-    SubRef, WindowTrigger,
+    ForcedWindow, LossyPath, MintEntry, ProfileStateDiscriminant, ReapTrigger, SubRef,
+    WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
@@ -65,8 +65,8 @@ pub use scan::{
 };
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
-    ResourceKind, SpliceResult, Stamp, TreeSnapshot, UnwatchableKind, diff_dir_pair, diff_leaf,
-    diff_tree, keeping, splice, subtree_at_dir,
+    ResourceKind, Stamp, TreeSnapshot, UnwatchableKind, diff_dir_pair, diff_leaf, diff_tree,
+    keeping, splice, subtree_at_dir,
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintNarration, MintSpec, MintState, Reaction, RemovedSub,

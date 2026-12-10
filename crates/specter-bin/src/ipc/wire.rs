@@ -587,7 +587,7 @@ mod tests {
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
         DetachReason, EffectScope, MintEntry, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
-        SpliceFailureCause, StateLabel, UnwatchableKind, WindowTrigger,
+        StateLabel, UnwatchableKind, WindowTrigger,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -814,14 +814,6 @@ mod tests {
                 (ClaimKind::DescentPrefix, "descent_prefix"),
             ],
             ClaimKind::ALL,
-        );
-        assert_words(
-            [
-                (SpliceFailureCause::TargetOutsideAnchorSubtree, "target_outside_anchor_subtree"),
-                (SpliceFailureCause::SlotReapedMidGraft, "slot_reaped_mid_graft"),
-                (SpliceFailureCause::IntermediateUncovered, "intermediate_uncovered"),
-            ],
-            SpliceFailureCause::ALL,
         );
         assert_words(
             [

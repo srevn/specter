@@ -5,8 +5,8 @@ use crate::watch::{claim_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
     Baseline, ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind,
-    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, SpliceResult,
-    StepOutput, Tree, TreeSnapshot, diff_dir_pair, splice, subtree_at_dir,
+    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, StepOutput, Tree,
+    TreeSnapshot, diff_dir_pair, splice, subtree_at_dir,
 };
 use std::sync::Arc;
 
@@ -258,12 +258,9 @@ pub(crate) fn graft(
         None => Diff::all_created(answer),
     };
     // Before any release or claim, so a splice that cannot reach `target` leaves the Tree as it is.
-    let view = match splice(prior, anchor, target, Arc::clone(answer), tree) {
-        SpliceResult::Spliced(view) => view,
-        SpliceResult::CrossedUncovered(cause) => {
-            out.diagnostics.push(Diagnostic::SpliceCrossedUncovered { profile: id, target, cause });
-            return None;
-        }
+    let Some(view) = splice(prior, anchor, target, Arc::clone(answer), tree) else {
+        out.diagnostics.push(Diagnostic::SpliceCrossedUncovered { profile: id, target });
+        return None;
     };
     // Releases before claims: a name whose kind changed is a delete and a create of one segment,
     // and the release reaps the old slot, so the claim takes a fresh one; claimed first, the slot
@@ -289,9 +286,10 @@ mod tests {
     use smallvec::smallvec;
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
-        ChildEntry, ClassSet, ContribKey, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind,
-        EntryRef, FsIdentity, Profile, ProfileId, ProfileIdentity, ProfileMap, ResourceId,
-        ResourceKind, ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot, WatchOp,
+        ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
+        EntryKind, EntryRef, FsIdentity, Profile, ProfileId, ProfileIdentity, ProfileMap,
+        ResourceId, ResourceKind, ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot,
+        WatchOp,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -894,9 +892,9 @@ mod tests {
         // entry "a" stored as `DirChild::Uncovered(_)` (engine never observed below "a"). A probe
         // response arrives for target `b`. Splice navigates the tree chain anchor→a→b successfully
         // but cannot navigate the *snapshot*'s coverage path — `prior.find_covered_dir("a")` returns
-        // `None` because "a" is `Uncovered`, not `Covered` — so splice returns CrossedUncovered.
-        // Graft must emit Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view
-        // unchanged so the anchor-rooted invariant on `Profile::view` is preserved.
+        // `None` because "a" is `Uncovered`, not `Covered` — so splice returns `None`. Graft must
+        // emit Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view unchanged
+        // so the anchor-rooted invariant on `Profile::view` is preserved.
         let (mut tree, mut profiles, root, profile) = anchor(false);
         let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
         tree.set_kind(a, ResourceKind::Dir);
@@ -912,23 +910,10 @@ mod tests {
         let commit = graft(profile, b, &response, &mut tree, &mut profiles, &mut out);
         assert!(commit.is_none(), "a splice that cannot reach its target applies nothing");
 
-        let has_diagnostic = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                specter_core::Diagnostic::SpliceCrossedUncovered {
-                    profile: p,
-                    target,
-                    cause: specter_core::SpliceFailureCause::IntermediateUncovered,
-                }
-                if *p == profile && *target == b
-            )
-        });
         assert!(
-            has_diagnostic,
-            "graft must emit SpliceCrossedUncovered with \
-             cause=IntermediateUncovered when splice can't navigate the \
-             snapshot's coverage path through a `DirChild::Uncovered` \
-             intermediate",
+            out.diagnostics.contains(&Diagnostic::SpliceCrossedUncovered { profile, target: b }),
+            "graft must emit SpliceCrossedUncovered when splice can't navigate the snapshot's \
+             coverage path through a `DirChild::Uncovered` intermediate",
         );
 
         let live = profiles.get(profile).unwrap();

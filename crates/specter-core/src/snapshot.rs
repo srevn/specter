@@ -56,7 +56,6 @@
 //!   walker can share `Arc<DirSnapshot>` handles without locks.
 
 use crate::burst::PathSet;
-use crate::diagnostic::SpliceFailureCause;
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::hash::{hasher_128, put_systemtime_into};
 use crate::ids::ResourceId;
@@ -927,33 +926,6 @@ fn ancestor_chain(
 // splice
 // ---------------------------------------------------------------------------
 
-/// Outcome of [`splice`].
-///
-/// On `Spliced` the caller adopts the carried view as its own; on `CrossedUncovered` it keeps the
-/// view it has.
-#[derive(Debug)]
-pub enum SpliceResult {
-    /// Splice succeeded. The new view integrates `replacement` at `target` (or is the trivial
-    /// wholesale-replace when prior was `None` / target-equals-anchor).
-    Spliced(Arc<DirSnapshot>),
-    /// Splice could not navigate from the prior anchor down to `target`. The payload demuxes the
-    /// three structural failure modes: [`SpliceFailureCause::TargetOutsideAnchorSubtree`] (target
-    /// outside anchor's tree subtree), [`SpliceFailureCause::SlotReapedMidGraft`] (interior slot's
-    /// generation moved mid-graft), and [`SpliceFailureCause::IntermediateUncovered`] (path crossed
-    /// a directory the snapshot holds no listing of, a missing entry, or a `Leaf` at an interior
-    /// segment).
-    ///
-    /// The caller leaves its prior view in place and emits
-    /// [`crate::Diagnostic::SpliceCrossedUncovered`] carrying the cause so the contract violation
-    /// is visible in operator logs with the failure mode pre-classified.
-    ///
-    /// Engine contract is "graft only into observed subtrees": the pre-fire target rule roots every
-    /// Standard probe at a directory the Profile's snapshot lists, so the splice path crosses only
-    /// `Covered` entries of the very snapshot it splices into, and no cause is reachable through
-    /// legitimate filesystem state. The caller keeps the arm as a defence.
-    CrossedUncovered(SpliceFailureCause),
-}
-
 /// Tree-zipper splice that replaces the subtree at `target` within a Dir-shaped prior.
 ///
 /// Produces a new view whose subtree at `target` is `replacement`, whatever its hash: the hash leaves
@@ -967,28 +939,18 @@ pub enum SpliceResult {
 /// is rooted at. It drives `ancestor_chain`'s walk and isn't compared against any snapshot field;
 /// the wire payload is path-and-content only.
 ///
-/// Returns [`SpliceResult::Spliced`] with `replacement` itself where `prior` is `None` (first graft)
-/// or `target` is the anchor.
-///
-/// Returns [`SpliceResult::CrossedUncovered`] when the engine's "graft only into observed subtrees"
-/// contract is violated. The carried [`SpliceFailureCause`] demuxes the three structural triggers:
-/// - [`SpliceFailureCause::TargetOutsideAnchorSubtree`] — parent walk bottoms out before reaching
-///   `anchor`.
-/// - [`SpliceFailureCause::SlotReapedMidGraft`] — an interior segment's slot was reaped mid-graft
-///   (`Tree::name` ⇒ `None`).
-/// - [`SpliceFailureCause::IntermediateUncovered`] — the path from anchor to target crosses a
-///   directory the snapshot holds no listing of (a coverage gap), a missing entry, or a `Leaf` at
-///   an interior segment.
-///
-/// None is reachable through legitimate filesystem state: the engine roots every probe at a directory
-/// `prior` lists.
+/// Returns `replacement` itself where `prior` is `None` (first graft) or `target` is the anchor;
+/// `None` where `target` lies outside `anchor`'s subtree, or the path from `anchor` to `target`
+/// crosses a directory the snapshot holds no listing of, a missing entry, or a `Leaf`. Neither is
+/// reachable through legitimate filesystem state: the engine roots every probe at a directory `prior`
+/// lists.
 #[must_use]
 pub fn splice(
     prior: Option<&Arc<DirSnapshot>>, anchor: ResourceId, target: ResourceId,
     replacement: Arc<DirSnapshot>, tree: &Tree,
-) -> SpliceResult {
+) -> Option<Arc<DirSnapshot>> {
     match prior {
-        None => SpliceResult::Spliced(replacement),
+        None => Some(replacement),
         Some(root) => splice_dir_prior(root, anchor, target, replacement, tree),
     }
 }
@@ -998,40 +960,24 @@ pub fn splice(
 fn splice_dir_prior(
     root: &Arc<DirSnapshot>, anchor: ResourceId, target: ResourceId, replacement: Arc<DirSnapshot>,
     tree: &Tree,
-) -> SpliceResult {
+) -> Option<Arc<DirSnapshot>> {
     if target == anchor {
-        return SpliceResult::Spliced(replacement);
+        return Some(replacement);
     }
 
-    let Some(chain) = ancestor_chain(target, anchor, tree) else {
-        // Target outside anchor's tree subtree. Wholesale-replacing with `replacement` would leave
-        // `Profile::view` rooted at `target` (not anchor) and violate the snapshot navigation
-        // invariants.
-        return SpliceResult::CrossedUncovered(SpliceFailureCause::TargetOutsideAnchorSubtree);
-    };
+    // `None` where the target is outside anchor's tree subtree. Wholesale-replacing with
+    // `replacement` would leave `Profile::view` rooted at `target` (not anchor) and violate the
+    // snapshot navigation invariants.
+    let chain = ancestor_chain(target, anchor, tree)?;
 
     // chain is [anchor, mid_1, ..., mid_k, target]; we already consumed the anchor as `root`, so
-    // descend with chain[1..]. The recursive helper threads the typed [`SpliceFailureCause`] up via
-    // `?` from whichever interior site fails; the failure-site discrimination (slot reaped vs.
-    // uncovered intermediate) lives at the recursion leaves rather than being reconstructed at this
-    // dispatcher.
-    match splice_dir(root, &chain[1..], replacement, tree) {
-        Ok(new_root) => SpliceResult::Spliced(new_root),
-        Err(cause) => SpliceResult::CrossedUncovered(cause),
-    }
+    // descend with chain[1..].
+    splice_dir(root, &chain[1..], replacement, tree)
 }
 
-/// Recursive splice helper. Returns `Ok(arc)`, this level rebuilt around its spliced child, or
-/// `prior` itself where that child is the one `prior` lists; returns `Err(cause)` when navigation
-/// can't proceed at this level. The two failure modes:
-/// - [`SpliceFailureCause::SlotReapedMidGraft`] — `tree.name(next)` returned `None` for an interior
-///   segment; the slot's generation moved between burst start and graft commit.
-/// - [`SpliceFailureCause::IntermediateUncovered`] — the prior snapshot's `find_covered_dir(name)`
-///   returned `None` (entry is absent, a `Leaf`, or a `DirChild::Uncovered` / `DirChild::Denied`).
-///
-/// The typed error threads through the recursive call via `?`, so deeper failures surface at the
-/// dispatcher with the originating site's classification intact. [`splice_dir_prior`] wraps the
-/// result into [`SpliceResult::CrossedUncovered`] preserving the prior unchanged.
+/// Recursive splice helper. Returns this level rebuilt around its spliced child, or `prior` itself
+/// where that child is the one `prior` lists; `None` where `prior` holds no listing under the next
+/// segment's name (the entry is absent, a `Leaf`, or a `DirChild::Uncovered` / `DirChild::Denied`).
 ///
 /// **Performance.** Each ancestor on the path-to-anchor clones its `BTreeMap<CompactString,
 /// ChildEntry>` to install one updated slot — `O(Σ fanout_per_ancestor)` per splice, plus one
@@ -1040,22 +986,17 @@ fn splice_dir_prior(
 /// node allocs per level).
 fn splice_dir(
     prior: &Arc<DirSnapshot>, rest: &[ResourceId], replacement: Arc<DirSnapshot>, tree: &Tree,
-) -> Result<Arc<DirSnapshot>, SpliceFailureCause> {
+) -> Option<Arc<DirSnapshot>> {
     let Some((&next, deeper)) = rest.split_first() else {
-        return Ok(replacement);
+        return Some(replacement);
     };
-    // Slot reaped mid-graft. Engine contract says this can't happen for an observed subtree; surface
-    // as SlotReapedMidGraft so operators can demux it from IntermediateUncovered.
-    let name = tree.name(next).ok_or(SpliceFailureCause::SlotReapedMidGraft)?;
-    // Path crossed a directory the snapshot holds no listing of, a missing entry, or a Leaf at this
-    // interior segment. We don't synthesise empty intermediates — that would lie to `dir_hash`.
-    // Surface as IntermediateUncovered; the engine keeps its prior view and converges on the next
-    // probe.
-    let old_child: Arc<DirSnapshot> =
-        Arc::clone(prior.find_covered_dir(name).ok_or(SpliceFailureCause::IntermediateUncovered)?);
+    let name = tree.name(next)?;
+    // We don't synthesise empty intermediates — that would lie to `dir_hash`; the engine keeps its
+    // prior view and converges on the next probe.
+    let old_child: Arc<DirSnapshot> = Arc::clone(prior.find_covered_dir(name)?);
     let new_child = splice_dir(&old_child, deeper, replacement, tree)?;
     if Arc::ptr_eq(&new_child, &old_child) {
-        return Ok(Arc::clone(prior));
+        return Some(Arc::clone(prior));
     }
 
     // `prior.find_covered_dir(name)` above proved the key exists, so we mutate the cloned entry in
@@ -1066,7 +1007,7 @@ fn splice_dir(
         "entry at `name` is present in `new_entries` because the prior \
          `find_covered_dir(name)` resolution succeeded above",
     ) = ChildEntry::Dir(DirChild::Covered(new_child));
-    Ok(Arc::new(DirSnapshot::new(prior.root_metadata, new_entries)))
+    Some(Arc::new(DirSnapshot::new(prior.root_metadata, new_entries)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,10 +1561,9 @@ fn compose_relative(prefix: &str, name: &CompactString) -> CompactString {
 mod tests {
     use super::{
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, PriorDir,
-        SpliceResult, TreeSnapshot, diff_dir_pair, diff_tree, keeping, splice, subtree_at_dir,
+        TreeSnapshot, diff_dir_pair, diff_tree, keeping, splice, subtree_at_dir,
     };
     use crate::burst::PathSet;
-    use crate::diagnostic::SpliceFailureCause;
     use crate::diff::{Diff, EntryRef, Rename};
     use crate::ids::ResourceId;
     use crate::inode::FsIdentity;
@@ -2329,24 +2269,13 @@ mod tests {
     // splice
     // ---------------------------------------------------------------------------
 
-    /// Test helper: unwrap a `SpliceResult::Spliced(_)` to its inner snapshot, asserting the splice
-    /// did NOT report a `CrossedUncovered` contract violation. Tests that exercise the failure path
-    /// use the variant match directly and pin the carried [`SpliceFailureCause`].
-    fn unwrap_spliced(result: SpliceResult) -> Arc<DirSnapshot> {
-        match result {
-            SpliceResult::Spliced(s) => s,
-            SpliceResult::CrossedUncovered(cause) => {
-                panic!("expected Spliced, got CrossedUncovered({cause:?})")
-            }
-        }
-    }
-
     #[test]
     fn splice_no_prior_returns_replacement() {
         let mut tree = Tree::new();
         let id = tree.ensure_root("anchor", ResourceRole::User);
         let replacement = make_dir(metadata(1, 1, 0), BTreeMap::new());
-        let new_root = unwrap_spliced(splice(None, id, id, Arc::clone(&replacement), &tree));
+        let new_root =
+            splice(None, id, id, Arc::clone(&replacement), &tree).expect("the answer is placed");
         assert!(Arc::ptr_eq(&new_root, &replacement));
     }
 
@@ -2359,8 +2288,8 @@ mod tests {
         let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
         let replacement = make_dir(metadata(2, 1, 0), BTreeMap::new());
         assert_eq!(prior.dir_hash(), replacement.dir_hash());
-        let new_root =
-            unwrap_spliced(splice(Some(&prior), id, id, Arc::clone(&replacement), &tree));
+        let new_root = splice(Some(&prior), id, id, Arc::clone(&replacement), &tree)
+            .expect("the answer is placed");
         assert!(Arc::ptr_eq(&new_root, &replacement));
     }
 
@@ -2387,7 +2316,8 @@ mod tests {
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
         let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
         assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-        let new_root = unwrap_spliced(splice(Some(&root), anchor, a, replacement, &tree));
+        let new_root =
+            splice(Some(&root), anchor, a, replacement, &tree).expect("the answer is placed");
         let off_path_after = dir_subtree(new_root.entries().get("off_path").unwrap());
         assert!(Arc::ptr_eq(off_path_after, &off_path), "off-path sibling Arc preserved");
     }
@@ -2423,7 +2353,8 @@ mod tests {
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
         let replacement_c = make_dir(metadata(40, 4, 0), BTreeMap::new());
-        let new_root = unwrap_spliced(splice(Some(&root), anchor, c, replacement_c, &tree));
+        let new_root =
+            splice(Some(&root), anchor, c, replacement_c, &tree).expect("the answer is placed");
         let top_sib_after = dir_subtree(new_root.entries().get("top_sib").unwrap());
         assert!(Arc::ptr_eq(top_sib_after, &top_sib), "top-level sibling Arc preserved");
         let new_a = dir_subtree(new_root.entries().get("a").unwrap());
@@ -2447,7 +2378,8 @@ mod tests {
         root_entries.insert(name("a"), dir(2, 0, Some(Arc::clone(&snapshot_a))));
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
-        let new_root = unwrap_spliced(splice(Some(&root), anchor, b, snapshot_b, &tree));
+        let new_root =
+            splice(Some(&root), anchor, b, snapshot_b, &tree).expect("the answer is placed");
         assert!(Arc::ptr_eq(&new_root, &root));
     }
 
@@ -2469,36 +2401,29 @@ mod tests {
         replacement_entries
             .insert(name("file"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)));
         let replacement_a = make_dir(metadata(2, 2, 0), replacement_entries);
-        let new_root = unwrap_spliced(splice(Some(&root), anchor, a, replacement_a, &tree));
+        let new_root =
+            splice(Some(&root), anchor, a, replacement_a, &tree).expect("the answer is placed");
         // The new root must have a fresh dir_hash that differs from prior.
         assert_ne!(new_root.dir_hash(), prior_root_hash);
     }
 
     #[test]
-    fn splice_target_outside_observed_returns_crossed_uncovered() {
-        // Target is in the Tree but outside the prior anchor's subtree, so splice returns
-        // SpliceResult::CrossedUncovered rather than wholesale-replacing with `replacement` (which
-        // would corrupt the root).
+    fn splice_target_outside_observed_returns_none() {
+        // Target is in the Tree but outside the prior anchor's subtree, so splice returns `None`
+        // rather than wholesale-replacing with `replacement` (which would corrupt the root).
         let mut tree = Tree::new();
         let ids = ensure_chain(&mut tree, &["anchor"]);
         let anchor = ids[0];
         let stranger = tree.ensure_root("stranger", ResourceRole::User);
         let prior = make_dir(metadata(1, 1, 0), BTreeMap::new());
         let replacement = make_dir(metadata(2, 2, 0), BTreeMap::new());
-        let result = splice(Some(&prior), anchor, stranger, replacement, &tree);
-        assert!(
-            matches!(
-                result,
-                SpliceResult::CrossedUncovered(SpliceFailureCause::TargetOutsideAnchorSubtree)
-            ),
-            "target outside observed subtree ⇒ TargetOutsideAnchorSubtree (got {result:?})",
-        );
+        assert!(splice(Some(&prior), anchor, stranger, replacement, &tree).is_none());
     }
 
     #[test]
-    fn splice_target_chain_through_uncovered_returns_crossed_uncovered() {
+    fn splice_target_chain_through_uncovered_returns_none() {
         // Snapshot has anchor → a, but a's subtree is None (uncovered). The splice path reaches the
-        // uncovered intermediate and cannot navigate further: SpliceResult::CrossedUncovered.
+        // uncovered intermediate and cannot navigate further: `None`.
         let mut tree = Tree::new();
         let ids = ensure_chain(&mut tree, &["anchor", "a", "b"]);
         let anchor = ids[0];
@@ -2509,14 +2434,7 @@ mod tests {
         let root = make_dir(metadata(1, 1, 0), root_entries);
 
         let replacement_b = make_dir(metadata(3, 3, 0), BTreeMap::new());
-        let result = splice(Some(&root), anchor, b, replacement_b, &tree);
-        assert!(
-            matches!(
-                result,
-                SpliceResult::CrossedUncovered(SpliceFailureCause::IntermediateUncovered)
-            ),
-            "uncovered intermediate ⇒ IntermediateUncovered (got {result:?})",
-        );
+        assert!(splice(Some(&root), anchor, b, replacement_b, &tree).is_none());
     }
 
     // ---------------------------------------------------------------------------
@@ -3901,8 +3819,8 @@ mod tests {
             );
             let replacement = make_dir(metadata(2, 2, 0), replacement_entries);
             prop_assert_ne!(prior_a.dir_hash(), replacement.dir_hash());
-            let result = splice(Some(&root), anchor, a, replacement, &tree);
-            let SpliceResult::Spliced(new_root) = result else { unreachable!() };
+            let new_root =
+                splice(Some(&root), anchor, a, replacement, &tree).expect("the answer is placed");
             for (index, sib) in siblings.iter().enumerate() {
                 let key = format!("sib_{index}");
                 let after = dir_subtree(new_root.entries().get(key.as_str()).unwrap());
@@ -3936,8 +3854,8 @@ mod tests {
                 .into_iter()
                 .collect();
             let replacement = make_dir(metadata(stamp_secs, 3, 0), entries);
-            let result = splice(Some(&root), anchor, b, Arc::clone(&replacement), &tree);
-            let SpliceResult::Spliced(view) = result else { unreachable!() };
+            let view = splice(Some(&root), anchor, b, Arc::clone(&replacement), &tree)
+                .expect("the answer is placed");
             let got = subtree_at_dir(&view, anchor, b, &tree).expect("b resolves after splice");
             prop_assert!(Arc::ptr_eq(&got, &replacement));
         }

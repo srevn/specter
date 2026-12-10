@@ -10,8 +10,8 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
     DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures,
     ForcedWindow, FsEvent, Input, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
-    Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubId, SubRef, Termination, TimerId,
+    UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -506,16 +506,12 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967387  prior_kind=dir  response_kind=file",
         ),
         (
-            Diagnostic::SpliceCrossedUncovered {
-                profile: key(92),
-                target: key(93),
-                cause: SpliceFailureCause::TargetOutsideAnchorSubtree,
-            },
+            Diagnostic::SpliceCrossedUncovered { profile: key(92), target: key(93) },
             json!({
                 "diag": "splice_crossed_uncovered", "level": "warn",
-                "profile": id(92), "target": id(93), "cause": "target_outside_anchor_subtree",
+                "profile": id(92), "target": id(93),
             }),
-            "profile=4294967388  target=4294967389  cause=target_outside_anchor_subtree",
+            "profile=4294967388  target=4294967389",
         ),
         (
             // A change in every class, so the order its words are joined in is pinned whole.

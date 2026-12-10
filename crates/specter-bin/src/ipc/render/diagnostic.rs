@@ -220,10 +220,9 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "prior_kind", prior_kind)?;
             field(out, styler, "response_kind", response_kind)
         }
-        Diagnostic::SpliceCrossedUncovered { profile, target, cause } => {
+        Diagnostic::SpliceCrossedUncovered { profile, target } => {
             field(out, styler, "profile", profile)?;
-            field(out, styler, "target", target)?;
-            field(out, styler, "cause", cause)
+            field(out, styler, "target", target)
         }
         Diagnostic::EventAbsorbedByRun { profile, resource, event } => {
             field(out, styler, "profile", profile)?;
