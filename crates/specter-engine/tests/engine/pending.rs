@@ -10,15 +10,15 @@ use super::fire_standard_once;
 use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, segment_observed};
 use specter_core::{
     ActiveBurst, Baseline, ClassSet, Departure, Diagnostic, EntryKind, ForcedWindow, FsEvent,
-    Input, ProbeFailure, ProbeOp, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind,
-    ResourceRole, Sub, SubAttachAnchor, SubtreeScan, TimerKind, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole, Sub,
+    SubAttachAnchor, SubtreeScan, TimerKind, WindowTrigger,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, NO_EVENTS, SETTLE, Verify, answer_probe, attach, attach_returning,
     complete_effect_to_rebasing, conclude_with, deadline_timer, drain_due, first_probe_correlation,
     pre_place_dir, probe_requests, probes, seed_to_idle,
 };
+use specter_engine::{Engine, Input, ProbeOp};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

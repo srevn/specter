@@ -1,12 +1,13 @@
 //! A walk's answer committed to its Profile's view, and the claims of the entries under the walk's
 //! target brought to that view.
 
+use crate::output::StepOutput;
 use crate::watch::{claim_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
     Baseline, ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind,
-    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, StepOutput, Tree,
-    TreeSnapshot, diff_dir_pair, splice,
+    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, Tree, TreeSnapshot,
+    diff_dir_pair, splice,
 };
 use std::sync::Arc;
 
@@ -279,15 +280,16 @@ pub(crate) fn graft(
 #[cfg(test)]
 mod tests {
     use super::{PriorView, claim_created, find_descendant, graft, release_deleted};
+    use crate::output::StepOutput;
     use crate::testkit::MAX_SETTLE;
+    use crate::watch::WatchOp;
     use compact_str::CompactString;
     use smallvec::smallvec;
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
         EntryKind, EntryRef, FsIdentity, Profile, ProfileId, ProfileIdentity, ProfileMap,
-        ResourceId, ResourceKind, ResourceRole, StepOutput, SubtreeScan, Tree, TreeSnapshot,
-        WatchOp,
+        ResourceId, ResourceKind, ResourceRole, SubtreeScan, Tree, TreeSnapshot,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;

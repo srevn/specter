@@ -5,16 +5,16 @@ use compact_str::CompactString;
 use specter_core::testkit::{dir_snapshot, empty_program, proven, single_exec_program};
 use specter_core::{
     ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
-    EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, Input, MintEntry,
+    EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, MintEntry,
     ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest,
-    SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchOp,
+    SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_request, answer_probe, attach,
-    attach_request, conclude_with, discovery_request, drain_due, minted_subs_of, pre_place_dir,
-    probe_requests, probes, profile_of, seed_to_idle, verify,
+    attach_request, conclude_with, discovery_request, drain_due, first_attached_sub,
+    minted_subs_of, pre_place_dir, probe_requests, probes, profile_of, seed_to_idle, verify,
 };
+use specter_engine::{Engine, Input, WatchOp};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -433,7 +433,7 @@ fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
     let mut diff = SubRegistryDiff::default();
     diff.added.push(discovery_request("disc", "/data/*"));
     let out = engine.step(Input::ConfigDiff(diff), now);
-    let sub = specter_core::testkit::first_attached_sub(&out).expect("diff added the template");
+    let sub = first_attached_sub(&out).expect("diff added the template");
     let profile = profile_of(&engine, sub);
     assert!(probes(&out, profile), "cold Seed probe rides the ConfigDiff step");
 
@@ -461,7 +461,7 @@ fn config_diff_add_dynamic_with_missing_prefix_goes_pending() {
     let mut diff = SubRegistryDiff::default();
     diff.added.push(discovery_request("disc", "/data/x/*"));
     let out = engine.step(Input::ConfigDiff(diff), now);
-    let sub = specter_core::testkit::first_attached_sub(&out).expect("diff added the template");
+    let sub = first_attached_sub(&out).expect("diff added the template");
     let profile = profile_of(&engine, sub);
     assert!(
         matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
@@ -481,8 +481,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let attach = engine.step(Input::AttachSub(discovery_request("disc", "/data/*")), now);
-    let old_template =
-        specter_core::testkit::first_attached_sub(&attach).expect("template attached");
+    let old_template = first_attached_sub(&attach).expect("template attached");
     let old_profile = profile_of(&engine, old_template);
     let _ = answer_probe(
         &mut engine,
@@ -517,8 +516,7 @@ fn config_diff_modify_template_cascades_and_remints() {
         "minted set cascades with the old template",
     );
     assert!(engine.subs().get(old_minted).is_none(), "old minted Sub removed");
-    let new_template =
-        specter_core::testkit::first_attached_sub(&out).expect("replacement attached");
+    let new_template = first_attached_sub(&out).expect("replacement attached");
     assert_ne!(new_template, old_template, "wholesale replace mints a fresh template");
 
     let new_profile = profile_of(&engine, new_template);
@@ -541,7 +539,7 @@ fn config_diff_remove_dynamic_cascades() {
     pre_place_dir(&mut engine, &["data"]);
     let now = Instant::now();
     let attach = engine.step(Input::AttachSub(discovery_request("disc", "/data/*")), now);
-    let sub = specter_core::testkit::first_attached_sub(&attach).expect("template attached");
+    let sub = first_attached_sub(&attach).expect("template attached");
     let profile = profile_of(&engine, sub);
     let _ = answer_probe(
         &mut engine,

@@ -11,16 +11,15 @@
 use super::assert_seed_verifying;
 use specter_core::testkit::{covered_at, dir_snapshot, dir_snapshot_nested, leaf, proven};
 use specter_core::{
-    ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, Input, ProbeCorrelation,
-    ProbeOp, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity, ProfileMap,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, ScanPath, StepOutput, SubAttachAnchor,
-    SubtreeScan, Tree, WatchOp,
+    ChildEntry, ClassSet, Diagnostic, DirSnapshot, EntryKind, FsEvent, ProbeCorrelation,
+    ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, ScanPath, SubAttachAnchor, SubtreeScan, Tree,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_dir, answer_probe, attach_returning,
     complete_effect_to_rebasing, first_probe_correlation, probe_requests, seed_to_idle,
 };
-use specter_engine::{Engine, covers};
+use specter_engine::{Engine, Input, ProbeOp, StepOutput, WatchOp, covers};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

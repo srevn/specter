@@ -5,10 +5,8 @@
 
 pub mod builders;
 pub mod burst;
-pub mod diagnostics;
 pub mod effect;
-pub mod input;
-pub mod op;
+pub mod prober;
 pub mod program;
 
 pub use builders::{
@@ -19,8 +17,6 @@ pub use builders::{
 pub use burst::{
     awaiting_post, batching_burst, held, rebasing, run, share, sub_ref, timer, unit_pre,
 };
-pub use diagnostics::first_attached_sub;
 pub use effect::effect;
-pub use input::{PRESSURE, refused, watch_response};
-pub use op::target_path;
+pub use prober::target_path;
 pub use program::{predicate_then_program, single_exec_program};

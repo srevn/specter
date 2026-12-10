@@ -8,17 +8,17 @@
 
 use specter_core::testkit::{dir_snapshot, proven};
 use specter_core::{
-    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, Input, PathScope,
+    ActiveBurst, BurstFinish, ClassSet, EffectCompletion, EntryKind, FsEvent, PathScope,
     PostFirePhase, PreFirePhase, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, StepOutput,
-    SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, WatchOp,
+    ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, SubAttachAnchor,
+    SubAttachRequest, SubtreeScan, TimerKind,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe, attach,
     attach_returning, complete_effect_to_rebasing, conclude_with, drain_due, probe_requests,
     probes, seed_to_idle, settle_timer, verify,
 };
+use specter_engine::{Engine, Input, StepOutput, WatchOp};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

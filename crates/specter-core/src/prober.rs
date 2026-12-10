@@ -1,10 +1,8 @@
-//! Watch and Probe ops, plus their request/response payloads.
+//! What the prober is asked and what it answers.
 
-use crate::ids::{ProbeCorrelation, ProfileId, ResourceId};
-use crate::resource::ContribKey;
+use crate::ids::{ProbeCorrelation, ProfileId};
 use crate::scan::ScanConfig;
-use crate::snapshot::{DirSnapshot, EntryKind, EntryStat, LeafEntry};
-use crate::sub::ClassSet;
+use crate::snapshot::{DirSnapshot, EntryKind, LeafEntry};
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -86,9 +84,7 @@ pub enum ProofObligation {
 ///
 /// Boxing the heavy `Subtree` variant was considered and rejected: every non-Descent burst produces
 /// one, at most one Probe is in flight per burst, and `Arc<DirSnapshot>` baselines are already the
-/// dominant payload. The enclosing `ProbeOp` lives in a `StepOutput::probe_ops` `BTreeMap` node —
-/// heap-allocated on insert regardless of variant width — so the variant width never rides an inline
-/// slot.
+/// dominant payload.
 #[derive(Debug, Clone)]
 pub enum ProbeRequest {
     /// File-anchor verify / Seed / Rebase. The walker runs a single `lstat` and returns
@@ -173,8 +169,7 @@ pub enum ProbeRequest {
 }
 
 impl ProbeRequest {
-    /// Profile the engine demuxes the response back to. Determinism-sort key for
-    /// [`crate::StepOutput::probe_ops`] (via [`ProbeOp::owner`]).
+    /// Profile the engine demuxes the response back to.
     #[must_use]
     pub const fn owner(&self) -> ProfileId {
         match self {
@@ -278,100 +273,6 @@ pub enum ProbeOutcome {
     /// root answers in the snapshot ([`crate::DirChild::Denied`], or the directory's earlier listing)
     /// and the certificate instead.
     Failed(ProbeFailure),
-}
-
-#[derive(Debug, Clone)]
-pub enum WatchOp {
-    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
-    /// ([`crate::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor alone.
-    /// `asker` is the claim whose arrival asked, none where a release narrowed the union; its answer
-    /// echoes it ([`WatchResponse`]).
-    Watch {
-        resource: ResourceId,
-        path: Arc<Path>,
-        events: ClassSet,
-        asker: Option<ContribKey>,
-    },
-    Unwatch {
-        resource: ResourceId,
-    },
-}
-
-impl WatchOp {
-    /// The Resource this op targets. Every variant carries one — the match is exhaustive and `const`.
-    /// This is the determinism-sort key for [`crate::StepOutput::watch_ops`].
-    #[must_use]
-    pub const fn resource(&self) -> ResourceId {
-        match self {
-            Self::Watch { resource, .. } | Self::Unwatch { resource } => *resource,
-        }
-    }
-}
-
-/// What the sensor found when it put a slot's watch on a name: a watch op's answer.
-///
-/// A kept or placed watch's stat is taken once its registration stands: a change to its object after
-/// it is the kernel's to report, and one before it shows in the stat.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum WatchOutcome {
-    /// The slot's watch already stood on the name's object.
-    Kept(EntryStat),
-    /// A watch was registered on the name's object, which the name still held once the registration
-    /// stood: the slot held none, or one on an object the name no longer holds, which was let go
-    /// for it.
-    Placed(EntryStat),
-    /// The name does not hold the object the bind found there: nothing is at it, or another object
-    /// took it before the bind's registration stood. The slot keeps whatever it held.
-    Vanished,
-    /// The watch could not be put on the name. The slot keeps whatever it held.
-    Failed(WatchFailure),
-}
-
-/// Sensor→engine answer to a [`WatchOp::Watch`], its `resource` and `asker` echoed from the op.
-#[derive(Copy, Clone, Debug)]
-pub struct WatchResponse {
-    pub resource: ResourceId,
-    pub asker: Option<ContribKey>,
-    pub outcome: WatchOutcome,
-}
-
-/// What a watch's install met, as [`ProbeFailure`] says what a read met.
-///
-/// Absence is no failure: it answers [`WatchOutcome::Vanished`]. The engine routes every class alike;
-/// the class and its `errno` are the operator's.
-///
-/// The `From<io::Error>` translation lives in `specter-sensor` (`WatchFailureExt::from_io`):
-/// errno-name matching needs `libc`, which `deny.toml` keeps out of `core`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WatchFailure {
-    /// The daemon lacked a descriptor or a watch: kqueue's `EMFILE` / `ENFILE`, inotify's `ENOSPC`
-    /// at `max_user_watches`, `ENOMEM` on both. Nothing is said of the path.
-    Pressure { errno: i32 },
-    /// The name holds what a watch cannot be put on: a symlink, a special file, an entry the daemon
-    /// may not open; on inotify, a second link to an inode another slot watches.
-    Unwatchable { errno: i32 },
-    /// The watcher's own invariant broke: a path with an embedded NUL, `EBADF` against its own
-    /// descriptor.
-    Invariant { errno: i32 },
-}
-
-#[derive(Debug, Clone)]
-pub enum ProbeOp {
-    Probe { request: ProbeRequest },
-    Cancel { owner: ProfileId },
-}
-
-impl ProbeOp {
-    /// The Profile this op addresses. Both variants carry one (the `Probe` variant via its nested
-    /// [`ProbeRequest`]). This is the determinism-sort key for [`crate::StepOutput::probe_ops`].
-    #[must_use]
-    pub const fn owner(&self) -> ProfileId {
-        match self {
-            Self::Probe { request } => request.owner(),
-            Self::Cancel { owner } => *owner,
-        }
-    }
 }
 
 #[cfg(test)]

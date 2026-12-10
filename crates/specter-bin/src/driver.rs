@@ -41,8 +41,7 @@ use crate::loader::Loader;
 use crate::log::LogHandle;
 use compact_str::CompactString;
 use specter_config::SubSpec;
-use specter_core::Input;
-use specter_engine::Engine;
+use specter_engine::{Engine, Input};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -228,7 +227,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// `Vec` for introspection but never reach the engine, mirroring the "disabled = absent"
     /// discipline the diff layer applies to hot-reload.
     ///
-    /// Each [`StepOutput`](specter_core::StepOutput) is forwarded as we go so the watcher / prober
+    /// Each [`StepOutput`](specter_engine::StepOutput) is forwarded as we go so the watcher / prober
     /// receive ops as the engine emits them — a single startup-sized `ConfigDiff` would batch the
     /// entire attach into one output and stall the watcher behind the post-call `forward`. Hot-reload
     /// (in `reload.rs`) deliberately uses the inverse pattern — a single batched `Input::ConfigDiff`
@@ -472,15 +471,15 @@ mod tests {
     };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EntryKind, EntryStat, FsEvent,
-        FsIdentity, Input, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-        ResourceId, Stamp, StateLabel, StepOutput, Sub, SubAttachAnchor, SubId, SubRef,
-        SubtreeScan, WatchFailure, WatchOp, WatchOutcome,
+        FsIdentity, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+        ResourceId, Stamp, StateLabel, Sub, SubAttachAnchor, SubId, SubRef, SubtreeScan,
+        WatchFailure, WatchOutcome,
     };
-    use specter_engine::Engine;
     use specter_engine::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_returning,
         attach_seeded, drain_due, pre_place_dir, probe_requests, profile_of, seed_to_idle, verify,
     };
+    use specter_engine::{Engine, Input, StepOutput, WatchOp};
     use specter_sensor::FsWatcher;
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use std::io::{Read, Write};

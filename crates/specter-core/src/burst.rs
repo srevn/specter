@@ -5,11 +5,11 @@ use crate::diagnostic::{SubRef, WindowTrigger};
 use crate::diff::{Diff, EntryRef};
 use crate::effect::{Failures, Termination};
 use crate::ids::{CorrelationId, ResourceId, TimerId};
-use crate::input::FsEvent;
-use crate::op::{ProofAuthority, ProofObligation};
 use crate::probe::ProbeSlot;
+use crate::prober::{ProofAuthority, ProofObligation};
 use crate::snapshot::{ChildEntry, EntryKind, LeafEntry, TreeSnapshot};
 use crate::sub::ClassSet;
+use crate::watcher::FsEvent;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1433,10 +1433,9 @@ impl ActiveBurst {
 /// the [`ActiveBurst::timer_token`] projection (the engine's stale-drain consumes the projection
 /// through [`crate::ProfileState::timer_token`]).
 ///
-/// Carried alongside [`TimerId`] on the engine's heap entry and on
-/// [`crate::input::Input::TimerExpired`] so dispatch routes directly on the kind without re-deriving
-/// from Profile state. The [`TimerId`] continues to act as the lazy-invalidation epoch — `kind` only
-/// narrows the validation slot, it does not replace it.
+/// Carried alongside [`TimerId`] on the engine's heap entry and on its expiry, so dispatch routes
+/// directly on the kind without re-deriving from Profile state. The [`TimerId`] continues to act as
+/// the lazy-invalidation epoch — `kind` only narrows the validation slot, it does not replace it.
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum TimerKind {
     #[default]
@@ -1453,8 +1452,8 @@ mod tests {
     };
     use crate::effect::Termination;
     use crate::ids::CorrelationId;
-    use crate::op::{ProofAuthority, ProofObligation};
     use crate::probe::ProbeSlot;
+    use crate::prober::{ProofAuthority, ProofObligation};
     use crate::resource::ResourceRole;
     use crate::testkit::{
         awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, timer,

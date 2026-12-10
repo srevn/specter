@@ -9,14 +9,14 @@
 //! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
 //! test's claim stay at the call site — the harness drives, the test proves.
 
-use crate::Engine;
+use crate::{Engine, Input, ProbeOp, StepOutput, WatchResponse};
 use specter_core::testkit::{proven, target_path};
 use specter_core::{
-    ActiveBurst, ClassSet, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, FS_ROOT_SEGMENT, FsEvent, Input, PatternSpec, PreFirePhase,
-    ProbeCorrelation, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
-    ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubtreeScan, TimerId, Tree,
+    ActiveBurst, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
+    EffectOutcome, EffectScope, FS_ROOT_SEGMENT, FsEvent, PatternSpec, PreFirePhase,
+    ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, SpawnSpec, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubId, SubParameters, SubtreeScan, TimerId, Tree, WatchFailure, WatchOutcome,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,9 @@ pub const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 /// Production-realistic `EffectScope::SubtreeRoot` events mask: both classes of a subtree's proof,
 /// so a closing read reads the chains of what its burst was told and owes.
 pub const DEFAULT_EVENTS: ClassSet = ClassSet::DEFAULT_SUBTREE_ROOT;
+/// A watch refused for want of a descriptor: `EMFILE`, 24 on every supported kernel, written as a
+/// number since the engine keeps no `libc`.
+pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 
 /// Blanket-drain every timer due at `at`, stepping each.
 ///
@@ -65,6 +68,20 @@ pub fn answer_probe(
 ) -> StepOutput {
     let correlation = engine.pending_probe_for(profile).expect("a probe in flight");
     engine.step(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
+}
+
+/// The sensor's answer to `resource`'s watch, which `asker` asked for.
+#[must_use]
+pub const fn watch_response(
+    resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
+) -> Input {
+    Input::WatchResponse(WatchResponse { resource, asker, outcome })
+}
+
+/// The sensor's refusal of `resource`'s watch, an op no claim's arrival asked for.
+#[must_use]
+pub const fn refused(resource: ResourceId, failure: WatchFailure) -> Input {
+    watch_response(resource, None, WatchOutcome::Failed(failure))
 }
 
 /// `SubId` → its `ProfileId` via the public registry.
@@ -126,13 +143,25 @@ pub fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
     }
 }
 
+/// First [`SubId`] minted by a [`Diagnostic::SubAttached`].
+///
+/// Returns `None` if no such diagnostic is present — i.e., the attach was rejected at the path gate
+/// ([`Diagnostic::AttachPathInvalid`]) or the output is from a non-attach step.
+#[must_use]
+pub fn first_attached_sub(out: &StepOutput) -> Option<SubId> {
+    out.diagnostics.iter().find_map(|d| match d {
+        Diagnostic::SubAttached { sub, .. } => Some(sub.id),
+        _ => None,
+    })
+}
+
 /// Step `request` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
 #[must_use]
 pub fn attach_request(
     engine: &mut Engine, request: SubAttachRequest, at: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
     let out = engine.step(Input::AttachSub(request), at);
-    let sub = specter_core::testkit::first_attached_sub(&out).expect("the request attached");
+    let sub = first_attached_sub(&out).expect("the request attached");
     let profile = profile_of(engine, sub);
     (sub, profile, out)
 }

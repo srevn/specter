@@ -70,6 +70,7 @@
 //!    probe whose answer it already is: `on_descent_departure` rewinds at once.
 
 use crate::engine::SeedWitness;
+use crate::output::StepOutput;
 use crate::probe::DescentOutcome;
 use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
@@ -77,7 +78,7 @@ use compact_str::CompactString;
 use specter_core::{
     ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
     EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, Profile, ProfileId, ProfileState,
-    Resource, ResourceId, ResourceKind, ResourceRole, StepOutput, TreePath,
+    Resource, ResourceId, ResourceKind, ResourceRole, TreePath,
 };
 use std::time::Instant;
 
@@ -736,18 +737,20 @@ mod tests {
     //! in isolation.
 
     use crate::Engine;
+    use crate::input::Input;
+    use crate::output::StepOutput;
+    use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe, attach,
-        attach_returning, attach_seeded, pre_place_dir, probe_requests, probes,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request, answer_probe,
+        attach, attach_returning, attach_seeded, pre_place_dir, probe_requests, probes, refused,
     };
     use compact_str::CompactString;
-    use specter_core::testkit::{PRESSURE, dir_snapshot, refused, segment_observed};
+    use specter_core::testkit::{dir_snapshot, segment_observed};
     use specter_core::{
         AnchorClaim, ClassSet, ContribKey, Departure, DescentEntry, DescentState, DescentWitness,
-        Diagnostic, EntryKind, FS_ROOT_SEGMENT, FsEvent, Input, ProbeFailure, ProbeOp,
-        ProbeOutcome, ProbeRequest, ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId,
-        ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan,
-        UnwatchableKind,
+        Diagnostic, EntryKind, FS_ROOT_SEGMENT, FsEvent, ProbeFailure, ProbeOutcome, ProbeRequest,
+        ProbeResponse, ProfileIdentity, ReapTrigger, ResourceId, ResourceKind, ResourceRole,
+        SubAttachAnchor, SubAttachRequest, SubtreeScan, UnwatchableKind,
     };
     use std::path::{Path, PathBuf};
     use std::time::Instant;
@@ -1481,7 +1484,7 @@ mod tests {
 
         // The emitted Watch op carries an *absolute* path: the FS-root's slot holds `/` as its own.
         let watch_for_root = out.watch_ops.iter().find_map(|op| match op {
-            specter_core::WatchOp::Watch { resource, path, .. } if *resource == root => {
+            crate::watch::WatchOp::Watch { resource, path, .. } if *resource == root => {
                 Some(path.as_ref())
             }
             _ => None,
@@ -1631,7 +1634,7 @@ mod tests {
         );
         assert!(
             out.watch_ops.iter().any(
-                |op| matches!(op, specter_core::WatchOp::Unwatch { resource } if *resource == foo)
+                |op| matches!(op, crate::watch::WatchOp::Unwatch { resource } if *resource == foo)
             ),
             "Unwatch emitted for the descent prefix",
         );
@@ -2034,7 +2037,7 @@ mod tests {
         );
 
         // Direct invocation without the prior cancel — assertion fires.
-        let mut out = specter_core::StepOutput::default();
+        let mut out = StepOutput::default();
         engine.release_descent_prefix_claim(
             profile,
             crate::transitions::ParkNarration::Operational,

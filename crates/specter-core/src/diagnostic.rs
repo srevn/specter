@@ -2,9 +2,9 @@
 
 use crate::effect::{EffectOutcome, Failures};
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
-use crate::input::FsEvent;
-use crate::op::{ProbeFailure, WatchFailure};
+use crate::prober::ProbeFailure;
 use crate::snapshot::{ResourceKind, UnwatchableKind};
+use crate::watcher::{FsEvent, WatchFailure};
 use compact_str::CompactString;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -119,8 +119,7 @@ crate::words!(ProfileStateDiscriminant {
 ///   in-place `modified_parameters` arm (which emits [`Diagnostic::SubRebound`] without any
 ///   `SubDetached`). The bucket name is the precise term: `identity` is what changed; `name` and
 ///   run-history continuity is what the in-place arm preserves.
-/// - [`Self::IpcDisabled`]: an operator runtime-disabled the Sub via the bin's IPC `disable` verb;
-///   the bin sends [`crate::Input::DetachSub`] carrying this reason verbatim.
+/// - [`Self::IpcDisabled`]: an operator runtime-disabled the Sub via the bin's IPC `disable` verb.
 /// - [`Self::MatchVanished`]: a discovery reconcile's certified match set no longer contains the
 ///   terminus this minted Sub anchors at, so the removal pass detached it — reconcile is the single
 ///   lifecycle authority for minted Subs, both directions. Deliberately *not* an anchor-loss story:
@@ -327,7 +326,7 @@ impl<'de> Deserialize<'de> for LossyPath {
 }
 
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
-/// produced by a given dropped Input.
+/// produced by a given step.
 ///
 /// A line about a Sub the engine holds carries its [`SubRef`]; a line about one it does not hold, a
 /// bare [`SubId`].
@@ -342,9 +341,7 @@ pub enum Diagnostic {
     /// The `owner` field carries the [`ProfileId`] so operators can see which Profile saw the stale
     /// response.
     StaleProbeResponse { owner: ProfileId, correlation: ProbeCorrelation },
-    /// `TimerExpired(id)` whose `TimerId` is not referenced by any Profile's burst. `pop_expired`
-    /// already drops these silently; the variant is the defense-in-depth signal for a direct
-    /// `step(Input::TimerExpired)` call from a misbehaving caller.
+    /// A timer's expiry whose `TimerId` no Profile's burst references.
     StaleTimer { id: TimerId },
     /// An `EffectComplete` no run awaits, and how its command ended: the Profile is not in
     /// [`crate::PostFirePhase::Awaiting`], or the run it awaits did not emit the Effect `correlation`
@@ -362,25 +359,24 @@ pub enum Diagnostic {
     /// ended. Distinct from [`Self::DetachUnknownSub`] (a stale-id detach attempt) — the triggering
     /// input is an `EffectComplete`, not a detach request.
     EffectCompleteForUnknownSub { sub: SubId, correlation: CorrelationId, outcome: EffectOutcome },
-    /// [`crate::Input::DetachSub`] targeted a `SubId` not in the registry — an external caller
-    /// submitted a stale id. Hot reload does not reach here: `Input::ConfigDiff` resolves operator
-    /// names to ids through the registry's own `by_name` index, so an unresolved `removed` name
-    /// surfaces as [`Self::ConfigDiffUnknownSub`] instead. Distinct from
-    /// [`Self::EffectCompleteForUnknownSub`] — that variant fires on a stray completion arrival,
+    /// A detach targeted a `SubId` not in the registry — an external caller submitted a stale id.
+    /// Hot reload does not reach here: its names resolve through the registry's own `by_name` index,
+    /// so an unresolved `removed` name surfaces as [`Self::ConfigDiffUnknownSub`] instead. Distinct
+    /// from [`Self::EffectCompleteForUnknownSub`] — that variant fires on a stray completion arrival,
     /// not on a detach miss.
     DetachUnknownSub { sub: SubId },
-    /// `Input::ConfigDiff`'s Sub `removed` list named a watch the engine has no record of — typically
-    /// a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it never entered the
-    /// registry. Benign and informational: there is nothing to detach. The resolution shim emits
+    /// A [`crate::SubRegistryDiff`]'s `removed` list named a watch the engine has no record of —
+    /// typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it never entered
+    /// the registry. Benign and informational: there is nothing to detach. The resolution shim emits
     /// this rather than attempting a detach.
     ConfigDiffUnknownSub { name: CompactString },
-    /// `Input::ConfigDiff`'s Sub `modified_parameters` bucket named a watch the engine has no record
-    /// of — typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it never
-    /// entered the registry. The dispatcher cannot rebind a Sub that does not exist, so it degrades
-    /// the entry to a fresh attach (the same effect a future operator-driven attach would have on a
-    /// clean registry). This variant frames the *reason* for triage; the fallback attach emits its
-    /// own lifecycle diagnostics ([`Self::SubAttached`] on success, [`Self::AttachPathInvalid`] /
-    /// [`Self::AttachResourceStale`] on failure) independently.
+    /// A [`crate::SubRegistryDiff`]'s `modified_parameters` bucket named a watch the engine has no
+    /// record of — typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it
+    /// never entered the registry. The dispatcher cannot rebind a Sub that does not exist, so it
+    /// degrades the entry to a fresh attach (the same effect a future operator-driven attach would
+    /// have on a clean registry). This variant frames the *reason* for triage; the fallback attach
+    /// emits its own lifecycle diagnostics ([`Self::SubAttached`] on success,
+    /// [`Self::AttachPathInvalid`] / [`Self::AttachResourceStale`] on failure) independently.
     ConfigDiffRebindFallbackAttach { name: CompactString },
     /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
     /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
@@ -562,10 +558,10 @@ pub enum Diagnostic {
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
     /// read.
     QuiescenceUnreadable { profile: ProfileId, unread: LossyPath },
-    /// [`crate::Input::SensorOverflow`] arrived: the kernel's event queue dropped records, so the
-    /// engine reads again what each Profile stands on. Said once an overflow, it is the engine's
-    /// only "we missed events" signal, so an operator seeing it should tune the load condition
-    /// (`max_queued_events` saturation, a slow actuator blocking the watcher's drain).
+    /// The kernel's event queue dropped records, so the engine reads again what each Profile stands
+    /// on. Said once an overflow, it is the engine's only "we missed events" signal, so an operator
+    /// seeing it should tune the load condition (`max_queued_events` saturation, a slow actuator
+    /// blocking the watcher's drain).
     SensorOverflow,
     /// A Sub entered the registry on `profile`, a declared Sub or a minted one: the first line about
     /// it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
@@ -606,12 +602,11 @@ pub enum Diagnostic {
     /// replication is the whole point. `profile`-scoped, not `sub`-scoped, because a fold is
     /// per-Profile — every Sub on the Profile folds together. Bumps the per-Profile `absorb_count`.
     QuiescenceAbsorbed { profile: ProfileId },
-    /// An operator `absorb` armed a window on a Profile ([`crate::Input::ArmAbsorb`]): one line per
-    /// Profile it reached, so a `tail` sees each arm, not only the eventual
-    /// [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes a one-shot consume-on-first window
-    /// from a time-boxed persist window; the expiry instant is **not** carried (an `Instant` has no
-    /// clean wire wall-clock at this layer — `show` renders the expiry from live Profile state
-    /// instead).
+    /// An operator `absorb` armed a window on a Profile: one line per Profile it reached, so a `tail`
+    /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes
+    /// a one-shot consume-on-first window from a time-boxed persist window; the expiry instant is
+    /// **not** carried (an `Instant` has no clean wire wall-clock at this layer — `show` renders
+    /// the expiry from live Profile state instead).
     AbsorbArmed { profile: ProfileId, mode: AbsorbMode },
     /// A Sub was removed from the engine; `reason` demuxes the origin. Emitted once per Sub removal
     /// — the operator-facing lifecycle signal that complements [`Self::SubAttached`] /

@@ -29,12 +29,13 @@
 //! anchor loss drives the recovery fire.
 
 use crate::Engine;
+use crate::output::StepOutput;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, MintNarration,
-    NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind, ResourceRole,
-    StepOutput, Sub, SubId, Tree, UnwatchableKind,
+    NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind, ResourceRole, Sub,
+    SubId, Tree, UnwatchableKind,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -355,13 +356,14 @@ mod tests {
 
     use super::{Branch, Match, MatchSet};
     use crate::Engine;
+    use crate::output::StepOutput;
     use crate::testkit::{attach_discovery, minted_subs_of, pre_place_dir};
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
     use specter_core::{
         EntryKind, FS_ROOT_SEGMENT, MintEntry, PriorDir, ResourceId, ResourceKind, ResourceRole,
-        StepOutput, Tree, UnwatchableKind,
+        Tree, UnwatchableKind,
     };
     use std::path::Path;
     use std::time::Instant;

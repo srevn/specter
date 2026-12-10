@@ -5,17 +5,17 @@
 //! descent, a re-attach re-arms recovery, and a detach reaps. A signal-bearing descent probe that
 //! fails for want of a resource re-latches a bounded retry rather than dropping the consumed signal.
 
-use specter_core::testkit::{PRESSURE, dir_snapshot, refused, segment_observed};
+use specter_core::testkit::{dir_snapshot, segment_observed};
 use specter_core::{
-    AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent, Input,
+    AnchorClaim, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, FsEvent,
     ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, StateLabel, SubAttachAnchor,
-    SubtreeScan, WatchOp,
+    SubtreeScan,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, answer_probe, attach, attach_returning, attach_seeded, drain_due,
-    first_probe_correlation, pre_place_dir, probe_requests,
+    MAX_SETTLE, PRESSURE, SETTLE, answer_probe, attach, attach_returning, attach_seeded, drain_due,
+    first_probe_correlation, pre_place_dir, probe_requests, refused,
 };
+use specter_engine::{Engine, Input, WatchOp};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

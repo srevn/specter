@@ -2675,7 +2675,7 @@ mod tests {
     };
     use crate::diagnostic::WindowTrigger;
     use crate::ids::{CorrelationId, ProbeCorrelation};
-    use crate::op::ProofObligation;
+    use crate::prober::ProofObligation;
     use crate::testkit::{
         awaiting_post, batching_burst, held, path_set, rebasing, run, timer, unit_pre,
     };

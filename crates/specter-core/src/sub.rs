@@ -229,9 +229,6 @@ pub enum SubAttachTarget {
 /// preimage — a subtree scan, a ceiling and a mask — so no request seats a firing Sub on a chain,
 /// and the engine seals a template's [`MintSpec`] from these same fields. A request cannot say
 /// "minted": a minted Sub comes only from [`Sub::minted`], at the engine's mint entry.
-///
-/// Lives in `core::sub` (not `engine`) so [`SubRegistryDiff`] can carry pre-id requests via
-/// [`crate::Input::ConfigDiff`] without a `core → engine` cycle.
 #[derive(Clone, Debug)]
 pub struct SubAttachRequest {
     pub name: CompactString,
@@ -242,7 +239,7 @@ pub struct SubAttachRequest {
     pub parameters: SubParameters,
 }
 
-/// Hot-reload diff. Computed by the TOML loader; consumed by `Engine::step(Input::ConfigDiff(_))`.
+/// Hot-reload diff, computed by the TOML loader.
 ///
 /// Name-keyed: `removed` carries operator watch names; `added`, `modified_identity`, and
 /// `modified_parameters` carry pre-id [`SubAttachRequest`]s, each naming its Sub. The engine resolves

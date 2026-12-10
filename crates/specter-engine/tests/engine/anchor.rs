@@ -23,15 +23,15 @@
 use super::{assert_seed_verifying, fire_standard_once};
 use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven, segment_observed};
 use specter_core::{
-    AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, Input,
-    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId,
-    ResourceKind, ResourceRole, StepOutput, Sub, SubAttachAnchor, SubId, SubtreeScan,
+    AnchorClaim, Baseline, ClassSet, Departure, Diagnostic, EntryKind, FsEvent, ProbeFailure,
+    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind,
+    ResourceRole, Sub, SubAttachAnchor, SubId, SubtreeScan,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, Verify, answer_probe, attach_returning, complete_effect_to_rebasing,
     conclude_with, drain_due, pre_place_dir, probe_requests, seed_to_idle, seed_to_idle_with,
 };
+use specter_engine::{Engine, Input, StepOutput};
 use std::time::{Duration, Instant};
 
 /// [`attach_returning`] at a pre-placed anchor with the suite's recursive `Subtree` config.

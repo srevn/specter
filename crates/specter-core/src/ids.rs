@@ -111,9 +111,7 @@ key_number!(ResourceId, ProfileId, SubId);
 /// **Default's contract.** `$name::default()` returns `$name(0)`. The engine's
 /// `MonotonicCounter::next` pre-increments before constructing, so the first minted id is `$name(1)`;
 /// `$name(0)` is reserved as a "never-minted" sentinel — used by test fixtures whose pattern-match
-/// path doesn't observe the value (e.g. the bin's `Channels::new()`-bounds tests inject
-/// `TimerId::default()` into `Input::TimerExpired` purely to fill the field; the engine routes them
-/// to `Diagnostic::StaleTimer` and the test inspects only the diagnostic variant).
+/// path doesn't observe the value.
 ///
 /// **Cross-space discipline.** The phantom marker on `MonotonicCounter<T>` pins the produced type
 /// at compile time, so passing a `MonotonicCounter<TimerId>` where a
@@ -168,18 +166,18 @@ monotonic_id! {
     /// Per-[`Effect`](crate::effect::Effect) correlation token.
     ///
     /// Engine-monotonic. Pairs each Effect dispatch with the actuator's
-    /// [`Input::EffectComplete`](crate::input::Input::EffectComplete) echo, and is routed through
-    /// the actuator's resolver as the `$SPECTER_CORRELATION` env value and into the per-Effect diff
-    /// temp file name.
+    /// [`EffectCompletion`](crate::effect::EffectCompletion) echo, and is routed through the
+    /// actuator's resolver as the `$SPECTER_CORRELATION` env value and into the per-Effect diff temp
+    /// file name.
     CorrelationId
 }
 
 monotonic_id! {
     /// Engine-monotonic probe correlation token.
     ///
-    /// Pairs each [`ProbeOp::Probe`](crate::op::ProbeOp::Probe) emission with the
-    /// [`ProbeResponse`](crate::op::ProbeResponse) that answers it; the matching token lives in the
-    /// owner state's in-flight probe slot, so off-route responses surface as
+    /// Pairs each [`ProbeRequest`](crate::prober::ProbeRequest) with the
+    /// [`ProbeResponse`](crate::prober::ProbeResponse) that answers it; the matching token lives in
+    /// the owner state's in-flight probe slot, so off-route responses surface as
     /// [`Diagnostic::StaleProbeResponse`](crate::diagnostic::Diagnostic::StaleProbeResponse) without
     /// touching live burst state.
     ProbeCorrelation

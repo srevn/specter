@@ -260,15 +260,15 @@ mod tests {
     };
     use specter_core::{
         AbsorbMode, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, Failures, FsEvent,
-        FsIdentity, Input, LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor,
-        SubtreeScan, Termination, UnwatchableKind, WatchFailure, WatchOutcome, WatchResponse,
-        WindowTrigger,
+        FsIdentity, LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor,
+        SubtreeScan, Termination, UnwatchableKind, WatchOutcome, WindowTrigger,
     };
-    use specter_engine::Engine;
     use specter_engine::testkit::{
-        MAX_SETTLE, SETTLE, answer_probe, attach_seeded, complete_effect_to_rebasing,
-        conclude_with, drain_due, pre_place_dir, profile_of, seed_to_idle,
+        MAX_SETTLE, PRESSURE, SETTLE, answer_probe, attach_seeded, complete_effect_to_rebasing,
+        conclude_with, drain_due, first_attached_sub, pre_place_dir, profile_of, seed_to_idle,
+        watch_response,
     };
+    use specter_engine::{Engine, Input};
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -293,7 +293,7 @@ mod tests {
         let mut at = now;
         for spec in config.active_watches() {
             let out = engine.step(Input::AttachSub(spec.to_attach_request()), now);
-            let sub = specter_core::testkit::first_attached_sub(&out).expect("the watch attaches");
+            let sub = first_attached_sub(&out).expect("the watch attaches");
             at = seed_to_idle(
                 engine,
                 profile_of(engine, sub),
@@ -546,11 +546,11 @@ mod tests {
             );
             let resource = engine.tree().find(Some(anchor), entry).expect("the seen entry");
             let _ = engine.step(
-                Input::WatchResponse(WatchResponse {
+                watch_response(
                     resource,
-                    asker: Some(ContribKey::Descendant(profile)),
-                    outcome: WatchOutcome::Failed(WatchFailure::Pressure { errno: 24 }),
-                }),
+                    Some(ContribKey::Descendant(profile)),
+                    WatchOutcome::Failed(PRESSURE),
+                ),
                 now,
             );
         }

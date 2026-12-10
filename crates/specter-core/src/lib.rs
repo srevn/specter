@@ -14,11 +14,9 @@ mod diagnostic;
 mod diff;
 mod ids;
 mod inode;
-mod input;
-mod op;
-mod output;
 mod pattern;
 mod probe;
+mod prober;
 mod profile;
 mod resource;
 mod scan;
@@ -26,6 +24,7 @@ mod sink;
 mod snapshot;
 mod sub;
 mod tree;
+mod watcher;
 mod words;
 
 pub use burst::{
@@ -45,14 +44,12 @@ pub use effect::{
 };
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use inode::FsIdentity;
-pub use input::{Departure, FsEvent, Input};
-pub use op::{
-    NonEmptyPathSet, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ProofAuthority, ProofObligation, WatchFailure, WatchOp, WatchOutcome, WatchResponse,
-};
-pub use output::{ProbeOps, SortedEffects, StepOutput, StepOutputParts};
 pub use pattern::{PatternError, PatternSpec};
 pub use probe::ProbeSlot;
+pub use prober::{
+    NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,
+    ProofObligation,
+};
 pub use profile::{
     AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentRemaining, DescentState,
     DetachLifecycle, Profile, ProfileMap, ProfileState, StateLabel,
@@ -75,6 +72,7 @@ pub use sub::{
     SubRegistryDiff,
 };
 pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, Tree, TreePath};
+pub use watcher::{Departure, FsEvent, WatchFailure, WatchOutcome};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

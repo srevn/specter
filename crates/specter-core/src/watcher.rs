@@ -1,14 +1,49 @@
-//! Engine input variants and the `FsEvent` a watch's notes make.
+//! What a watcher answers where a slot's watch is put on a name, and what a watch says of its object.
 
+use crate::snapshot::EntryStat;
+use crate::sub::ClassSet;
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::time::Duration;
 
-use crate::burst::TimerKind;
-use crate::effect::EffectCompletion;
-use crate::ids::{ProfileId, ResourceId, SubId, TimerId};
-use crate::op::{ProbeResponse, WatchResponse};
-use crate::sub::{ClassSet, SubAttachRequest, SubRegistryDiff};
+/// What the sensor found when it put a slot's watch on a name: a watch op's answer.
+///
+/// A kept or placed watch's stat is taken once its registration stands: a change to its object after
+/// it is the kernel's to report, and one before it shows in the stat.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum WatchOutcome {
+    /// The slot's watch already stood on the name's object.
+    Kept(EntryStat),
+    /// A watch was registered on the name's object, which the name still held once the registration
+    /// stood: the slot held none, or one on an object the name no longer holds, which was let go
+    /// for it.
+    Placed(EntryStat),
+    /// The name does not hold the object the bind found there: nothing is at it, or another object
+    /// took it before the bind's registration stood. The slot keeps whatever it held.
+    Vanished,
+    /// The watch could not be put on the name. The slot keeps whatever it held.
+    Failed(WatchFailure),
+}
+
+/// What a watch's install met, as [`ProbeFailure`](crate::ProbeFailure) says what a read met.
+///
+/// Absence is no failure: it answers [`WatchOutcome::Vanished`]. The engine routes every class alike;
+/// the class and its `errno` are the operator's.
+///
+/// The `From<io::Error>` translation lives in `specter-sensor` (`WatchFailureExt::from_io`):
+/// errno-name matching needs `libc`, which `deny.toml` keeps out of `core`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WatchFailure {
+    /// The daemon lacked a descriptor or a watch: kqueue's `EMFILE` / `ENFILE`, inotify's `ENOSPC`
+    /// at `max_user_watches`, `ENOMEM` on both. Nothing is said of the path.
+    Pressure { errno: i32 },
+    /// The name holds what a watch cannot be put on: a symlink, a special file, an entry the daemon
+    /// may not open; on inotify, a second link to an inode another slot watches.
+    Unwatchable { errno: i32 },
+    /// The watcher's own invariant broke: a path with an embedded NUL, `EBADF` against its own
+    /// descriptor.
+    Invariant { errno: i32 },
+}
 
 /// What a slot's watch said of the object it is on: the classes it changed in, or that it left its
 /// name.
@@ -108,67 +143,6 @@ pub enum Departure {
 }
 
 crate::words!(Departure { Removed: "removed", Renamed: "renamed", Revoked: "revoked" });
-
-#[derive(Debug, Clone)]
-pub enum Input {
-    FsEvent {
-        resource: ResourceId,
-        event: FsEvent,
-    },
-    ProbeResponse(ProbeResponse),
-    /// Engine timer fired. `profile` and `kind` are stamped at schedule time and routed back
-    /// unchanged; `id` is the lazy-invalidation epoch that disambiguates a live timer from a
-    /// superseded one for the same `(profile, kind)` slot.
-    TimerExpired {
-        profile: ProfileId,
-        kind: TimerKind,
-        id: TimerId,
-    },
-    /// One Effect's completion, lifted into this variant by the bin's wake-bearing adapter.
-    /// Tuple-variant shape mirrors [`Input::ProbeResponse`] — both are envelope-bearing inbound
-    /// facts, both destructure once at [`crate::Input`]'s engine-side dispatcher.
-    EffectComplete(EffectCompletion),
-    /// A watch op's answer, stepped in the forward that applied the op: every op's, kept, placed,
-    /// vanished or failed.
-    WatchResponse(WatchResponse),
-    /// Hot-reload diff payload. **Name-keyed**: the loader carries operator names, never engine ids.
-    /// The engine's `on_config_diff` resolves each name to its live id through the registry's
-    /// `by_name` index, then applies the buckets atomically in one step — removals → modifications
-    /// → additions — all merging into a single sorted [`crate::StepOutput`].
-    ConfigDiff(SubRegistryDiff),
-    /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no
-    /// view and no watch is vouched for across them.
-    SensorOverflow,
-    /// Attach a Sub. The engine resolves the request's anchor (path or resource), mints a fresh
-    /// Profile if `(anchor, config_hash)` doesn't already index one, registers the Sub, and starts
-    /// the Seed burst (immediate path) or descent (pending path).
-    ///
-    /// The minted [`SubId`] is owned by the engine's registry and resolved by name through its
-    /// `by_name` index. A successful attach narrates [`crate::Diagnostic::SubAttached`]; a path
-    /// rejection (`Tree::parse_attach_path` failure) narrates
-    /// [`crate::Diagnostic::AttachPathInvalid`] with no Sub registered.
-    AttachSub(SubAttachRequest),
-    /// Detach a Sub. The engine drops the Sub from the registry and either reaps the Profile
-    /// (Idle/Pending: immediate, once no Subs remain) or marks it for deferred-reap (Active:
-    /// [`crate::BurstFinish::Reap`]). Stale [`SubId`] yields a
-    /// [`crate::Diagnostic::DetachUnknownSub`].
-    DetachSub(SubId),
-    /// Arm the operator `absorb` window on each Profile `sub`'s watch fires on
-    /// ([`crate::SubRegistry::firing_profiles`]): its next fireable burst, or the one in flight,
-    /// advances the baseline silently instead of firing — an expected replication folded into the
-    /// settled reference, not echoed ([`crate::Diagnostic::AbsorbArmed`] per window,
-    /// [`crate::Diagnostic::QuiescenceAbsorbed`] per fold). A window is per Profile: every Sub on
-    /// it folds together. A stale `sub` arms nothing.
-    ///
-    /// `duration` is the window length: `None` ⇒ one `settle` interval of the Profile it arms,
-    /// consume-on-first (a one-shot cover for a single replication); `Some(d)` ⇒ a window persisting
-    /// `d` (a run of them). The engine derives each `(expiry, mode)`, so the wire carries only the
-    /// raw duration.
-    ArmAbsorb {
-        sub: SubId,
-        duration: Option<Duration>,
-    },
-}
 
 #[cfg(test)]
 mod tests {

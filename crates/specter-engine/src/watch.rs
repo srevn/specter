@@ -12,17 +12,54 @@
 //! its entry first and has just asked, and — where the registration is new — every view on the slot.
 
 use crate::Engine;
+use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::transitions::{NoteOrigin, ParkNarration};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMetadata, EntryKind,
     EntryNote, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId,
-    StepOutput, Tree, TreeSnapshot, WatchFailure, WatchOp, WatchOutcome, WatchResponse, listing_at,
+    Tree, TreeSnapshot, WatchFailure, WatchOutcome, listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub enum WatchOp {
+    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
+    /// ([`specter_core::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor
+    /// alone. `asker` is the claim whose arrival asked, none where a release narrowed the union;
+    /// its answer echoes it ([`WatchResponse`]).
+    Watch {
+        resource: ResourceId,
+        path: Arc<Path>,
+        events: ClassSet,
+        asker: Option<ContribKey>,
+    },
+    Unwatch {
+        resource: ResourceId,
+    },
+}
+
+impl WatchOp {
+    /// The Resource this op targets. Every variant carries one — the match is exhaustive and `const`.
+    /// This is the determinism-sort key for [`crate::StepOutput::watch_ops`].
+    #[must_use]
+    pub const fn resource(&self) -> ResourceId {
+        match self {
+            Self::Watch { resource, .. } | Self::Unwatch { resource } => *resource,
+        }
+    }
+}
+
+/// Sensor→engine answer to a [`WatchOp::Watch`], its `resource` and `asker` echoed from the op.
+#[derive(Copy, Clone, Debug)]
+pub struct WatchResponse {
+    pub resource: ResourceId,
+    pub asker: Option<ContribKey>,
+    pub outcome: WatchOutcome,
+}
 
 /// `key` claims `resource`'s watch with `mask`, in place of what it claimed there before, and the
 /// sensor is asked, by `key`, where [`Tree::claim`] owes it an ask.
@@ -473,21 +510,22 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewVerdict, claim_watch, release_watch};
+    use super::{ViewVerdict, WatchOp, claim_watch, release_watch};
     use crate::Engine;
+    use crate::input::Input;
+    use crate::output::StepOutput;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, answer_probe, attach_returning,
-        attach_seeded, pre_place_dir, verify_walk,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, answer_probe, attach_returning,
+        attach_seeded, pre_place_dir, refused, verify_walk, watch_response,
     };
     use specter_core::testkit::{
-        PRESSURE, anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, file_leaf, refused,
-        segment_observed, watch_response,
+        anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, file_leaf, segment_observed,
     };
     use specter_core::{
         ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMetadata,
-        EntryKind, EntryStat, FsEvent, FsIdentity, Input, ProbeOutcome, ProbeResponse, ProfileId,
-        Resource, ResourceId, ResourceRole, Stamp, StateLabel, StepOutput, SubAttachAnchor,
-        SubtreeScan, Tree, WatchOp, WatchOutcome,
+        EntryKind, EntryStat, FsEvent, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId,
+        Resource, ResourceId, ResourceRole, Stamp, StateLabel, SubAttachAnchor, SubtreeScan, Tree,
+        WatchOutcome,
     };
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, UNIX_EPOCH};

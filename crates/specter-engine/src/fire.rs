@@ -3,13 +3,14 @@
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
+use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     BurstFinish, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow,
-    LossyPath, ProfileId, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId,
-    SubRef, SubRun, Tree,
+    LossyPath, ProfileId, ResourceId, ResourceKind, Run, RunEnd, StableReason, SubId, SubRef,
+    SubRun, Tree,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;

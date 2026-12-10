@@ -56,13 +56,13 @@ use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, Input, PatternSpec, Placeholder, ProbeCorrelation,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId,
-    ProofAuthority, ProofObligation, ResourceId, SpawnSpec, StateLabel, Sub, SubAttachAnchor,
-    SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRegistryDiff, Termination,
-    TreeSnapshot, WatchFailure,
+    EffectOutcome, EffectScope, EffectTarget, PatternSpec, Placeholder, ProbeCorrelation,
+    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority,
+    ProofObligation, ResourceId, SpawnSpec, StateLabel, Sub, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubId, SubParameters, SubRegistryDiff, Termination, TreeSnapshot,
+    WatchFailure,
 };
-use specter_engine::Engine;
+use specter_engine::{Engine, Input, ProbeOp};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WatcherEvent, WorkerProber};
 use std::collections::{BTreeMap, BTreeSet};

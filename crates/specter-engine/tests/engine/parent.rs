@@ -3,11 +3,9 @@
 //! released on `detach_sub` reap.
 
 use specter_core::testkit::dir_snapshot;
-use specter_core::{
-    Input, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan, WatchOp,
-};
-use specter_engine::Engine;
+use specter_core::{ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan};
 use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, anchor_request, attach, seed_to_idle};
+use specter_engine::{Engine, Input, WatchOp};
 use std::num::NonZeroU32;
 use std::time::Instant;
 

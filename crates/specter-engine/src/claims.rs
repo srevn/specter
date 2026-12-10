@@ -33,11 +33,11 @@
 
 use crate::Engine;
 use crate::graft::release_deleted;
+use crate::output::StepOutput;
 use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
 use specter_core::{
-    AnchorClaim, ClassSet, ContribKey, DescentState, Diff, ProfileId, ResourceRole, StepOutput,
-    TreeSnapshot,
+    AnchorClaim, ClassSet, ContribKey, DescentState, Diff, ProfileId, ResourceRole, TreeSnapshot,
 };
 
 impl Engine {
@@ -279,11 +279,14 @@ mod tests {
     //! fields (`events_union`, `has_per_file_fds`).
 
     use crate::Engine;
-    use crate::testkit::{MAX_SETTLE, attach, seed_to_idle};
-    use specter_core::testkit::{PRESSURE, covered_at, dir_snapshot_nested, refused};
+    use crate::input::Input;
+    use crate::output::StepOutput;
+    use crate::testkit::{MAX_SETTLE, PRESSURE, attach, refused, seed_to_idle};
+    use crate::watch::WatchOp;
+    use specter_core::testkit::{covered_at, dir_snapshot_nested};
     use specter_core::{
-        AnchorClaim, Baseline, ClassSet, FsEvent, Input, ProfileId, ResourceId, ResourceKind,
-        ResourceRole, StepOutput, SubAttachAnchor, SubId, SubtreeScan, TreeSnapshot, WatchOp,
+        AnchorClaim, Baseline, ClassSet, FsEvent, ProfileId, ResourceId, ResourceKind,
+        ResourceRole, SubAttachAnchor, SubId, SubtreeScan, TreeSnapshot,
     };
     use std::time::Instant;
 

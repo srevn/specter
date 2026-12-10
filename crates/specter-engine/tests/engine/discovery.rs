@@ -17,18 +17,17 @@ use specter_core::testkit::{
 use specter_core::{
     ActiveBurst, ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, DirSnapshot,
     EffectCompletion, EffectOutcome, EffectScope, EntryKind, FS_ROOT_SEGMENT, FsEvent, FsIdentity,
-    Input, LeafEntry, MintEntry, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileState,
-    ProofAuthority, ResourceId, ResourceKind, ResourceRole, SpawnSpec, StepOutput, Sub,
-    SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, TimerKind, UnwatchableKind,
-    WatchOp,
+    LeafEntry, MintEntry, ProbeOutcome, ProbeResponse, Profile, ProfileId, ProfileState,
+    ProofAuthority, ResourceId, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor,
+    SubAttachRequest, SubId, SubRef, SubtreeScan, TimerKind, UnwatchableKind,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, answer_probe, attach, attach_discovery,
     attach_discovery_returning, attach_request, complete_effect_to_rebasing, conclude_with,
     deadline_timer, discovery_request, drain_due, last_probe_path, minted_subs_of, pre_place_dir,
     probes, profile_of, seed_to_idle, seed_to_idle_with,
 };
+use specter_engine::{Engine, Input, StepOutput, WatchOp};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;

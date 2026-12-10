@@ -5,7 +5,7 @@
 use super::EngineDriver;
 use super::state::ReloadTrigger;
 use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
-use specter_core::Input;
+use specter_engine::Input;
 use specter_sensor::FsWatcher;
 use std::ops::ControlFlow;
 use std::time::Instant;

@@ -5,9 +5,8 @@
 //! references diff-derived placeholders (Subtree, optional) or the fire is per-stable-file
 //! (mandatory).
 //!
-//! [`EffectCompletion`] is the engine-facing envelope for one effect completion — built by the
-//! actuator from the Effect it completes, consumed by the engine via
-//! `Input::EffectComplete(EffectCompletion)`.
+//! [`EffectCompletion`] is the engine-facing envelope for one effect completion, built by the
+//! actuator from the Effect it completes.
 
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, ProfileId, ResourceId, SubId};
@@ -81,8 +80,8 @@ impl Effect {
         }
     }
 
-    /// Total order for [`crate::output::StepOutput`] effects: Subtree keys on the anchor resource,
-    /// `PerFile` on the file resource. Replay determinism depends on this being stable.
+    /// Total order for Effects: Subtree keys on the anchor resource, `PerFile` on the file resource.
+    /// Replay determinism depends on this being stable.
     ///
     /// No `ProfileId` in the tuple. `SubId` already determines the Profile (`Sub.profile` is
     /// functional), so adding it cannot refine the partition. [`EffectKey::PerFile`] carries it for
@@ -198,7 +197,7 @@ pub struct Failures {
 }
 
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
-/// Effect's plan ends ([`Self::new`]), consumed by the engine via [`crate::Input::EffectComplete`].
+/// Effect's plan ends ([`Self::new`]).
 ///
 /// `key` routes it to its Profile, and `correlation` tells which Effect it completes
 /// ([`crate::Run`]).

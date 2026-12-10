@@ -1,13 +1,14 @@
 //! Per-input dispatch handlers.
 //!
-//! Each `on_*` method handles one [`specter_core::Input`] variant for one Profile. Logic that fits
-//! in one row of the transition table stays inline; logic shared across rows (e.g., emit Effects on
-//! Standard stable verdict) is factored into private helpers within this module.
+//! Each `on_*` method handles one [`crate::Input`] variant for one Profile. Logic that fits in one
+//! row of the transition table stays inline; logic shared across rows (e.g., emit Effects on Standard
+//! stable verdict) is factored into private helpers within this module.
 
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
 use crate::graft::{Commit, PriorView, claim_departed, graft};
+use crate::output::StepOutput;
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::watch::reask_watch;
 use compact_str::CompactString;
@@ -17,9 +18,9 @@ use specter_core::{
     DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey, EffectOutcome,
     EntryNote, FsEvent, NonEmptyPathSet, PathScope, PathSet, PostFirePhase, PreFirePhase,
     ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    QuiescenceVerdict, Reach, ResourceId, ResourceKind, StepOutput, SubId, SubRef, SubRegistryDiff,
-    TimerId, TimerKind, TreeSnapshot, WindowReopening, WindowTrigger, diff_leaf,
-    quiescence_verdict, reopens,
+    QuiescenceVerdict, Reach, ResourceId, ResourceKind, SubId, SubRef, SubRegistryDiff, TimerId,
+    TimerKind, TreeSnapshot, WindowReopening, WindowTrigger, diff_leaf, quiescence_verdict,
+    reopens,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -561,7 +562,7 @@ impl Engine {
         }
     }
 
-    /// Dispatch a [`specter_core::Input::TimerExpired`].
+    /// Dispatch a [`crate::Input::TimerExpired`].
     ///
     /// `kind` tells us which transition this timer drives — a resting pre-fire burst's next read,
     /// or burst-deadline expiry. The `id` epoch survives the validation re-check that
@@ -609,7 +610,7 @@ impl Engine {
         }
     }
 
-    /// Dispatch a [`specter_core::Input::EffectComplete`].
+    /// Dispatch a [`crate::Input::EffectComplete`].
     ///
     /// The Profile is resolved from the completion's key ([`EffectKey::profile`] is O(1)), never
     /// from the Sub registry, which keeps how a Sub's share ended and names a completion no run
@@ -710,7 +711,7 @@ impl Engine {
         });
     }
 
-    /// Dispatch a [`specter_core::Input::ConfigDiff`].
+    /// Dispatch a [`crate::Input::ConfigDiff`].
     ///
     /// Atomic, name-keyed apply of the [`SubRegistryDiff`] buckets in the canonical order. The diff
     /// carries operator names, never engine ids: name → id resolution is a registry-owner operation
@@ -902,9 +903,9 @@ impl Engine {
     }
 
     /// Arm (or re-arm) the operator `absorb` window on each Profile `sub`'s watch fires on
-    /// ([`specter_core::SubRegistry::firing_profiles`]) — the [`specter_core::Input::ArmAbsorb`]
-    /// handler. Deriving a window's `(expiry, mode)` from the operator's `duration` is the one place
-    /// this policy lives: `None` ⇒ a one-shot window one `settle` interval of that Profile wide
+    /// ([`specter_core::SubRegistry::firing_profiles`]) — the [`crate::Input::ArmAbsorb`] handler.
+    /// Deriving a window's `(expiry, mode)` from the operator's `duration` is the one place this
+    /// policy lives: `None` ⇒ a one-shot window one `settle` interval of that Profile wide
     /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
     /// `d`-wide window ([`AbsorbMode::PersistUntil`], to cover a run of them). A `--for 0s` yields
     /// `expiry == now`, which `is_absorb_window_live` reads inert — a harmless operator-owned no-op,
@@ -1508,28 +1509,31 @@ mod tests {
     //! full-lifecycle flows.
 
     use crate::Engine;
+    use crate::input::Input;
+    use crate::output::StepOutput;
+    use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe, attach,
-        attach_request, attach_returning, first_probe_correlation, pre_place_dir, probe_requests,
-        probes,
+        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request, answer_probe,
+        attach, attach_request, attach_returning, first_probe_correlation, pre_place_dir,
+        probe_requests, probes, refused, watch_response,
     };
+    use crate::watch::WatchOp;
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        PRESSURE, anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, proven,
-        refused, single_exec_program, watch_response,
+        anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, proven,
+        single_exec_program,
     };
     use specter_core::{
         ActionProgram, ActiveBurst, AnchorClaim, ArgPart, ArgTemplate, Baseline, BurstFinish,
         ChildEntry, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness, Diagnostic,
         DirMetadata, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EffectScope,
-        EntryKind, EntryNotes, ForcedWindow, FsEvent, FsIdentity, Input, LeafEntry,
-        NonEmptyPathSet, PathScope, PathSet, Placeholder, PostFirePhase, PreFireBurst,
-        PreFirePhase, ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot,
-        ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind,
-        ResourceRole, SpawnSpec, StepOutput, SubAttachAnchor, SubAttachRequest, SubParameters,
-        SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WatchOp, WindowOpening,
-        WindowReopening, WindowTrigger,
+        EntryKind, EntryNotes, ForcedWindow, FsEvent, FsIdentity, LeafEntry, NonEmptyPathSet,
+        PathScope, PathSet, Placeholder, PostFirePhase, PreFireBurst, PreFirePhase, ProbeFailure,
+        ProbeOutcome, ProbeRequest, ProbeResponse, ProbeSlot, ProfileState, ProofAuthority,
+        ProofObligation, Reach, ResourceId, ResourceKind, ResourceRole, SpawnSpec, SubAttachAnchor,
+        SubAttachRequest, SubParameters, SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot,
+        WindowOpening, WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -3774,7 +3778,7 @@ mod tests {
         let gone = FsEvent::Gone(Departure::Removed);
         let _ = engine.step(Input::FsEvent { resource: departed, event: gone }, at);
         let unwatchable = specter_core::WatchFailure::Unwatchable { errno: 13 };
-        let _ = engine.step(specter_core::testkit::refused(refused, unwatchable), at);
+        let _ = engine.step(crate::testkit::refused(refused, unwatchable), at);
         let asked = |out: &StepOutput| -> Vec<(ResourceId, Option<specter_core::ContribKey>)> {
             out.watch_ops
                 .iter()

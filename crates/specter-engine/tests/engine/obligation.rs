@@ -7,15 +7,15 @@
 
 use specter_core::testkit::{denied, dir_snapshot, dir_snapshot_nested, leaf, proven};
 use specter_core::{
-    ClassSet, Diagnostic, EntryKind, FsEvent, Input, ProbeOutcome, ProbeRequest, ProbeResponse,
+    ClassSet, Diagnostic, EntryKind, FsEvent, ProbeOutcome, ProbeRequest, ProbeResponse,
     ProfileState, ProofAuthority, ProofObligation, ResourceKind, ResourceRole, SubAttachAnchor,
     SubtreeScan,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, Verify, anchor_dir, answer_probe, attach, conclude_with, drain_due,
     probe_requests, seed_to_idle,
 };
+use specter_engine::{Engine, Input};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;

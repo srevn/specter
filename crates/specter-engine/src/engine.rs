@@ -9,17 +9,18 @@
 
 use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
+use crate::input::Input;
+use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
 use compact_str::{CompactString, format_compact};
 use specter_core::{
     AnchorClaim, BurstFinish, ClassSet, CorrelationId, Deadline, DescentEntry, DescentState,
-    DescentWitness, DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, Input,
-    MintEntry, MintSpec, ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap,
-    ProfileState, ReapTrigger, ResourceId, ResourceKind, ScanPath, StepOutput, Sub,
-    SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRef, SubRegistry,
-    TimerId, TimerKind, Tree, TreePath,
+    DescentWitness, DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, MintEntry,
+    MintSpec, ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState,
+    ReapTrigger, ResourceId, ResourceKind, ScanPath, Sub, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubId, SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -930,11 +931,15 @@ pub(crate) enum AttachSite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specter_core::testkit::{PRESSURE, dir_snapshot, proven, refused, single_exec_program};
+    use crate::input::Input;
+    use crate::output::StepOutput;
+    use crate::testkit::{PRESSURE, first_attached_sub, refused};
+    use crate::watch::WatchOp;
+    use specter_core::testkit::{dir_snapshot, proven, single_exec_program};
     use specter_core::{
-        ClassSet, EffectCompletion, EffectKey, EffectOutcome, EffectScope, FsEvent, Input,
-        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec,
-        StepOutput, SubId, SubRegistryDiff, SubtreeScan, TimerId, TimerKind, WatchOp,
+        ClassSet, EffectCompletion, EffectKey, EffectOutcome, EffectScope, FsEvent,
+        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec, SubId,
+        SubRegistryDiff, SubtreeScan, TimerId, TimerKind,
     };
     use std::num::NonZeroU32;
     use std::time::{Duration, Instant};
@@ -1143,7 +1148,7 @@ mod tests {
         let bad = std::path::PathBuf::from("relative/path");
         let request = crate::testkit::anchor_request("rel", SubAttachAnchor::Path(bad.clone()));
         let out = engine.step(Input::AttachSub(request), Instant::now());
-        let sub = specter_core::testkit::first_attached_sub(&out);
+        let sub = first_attached_sub(&out);
 
         assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
@@ -1178,7 +1183,7 @@ mod tests {
 
         let request = crate::testkit::anchor_request("bad", SubAttachAnchor::Path(path.clone()));
         let out = engine.step(Input::AttachSub(request), Instant::now());
-        let sub = specter_core::testkit::first_attached_sub(&out);
+        let sub = first_attached_sub(&out);
 
         assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
@@ -1208,7 +1213,7 @@ mod tests {
         let stale = ResourceId::default();
         let request = crate::testkit::anchor_request("stale", SubAttachAnchor::Resource(stale));
         let out = engine.step(Input::AttachSub(request), Instant::now());
-        let sub = specter_core::testkit::first_attached_sub(&out);
+        let sub = first_attached_sub(&out);
 
         assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");

@@ -9,14 +9,14 @@ use specter_core::testkit::{dir_snapshot, key, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
     DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures,
-    ForcedWindow, FsEvent, Input, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
+    ForcedWindow, FsEvent, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
     ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubId, SubRef, Termination, TimerId,
     UnwatchableKind, WatchFailure, WindowTrigger,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     Verify, attach_discovery, conclude_with, pre_place_dir, seed_to_idle,
 };
+use specter_engine::{Engine, Input};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;

@@ -1,14 +1,13 @@
-use specter_core::testkit::{PRESSURE, covered_at, dir_snapshot, dir_snapshot_nested, refused};
+use specter_core::testkit::{covered_at, dir_snapshot, dir_snapshot_nested};
 use specter_core::{
-    AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, FsEvent, Input, ProbeOp,
-    ProbeOutcome, ProbeResponse, ProfileState, ResourceKind, ResourceRole, SubAttachAnchor,
-    SubtreeScan, WatchOp,
+    AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, FsEvent, ProbeOutcome,
+    ProbeResponse, ProfileState, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, attach, attach_returning, attach_seeded, first_probe_correlation,
-    pre_place_dir, seed_to_idle,
+    MAX_SETTLE, PRESSURE, SETTLE, attach, attach_returning, attach_seeded, first_probe_correlation,
+    pre_place_dir, refused, seed_to_idle,
 };
+use specter_engine::{Engine, Input, ProbeOp, WatchOp};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

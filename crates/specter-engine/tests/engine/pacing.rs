@@ -5,14 +5,14 @@
 use compact_str::CompactString;
 use specter_core::testkit::{dir_snapshot, dir_snapshot_nested};
 use specter_core::{
-    ChildEntry, ClassSet, DirMetadata, DirSnapshot, EntryKind, FsEvent, FsIdentity, Input,
-    LeafEntry, ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubtreeScan,
+    ChildEntry, ClassSet, DirMetadata, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
+    ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole, SubAttachAnchor,
+    SubtreeScan,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, attach_returning, first_probe_correlation, probe_requests, seed_to_idle,
 };
+use specter_engine::{Engine, Input};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};

@@ -14,15 +14,15 @@ use specter_core::testkit::{
 };
 use specter_core::{
     AnchorClaim, Baseline, BurstFinish, ClassSet, Departure, Diagnostic, DirMetadata, DirSnapshot,
-    EntryKind, FsEvent, FsIdentity, Input, ProbeFailure, ProbeOutcome, ProfileId, ProfileState,
-    ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, TreeSnapshot, WatchOp,
+    EntryKind, FsEvent, FsIdentity, ProbeFailure, ProbeOutcome, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan, TreeSnapshot,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     MAX_SETTLE, SETTLE, anchor_dir, answer_probe, attach, attach_returning,
     complete_effect_to_rebasing, conclude_with, drain_due, pre_place_dir, seed_to_idle,
     seed_to_idle_with,
 };
+use specter_engine::{Engine, Input, WatchOp};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;

@@ -24,11 +24,10 @@
 //! `crates/specter-engine/tests/engine/lifecycle.rs` — `step_output_is_sorted` and
 //! `cancel_all_probes_returns_sealed_output`.
 
-use crate::diagnostic::Diagnostic;
-use crate::effect::Effect;
-use crate::ids::ProfileId;
-use crate::op::{ProbeOp, WatchOp};
+use crate::probe::ProbeOp;
+use crate::watch::WatchOp;
 use smallvec::SmallVec;
+use specter_core::{Diagnostic, Effect, ProfileId};
 use std::collections::BTreeMap;
 
 /// The `effects` stream in emission order.
@@ -187,12 +186,11 @@ impl Extend<Self> for StepOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effect::{EffectKey, EffectTarget};
-    use crate::ids::{ProbeCorrelation, ProfileId, ResourceId, SubId};
-    use crate::op::ProbeRequest;
-    use crate::sub::ClassSet;
-    use crate::testkit::{self, key};
     use compact_str::CompactString;
+    use specter_core::testkit::{self, key};
+    use specter_core::{
+        ClassSet, EffectKey, EffectTarget, ProbeCorrelation, ProbeRequest, ResourceId, SubId,
+    };
     use std::sync::Arc;
 
     /// Test fixture for an [`Effect`] when only `(key, target)` matter (sort tests). `anchor` doubles

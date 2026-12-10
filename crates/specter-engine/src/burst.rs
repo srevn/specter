@@ -1,14 +1,15 @@
 //! The writers of a burst's phase and variant, and the rule a walk's root is chosen by.
 
 use crate::Engine;
+use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
     ActiveBurst, BurstFinish, BurstHelper, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot,
     EntryNote, EntryNotes, NonEmptyPathSet, PathScope, PathSet, PostFirePhase, PreFireBurst,
     PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProfileStateDiscriminant,
-    ProofObligation, Reach, ReapTrigger, ResourceId, Run, StableReason, StepOutput, TimerKind,
-    Tree, WindowOpening, WindowReopening, WindowTrigger,
+    ProofObligation, Reach, ReapTrigger, ResourceId, Run, StableReason, TimerKind, Tree,
+    WindowOpening, WindowReopening, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -965,6 +966,8 @@ pub(crate) fn walk(
 mod tests {
     use super::LOOK_REST;
     use crate::Engine;
+    use crate::input::Input;
+    use crate::output::StepOutput;
     use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests};
     use crate::transitions::NoteOrigin;
     use specter_core::testkit::{
@@ -972,10 +975,10 @@ mod tests {
     };
     use specter_core::{
         ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind, EntryNote, FsIdentity,
-        Input, LeafEntry, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, Profile,
+        LeafEntry, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, Profile,
         ProfileIdentity, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceKind,
-        ResourceRole, SpawnSpec, StepOutput, Sub, SubParameters, SubtreeScan, TimerKind,
-        WindowOpening, WindowReopening, WindowTrigger,
+        ResourceRole, SpawnSpec, Sub, SubParameters, SubtreeScan, TimerKind, WindowOpening,
+        WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant, UNIX_EPOCH};

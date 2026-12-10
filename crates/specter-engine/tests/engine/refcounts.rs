@@ -5,9 +5,9 @@
 //! across an arbitrary attach/detach permutation on Subs sharing one Profile, the derived count
 //! tracks the live set exactly — no drift, since there is no second counter to drift from.
 
-use specter_core::{Input, ResourceRole, SubAttachAnchor, SubId, SubtreeScan};
-use specter_engine::Engine;
+use specter_core::{ResourceRole, SubAttachAnchor, SubId, SubtreeScan};
 use specter_engine::testkit::{self, NO_EVENTS};
+use specter_engine::{Engine, Input};
 use std::time::Instant;
 
 #[test]

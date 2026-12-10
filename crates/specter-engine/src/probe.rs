@@ -39,15 +39,34 @@
 //!    cross-step runtime witness that pins it under fuzzing and property tests.
 
 use crate::Engine;
+use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
     ActiveBurst, DirSnapshot, EntryKind, LeafEntry, PostFirePhase, PreFirePhase, ProbeCorrelation,
-    ProbeFailure, ProbeOp, ProbeOutcome, ProbeRequest, Profile, ProfileId, ProfileState,
-    ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind, StepOutput, listing_at,
+    ProbeFailure, ProbeOutcome, ProbeRequest, Profile, ProfileId, ProfileState, ProofAuthority,
+    ProofObligation, Reach, ResourceId, ResourceKind, listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub enum ProbeOp {
+    Probe { request: ProbeRequest },
+    Cancel { owner: ProfileId },
+}
+
+impl ProbeOp {
+    /// The Profile this op addresses. Both variants carry one (the `Probe` variant via its nested
+    /// [`ProbeRequest`]). This is the determinism-sort key for [`crate::StepOutput::probe_ops`].
+    #[must_use]
+    pub const fn owner(&self) -> ProfileId {
+        match self {
+            Self::Probe { request } => request.owner(),
+            Self::Cancel { owner } => *owner,
+        }
+    }
+}
 
 /// State-derived routing class for a probe response — what the dispatcher needs that the response
 /// wire does not supply.

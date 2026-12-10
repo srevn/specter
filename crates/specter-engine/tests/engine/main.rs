@@ -19,13 +19,13 @@ mod seed;
 
 use specter_core::testkit::{anchor_ok, file_leaf};
 use specter_core::{
-    ActiveBurst, ClassSet, EntryKind, FsEvent, Input, PreFirePhase, ProfileId, ProfileState,
-    ResourceId, SubId,
+    ActiveBurst, ClassSet, EntryKind, FsEvent, PreFirePhase, ProfileId, ProfileState, ResourceId,
+    SubId,
 };
-use specter_engine::Engine;
 use specter_engine::testkit::{
     SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
 };
+use specter_engine::{Engine, Input};
 use std::time::Instant;
 
 /// Assert `profile` is in `Active(PreFire(Verifying))`, its read in flight.

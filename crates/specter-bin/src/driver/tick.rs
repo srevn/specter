@@ -72,8 +72,7 @@
 
 use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};
-use specter_core::Input;
-use specter_engine::TimerEntry;
+use specter_engine::{Input, TimerEntry};
 use specter_sensor::{FsWatcher, WatcherEvent};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
