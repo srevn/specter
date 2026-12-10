@@ -8,8 +8,8 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     BurstFinish, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow,
-    ProfileId, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId, SubRef,
-    SubRun, Tree,
+    LossyPath, ProfileId, ResourceId, ResourceKind, Run, RunEnd, StableReason, StepOutput, SubId,
+    SubRef, SubRun, Tree,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -105,7 +105,7 @@ impl Engine {
             StableReason::Forced(by) => {
                 let path =
                     profile.pre_fire_burst().and_then(|burst| burst.opened.as_ref()?.path.clone());
-                Some(ForcedWindow { by, path })
+                Some(ForcedWindow { by, path: path.map(LossyPath::from) })
             }
         };
         let anchor = profile.resource();

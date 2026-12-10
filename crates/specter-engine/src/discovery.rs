@@ -186,11 +186,10 @@ impl Engine {
         &self, discovery: ProfileId, denied: &NonEmptyPathSet, out: &mut StepOutput,
     ) {
         for template in self.templates_at(discovery) {
-            out.diagnostics.extend(
-                denied
-                    .iter()
-                    .map(|path| Diagnostic::DiscoveryDenied { template, path: Arc::clone(path) }),
-            );
+            out.diagnostics.extend(denied.iter().map(|path| Diagnostic::DiscoveryDenied {
+                template,
+                path: Arc::clone(path).into(),
+            }));
         }
     }
 
@@ -296,7 +295,7 @@ impl Engine {
             out.diagnostics.push(Diagnostic::DiscoverySubReaped {
                 template,
                 sub,
-                path: self.anchor_path(anchor),
+                path: self.anchor_path(anchor).into(),
             });
             self.detach_sub(sub, DetachReason::MatchVanished, out);
         }
@@ -310,7 +309,7 @@ impl Engine {
         {
             out.diagnostics.push(Diagnostic::DiscoveryUnsupportedAnchorKind {
                 template,
-                path: Arc::from(skipped.dir.join(skipped.name.as_str())),
+                path: skipped.dir.join(skipped.name.as_str()).into(),
                 kind: skipped.kind,
             });
         }

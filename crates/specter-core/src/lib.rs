@@ -33,7 +33,8 @@ pub use burst::{
     WindowTrigger, quiescence_verdict, reopens,
 };
 pub use diagnostic::{
-    BurstHelper, ClaimKind, DetachReason, Diagnostic, ForcedWindow, SpliceFailureCause, SubRef,
+    BurstHelper, ClaimKind, DetachReason, Diagnostic, ForcedWindow, LossyPath, SpliceFailureCause,
+    SubRef,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{

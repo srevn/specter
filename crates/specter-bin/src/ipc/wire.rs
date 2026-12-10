@@ -202,9 +202,8 @@ impl From<&PathBuf> for WirePath {
 }
 
 impl From<&Arc<Path>> for WirePath {
-    /// Diagnostic-side projection — the engine emits `path: Arc<Path>` fields and the
-    /// [`WireDiagnostic::from`] arms reach this impl to project them. Delegates to the `&Path`
-    /// projection.
+    /// A path as the engine holds it, read off its Tree by the answers' projections. Delegates to
+    /// the `&Path` projection.
     fn from(path: &Arc<Path>) -> Self {
         Self::from(path.as_ref())
     }
@@ -438,9 +437,7 @@ pub(crate) enum WireDiagnostic {
     },
     AttachPathInvalid {
         path: WirePath,
-        /// Operator-visible explanation of *why* the path was rejected. The core-side carrier is a
-        /// `&'static str` literal; on the wire it becomes an owned [`String`] so the symmetric client
-        /// deserialize lifts cleanly into the same shape every other text field on this enum carries.
+        /// Operator-visible explanation of *why* the path was rejected.
         hint: String,
     },
     AttachResourceStale {
@@ -686,7 +683,7 @@ impl From<&Diagnostic> for WireDiagnostic {
                 }
             }
             Diagnostic::AttachPathInvalid { path, hint } => {
-                Self::AttachPathInvalid { path: WirePath::from(path), hint: (*hint).to_owned() }
+                Self::AttachPathInvalid { path: WirePath::from(&**path), hint: hint.to_string() }
             }
             Diagnostic::AttachResourceStale { resource } => {
                 Self::AttachResourceStale { resource: WireId::from(*resource) }
@@ -715,12 +712,12 @@ impl From<&Diagnostic> for WireDiagnostic {
             Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
                 Self::QuiescenceCeilingUnreadable {
                     profile: WireId::from(*profile),
-                    first_unread: WirePath::from(first_unread),
+                    first_unread: WirePath::from(&**first_unread),
                 }
             }
             Diagnostic::QuiescenceUnreadable { profile, unread } => Self::QuiescenceUnreadable {
                 profile: WireId::from(*profile),
-                unread: WirePath::from(unread),
+                unread: WirePath::from(&**unread),
             },
             Diagnostic::SensorOverflow { scope } => {
                 Self::SensorOverflow { scope: WireOverflowScope::from(*scope) }
@@ -758,14 +755,14 @@ impl From<&Diagnostic> for WireDiagnostic {
             }
             Diagnostic::DiscoveryMinted { template, path, kind, entry } => Self::DiscoveryMinted {
                 template: WireId::from(*template),
-                path: WirePath::from(path),
+                path: WirePath::from(&**path),
                 kind: WireResourceKind::from(*kind),
                 entry: WireMintEntry::from(*entry),
             },
             Diagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => {
                 Self::DiscoveryUnsupportedAnchorKind {
                     template: WireId::from(*template),
-                    path: WirePath::from(path),
+                    path: WirePath::from(&**path),
                     kind: WireUnwatchableKind::from(*kind),
                 }
             }
@@ -775,11 +772,11 @@ impl From<&Diagnostic> for WireDiagnostic {
             Diagnostic::DiscoverySubReaped { template, sub, path } => Self::DiscoverySubReaped {
                 template: WireId::from(*template),
                 sub: WireId::from(*sub),
-                path: WirePath::from(path),
+                path: WirePath::from(&**path),
             },
             Diagnostic::DiscoveryDenied { template, path } => Self::DiscoveryDenied {
                 template: WireId::from(*template),
-                path: WirePath::from(path),
+                path: WirePath::from(&**path),
             },
             Diagnostic::InvalidBurstTransition { profile, helper, observed } => {
                 Self::InvalidBurstTransition {
@@ -2314,7 +2311,7 @@ impl From<&ForcedWindow> for WireForcedWindow {
     fn from(window: &ForcedWindow) -> Self {
         Self {
             by: WireWindowTrigger::from(window.by),
-            path: window.path.as_ref().map(WirePath::from),
+            path: window.path.as_deref().map(WirePath::from),
         }
     }
 }

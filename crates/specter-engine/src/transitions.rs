@@ -1213,8 +1213,10 @@ impl Engine {
             QuiescenceVerdict::Stable(reason) => self.conclude(profile, reason, now, out),
             QuiescenceVerdict::Retry => self.transition_to_batching(profile, out),
             QuiescenceVerdict::Abandon { first_unread } => {
-                out.diagnostics
-                    .push(Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread });
+                out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {
+                    profile,
+                    first_unread: first_unread.into(),
+                });
                 self.abandon_burst(profile, now, out);
             }
         }
@@ -1331,11 +1333,10 @@ impl Engine {
         &mut self, profile: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
     ) {
-        out.diagnostics.extend(
-            unread
-                .into_iter()
-                .map(|dir| Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(dir) }),
-        );
+        out.diagnostics.extend(unread.into_iter().map(|dir| Diagnostic::QuiescenceUnreadable {
+            profile,
+            unread: Arc::clone(dir).into(),
+        }));
         self.abandon_burst(profile, now, out);
     }
 
@@ -4717,7 +4718,7 @@ mod tests {
             out.diagnostics.iter().any(|d| matches!(
                 d,
                 Diagnostic::QuiescenceCeilingUnreadable { first_unread, .. }
-                    if first_unread.as_ref() == root
+                    if &**first_unread == root
             )),
             "the deadline names what it still could not read: {:?}",
             out.diagnostics,
@@ -5935,7 +5936,7 @@ mod tests {
         let late: Arc<std::path::Path> = Arc::from(std::path::Path::new("anchor/late"));
         assert_eq!(
             fired,
-            Some(&Some(ForcedWindow { by: WindowTrigger::Surprise, path: Some(late) })),
+            Some(&Some(ForcedWindow { by: WindowTrigger::Surprise, path: Some(late.into()) })),
             "the fire's line names the entry the surprise showed",
         );
     }
@@ -6018,7 +6019,7 @@ mod tests {
             });
             assert_eq!(
                 fired,
-                Some(&Some(ForcedWindow { by, path: Some(entry) })),
+                Some(&Some(ForcedWindow { by, path: Some(entry.into()) })),
                 "{by:?}: the fire's line says what the deadline cut short, and where",
             );
             assert!(
@@ -6078,8 +6079,7 @@ mod tests {
             out.diagnostics,
         );
         assert_eq!(
-            unreadable[0].as_ref(),
-            unread.as_ref(),
+            **unreadable[0], *unread,
             "Abandon's diagnostic carries the verdict's first_unread verbatim",
         );
         assert!(

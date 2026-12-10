@@ -373,8 +373,10 @@ impl Engine {
         }
         for dir in unread {
             if burst.unread.insert(Arc::clone(dir)) {
-                out.diagnostics
-                    .push(Diagnostic::QuiescenceUnreadable { profile, unread: Arc::clone(dir) });
+                out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
+                    profile,
+                    unread: Arc::clone(dir).into(),
+                });
             }
         }
         burst.next_read = now + settle;

@@ -12,7 +12,7 @@ use crate::descent::MaterializeResult;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
-use compact_str::format_compact;
+use compact_str::{CompactString, format_compact};
 use specter_core::{
     AnchorClaim, BurstFinish, ClassSet, CorrelationId, Deadline, DescentEntry, DescentState,
     DescentWitness, DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, Input,
@@ -296,7 +296,12 @@ impl Engine {
                 }
             }
         }
-        out.diagnostics.push(Diagnostic::DiscoveryMinted { template, path, kind, entry });
+        out.diagnostics.push(Diagnostic::DiscoveryMinted {
+            template,
+            path: path.into(),
+            kind,
+            entry,
+        });
     }
 
     /// The one fallible boundary of an attach: what `target` names, admitted, or refused with its
@@ -810,8 +815,10 @@ fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
     match Tree::parse_attach_path(path) {
         Ok(parsed) => Some(AttachSite::Path(parsed)),
         Err(error) => {
-            out.diagnostics
-                .push(Diagnostic::AttachPathInvalid { path: Arc::from(path), hint: error.hint() });
+            out.diagnostics.push(Diagnostic::AttachPathInvalid {
+                path: path.into(),
+                hint: CompactString::const_new(error.hint()),
+            });
             None
         }
     }

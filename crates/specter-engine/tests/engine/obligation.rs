@@ -90,7 +90,7 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
         abandon_out.diagnostics.iter().any(|d| matches!(
             d,
             Diagnostic::QuiescenceCeilingUnreadable { profile: p, first_unread, .. }
-                if *p == profile && *first_unread == locked,
+                if *p == profile && **first_unread == *locked,
         )),
         "the forced refusal abandons loudly, naming the directory; got {:?}",
         abandon_out.diagnostics,

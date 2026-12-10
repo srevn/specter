@@ -267,8 +267,9 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::testkit::key;
     use specter_core::{
-        CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, ProbeCorrelation,
-        StateLabel, SubAttachAnchor, SubRef, SubtreeScan, Termination, WatchOutcome,
+        CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, LossyPath,
+        ProbeCorrelation, StateLabel, SubAttachAnchor, SubRef, SubtreeScan, Termination,
+        WatchOutcome,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, attach_returning, pre_place_dir};
@@ -422,13 +423,9 @@ mod tests {
         ] {
             assert_eq!(diagnostic_sub(&gone), about(sub, None), "{gone:?}");
         }
-        let path: Arc<Path> = Arc::from(Path::new("/srv/a"));
+        let path = LossyPath::from(Path::new("/srv/a"));
         assert_eq!(
-            diagnostic_sub(&Diagnostic::DiscoverySubReaped {
-                template,
-                sub,
-                path: Arc::clone(&path)
-            }),
+            diagnostic_sub(&Diagnostic::DiscoverySubReaped { template, sub, path: path.clone() }),
             about(sub, Some(template)),
         );
         assert_eq!(

@@ -10,7 +10,7 @@ use crate::resource::{ResourceKind, UnwatchableKind};
 use crate::sub::MintEntry;
 use compact_str::CompactString;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Which Profile-side claim was the subject of a [`Diagnostic::ProfileClaimPurged`] emission. Each
@@ -136,7 +136,36 @@ pub struct SubRef {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForcedWindow {
     pub by: WindowTrigger,
-    pub path: Option<Arc<Path>>,
+    pub path: Option<LossyPath>,
+}
+
+/// A path a line says. The operator is told its text, a U+FFFD where its bytes are not UTF-8.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LossyPath(Arc<Path>);
+
+impl From<Arc<Path>> for LossyPath {
+    fn from(path: Arc<Path>) -> Self {
+        Self(path)
+    }
+}
+
+impl From<&Path> for LossyPath {
+    fn from(path: &Path) -> Self {
+        Self(Arc::from(path))
+    }
+}
+
+impl From<PathBuf> for LossyPath {
+    fn from(path: PathBuf) -> Self {
+        Self(Arc::from(path))
+    }
+}
+
+impl std::ops::Deref for LossyPath {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
 }
 
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
@@ -337,7 +366,7 @@ pub enum Diagnostic {
     /// engine drops the attach; no Sub is registered. `path` is the offending request and `hint`
     /// the refusal's [`crate::AttachPathError::hint`], so an operator submitting a hot-reload batch
     /// can identify the bad entry without re-scanning the config.
-    AttachPathInvalid { path: Arc<Path>, hint: &'static str },
+    AttachPathInvalid { path: LossyPath, hint: CompactString },
     /// A resource-anchored attach request named a [`ResourceId`] with no live Tree slot (reaped,
     /// never-existed, or a default sentinel). The engine drops the attach and surfaces the offending
     /// id rather than trusting the stale claim and panicking downstream — the resource-arm
@@ -363,14 +392,14 @@ pub enum Diagnostic {
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
     /// region must never become the dedup / Seed baseline — and the next burst re-proves what it
     /// held.
-    QuiescenceCeilingUnreadable { profile: ProfileId, first_unread: Arc<Path> },
+    QuiescenceCeilingUnreadable { profile: ProfileId, first_unread: LossyPath },
     /// A walk could not read `unread`, a directory it had cause to read, named once a burst. Before
     /// a fire it is named at the first answer that meets it, and again where it joins anew after a
     /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
     /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
     /// read.
-    QuiescenceUnreadable { profile: ProfileId, unread: Arc<Path> },
+    QuiescenceUnreadable { profile: ProfileId, unread: LossyPath },
     /// `Input::SensorOverflow` arrived — the kernel's event queue dropped record(s) over `scope`
     /// and the watcher surfaced the loss-of-trust signal. Every in-scope Profile reads its subtree
     /// whole again: a burst in flight is kept and owes it — read at once where the burst is still
@@ -438,12 +467,12 @@ pub enum Diagnostic {
     /// on the match's slot; `entry` is how the match entered the template's set — an enumeration
     /// pins cold, an appearance owes its first fire — so the line answers "why did / didn't this
     /// mint react".
-    DiscoveryMinted { template: SubId, path: Arc<Path>, kind: ResourceKind, entry: MintEntry },
+    DiscoveryMinted { template: SubId, path: LossyPath, kind: ResourceKind, entry: MintEntry },
     /// `template`'s pass matched a terminus no watch is put on, which `kind` names, and minted
     /// nothing there. Once per template lifetime ([`crate::SubRegistry::narrate_once`]): later
     /// unsupported matches under the same template skip silently. Only the line is once — each pass
     /// reads the terminus afresh, so a regular file or a directory that takes the name mints.
-    DiscoveryUnsupportedAnchorKind { template: SubId, path: Arc<Path>, kind: UnwatchableKind },
+    DiscoveryUnsupportedAnchorKind { template: SubId, path: LossyPath, kind: UnwatchableKind },
     /// `template`'s minted set grew past the warning threshold to `count` Subs: the pattern is
     /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
     /// Once per template lifetime ([`crate::SubRegistry::narrate_once`]).
@@ -453,12 +482,12 @@ pub enum Diagnostic {
     /// one never reaches here — its slot survives the replace, so the dedup finds the Sub still
     /// attached and its own recovery descent fires. The Sub's [`Self::SubDetached`] follows, under
     /// [`DetachReason::MatchVanished`].
-    DiscoverySubReaped { template: SubId, sub: SubId, path: Arc<Path> },
+    DiscoverySubReaped { template: SubId, sub: SubId, path: LossyPath },
     /// A discovery pass went on without the directory at `path`, which its walk had cause to read
     /// and could not: `template`'s matches there are unknown until the directory can be read, and
     /// the Subs it minted beneath it stand as they are. One per template and directory, at the
     /// discovery burst's ceiling.
-    DiscoveryDenied { template: SubId, path: Arc<Path> },
+    DiscoveryDenied { template: SubId, path: LossyPath },
     /// A burst-lifecycle helper was invoked on a Profile whose state did not match the helper's typed
     /// precondition (e.g., `transition_to_verifying` called on a Profile in `ActivePostFire`). The
     /// helper bails before mutating any state; this variant surfaces the routing breach so the

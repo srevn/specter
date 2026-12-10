@@ -9,9 +9,9 @@ use specter_core::testkit::{dir_snapshot, key, proven};
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
     DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures,
-    ForcedWindow, FsEvent, Input, MintEntry, OverflowScope, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId, SubRef,
-    Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
+    ForcedWindow, FsEvent, Input, LossyPath, MintEntry, OverflowScope, ProbeCorrelation,
+    ProbeFailure, ProfileStateDiscriminant, ReapTrigger, ResourceKind, SpliceFailureCause, SubId,
+    SubRef, Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use specter_engine::Engine;
 use specter_engine::testkit::{
@@ -184,7 +184,7 @@ pub fn strip_ansi(styled: &str) -> String {
 /// of the line's level. Every path ends in a byte that is not UTF-8, which the line says as U+FFFD.
 #[must_use]
 pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
-    let path = |bytes: &[u8]| -> Arc<Path> { Arc::from(Path::new(OsStr::from_bytes(bytes))) };
+    let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
     [
         (
             Diagnostic::StaleProbeResponse {
@@ -481,7 +481,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967366  claim=anchor  resource=4294967367  failure=unwatchable(errno=28)",
         ),
         (
-            Diagnostic::AttachPathInvalid { path: path(b"/tmp/x\xe9"), hint: "relative" },
+            Diagnostic::AttachPathInvalid { path: path(b"/tmp/x\xe9"), hint: "relative".into() },
             json!({
                 "diag": "attach_path_invalid", "level": "error",
                 "path": "/tmp/x\u{fffd}", "hint": "relative",
