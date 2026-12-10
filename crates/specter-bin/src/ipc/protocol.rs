@@ -128,23 +128,13 @@ pub(crate) enum ResponsePayload {
     },
 }
 
-/// Closed-set error vocabulary for [`ResponsePayload::Err::code`].
+/// Closed-set error vocabulary for [`ResponsePayload::Err::code`]: a client prints a code as the
+/// word the daemon sent (`specter <verb>: <code>: <error>`), and scripts branch on it.
 ///
-/// Every variant is a unit value; `#[serde(rename_all = "snake_case")]` makes the wire form a bare
-/// quoted token (`"unknown_sub"`, `"already_subscribed"`, …), as every word the wire carries is (a
-/// [`StateLabel`]'s, a line's). Serialize and Deserialize validate the same finite set, so a client
-/// receiving a daemon-emitted error parses into the same typed variant the daemon constructed — no
-/// host type behind the field, no separate adapter, no `Cow`.
-///
-/// [`Display`](std::fmt::Display) writes the exact wire form via [`Self::as_str`], so the client
-/// renderer (`eprintln!("specter <verb>: {code}: {error}")`) emits the wire token verbatim.
-///
-/// The vocabulary is intentionally closed (no `#[serde(other)]` fallback): a client that hits a
-/// daemon emitting a code it doesn't understand surfaces the failure loudly through the verb's
-/// catch-all arm (`unexpected response: ...`), rather than silently parsing a future code into an
-/// opaque sink. Request/response carriers favor strictness; diagnostic fan-out favors forgiveness.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// A code of no row fails the client's read of the whole answer, which the verb says, so a client
+/// never takes a code it does not know for one it does. Request/response carriers favor strictness;
+/// diagnostic fan-out favors forgiveness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireErrorCode {
     /// The verb named no Sub the engine holds: `absorb`, `disable` and a named subscribe resolve
     /// through the engine alone, so a disabled watch answers it too — save to `disable`, which
@@ -183,11 +173,8 @@ pub(crate) enum WireErrorCode {
     /// `Subscribe` invoked on a conn that already flipped to subscriber role. Subscribe is one-shot
     /// per conn — a repeat call would silently overwrite the prior `name` filter and drop any pending
     /// back-pressure accounting. The handler refuses with this structured error so the operator sees
-    /// a deterministic failure instead of an invisible state mutation.
-    ///
-    /// The wire vocabulary is pinned by `tests::wire_error_code_round_trips_every_variant`; the
-    /// handler-side gate that reaches this variant lives on [`crate::driver::EngineDriver`]'s
-    /// Subscribe arm.
+    /// a deterministic failure instead of an invisible state mutation. The handler-side gate that
+    /// reaches this variant lives on [`crate::driver::EngineDriver`]'s Subscribe arm.
     AlreadySubscribed,
     /// Daemon is winding down — mutating verbs (`Reload`, `Disable`, `Enable`, `Absorb`) refused.
     /// The gate fires iff `EngineDriver::first_termination.is_some()` — the operator pulsed SIGINT
@@ -203,84 +190,23 @@ pub(crate) enum WireErrorCode {
     ShuttingDown,
 }
 
-impl WireErrorCode {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive, so
-    /// `tests::wire_error_code_round_trips_every_variant` can never silently skip a code.
-    const ALL: [Self; 10] = [
-        Self::UnknownSub,
-        Self::MintedSubNoOp,
-        Self::NotDisabled,
-        Self::TomlDisabled,
-        Self::ReloadRefused,
-        Self::Busy,
-        Self::ResponseTooBig,
-        Self::Malformed,
-        Self::AlreadySubscribed,
-        Self::ShuttingDown,
-    ];
-
-    /// Wire-form token for this variant — the same `code` field value the JSON shape carries. Mirrors
-    /// the `#[serde(rename_all = "snake_case")]` projection exactly.
-    ///
-    /// Exhaustive `match` — a new variant without a paired arm fails to compile, keeping the wire
-    /// vocabulary single-source against `tests::wire_error_code_round_trips_every_variant`'s
-    /// JSON-form pin.
-    ///
-    /// Takes `self` by value: the enum is `Copy` and a single byte wide, so the by-value form is a
-    /// register-passing convention rather than the indirection a `&self` borrow would imply.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::UnknownSub => "unknown_sub",
-            Self::MintedSubNoOp => "minted_sub_no_op",
-            Self::NotDisabled => "not_disabled",
-            Self::TomlDisabled => "toml_disabled",
-            Self::ReloadRefused => "reload_refused",
-            Self::Busy => "busy",
-            Self::ResponseTooBig => "response_too_big",
-            Self::Malformed => "malformed",
-            Self::AlreadySubscribed => "already_subscribed",
-            Self::ShuttingDown => "shutting_down",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(variant: WireErrorCode) -> WireErrorCode {
-        match variant {
-            WireErrorCode::UnknownSub => WireErrorCode::ALL[0],
-            WireErrorCode::MintedSubNoOp => WireErrorCode::ALL[1],
-            WireErrorCode::NotDisabled => WireErrorCode::ALL[2],
-            WireErrorCode::TomlDisabled => WireErrorCode::ALL[3],
-            WireErrorCode::ReloadRefused => WireErrorCode::ALL[4],
-            WireErrorCode::Busy => WireErrorCode::ALL[5],
-            WireErrorCode::ResponseTooBig => WireErrorCode::ALL[6],
-            WireErrorCode::Malformed => WireErrorCode::ALL[7],
-            WireErrorCode::AlreadySubscribed => WireErrorCode::ALL[8],
-            WireErrorCode::ShuttingDown => WireErrorCode::ALL[9],
-        }
-    }
-    const _: fn(WireErrorCode) -> WireErrorCode = all_complete;
-};
-
-impl std::fmt::Display for WireErrorCode {
-    /// Operator-visible rendering — writes the `snake_case` wire token verbatim via [`Self::as_str`].
-    /// The client's `eprintln!("specter <verb>: {code}: {error}")` reaches here, so the human view
-    /// and the JSON form share one source of truth.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+specter_core::words!(WireErrorCode {
+    UnknownSub: "unknown_sub",
+    MintedSubNoOp: "minted_sub_no_op",
+    NotDisabled: "not_disabled",
+    TomlDisabled: "toml_disabled",
+    ReloadRefused: "reload_refused",
+    Busy: "busy",
+    ResponseTooBig: "response_too_big",
+    Malformed: "malformed",
+    AlreadySubscribed: "already_subscribed",
+    ShuttingDown: "shutting_down"
+});
 
 /// Why an operator-declared Sub is currently not in the engine registry. Surfaced on
 /// [`ListRow::disabled`] and [`ShowResponse::Disabled::source`] so operators distinguish "I disabled
 /// this via IPC and haven't re-enabled" from "the TOML has `enabled = false`".
-///
-/// Lives in this module rather than alongside the other wire projections because the discrimination
-/// is bin-local: there is no `specter-core` analogue to project from.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DisabledSource {
     /// Operator ran `specter disable <name>` via IPC and has not yet run `enable`. Cleared by
     /// `enable`, or implicitly by the TOML `[[watch]]` entry leaving the file entirely.
@@ -290,39 +216,7 @@ pub(crate) enum DisabledSource {
     Toml,
 }
 
-impl DisabledSource {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 2] = [Self::Runtime, Self::Toml];
-
-    /// Wire-form token — mirrors the `snake_case` serde rename. Surfaces in `list -o human`'s
-    /// `DISABLED` column and `show -o human`'s disabled-arm parenthetical via its
-    /// [`Display`](std::fmt::Display) impl; the renderer paths reach the wire form through `{}` with
-    /// no intermediate helper.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-            Self::Toml => "toml",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(variant: DisabledSource) -> DisabledSource {
-        match variant {
-            DisabledSource::Runtime => DisabledSource::ALL[0],
-            DisabledSource::Toml => DisabledSource::ALL[1],
-        }
-    }
-    const _: fn(DisabledSource) -> DisabledSource = all_complete;
-};
-
-impl std::fmt::Display for DisabledSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+specter_core::words!(DisabledSource { Runtime: "runtime", Toml: "toml" });
 
 /// Daemon-wide status snapshot. Surfaced by `specter status` — uptime, reload bookkeeping, Sub /
 /// Profile / discovery counts, and the canonical paths the daemon is currently bound to.
@@ -656,8 +550,8 @@ impl From<&WireReaction> for WireReactionKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        SubDetails, WireErrorCode, WireLastReload, WireReaction, WireRequest, WireState,
+        ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse, SubDetails,
+        WireErrorCode, WireLastReload, WireReaction, WireRequest, WireState,
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
@@ -798,8 +692,8 @@ mod tests {
     /// operator-visible shape and fail this test.
     ///
     /// The Err arm exercises one [`WireErrorCode`] variant inline so the test's reach across
-    /// [`ResponsePayload`] stays intact; every-variant coverage of the error-code vocabulary lives
-    /// in [`wire_error_code_round_trips_every_variant`].
+    /// [`ResponsePayload`] stays intact; each code's word is the words' pin's
+    /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`).
     #[test]
     fn response_payload_round_trips_internal_tag() {
         let ok = serde_json::to_string(&ResponsePayload::Ok).unwrap();
@@ -827,74 +721,6 @@ mod tests {
         let ack_some =
             serde_json::to_string(&ResponsePayload::SubscribeAck { sub: Some(key(7)) }).unwrap();
         assert_eq!(ack_some, r#"{"kind":"subscribe_ack","sub":4294967303}"#);
-
-        let disabled = serde_json::to_string(&DisabledSource::Runtime).unwrap();
-        assert_eq!(disabled, r#""runtime""#);
-    }
-
-    /// Every [`WireErrorCode`] variant projects to its `snake_case` wire token and round-trips
-    /// identically through serde + [`WireErrorCode::as_str`] + [`std::fmt::Display`].
-    ///
-    /// One iteration pins three surfaces in lockstep: the JSON byte form clients parse, the
-    /// `as_str()` table the daemon's Display reaches, and the renderer-visible `"specter <verb>:
-    /// {code}: ..."` line. Coverage is `WireErrorCode::ALL`, kept exhaustive by its tripwire — a
-    /// new variant fails that compile check until listed, and a renamed tag or drifted `as_str` arm
-    /// fails this assert — so the round-trip needs no per-variant copy-paste pin.
-    #[test]
-    fn wire_error_code_round_trips_every_variant() {
-        for &code in &WireErrorCode::ALL {
-            let json = serde_json::to_string(&code).expect("serialize");
-            let stripped = json
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .expect("JSON form is a bare quoted token");
-            assert_eq!(
-                stripped,
-                code.as_str(),
-                "JSON form ({json}) must equal as_str() ({}) for {code:?}",
-                code.as_str(),
-            );
-            assert_eq!(code.to_string(), code.as_str(), "Display must write as_str() for {code:?}");
-            let round_trip: WireErrorCode =
-                serde_json::from_str(&json).expect("deserialize wire form");
-            assert_eq!(round_trip, code);
-        }
-
-        // Spot-check the embedded shape: a `code` field deserialized from a daemon-emitted Err line
-        // yields the matching variant.
-        let err: ResponsePayload = serde_json::from_str(
-            r#"{"kind":"err","code":"already_subscribed","error":"conn already in subscribe mode"}"#,
-        )
-        .unwrap();
-        match err {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::AlreadySubscribed);
-                assert_eq!(error, "conn already in subscribe mode");
-            }
-            other => panic!("expected Err(AlreadySubscribed), got {other:?}"),
-        }
-    }
-
-    /// [`DisabledSource`] follows the same `as_str` ↔ serde-rename ↔ `Display` discipline as
-    /// [`WireErrorCode`] — every variant projects to the wire token and round-trips identically.
-    /// Mirrors the per-enum drift tests in [`super::super::wire::tests`].
-    #[test]
-    fn disabled_source_round_trips_every_variant() {
-        for &source in &DisabledSource::ALL {
-            let json = serde_json::to_string(&source).expect("serialize");
-            let stripped = json
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .expect("JSON form is a bare quoted token");
-            assert_eq!(stripped, source.as_str(), "JSON form must equal as_str()");
-            assert_eq!(
-                source.to_string(),
-                source.as_str(),
-                "Display must write as_str() for {source:?}"
-            );
-            let back: DisabledSource = serde_json::from_str(&json).expect("deserialize wire form");
-            assert_eq!(back, source);
-        }
     }
 
     /// `StatusResponse.last_reload` flattens onto the wire — `Some` inlines `last_reload_at` and

@@ -1,15 +1,6 @@
 //! A line of the diagnostic stream — when, how loud, and what — and the types of an answer that core
 //! does not declare.
 //!
-//! # Round-trip completeness
-//!
-//! The field-less enums declared here (every `Wire*` carrying a `snake_case` `as_str` —
-//! [`WireLevel`], [`WireReactionKind`], [`WireReloadTrigger`]) each declare a fixed-size `ALL` array
-//! of their variants, which their round-trip tests iterate whole. An adjacent `const` tripwire keeps
-//! `ALL` exhaustive: its match gains one arm per variant, and a newly added variant's arm indexes
-//! one slot past the fixed-size array — a hard `unconditional_panic` compile error — until `ALL`
-//! grows to list it. Coverage therefore cannot silently drop a variant.
-//!
 //! # Visibility
 //!
 //! Every export is `pub(crate)`. Operator clients ship inside the same binary, so the wire surface
@@ -314,8 +305,7 @@ impl LineBody<'_> {
 }
 
 /// How loud a line is: the level the daemon's log takes it at, which `tail` prints and paints.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireLevel {
     Error,
     Warn,
@@ -324,41 +314,13 @@ pub(crate) enum WireLevel {
     Trace,
 }
 
-impl WireLevel {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 5] = [Self::Error, Self::Warn, Self::Info, Self::Debug, Self::Trace];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::Warn => "warn",
-            Self::Info => "info",
-            Self::Debug => "debug",
-            Self::Trace => "trace",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(variant: WireLevel) -> WireLevel {
-        match variant {
-            WireLevel::Error => WireLevel::ALL[0],
-            WireLevel::Warn => WireLevel::ALL[1],
-            WireLevel::Info => WireLevel::ALL[2],
-            WireLevel::Debug => WireLevel::ALL[3],
-            WireLevel::Trace => WireLevel::ALL[4],
-        }
-    }
-    const _: fn(WireLevel) -> WireLevel = all_complete;
-};
-
-impl std::fmt::Display for WireLevel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+specter_core::words!(WireLevel {
+    Error: "error",
+    Warn: "warn",
+    Info: "info",
+    Debug: "debug",
+    Trace: "trace"
+});
 
 /// How loud a diagnostic is: the one judgement the daemon's log takes it at, and `tail` prints and
 /// paints. A refused watch is as loud as its failure's class: want of a resource is its watcher's
@@ -452,12 +414,13 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
 /// `show` detail block carries the full per-variant payload (`crate::ipc::protocol::WireReaction`)
 /// whose serde tag emits these same tokens — the lockstep is pinned by
 /// `protocol::tests::sub_details_flattens_reaction_variants`.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireReactionKind {
     Spawn,
     Mint,
 }
+
+specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
 
 impl From<&Reaction> for WireReactionKind {
     fn from(reaction: &Reaction) -> Self {
@@ -465,38 +428,6 @@ impl From<&Reaction> for WireReactionKind {
             Reaction::Spawn { .. } => Self::Spawn,
             Reaction::Mint { .. } => Self::Mint,
         }
-    }
-}
-
-impl WireReactionKind {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 2] = [Self::Spawn, Self::Mint];
-
-    /// Wire-form token — `snake_case`, mirroring the serde rename. The `list -o human` REACTION
-    /// column renders it verbatim through `Display`.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Spawn => "spawn",
-            Self::Mint => "mint",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(variant: WireReactionKind) -> WireReactionKind {
-        match variant {
-            WireReactionKind::Spawn => WireReactionKind::ALL[0],
-            WireReactionKind::Mint => WireReactionKind::ALL[1],
-        }
-    }
-    const _: fn(WireReactionKind) -> WireReactionKind = all_complete;
-};
-
-impl std::fmt::Display for WireReactionKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -618,19 +549,17 @@ pub(crate) enum WireHolder {
     Removed(CompactString),
 }
 
-/// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The enum lives here to keep every
-/// wire shape (core- or bin-sourced) declared in one module; the `From` projection lives at the
-/// source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
+/// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The `From` projection lives at
+/// the source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
 /// declaration site, keeping the wire layer a leaf (no `crate::driver` import here). Surfaces in
 /// `StatusResponse.last_reload_via`.
 ///
-/// `AutoReload` projects to operator-facing `auto` — the engine-internal `AutoReload` name carries
+/// `AutoReload` projects to operator-facing `auto` — the driver-internal `AutoReload` name carries
 /// the "settle-expiry observed drift" mechanism that doesn't belong in the operator vocabulary.
 /// `Startup` projects verbatim and surfaces when boot-time TOCTOU drift drove the reload (the
 /// daemon's first config-handling action was an apply on freshly-detected drift, not a steady-state
 /// operator pulse).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireReloadTrigger {
     Sighup,
     Auto,
@@ -638,39 +567,12 @@ pub(crate) enum WireReloadTrigger {
     Startup,
 }
 
-impl WireReloadTrigger {
-    /// Every variant — the round-trip witness source; the tripwire below keeps it exhaustive.
-    const ALL: [Self; 4] = [Self::Sighup, Self::Auto, Self::Ipc, Self::Startup];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sighup => "sighup",
-            Self::Auto => "auto",
-            Self::Ipc => "ipc",
-            Self::Startup => "startup",
-        }
-    }
-}
-
-// `ALL`-completeness tripwire: a new variant's arm overruns the fixed-size `ALL` (a compile error)
-// until `ALL` lists it. Defined, never called — the body's out-of-bounds index is checked anyway.
-const _: () = {
-    const fn all_complete(variant: WireReloadTrigger) -> WireReloadTrigger {
-        match variant {
-            WireReloadTrigger::Sighup => WireReloadTrigger::ALL[0],
-            WireReloadTrigger::Auto => WireReloadTrigger::ALL[1],
-            WireReloadTrigger::Ipc => WireReloadTrigger::ALL[2],
-            WireReloadTrigger::Startup => WireReloadTrigger::ALL[3],
-        }
-    }
-    const _: fn(WireReloadTrigger) -> WireReloadTrigger = all_complete;
-};
-
-impl std::fmt::Display for WireReloadTrigger {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+specter_core::words!(WireReloadTrigger {
+    Sighup: "sighup",
+    Auto: "auto",
+    Ipc: "ipc",
+    Startup: "startup"
+});
 
 #[cfg(test)]
 mod tests {
@@ -679,6 +581,7 @@ mod tests {
         WireTime,
     };
     use crate::ipc::framing::encode_line;
+    use crate::ipc::protocol::{DisabledSource, WireErrorCode};
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
@@ -836,10 +739,9 @@ mod tests {
         }
     }
 
-    /// Each variant of a core enum whose word a line or an answer carries crosses the wire as the
-    /// word its row spells, and reads back and displays as it. An enum's rows are as many as its
-    /// `ALL` and in its order, so a variant added to it fails to compile here until its row is
-    /// written.
+    /// Each variant of an enum whose word a line or an answer carries crosses the wire as the word
+    /// its row spells, and reads back and displays as it. An enum's rows are as many as its `ALL`
+    /// and in its order, so a variant added to it fails to compile here until its row is written.
     #[test]
     fn a_variant_crosses_the_wire_as_its_word() {
         fn assert_words<W, const N: usize>(rows: [(W, &str); N], all: [W; N])
@@ -986,6 +888,48 @@ mod tests {
             ],
             AbsorbMode::ALL,
         );
+        assert_words(
+            [
+                (WireLevel::Error, "error"),
+                (WireLevel::Warn, "warn"),
+                (WireLevel::Info, "info"),
+                (WireLevel::Debug, "debug"),
+                (WireLevel::Trace, "trace"),
+            ],
+            WireLevel::ALL,
+        );
+        assert_words(
+            [(WireReactionKind::Spawn, "spawn"), (WireReactionKind::Mint, "mint")],
+            WireReactionKind::ALL,
+        );
+        assert_words(
+            [
+                (WireReloadTrigger::Sighup, "sighup"),
+                (WireReloadTrigger::Auto, "auto"),
+                (WireReloadTrigger::Ipc, "ipc"),
+                (WireReloadTrigger::Startup, "startup"),
+            ],
+            WireReloadTrigger::ALL,
+        );
+        assert_words(
+            [
+                (WireErrorCode::UnknownSub, "unknown_sub"),
+                (WireErrorCode::MintedSubNoOp, "minted_sub_no_op"),
+                (WireErrorCode::NotDisabled, "not_disabled"),
+                (WireErrorCode::TomlDisabled, "toml_disabled"),
+                (WireErrorCode::ReloadRefused, "reload_refused"),
+                (WireErrorCode::Busy, "busy"),
+                (WireErrorCode::ResponseTooBig, "response_too_big"),
+                (WireErrorCode::Malformed, "malformed"),
+                (WireErrorCode::AlreadySubscribed, "already_subscribed"),
+                (WireErrorCode::ShuttingDown, "shutting_down"),
+            ],
+            WireErrorCode::ALL,
+        );
+        assert_words(
+            [(DisabledSource::Runtime, "runtime"), (DisabledSource::Toml, "toml")],
+            DisabledSource::ALL,
+        );
     }
 
     /// So many are counted, and the first three named: the rest are counted unnamed.
@@ -995,56 +939,6 @@ mod tests {
         assert_eq!(five, WireSome { count: 5, first: vec![10, 20, 30] });
         assert_eq!(five.unnamed(), 2);
         assert_eq!(WireSome::new(1..=2, |n: u32| n).unnamed(), 0);
-    }
-
-    /// Drift guard for the wire enums whose words no core enum carries — the same invariant as
-    /// [`super::super::protocol::tests::wire_error_code_round_trips_every_variant`]: serialize →
-    /// strip quotes → expect `as_str`; `Display` → expect `as_str`; deserialize round-trips
-    /// identically. Each caller passes its enum's `ALL` array — complete by the per-enum tripwire
-    /// (a new variant fails to compile until it joins `ALL`), so coverage never silently drops one.
-    fn assert_snake_round_trip<E>(variants: &[E], as_str: fn(E) -> &'static str)
-    where
-        E: Copy
-            + std::fmt::Debug
-            + std::fmt::Display
-            + Eq
-            + serde::Serialize
-            + serde::de::DeserializeOwned,
-    {
-        for &variant in variants {
-            let json = serde_json::to_string(&variant).expect("serialize");
-            let stripped = json
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .expect("JSON form is a bare quoted token");
-            assert_eq!(
-                stripped,
-                as_str(variant),
-                "JSON form ({json}) must equal as_str() for {variant:?}"
-            );
-            assert_eq!(
-                variant.to_string(),
-                as_str(variant),
-                "Display must write as_str() for {variant:?}"
-            );
-            let back: E = serde_json::from_str(&json).expect("deserialize wire form");
-            assert_eq!(back, variant);
-        }
-    }
-
-    #[test]
-    fn wire_reaction_kind_round_trips_every_variant() {
-        assert_snake_round_trip(&WireReactionKind::ALL, WireReactionKind::as_str);
-    }
-
-    #[test]
-    fn wire_reload_trigger_round_trips_every_variant() {
-        assert_snake_round_trip(&WireReloadTrigger::ALL, WireReloadTrigger::as_str);
-    }
-
-    #[test]
-    fn wire_level_round_trips_every_variant() {
-        assert_snake_round_trip(&WireLevel::ALL, WireLevel::as_str);
     }
 
     /// Each line of the stream says the tag its body's table spells, and the lines' tags, a variant's
