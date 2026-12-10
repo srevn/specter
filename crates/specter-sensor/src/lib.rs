@@ -338,10 +338,9 @@ pub trait Prober: Send + Sync {
 ///
 /// # Threading
 ///
-/// `Send + Sync + 'static` so the pool can hold a single `Arc<dyn ProberResponseSender>` and share
-/// it across every worker thread without re-cloning the underlying transport per worker. The inner
-/// transport (a crossbeam `Sender`, an in-memory queue, a channel-multiplexer) is the implementor's
-/// choice; the trait constrains only the wire vocabulary.
+/// `Send + Sync + 'static` so the pool's worker threads can share one sink. The inner transport (a
+/// crossbeam `Sender`, an in-memory queue, a channel-multiplexer) is the implementor's choice; the
+/// trait constrains only the wire vocabulary.
 ///
 /// # Semantics
 ///

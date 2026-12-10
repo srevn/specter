@@ -57,8 +57,7 @@ fn drop_without_shutdown_terminates_workers_via_channel_disconnect() {
         // Implicit drop here: queue_tx drops with prober → workers see Disconnected on next recv →
         // exit on their own. We don't observe their JoinHandle (detached).
     }
-    // After drop, the prober's `Arc<dyn ProberResponseSender>` clones have all dropped (workers
-    // exited), releasing the only `Sender<Input>` clone inside the sink. The receiver observes
-    // `Disconnected`; either way, no spurious post-drop messages.
+    // After drop, the workers have exited and let go of the sink, and with it the channel's only
+    // sender. The receiver observes `Disconnected`; either way, no spurious post-drop messages.
     assert!(rx.try_recv().is_err(), "no spurious post-drop messages");
 }

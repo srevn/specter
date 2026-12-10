@@ -25,8 +25,8 @@ impl ProberResponseSender for Sink {
     }
 }
 
-fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
-    Arc::new(Sink(tx))
+const fn sink(tx: Sender<Input>) -> Sink {
+    Sink(tx)
 }
 
 fn anchor_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {

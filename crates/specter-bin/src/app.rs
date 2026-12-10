@@ -290,15 +290,13 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //     [`crate::driver::wake`] module's `WakeHandle::new` is the sole `mio::Waker::new` site in
     //     the bin; constructing `WakingSink` requires holding a `WakeHandle`, so a future
     //     wake-bearing sink inherits the "one Waker" invariant by typing rather than convention.
-    let prober_sink: Arc<dyn ProberResponseSender> = Arc::new(WakingProberResponseSender(
-        WakingSink::new(prober_response_tx, reactor.wake_handle()),
-    ));
+    let prober_sink =
+        WakingProberResponseSender(WakingSink::new(prober_response_tx, reactor.wake_handle()));
     let effect_sink: Box<dyn EffectCompleteSender> = Box::new(WakingEffectCompleteSender(
         WakingSink::new(effect_complete_tx, reactor.wake_handle()),
     ));
 
-    // 11. Spawn the prober pool. The pool takes the `Arc<dyn>` sender directly and clones it per
-    //     worker — workers wake the Reactor on every probe response.
+    // 11. Spawn the prober pool, whose workers share its sink: each probe response wakes the Reactor.
     let prober = Arc::new(
         WorkerProber::new(prober_sink, probe_concurrency)
             .map_err(|error| tracing::error!(?error, "prober init failed"))?,
@@ -477,9 +475,9 @@ pub(crate) struct CliLogOverrides {
 /// vocabulary); this newtype is the one place the [`ProbeResponse`] payload lifts into the engine's
 /// `Input::ProbeResponse(_)` envelope before crossing the sink's send-then-wake protocol.
 ///
-/// One instance per process — held inside the prober's `Arc<dyn>` so every worker shares the single
-/// underlying transport + waker. Drops when the pool's last worker exits (the workers' `Arc<dyn>`
-/// clones are the only refs once `App::run` returns).
+/// One instance per process — held inside the prober's `Arc` so every worker shares the single
+/// underlying transport + waker. Drops when the pool's last worker exits (the workers' `Arc` clones
+/// are the only refs once `App::run` returns).
 struct WakingProberResponseSender(WakingSink);
 
 impl ProberResponseSender for WakingProberResponseSender {

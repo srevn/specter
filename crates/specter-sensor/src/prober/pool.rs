@@ -150,26 +150,19 @@ impl std::fmt::Debug for WorkerProber {
 const PROBER_WORKER_STACK: usize = 32 << 20;
 
 impl WorkerProber {
-    /// Spawn the worker pool, `concurrency` workers.
-    ///
-    /// `out` is `Arc<dyn>`-in: each worker takes a clone of it, the last `out` itself. The
-    /// trait-object form keeps the pool non-generic at the type level — symmetric with the `Arc<dyn
-    /// Prober>` handle the bin clones onto its driver — and lets the underlying transport (a
-    /// crossbeam `Sender<Input>` in production; a test wrapper in unit tests) stay invisible to the
-    /// worker loop.
+    /// Spawn the worker pool: `concurrency` workers, which share `out` to send their answers.
     ///
     /// On any worker spawn failure (typically `EAGAIN` from the process-wide thread limit), drops
     /// the queue sender so already-spawned workers exit on `Disconnected`, joins them, and returns
     /// the underlying `io::Error`.
-    pub fn new(out: Arc<dyn ProberResponseSender>, concurrency: NonZeroUsize) -> io::Result<Self> {
+    pub fn new(out: impl ProberResponseSender, concurrency: NonZeroUsize) -> io::Result<Self> {
         let concurrency = concurrency.get();
         let (queue_tx, queue_rx) = crossbeam::channel::unbounded::<ProbeRequest>();
         let expected: ExpectedMap = Arc::new(Mutex::new(BTreeMap::new()));
 
         let mut workers = Vec::with_capacity(concurrency);
-        // `repeat_n` hands out clones and the original last, so the by-value `out` is consumed, not
-        // dropped beside its clones at return.
-        for (index, out) in std::iter::repeat_n(out, concurrency).enumerate() {
+        // `repeat_n` hands out clones and the original last: an `Arc` a worker, none left over.
+        for (index, out) in std::iter::repeat_n(Arc::new(out), concurrency).enumerate() {
             let rx = queue_rx.clone();
             let expected_clone = Arc::clone(&expected);
             let spawned = thread::Builder::new()
@@ -683,12 +676,9 @@ mod tests {
 
     // ---------------------------------------------------------------- WorkerProber
 
-    /// One-call wrapper that builds the production-shaped sink the `WorkerProber` constructor
-    /// expects. Sibling tests instantiate it inline (the bin's `DriverProberSender` is the structural
-    /// twin), so keeping the helper local to the test module avoids a testkit-feature dependency
-    /// for one type.
-    fn sink(tx: Sender<Input>) -> Arc<dyn ProberResponseSender> {
-        Arc::new(TestProberSink { tx })
+    /// The sink a `WorkerProber` under test answers on.
+    const fn sink(tx: Sender<Input>) -> TestProberSink {
+        TestProberSink { tx }
     }
 
     #[test]

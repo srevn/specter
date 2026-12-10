@@ -142,8 +142,8 @@ struct Walker {
 impl Walker {
     fn new() -> Self {
         let (sink, answers) = mpsc::channel();
-        let prober = WorkerProber::new(Arc::new(Sink(sink)), NonZeroUsize::MIN)
-            .expect("the walker's worker starts");
+        let prober =
+            WorkerProber::new(Sink(sink), NonZeroUsize::MIN).expect("the walker's worker starts");
         Self { prober, answers }
     }
 
