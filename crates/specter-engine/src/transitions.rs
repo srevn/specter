@@ -6547,36 +6547,34 @@ mod tests {
             effect: Option<Effect>,
         }
 
-        /// Apply `action` to a freshly-attached single-Profile engine; collect the `StepOutput` from
-        /// each step, and note in `last` what it emitted for the next action to answer.
+        /// Apply `action` to a freshly-attached single-Profile engine; collect the `StepOutput` of
+        /// each step it takes, and note in `last` what they emitted for the next action to answer.
         fn run_action(
             engine: &mut Engine, sub: specter_core::SubId, resource: ResourceId, action: Action,
             t: &mut Instant, last: &mut Last,
-        ) -> StepOutput {
+        ) -> Vec<StepOutput> {
             let profile = engine.subs.get(sub).unwrap().profile();
-            let out = match action {
-                Action::FsEvent(event) => engine.step(Input::FsEvent { resource, event }, *t),
+            let outs = match action {
+                Action::FsEvent(event) => vec![engine.step(Input::FsEvent { resource, event }, *t)],
                 Action::AdvanceTime(millis) => {
                     *t += Duration::from_millis(u64::from(millis));
-                    let mut combined = StepOutput::default();
+                    let mut timers = Vec::new();
                     while let Some(entry) = engine.pop_expired(*t) {
-                        let timer_out = engine.step(
+                        timers.push(engine.step(
                             Input::TimerExpired {
                                 profile: entry.profile,
                                 kind: entry.kind,
                                 id: entry.id,
                             },
                             *t,
-                        );
-                        last.probe = first_probe_correlation(&timer_out).or(last.probe);
-                        combined.extend([timer_out]);
+                        ));
                     }
-                    combined
+                    timers
                 }
                 Action::Probe => {
                     let snapshot = dir_snapshot(&[]);
                     let correlation = last.probe.unwrap_or_default();
-                    engine.step(
+                    vec![engine.step(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
                             correlation,
@@ -6586,29 +6584,29 @@ mod tests {
                             },
                         }),
                         *t,
-                    )
+                    )]
                 }
                 Action::ProbeVanished => {
                     let correlation = last.probe.unwrap_or_default();
-                    engine.step(
+                    vec![engine.step(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
                             correlation,
                             outcome: ProbeOutcome::Vanished,
                         }),
                         *t,
-                    )
+                    )]
                 }
                 Action::ProbeFailed(errno) => {
                     let correlation = last.probe.unwrap_or_default();
-                    engine.step(
+                    vec![engine.step(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
                             correlation,
                             outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno }),
                         }),
                         *t,
-                    )
+                    )]
                 }
                 Action::EffectComplete => {
                     let completion = match &last.effect {
@@ -6620,16 +6618,18 @@ mod tests {
                             outcome: EffectOutcome::Ok,
                         },
                     };
-                    engine.step(Input::EffectComplete(completion), *t)
+                    vec![engine.step(Input::EffectComplete(completion), *t)]
                 }
             };
 
-            last.probe = first_probe_correlation(&out).or(last.probe);
-            if let Some(effect) = out.effects().last() {
-                last.effect = Some(effect.clone());
+            for out in &outs {
+                last.probe = first_probe_correlation(out).or(last.probe);
+                if let Some(effect) = out.effects().last() {
+                    last.effect = Some(effect.clone());
+                }
             }
 
-            out
+            outs
         }
 
         fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {
@@ -6666,27 +6666,27 @@ mod tests {
                     fresh_engine_with_sub();
 
                 for action in actions {
-                    let out = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
+                    for out in run_action(&mut engine, sub, resource, action, &mut t, &mut last) {
+                        // watch_ops sorted by ResourceId.
+                        let watch_keys: Vec<_> = out
+                            .watch_ops
+                            .iter()
+                            .map(WatchOp::resource)
+                            .collect();
+                        let mut sorted = watch_keys.clone();
+                        sorted.sort();
+                        prop_assert_eq!(watch_keys, sorted);
 
-                    // watch_ops sorted by ResourceId.
-                    let watch_keys: Vec<_> = out
-                        .watch_ops
-                        .iter()
-                        .map(WatchOp::resource)
-                        .collect();
-                    let mut sorted = watch_keys.clone();
-                    sorted.sort();
-                    prop_assert_eq!(watch_keys, sorted);
-
-                    // probe_ops sorted by ProfileId.
-                    let probe_keys: Vec<_> = out
-                        .probe_ops()
-                        .iter()
-                        .map(ProbeOp::owner)
-                        .collect();
-                    let mut sorted_p = probe_keys.clone();
-                    sorted_p.sort();
-                    prop_assert_eq!(probe_keys, sorted_p);
+                        // probe_ops sorted by ProfileId.
+                        let probe_keys: Vec<_> = out
+                            .probe_ops()
+                            .iter()
+                            .map(ProbeOp::owner)
+                            .collect();
+                        let mut sorted_p = probe_keys.clone();
+                        sorted_p.sort();
+                        prop_assert_eq!(probe_keys, sorted_p);
+                    }
                 }
                 let _ = engine.cancel_all_probes();
             }
@@ -6709,39 +6709,39 @@ mod tests {
                         action,
                         Action::Probe | Action::ProbeVanished | Action::ProbeFailed(_)
                     );
-                    let out = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
+                    for out in run_action(&mut engine, sub, resource, action, &mut t, &mut last) {
+                        // Each Probe op increments; each Cancel and each accepted ProbeResponse
+                        // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
+                        // as -1; the test doesn't care about the difference, only that the running
+                        // count stays ≤ 1.)
+                        let probes_emitted = probe_requests(&out).count();
+                        let cancels_emitted = out
+                            .probe_ops()
+                            .iter()
+                            .filter(|op| matches!(op, ProbeOp::Cancel { .. }))
+                            .count();
 
-                    // Each Probe op increments; each Cancel and each accepted ProbeResponse
-                    // decrements. (We treat "any Probe op emitted" as +1 and "any Cancel emitted"
-                    // as -1; the test doesn't care about the difference, only that the running count
-                    // stays ≤ 1.)
-                    let probes_emitted = probe_requests(&out).count();
-                    let cancels_emitted = out
-                        .probe_ops()
-                        .iter()
-                        .filter(|op| matches!(op, ProbeOp::Cancel { .. }))
-                        .count();
+                        outstanding = outstanding
+                            .saturating_add(u32::try_from(probes_emitted).unwrap_or(0))
+                            .saturating_sub(u32::try_from(cancels_emitted).unwrap_or(0));
 
-                    outstanding = outstanding
-                        .saturating_add(u32::try_from(probes_emitted).unwrap_or(0))
-                        .saturating_sub(u32::try_from(cancels_emitted).unwrap_or(0));
-
-                    // If a ProbeResponse action was injected and didn't cause a stale-diagnostic,
-                    // the outstanding probe is consumed.
-                    if was_probe {
-                        let stale = out.diagnostics.iter().any(|diagnostic| {
-                            matches!(diagnostic, Diagnostic::StaleProbeResponse { .. })
-                        });
-                        if !stale {
-                            outstanding = outstanding.saturating_sub(1);
+                        // If a ProbeResponse action was injected and didn't cause a stale-diagnostic,
+                        // the outstanding probe is consumed.
+                        if was_probe {
+                            let stale = out.diagnostics.iter().any(|diagnostic| {
+                                matches!(diagnostic, Diagnostic::StaleProbeResponse { .. })
+                            });
+                            if !stale {
+                                outstanding = outstanding.saturating_sub(1);
+                            }
                         }
-                    }
 
-                    prop_assert!(
-                        outstanding <= 1,
-                        "outstanding probes per profile = {} > 1",
-                        outstanding,
-                    );
+                        prop_assert!(
+                            outstanding <= 1,
+                            "outstanding probes per profile = {} > 1",
+                            outstanding,
+                        );
+                    }
 
                     // Slot discipline: at most one outstanding probe per Profile, expressed as a
                     // single state-resident probe slot reachable via `profile`. `pending_probe_for`

@@ -25,8 +25,8 @@ pub enum Input {
     },
     /// One Effect's completion, as the actuator answers it.
     EffectComplete(EffectCompletion),
-    /// What a [`crate::WatchOp::Watch`] found, stepped in the forward that applied it: the op's
-    /// `resource` and `asker`, and the watcher's `outcome`.
+    /// The answer to `resource`'s watch, which `asker` asked for, as a test forges it: the round
+    /// answers a step's own watch ops with no input ([`crate::Engine::answer_watches`]).
     WatchResponse {
         resource: ResourceId,
         asker: Option<ContribKey>,

@@ -19,9 +19,9 @@
 //! induce.
 //!
 //! Residual discipline: every `StepOutput`-returning entry point calls
-//! [`StepOutput::sort_for_emission`] before returning, and so does taking a later step's output in
-//! (`StepOutput`'s [`Extend`]). Pinned at the engine boundary by
-//! `crates/specter-engine/tests/engine/lifecycle.rs` — `step_output_is_sorted` and
+//! [`StepOutput::sort_for_emission`] before returning, and so does each round of
+//! [`crate::Engine::answer_watches`], which writes answers into one. Pinned at the engine boundary
+//! by `crates/specter-engine/tests/engine/lifecycle.rs` — `step_output_is_sorted` and
 //! `cancel_all_probes_returns_sealed_output`.
 
 use crate::probe::ProbeOp;
@@ -78,6 +78,8 @@ pub type StepOutputParts = (
     SmallVec<[Diagnostic; 2]>,
 );
 
+/// What one step emits: the watches it asks for, the reads it sends and cancels, the Effects it runs
+/// and the lines it says.
 #[derive(Debug, Default)]
 pub struct StepOutput {
     pub watch_ops: SmallVec<[WatchOp; 2]>,
@@ -138,22 +140,6 @@ impl StepOutput {
     }
 }
 
-/// Takes later steps' outputs into this one, in their order: their watch ops, Effects and diagnostics
-/// after these, and a later op for an owner in the place of an earlier one — submission is
-/// displacement. Then reseals, and the sort is stable, so a slot's watch ops stay in the order their
-/// steps emitted them.
-impl Extend<Self> for StepOutput {
-    fn extend<I: IntoIterator<Item = Self>>(&mut self, later: I) {
-        for Self { watch_ops, probe_ops, effects, diagnostics } in later {
-            self.watch_ops.extend(watch_ops);
-            self.probe_ops.0.extend(probe_ops.0);
-            self.effects.extend(effects);
-            self.diagnostics.extend(diagnostics);
-        }
-        self.sort_for_emission();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,25 +172,34 @@ mod tests {
         }
     }
 
+    /// The seal orders watch ops by slot, and keeps a slot's in the order they were made.
     #[test]
     fn sort_for_emission_orders_watch_ops_by_resource_id() {
-        let resource1 = key(1);
-        let resource2 = key(2);
-        let resource3 = key(3);
-        let mut out = StepOutput::default();
-        out.watch_ops.push(WatchOp::Unwatch { resource: resource3 });
-        out.watch_ops.push(WatchOp::Watch {
-            resource: resource1,
+        let [resource1, resource2, resource3] = [key(1), key(2), key(3)];
+        let watch = |resource| WatchOp::Watch {
+            resource,
             path: Arc::from(std::path::Path::new("/x")),
             asker: None,
             events: ClassSet::EMPTY,
-        });
+        };
+        let mut out = StepOutput::default();
         out.watch_ops.push(WatchOp::Unwatch { resource: resource2 });
+        out.watch_ops.push(WatchOp::Unwatch { resource: resource3 });
+        out.watch_ops.push(watch(resource1));
+        out.watch_ops.push(watch(resource2));
 
         out.sort_for_emission();
 
-        let emitted: Vec<ResourceId> = out.watch_ops.iter().map(WatchOp::resource).collect();
-        assert_eq!(emitted, vec![resource1, resource2, resource3]);
+        let emitted: Vec<(ResourceId, bool)> = out
+            .watch_ops
+            .iter()
+            .map(|op| (op.resource(), matches!(op, WatchOp::Watch { .. })))
+            .collect();
+        assert_eq!(
+            emitted,
+            [(resource1, true), (resource2, false), (resource2, true), (resource3, false)],
+            "resource2's ops in the order they were made",
+        );
     }
 
     /// [`ProbeOps`] iterates in [`ProfileId`] order *intrinsically* — the order is the map key,
@@ -279,57 +274,6 @@ mod tests {
         assert_eq!(out.probe_ops().len(), 2);
         let owners: Vec<ProfileId> = out.probe_ops().iter().map(ProbeOp::owner).collect();
         assert_eq!(owners, vec![profile1, profile2]);
-    }
-
-    /// A later step's output follows this one's: its watch ops after these on a slot, its op for an
-    /// owner in the place of this one's, its diagnostics after these.
-    #[test]
-    fn extend_takes_a_later_steps_output_in_after_this_ones() {
-        let (resource1, resource2, profile) = (key(1), key(2), key(1));
-        let mut out = StepOutput::default();
-        out.watch_ops.push(WatchOp::Unwatch { resource: resource2 });
-        out.push_probe_op(ProbeOp::Probe {
-            request: ProbeRequest::AnchorFile {
-                owner: profile,
-                correlation: ProbeCorrelation::from(7),
-                target_path: Arc::from(std::path::Path::new("/y")),
-            },
-        });
-        out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: resource2 });
-        let mut later = StepOutput::default();
-        later.watch_ops.push(WatchOp::Watch {
-            resource: resource2,
-            path: Arc::from(std::path::Path::new("/x")),
-            asker: None,
-            events: ClassSet::EMPTY,
-        });
-        later.watch_ops.push(WatchOp::Unwatch { resource: resource1 });
-        later.push_probe_op(ProbeOp::Cancel { owner: profile });
-        later.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: resource1 });
-
-        out.extend([later]);
-
-        let ops: Vec<(ResourceId, bool)> = out
-            .watch_ops
-            .iter()
-            .map(|op| (op.resource(), matches!(op, WatchOp::Watch { .. })))
-            .collect();
-        assert_eq!(
-            ops,
-            [(resource1, false), (resource2, false), (resource2, true)],
-            "resource2's ops in their steps' order"
-        );
-        let probe_ops: Vec<&ProbeOp> = out.probe_ops().iter().collect();
-        assert!(matches!(probe_ops.as_slice(), [ProbeOp::Cancel { owner }] if *owner == profile));
-        let unwatched: Vec<ResourceId> = out
-            .diagnostics
-            .iter()
-            .filter_map(|d| match d {
-                Diagnostic::EventOnUnwatchedResource { resource } => Some(*resource),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(unwatched, [resource2, resource1]);
     }
 
     /// `sort_for_emission` orders mixed-arm effects by `(sub, target)`. Mixing `PerFile` and

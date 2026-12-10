@@ -4,16 +4,15 @@
 //! A claim's arrival or release, and an overflow, send the sensor what the Tree's edge says it is
 //! owed ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]), and a departure or a refusal unbinds
 //! the slot ([`Tree::depart`], [`Tree::refuse`]). Every op is put to the watcher the engine is lent,
-//! and its answer stepped, in the step's round ([`Engine::answer_watches`]). Nothing at the name is
-//! the slot's departure, not a failure; a failure routes one way, whatever the install met; and a
-//! watch that binds answers with the stat taken once its registration stood, which the engine
-//! compares with the views the registration cannot vouch for. A watch that stood vouches for every
-//! change after it was registered, so what it cannot vouch for is a read taken before: the view of
-//! a claim that read its entry first and has just asked, and — where the registration is new — every
-//! view on the slot.
+//! and its answer handled where it is put, in the step's round ([`Engine::answer_watches`]). Nothing
+//! at the name is the slot's departure, not a failure; a failure routes one way, whatever the install
+//! met; and a watch that binds answers with the stat taken once its registration stood, which the
+//! engine compares with the views the registration cannot vouch for. A watch that stood vouches for
+//! every change after it was registered, so what it cannot vouch for is a read taken before: the
+//! view of a claim that read its entry first and has just asked, and — where the registration is
+//! new — every view on the slot.
 
 use crate::Engine;
-use crate::input::Input;
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::transitions::{NoteOrigin, ParkNarration};
@@ -306,20 +305,20 @@ impl Engine {
         }
     }
 
-    /// Put `out`'s watch ops to `watcher`, and step each answer at `now`, until no op is left: an
-    /// answer's output is taken into `out` (`StepOutput`'s [`Extend`]), and its watch ops are the
-    /// next round's.
+    /// Put `out`'s watch ops to `watcher`, and handle each answer at `now` into `out`, until none
+    /// is left: the asks an answer makes are the next round's.
     ///
-    /// A round puts its whole batch before it steps an answer: an answer's step may let go of what
-    /// a later op of its batch asked for, and its op for that slot must land after the batch's.
+    /// An answer's asks are put after every op of the round it was made in: it may let go of what a
+    /// later op of that round asked for, and its op for that slot must follow. Each round's asks
+    /// are put in slot order, a slot's in the order they were made.
     ///
-    /// It ends. An answer's step asks for a watch in two ways only. It lets a claim go — an anchor's
-    /// loss, a refusal's purge, a descent's rewind from a slot — and removes one of the contributions
-    /// that exist; or a descent arrives at a slot — at an anchor's loss, which comes to a Profile
-    /// once, since nothing in the loop anchors one; at a rewind, a segment toward `/`, which nothing
-    /// in the loop undoes; or at a park's end, which an answer at the park's parent or anchor slot
+    /// It ends. An answer asks for a watch in two ways only. It lets a claim go — an anchor's loss,
+    /// a refusal's purge, a descent's rewind from a slot — and removes one of the contributions that
+    /// exist; or a descent arrives at a slot — at an anchor's loss, which comes to a Profile once,
+    /// since nothing in the loop anchors one; at a rewind, a segment toward `/`, which nothing in
+    /// the loop undoes; or at a park's end, which an answer at the park's parent or anchor slot
     /// brings — once to a park from before the loop, and to one the loop made only after the loss
-    /// or rewind that made it. No step commits a view or fires. So the rounds are bounded by what
+    /// or rewind that made it. No answer commits a view or fires. So the rounds are bounded by what
     /// each Profile can climb, and the loop asserts, in debug builds, a bound only a spin reaches:
     /// a climb from every slot, for every Profile, and back.
     pub fn answer_watches(
@@ -329,21 +328,19 @@ impl Engine {
         let mut rounds = 0;
         while !out.watch_ops.is_empty() {
             rounds += 1;
-            debug_assert!(rounds <= bound, "the answers' steps keep asking: {rounds} rounds");
-            let answers: Vec<Input> = mem::take(&mut out.watch_ops)
-                .into_iter()
-                .filter_map(|op| match op {
+            debug_assert!(rounds <= bound, "the answers keep asking: {rounds} rounds");
+            // Taken whole before the first ask, so the asks an answer pushes into `out` are the next
+            // round's.
+            for op in mem::take(&mut out.watch_ops) {
+                match op {
                     WatchOp::Watch { resource, path, events, asker } => {
                         let outcome = watcher.watch(resource, &path, events);
-                        Some(Input::WatchResponse { resource, asker, outcome })
+                        self.on_watch_response(resource, asker, outcome, now, out);
                     }
-                    WatchOp::Unwatch { resource } => {
-                        watcher.unwatch(resource);
-                        None
-                    }
-                })
-                .collect();
-            out.extend(answers.into_iter().map(|answer| self.step(answer, now)));
+                    WatchOp::Unwatch { resource } => watcher.unwatch(resource),
+                }
+            }
+            out.sort_for_emission();
         }
     }
 
@@ -1014,9 +1011,9 @@ mod tests {
     mod round {
         use super::*;
         use crate::ProbeOp;
-        use crate::testkit::{attach, probe_requests, probes, seed_to_idle};
+        use crate::testkit::{anchor_request, attach, probe_requests, probes, seed_to_idle};
         use specter_core::testkit::{leaf, proven};
-        use specter_core::{ProbeRequest, Watcher};
+        use specter_core::{ProbeRequest, SubRegistryDiff, Watcher};
         use std::collections::{BTreeMap, VecDeque};
         use std::sync::Arc;
 
@@ -1085,6 +1082,35 @@ mod tests {
 
             assert_eq!(label(&engine, profile), StateLabel::Parked);
             assert_eq!(watcher.asked, [y, x, root], "y, x and `/` each found empty, once");
+            let _ = engine.cancel_all_probes();
+        }
+
+        /// A round's asks are put in slot order, whichever answer made them: two descents whose
+        /// prefixes hold nothing rewind in one round, the first to the later slot, and the next round
+        /// asks for the earlier one first.
+        #[test]
+        fn a_rounds_asks_are_put_in_slot_order() {
+            let mut engine = Engine::new();
+            let now = Instant::now();
+            let r = pre_place_dir(&mut engine, &["r"]);
+            let a = pre_place_dir(&mut engine, &["q", "a"]);
+            let q = engine.tree().parent(a).expect("a's parent");
+            let b = pre_place_dir(&mut engine, &["r", "b"]);
+            let descending =
+                |name, path| anchor_request(name, SubAttachAnchor::Path(PathBuf::from(path)));
+            let added = vec![descending("a", "/q/a/x"), descending("b", "/r/b/y")];
+            let mut out = engine.step(
+                Input::ConfigDiff(SubRegistryDiff { added, ..SubRegistryDiff::default() }),
+                now,
+            );
+            let mut watcher = MockWatcher {
+                answers: VecDeque::from([WatchOutcome::Vanished; 2]),
+                ..MockWatcher::default()
+            };
+
+            engine.answer_watches(&mut watcher, now, &mut out);
+
+            assert_eq!(watcher.asked, [a, b, r, q], "the rewind to q is made first, r asked first");
             let _ = engine.cancel_all_probes();
         }
 
