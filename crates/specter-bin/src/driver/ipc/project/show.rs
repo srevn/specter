@@ -21,9 +21,8 @@ use crate::ipc::protocol::{
     DisabledSource, ShowResponse, SubDetails, WireId, WireReaction, WireState,
 };
 use crate::ipc::wire::{
-    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder,
-    WireMintedAbsorbing, WirePath, WirePathScope, WireSome, WireUnwatchableKind,
-    WireUnwatchedEntries, WireWindowOpening, WireWindowTrigger,
+    WireAbsorbWindow, WireBurst, WireHolder, WireMintedAbsorbing, WirePath, WirePathScope,
+    WireSome, WireUnwatchedEntries, WireWindowOpening,
 };
 
 use super::{millis, program, project_last_run, project_wall};
@@ -77,9 +76,9 @@ fn project_details(
     let reaction = match sub.reaction() {
         Reaction::Spawn { parameters: SubParameters { spawn, .. }, history, .. } => {
             WireReaction::Spawn {
-                scope: WireEffectScope::from(spawn.scope()),
+                scope: spawn.scope(),
                 max_settle_ms: profile.map_or(0, |p| millis(p.max_settle())),
-                events: WireClassSet(profile.map_or(ClassSet::EMPTY, Profile::events)),
+                events: profile.map_or(ClassSet::EMPTY, Profile::events),
                 unwatched: unwatched(engine, sub.profile()),
                 program: program::render(spawn.program()),
                 last_fired_at: history.last_fired_at.map(|t| project_wall(driver_state, t)),
@@ -95,8 +94,8 @@ fn project_details(
         Reaction::Mint { spec, .. } => WireReaction::Mint {
             minted_settle_ms: millis(spec.parameters().settle),
             minted_max_settle_ms: millis(spec.identity().max_settle()),
-            minted_scope: WireEffectScope::from(spec.parameters().spawn.scope()),
-            minted_events: WireClassSet(spec.identity().events()),
+            minted_scope: spec.parameters().spawn.scope(),
+            minted_events: spec.identity().events(),
             minted_program: program::render(spec.parameters().spawn.program()),
             minted_live: engine.subs().minted(id).len(),
             minted_absorbing: minted_absorbing(engine, id, driver_state, now),
@@ -134,7 +133,7 @@ fn project_state(
         ProfileState::Pending(descent) => WireState::Pending {
             awaits: descent.remaining_segments().head().clone(),
             under: path(descent.current_prefix())?,
-            unwatchable: descent.unwatchable().map(WireUnwatchableKind::from),
+            unwatchable: descent.unwatchable(),
         },
         ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
             let settle = engine.settle_floor(id)?;
@@ -183,7 +182,7 @@ fn wire_burst(
     WireBurst {
         opened: burst.opened.as_ref().map(|opened| WireWindowOpening {
             quiet_ms: millis(now.saturating_duration_since(opened.at)),
-            opened_by: WireWindowTrigger::from(opened.by),
+            opened_by: opened.by,
             opened_path: opened.path.as_ref().map(WirePath::from),
         }),
         window_ms: millis(settle),
@@ -221,10 +220,7 @@ fn held_by(engine: &Engine, profile: ProfileId) -> WireSome<WireHolder> {
 /// no event announces, and the entries that hold no kernel watch, counted, the first few named.
 fn unwatched(engine: &Engine, profile: ProfileId) -> WireUnwatchedEntries {
     let UnwatchedEntries { unannounced, entries } = engine.unwatched_entries(profile);
-    WireUnwatchedEntries {
-        unannounced: WireClassSet(unannounced),
-        entries: WireSome::new(entries, WirePath::from),
-    }
+    WireUnwatchedEntries { unannounced, entries: WireSome::new(entries, WirePath::from) }
 }
 
 /// How many of `template`'s matches hold a live `absorb` window
@@ -244,10 +240,7 @@ fn minted_absorbing(
 }
 
 fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
-    WireAbsorbWindow {
-        expiry: project_wall(driver_state, window.expiry),
-        mode: WireAbsorbMode::from(window.mode),
-    }
+    WireAbsorbWindow { expiry: project_wall(driver_state, window.expiry), mode: window.mode }
 }
 
 #[cfg(test)]
@@ -255,9 +248,8 @@ mod tests {
     use super::{project_wall, show};
     use crate::ipc::protocol::{DisabledSource, ShowResponse, WireId, WireReaction, WireState};
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireFailures, WireHolder,
-        WireLastRun, WirePath, WirePathScope, WireSome, WireTermination, WireUnwatchableKind,
-        WireUnwatchedEntries, WireWindowOpening, WireWindowTrigger,
+        WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WirePath,
+        WirePathScope, WireSome, WireTermination, WireUnwatchedEntries, WireWindowOpening,
     };
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
@@ -269,9 +261,10 @@ mod tests {
         covered_at, dir_snapshot, dir_snapshot_nested, proven, segment_observed,
     };
     use specter_core::{
-        ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent, FsIdentity, Input,
-        LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor, SubtreeScan,
-        Termination, WatchFailure, WatchOutcome, WatchResponse,
+        AbsorbMode, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, FsEvent,
+        FsIdentity, Input, LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor,
+        SubtreeScan, Termination, UnwatchableKind, WatchFailure, WatchOutcome, WatchResponse,
+        WindowTrigger,
     };
     use specter_engine::Engine;
     use specter_engine::testkit::{
@@ -342,7 +335,7 @@ mod tests {
         let window = |quiet| WireBurst {
             opened: Some(WireWindowOpening {
                 quiet_ms: quiet,
-                opened_by: WireWindowTrigger::Event,
+                opened_by: WindowTrigger::Event,
                 opened_path: Some(path("/w/a")),
             }),
             window_ms: 200,
@@ -420,10 +413,7 @@ mod tests {
         };
         assert_eq!(state_of(&engine, &config, "w", now), pending(None));
         let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Symlink)), now);
-        assert_eq!(
-            state_of(&engine, &config, "w", now),
-            pending(Some(WireUnwatchableKind::Symlink)),
-        );
+        assert_eq!(state_of(&engine, &config, "w", now), pending(Some(UnwatchableKind::Symlink)),);
     }
 
     /// A watch whose anchor refused its read rests parked until a change in the anchor's parent.
@@ -579,24 +569,16 @@ mod tests {
         };
         let max_settle_millis = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
         let holds_none = |unannounced, entry| WireUnwatchedEntries {
-            unannounced: WireClassSet(unannounced),
+            unannounced,
             entries: WireSome { count: 1, first: vec![path(entry)] },
         };
         assert_eq!(
             mask("both"),
-            (
-                max_settle_millis,
-                WireClassSet(ClassSet::SUBTREE_CHANGES),
-                holds_none(ClassSet::EMPTY, "/both/a"),
-            ),
+            (max_settle_millis, ClassSet::SUBTREE_CHANGES, holds_none(ClassSet::EMPTY, "/both/a"),),
         );
         assert_eq!(
             mask("dirs"),
-            (
-                max_settle_millis,
-                WireClassSet(ClassSet::STRUCTURE),
-                holds_none(ClassSet::CONTENT, "/dirs/d")
-            ),
+            (max_settle_millis, ClassSet::STRUCTURE, holds_none(ClassSet::CONTENT, "/dirs/d")),
             "the class no event announces, and the directory a whole read reads anyway",
         );
     }
@@ -802,7 +784,7 @@ mod tests {
         let (absorb, absorb_count) = spawn_absorb(arm_now);
         assert_eq!(
             absorb.expect("live window projects Some").mode,
-            WireAbsorbMode::PersistUntil,
+            AbsorbMode::PersistUntil,
             "Some(duration) ⇒ PersistUntil",
         );
         assert_eq!(absorb_count, 0, "arming folds nothing");
@@ -851,7 +833,7 @@ mod tests {
             summary.last,
             WireAbsorbWindow {
                 expiry: project_wall(&driver_state, armed_at + Duration::from_mins(2)),
-                mode: WireAbsorbMode::PersistUntil,
+                mode: AbsorbMode::PersistUntil,
             },
             "the window that lapses last",
         );
@@ -928,7 +910,7 @@ mod tests {
                         assert_eq!(minted_live, 0, "nothing minted yet");
                         assert_eq!(
                             (minted_max_settle_ms, minted_events),
-                            (3_600_000, WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT)),
+                            (3_600_000, ClassSet::DEFAULT_SUBTREE_ROOT),
                             "what each match takes, not the template's own walk's",
                         );
                         assert!(

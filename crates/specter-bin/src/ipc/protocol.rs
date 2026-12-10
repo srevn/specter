@@ -28,13 +28,14 @@
 
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
-use specter_core::{ProfileId, ResourceId, SubId};
+use specter_core::{
+    ClassSet, EffectScope, ProfileId, ResourceId, StateLabel, SubId, UnwatchableKind,
+};
 
 use super::framing::InfallibleSerialize;
 use super::wire::{
-    WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireHolder, WireLastRun,
-    WireMintedAbsorbing, WirePath, WirePathScope, WireReactionKind, WireReloadTrigger, WireSome,
-    WireStateLabel, WireTime, WireUnwatchableKind, WireUnwatchedEntries,
+    WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
+    WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTime, WireUnwatchedEntries,
 };
 use std::num::NonZeroU32;
 
@@ -134,11 +135,10 @@ pub(crate) enum ResponsePayload {
 /// Closed-set error vocabulary for [`ResponsePayload::Err::code`].
 ///
 /// Every variant is a unit value; `#[serde(rename_all = "snake_case")]` makes the wire form a bare
-/// quoted token (`"unknown_sub"`, `"already_subscribed"`, …) symmetric with the rest of the
-/// wire-projection layer's discipline ([`WireFsEvent`](super::wire), [`WireStateLabel`](super::wire),
-/// etc.). Serialize and Deserialize validate the same finite set, so a client receiving a
-/// daemon-emitted error parses into the same typed variant the daemon constructed — no host type
-/// behind the field, no separate adapter, no `Cow`.
+/// quoted token (`"unknown_sub"`, `"already_subscribed"`, …), as every word the wire carries is (a
+/// [`StateLabel`]'s, a line's). Serialize and Deserialize validate the same finite set, so a client
+/// receiving a daemon-emitted error parses into the same typed variant the daemon constructed — no
+/// host type behind the field, no separate adapter, no `Cow`.
 ///
 /// [`Display`](std::fmt::Display) writes the exact wire form via [`Self::as_str`], so the client
 /// renderer (`eprintln!("specter <verb>: {code}: {error}")`) emits the wire token verbatim.
@@ -453,7 +453,7 @@ pub(crate) struct ListRow {
     /// `<template_name>@<matched_path>`.
     pub(crate) name: String,
     /// Eight-phase operator-display state. `None` for non-attached rows.
-    pub(crate) state: Option<WireStateLabel>,
+    pub(crate) state: Option<StateLabel>,
     /// Anchor path. `None` for non-attached rows (no Profile, no resource).
     pub(crate) anchor: Option<WirePath>,
     /// Wall-clock projection of the Sub's last Effect emission. `None` for never-fired Subs, `mint`
@@ -515,13 +515,13 @@ impl InfallibleSerialize for WireRequest {}
 /// structs ([`StatusResponse`], [`ListResponse`], [`ShowResponse`], [`SubDetails`]) whose fields
 /// are primitives, [`String`], [`Option`], [`Vec`], [`WireId`], [`WireTime`] (manual `serialize_str`
 /// over an invariant-by-construction RFC-3339 token), [`WirePath`] (transparent `String`),
-/// [`WireClassSet`] (manual `collect_seq` over static words), or other `Wire*` enums and structs
-/// built from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and
-/// [`WireState`] keep the property: internally-tagged serialization can fail only for variant
-/// payloads that cannot carry an inline tag (newtype/tuple variants), and every variant of theirs,
-/// as of the [`WirePathScope`] inside a state, is a struct or a unit. Marks the daemon-side response
-/// paths ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s
-/// best-effort Busy write to a refused client) safe for the wrapper.
+/// [`ClassSet`] (manual `collect_seq` over static words), or other `Wire*` enums and structs built
+/// from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and [`WireState`]
+/// keep the property: internally-tagged serialization can fail only for variant payloads that cannot
+/// carry an inline tag (newtype/tuple variants), and every variant of theirs, as of the
+/// [`WirePathScope`] inside a state, is a struct or a unit. Marks the daemon-side response paths
+/// ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s best-effort
+/// Busy write to a refused client) safe for the wrapper.
 impl InfallibleSerialize for ResponsePayload {}
 
 /// `specter show <name>` detail block for an attached Sub.
@@ -563,9 +563,9 @@ pub(crate) struct SubDetails {
 }
 
 /// A watch's state on `show`, and what it waits for — internally tagged `state` and flattened into
-/// [`SubDetails`], so the label is a flat key, a token of [`WireStateLabel`] as on `list` (the
-/// lockstep is pinned in this module's tests). A duration counts from the instant the answer was
-/// made; the run and its count are the Profile's, every watch sharing its tree together.
+/// [`SubDetails`], so the label is a flat key, a token of [`StateLabel`] as on `list` (the lockstep
+/// is pinned in this module's tests). A duration counts from the instant the answer was made; the
+/// run and its count are the Profile's, every watch sharing its tree together.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum WireState {
@@ -576,7 +576,7 @@ pub(crate) enum WireState {
     Parked { resumes_at: Option<WirePath> },
     /// The anchor's path is not there yet: its next name, `awaits`, is not under `under`, or holds
     /// what no watch is put on (`unwatchable`).
-    Pending { awaits: CompactString, under: WirePath, unwatchable: Option<WireUnwatchableKind> },
+    Pending { awaits: CompactString, under: WirePath, unwatchable: Option<UnwatchableKind> },
     /// Resting for its next read, due in `reads_in_ms`.
     Batching {
         #[serde(flatten)]
@@ -602,8 +602,8 @@ pub(crate) enum WireState {
 }
 
 /// Discriminant projection — the `show -o human` renderer paints the state through it, and the tag
-/// tokens are [`WireStateLabel`]'s.
-impl From<&WireState> for WireStateLabel {
+/// tokens are [`StateLabel`]'s.
+impl From<&WireState> for StateLabel {
     fn from(state: &WireState) -> Self {
         match state {
             WireState::Idle { .. } => Self::Idle,
@@ -635,11 +635,11 @@ impl From<&WireState> for WireStateLabel {
 pub(crate) enum WireReaction {
     Spawn {
         /// `SpawnSpec.scope` projection.
-        scope: WireEffectScope,
+        scope: EffectScope,
         /// The Profile's `max_settle`, shared by each Sub on it.
         max_settle_ms: u64,
         /// The Profile's mask: the classes of change that wake the watch.
-        events: WireClassSet,
+        events: ClassSet,
         /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it.
         unwatched: WireUnwatchedEntries,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
@@ -669,9 +669,9 @@ pub(crate) enum WireReaction {
         /// Minted Subs' `max_settle`, from the identity each minted Profile is built from.
         minted_max_settle_ms: u64,
         /// Minted Subs' effect scope.
-        minted_scope: WireEffectScope,
+        minted_scope: EffectScope,
         /// Minted Subs' mask, from the same identity.
-        minted_events: WireClassSet,
+        minted_events: ClassSet,
         /// Minted Subs' program, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,
         /// The length of the template's minted set (`SubRegistry::minted`) at projection time.
@@ -700,15 +700,17 @@ mod tests {
     };
     use crate::ipc::framing::parse_strict;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
-        WireHolder, WireLastRun, WireMintedAbsorbing, WirePath, WirePathScope, WireReactionKind,
-        WireReloadTrigger, WireSome, WireStateLabel, WireTermination, WireTime,
-        WireUnwatchableKind, WireUnwatchedEntries, WireWindowOpening, WireWindowTrigger,
+        WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WireMintedAbsorbing,
+        WirePath, WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTermination,
+        WireTime, WireUnwatchedEntries, WireWindowOpening,
     };
     use compact_str::CompactString;
     use serde::Deserialize;
     use slotmap::KeyData;
-    use specter_core::{ClassSet, ProfileId, ResourceId, SubId};
+    use specter_core::{
+        AbsorbMode, ClassSet, EffectScope, ProfileId, ResourceId, StateLabel, SubId,
+        UnwatchableKind, WindowTrigger,
+    };
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -1047,11 +1049,11 @@ mod tests {
     fn sub_details_flattens_reaction_variants() {
         let refused = ["/w/d219", "/w/d220", "/w/d221"].map(|p| WirePath::from(Path::new(p)));
         let spawn = sample_details(WireReaction::Spawn {
-            scope: WireEffectScope::SubtreeRoot,
+            scope: EffectScope::SubtreeRoot,
             max_settle_ms: 3_600_000,
-            events: WireClassSet(ClassSet::STRUCTURE),
+            events: ClassSet::STRUCTURE,
             unwatched: WireUnwatchedEntries {
-                unannounced: WireClassSet(ClassSet::CONTENT),
+                unannounced: ClassSet::CONTENT,
                 entries: WireSome { count: 181, first: refused.to_vec() },
             },
             program: vec!["[0] exec /bin/true".to_string()],
@@ -1104,15 +1106,15 @@ mod tests {
         let mint = sample_details(WireReaction::Mint {
             minted_settle_ms: 500,
             minted_max_settle_ms: 7_200_000,
-            minted_scope: WireEffectScope::PerStableFile,
-            minted_events: WireClassSet(ClassSet::DEFAULT_PER_FILE),
+            minted_scope: EffectScope::PerStableFile,
+            minted_events: ClassSet::DEFAULT_PER_FILE,
             minted_program: vec!["[0] exec /bin/true".to_string()],
             minted_live: 2,
             minted_absorbing: Some(WireMintedAbsorbing {
                 armed: 1,
                 last: WireAbsorbWindow {
                     expiry: WireTime::from(UNIX_EPOCH),
-                    mode: WireAbsorbMode::PersistUntil,
+                    mode: AbsorbMode::PersistUntil,
                 },
             }),
         });
@@ -1186,9 +1188,9 @@ mod tests {
         ] {
             let last_run = WireLastRun { at: at.clone(), commands, failures };
             let details = sample_details(WireReaction::Spawn {
-                scope: WireEffectScope::SubtreeRoot,
+                scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
-                events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                events: ClassSet::DEFAULT_SUBTREE_ROOT,
                 unwatched: nothing_unwatched(),
                 program: vec![],
                 last_fired_at: None,
@@ -1243,9 +1245,9 @@ mod tests {
             state: Some(WireState::Idle { left_unread: None }),
             anchor: anchor(),
             ..sample_details(WireReaction::Spawn {
-                scope: WireEffectScope::SubtreeRoot,
+                scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
-                events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                events: ClassSet::DEFAULT_SUBTREE_ROOT,
                 unwatched: nothing_unwatched(),
                 program: vec!["[0] exec /bin/true".to_string()],
                 last_fired_at: None,
@@ -1274,7 +1276,7 @@ mod tests {
         let list = ResponsePayload::List(ListResponse {
             rows: vec![ListRow {
                 name: "foo".to_string(),
-                state: Some(WireStateLabel::Idle),
+                state: Some(StateLabel::Idle),
                 anchor: anchor(),
                 last_fired_at: None,
                 last_run: None,
@@ -1312,9 +1314,9 @@ mod tests {
     #[test]
     fn sub_details_cross_variant_key_caught_at_boundary() {
         let spawn = sample_details(WireReaction::Spawn {
-            scope: WireEffectScope::SubtreeRoot,
+            scope: EffectScope::SubtreeRoot,
             max_settle_ms: 3_600_000,
-            events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+            events: ClassSet::DEFAULT_SUBTREE_ROOT,
             unwatched: nothing_unwatched(),
             program: vec![],
             last_fired_at: None,
@@ -1353,14 +1355,14 @@ mod tests {
         let opened = || {
             Some(WireWindowOpening {
                 quiet_ms: 37,
-                opened_by: WireWindowTrigger::Surprise,
+                opened_by: WindowTrigger::Surprise,
                 opened_path: Some(path("/w/a")),
             })
         };
         let spawn = || WireReaction::Spawn {
-            scope: WireEffectScope::SubtreeRoot,
+            scope: EffectScope::SubtreeRoot,
             max_settle_ms: 3_600_000,
-            events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+            events: ClassSet::DEFAULT_SUBTREE_ROOT,
             unwatched: nothing_unwatched(),
             program: vec![],
             last_fired_at: None,
@@ -1386,7 +1388,7 @@ mod tests {
             WireState::Pending {
                 awaits: "in".into(),
                 under: path("/srv"),
-                unwatchable: Some(WireUnwatchableKind::Special),
+                unwatchable: Some(UnwatchableKind::Special),
             },
             WireState::Batching { burst: burst(None), reads_in_ms: 19 },
             WireState::Verifying { burst: burst(opened()), read_ms: 3 },
@@ -1397,7 +1399,7 @@ mod tests {
             let details = SubDetails { state: Some(state.clone()), ..sample_details(spawn()) };
             let bytes = serde_json::to_vec(&details).expect("serialize");
             let value: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
-            assert_eq!(value["state"], WireStateLabel::from(&state).as_str(), "{value}");
+            assert_eq!(value["state"], StateLabel::from(&state).as_str(), "{value}");
             let back: SubDetails = parse_strict(&bytes).expect("the strict parse takes it");
             assert_eq!(back.state, Some(state), "{value}");
         }
@@ -1437,7 +1439,7 @@ mod tests {
     /// one: nothing.
     fn nothing_unwatched() -> WireUnwatchedEntries {
         WireUnwatchedEntries {
-            unannounced: WireClassSet(ClassSet::EMPTY),
+            unannounced: ClassSet::EMPTY,
             entries: WireSome { count: 0, first: vec![] },
         }
     }

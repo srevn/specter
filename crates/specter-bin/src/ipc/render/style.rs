@@ -17,6 +17,7 @@
 //! (`HEADING` / `LITERAL` / `PLACEHOLDER`); that surface is clap's, not the renderers', so the two
 //! intentionally do not share a module.
 
+use specter_core::StateLabel;
 use std::fmt::{self, Display, Formatter, Write as _};
 use std::io;
 
@@ -24,7 +25,7 @@ use anstyle::{AnsiColor, Style};
 use specter_config::ColorWhen;
 
 use crate::ipc::protocol::WireErrorCode;
-use crate::ipc::wire::{WireLevel, WireStateLabel, WireTime};
+use crate::ipc::wire::{WireLevel, WireTime};
 
 // --- Palette: semantic roles → `Style`. ------------------------------
 
@@ -61,15 +62,15 @@ pub(crate) const ERROR_CODE: Style = AnsiColor::Red.on_default().bold();
 /// is wrong-at-rest; `Pending` is cyan; the pre-fire phases are yellow; the post-fire phases are
 /// blue.
 #[must_use]
-pub(crate) const fn state(label: WireStateLabel) -> Style {
+pub(crate) const fn state(label: StateLabel) -> Style {
     match label {
-        WireStateLabel::Idle => Style::new(),
-        WireStateLabel::Parked => AnsiColor::Red.on_default(),
-        WireStateLabel::Pending => AnsiColor::Cyan.on_default(),
-        WireStateLabel::Batching | WireStateLabel::Verifying | WireStateLabel::Draining => {
+        StateLabel::Idle => Style::new(),
+        StateLabel::Parked => AnsiColor::Red.on_default(),
+        StateLabel::Pending => AnsiColor::Cyan.on_default(),
+        StateLabel::Batching | StateLabel::Verifying | StateLabel::Draining => {
             AnsiColor::Yellow.on_default()
         }
-        WireStateLabel::Awaiting | WireStateLabel::Rebasing => AnsiColor::Blue.on_default(),
+        StateLabel::Awaiting | StateLabel::Rebasing => AnsiColor::Blue.on_default(),
     }
 }
 
@@ -164,9 +165,9 @@ macro_rules! leaf {
 // the log's line. Three are reached only as shared borrows via the reference blanket above — never
 // by value: `str` (`&str` literals + keys), `String` (`show`'s unknown-name `&String`), and
 // `WireTime` (a line's time). The rest are painted by value (`fmt::Arguments` from the stderr helpers
-// and the log line's time and level, `PadRight` / `Rule` from the layout primitives, the two wire
-// enums painted directly).
-leaf!(str, String, fmt::Arguments<'_>, PadRight<'_>, Rule, WireStateLabel, WireTime, WireErrorCode);
+// and the log line's time and level, `PadRight` / `Rule` from the layout primitives, the two enums
+// painted directly).
+leaf!(str, String, fmt::Arguments<'_>, PadRight<'_>, Rule, StateLabel, WireTime, WireErrorCode);
 
 // --- Paintable layout primitives. ------------------------------------
 
@@ -263,7 +264,7 @@ const fn auto_precedence(
 #[cfg(test)]
 mod tests {
     use super::{
-        ColorWhen, FIRED, PadRight, Rule, Stream, Style, Styler, WireLevel, WireStateLabel,
+        ColorWhen, FIRED, PadRight, Rule, StateLabel, Stream, Style, Styler, WireLevel,
         auto_precedence, level, resolve, state,
     };
     use crate::testkit::strip_ansi;
@@ -340,15 +341,15 @@ mod tests {
     /// a non-empty style.
     #[test]
     fn state_idle_is_default_others_hued() {
-        assert_eq!(state(WireStateLabel::Idle), Style::new());
+        assert_eq!(state(StateLabel::Idle), Style::new());
         for label in [
-            WireStateLabel::Parked,
-            WireStateLabel::Pending,
-            WireStateLabel::Batching,
-            WireStateLabel::Verifying,
-            WireStateLabel::Draining,
-            WireStateLabel::Awaiting,
-            WireStateLabel::Rebasing,
+            StateLabel::Parked,
+            StateLabel::Pending,
+            StateLabel::Batching,
+            StateLabel::Verifying,
+            StateLabel::Draining,
+            StateLabel::Awaiting,
+            StateLabel::Rebasing,
         ] {
             assert_ne!(state(label), Style::new(), "{label:?} should carry a hue");
         }

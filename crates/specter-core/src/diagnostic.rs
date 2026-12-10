@@ -22,6 +22,12 @@ pub enum ClaimKind {
     DescentPrefix,
 }
 
+crate::words!(ClaimKind {
+    Anchor: "anchor",
+    WatchRootParent: "watch_root_parent",
+    DescentPrefix: "descent_prefix"
+});
+
 /// Identifies the burst-lifecycle helper whose precondition failed.
 ///
 /// Tagged onto [`Diagnostic::InvalidBurstTransition`]. Each variant names exactly one helper in
@@ -56,6 +62,18 @@ pub enum BurstHelper {
     TransitionToRebasing,
 }
 
+crate::words!(BurstHelper {
+    StartSeedBurst: "start_seed_burst",
+    StartStandardBurst: "start_standard_burst",
+    Note: "note",
+    ReseedBurst: "reseed_burst",
+    TransitionToBatching: "transition_to_batching",
+    TransitionToVerifying: "transition_to_verifying",
+    TransitionToDraining: "transition_to_draining",
+    TransitionToAwaiting: "transition_to_awaiting",
+    TransitionToRebasing: "transition_to_rebasing"
+});
+
 /// Variant tag for [`crate::ProfileState`], carried on diagnostics that report state-machine routing
 /// breaches without copying the payload.
 ///
@@ -76,6 +94,14 @@ pub enum ProfileStateDiscriminant {
     /// [`crate::ProfileState::Active`] with [`crate::ActiveBurst::PostFire`].
     ActivePostFire,
 }
+
+crate::words!(ProfileStateDiscriminant {
+    Idle: "idle",
+    Parked: "parked",
+    Pending: "pending",
+    ActivePreFire: "active_pre_fire",
+    ActivePostFire: "active_post_fire"
+});
 
 /// Structural cause behind a [`Diagnostic::SpliceCrossedUncovered`] emission.
 ///
@@ -104,6 +130,12 @@ pub enum SpliceFailureCause {
     SlotReapedMidGraft,
     IntermediateUncovered,
 }
+
+crate::words!(SpliceFailureCause {
+    TargetOutsideAnchorSubtree: "target_outside_anchor_subtree",
+    SlotReapedMidGraft: "slot_reaped_mid_graft",
+    IntermediateUncovered: "intermediate_uncovered"
+});
 
 /// Why a Sub was detached from the engine.
 ///
@@ -138,6 +170,14 @@ pub enum DetachReason {
     TemplateDetached,
 }
 
+crate::words!(DetachReason {
+    ConfigDiffRemoved: "config_diff_removed",
+    ConfigDiffIdentityChanged: "config_diff_identity_changed",
+    IpcDisabled: "ipc_disabled",
+    MatchVanished: "match_vanished",
+    TemplateDetached: "template_detached"
+});
+
 /// Trigger that drove a Profile's reap, threaded into [`Diagnostic::ProfileReaped`]. Two paths
 /// converge on the same `reap_profile` machinery:
 ///
@@ -156,6 +196,8 @@ pub enum ReapTrigger {
     DeferredFromBurst,
 }
 
+crate::words!(ReapTrigger { Immediate: "immediate", DeferredFromBurst: "deferred_from_burst" });
+
 /// Why a descent began ([`crate::DescentState::entry`]); its witness starts from it
 /// ([`crate::DescentState::new`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,6 +209,8 @@ pub enum DescentEntry {
     /// A parked watch tries its anchor again.
     Park,
 }
+
+crate::words!(DescentEntry { Attach: "attach", Loss: "loss", Park: "park" });
 
 /// What a descent has observed of its anchor's appearance ([`crate::DescentState::witness`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,6 +225,8 @@ pub enum DescentWitness {
     /// the descent, which is the absence half itself. The terminus's Seed owes a fire.
     Appeared,
 }
+
+crate::words!(DescentWitness { Unobserved: "unobserved", Absent: "absent", Appeared: "appeared" });
 
 /// How an [`crate::AbsorbWindow`] retires.
 ///
@@ -198,6 +244,8 @@ pub enum AbsorbMode {
     PersistUntil,
 }
 
+crate::words!(AbsorbMode { ConsumeOnFirst: "consume_on_first", PersistUntil: "persist_until" });
+
 /// How a terminus entered a template's match set — what a mint's Seed owes, and what
 /// [`Diagnostic::DiscoveryMinted`] says of it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,6 +257,8 @@ pub enum MintEntry {
     /// under watch, and its Seed owes the first fire.
     Appeared,
 }
+
+crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
 
 /// Who a line about a Sub the engine holds is about, as the step that made the line held it: a reader
 /// after the step cannot ask the registry, which the same step may have taken the Sub out of.
@@ -229,6 +279,8 @@ pub enum WindowTrigger {
     /// A read found what the kernel had not said.
     Surprise,
 }
+
+crate::words!(WindowTrigger { Event: "event", Surprise: "surprise" });
 
 /// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
 /// window, and at which entry — the `by` and the `path` of its [`crate::WindowOpening`].

@@ -15,6 +15,7 @@ globset.workspace     = true
 compact_str.workspace = true
 smallvec.workspace    = true
 siphasher.workspace   = true
+serde.workspace       = true
 
 [dev-dependencies]
 specter-core       = { path = ".", features = ["testkit"] }

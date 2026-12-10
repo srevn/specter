@@ -1,5 +1,7 @@
 //! Engine input variants and the `FsEvent` a watch's notes make.
 
+use serde::de::{self, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::time::Duration;
 
 use crate::burst::TimerKind;
@@ -13,6 +15,10 @@ use crate::sub::{ClassSet, SubAttachRequest, SubRegistryDiff};
 ///
 /// It never names a child: a directory's change says its listing moved, and the read it opens says
 /// which entries.
+///
+/// It is told as one token: each class it changed in, by its word and `_changed`, joined by `+` in
+/// [`ClassSet::WORDS`]' order (`content_changed+metadata_changed`), or its departure's word; and it
+/// is read back from that token alone.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum FsEvent {
     /// The object changed in these classes, never none ([`FsEvent::changed`]); the next read says
@@ -30,6 +36,66 @@ impl FsEvent {
     }
 }
 
+/// Fails only where `f` does: [`Serialize`] collects it, and `serde_json` panics where a `Display`
+/// fails and its writer did not (`ser.rs` `collect_str`).
+impl std::fmt::Display for FsEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed(classes) => {
+                let mut joiner = "";
+                for word in classes.words() {
+                    write!(f, "{joiner}{word}_changed")?;
+                    joiner = "+";
+                }
+                Ok(())
+            }
+            Self::Gone(departure) => f.write_str(departure.as_str()),
+        }
+    }
+}
+
+impl Serialize for FsEvent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for FsEvent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FsEventVisitor;
+
+        impl Visitor<'_> for FsEventVisitor {
+            type Value = FsEvent;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(
+                    "a departure's word, or each changed class's, once and in their order",
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, token: &str) -> Result<FsEvent, E> {
+                if let Some(departure) = Departure::named(token) {
+                    return Ok(FsEvent::Gone(departure));
+                }
+                // Read against the classes that remain in `WORDS`' order: a repeat, a class out of
+                // its order, a word of none and an empty token each find nothing.
+                let mut remaining = ClassSet::WORDS.iter();
+                token
+                    .split('+')
+                    .try_fold(ClassSet::EMPTY, |classes, part| {
+                        let word = part.strip_suffix("_changed")?;
+                        let &(class, _) = remaining.find(|(_, known)| *known == word)?;
+                        Some(classes | class)
+                    })
+                    .map(FsEvent::Changed)
+                    .ok_or_else(|| E::invalid_value(Unexpected::Str(token), &self))
+            }
+        }
+
+        deserializer.deserialize_str(FsEventVisitor)
+    }
+}
+
 /// How a watched object left its name.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Departure {
@@ -40,6 +106,8 @@ pub enum Departure {
     /// Its volume went: an unmount, or a revoke.
     Revoked,
 }
+
+crate::words!(Departure { Removed: "removed", Renamed: "renamed", Revoked: "revoked" });
 
 #[derive(Debug, Clone)]
 pub enum Input {
@@ -100,4 +168,38 @@ pub enum Input {
         sub: SubId,
         duration: Option<Duration>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Departure, FsEvent};
+    use crate::sub::ClassSet;
+    use serde::Deserialize;
+    use serde::de::IntoDeserializer;
+    use serde::de::value::Error;
+
+    /// An event reads back from the token it writes, and a token no event writes is refused: the
+    /// classes out of their order, one twice, none, a word of no class, a departure joined to a
+    /// class.
+    #[test]
+    fn a_fs_event_off_its_canonical_form_is_refused() {
+        let read = |token: &str| -> Result<FsEvent, Error> {
+            FsEvent::deserialize(token.into_deserializer())
+        };
+        for event in [
+            FsEvent::Gone(Departure::Renamed),
+            FsEvent::Changed(ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA),
+        ] {
+            assert_eq!(read(&event.to_string()), Ok(event));
+        }
+        for token in [
+            "metadata_changed+content_changed",
+            "content_changed+content_changed",
+            "",
+            "content",
+            "renamed+content_changed",
+        ] {
+            assert!(read(token).is_err(), "{token:?} admitted");
+        }
+    }
 }

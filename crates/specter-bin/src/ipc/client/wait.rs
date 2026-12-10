@@ -176,8 +176,9 @@ fn emit_matched(verb: Verb<'_>, line: &WireLine) -> ExitCode {
 mod tests {
     use super::{Match, classify};
     use crate::ipc::protocol::WireId;
-    use crate::ipc::wire::{WireDetachReason, WireDiagnostic, WireSubRef};
+    use crate::ipc::wire::{WireDiagnostic, WireSubRef};
     use specter_config::WaitKind;
+    use specter_core::DetachReason;
     use std::num::NonZeroU32;
 
     /// The Sub the daemon resolved the waited watch's name to.
@@ -197,7 +198,7 @@ mod tests {
         }
     }
 
-    fn sub_detached(reason: WireDetachReason) -> WireDiagnostic {
+    fn sub_detached(reason: DetachReason) -> WireDiagnostic {
         WireDiagnostic::SubDetached { sub: target(), profile: WireId(2), reason }
     }
 
@@ -216,11 +217,11 @@ mod tests {
     #[test]
     fn classify_detach_matches_subdetached_any_reason() {
         for reason in [
-            WireDetachReason::ConfigDiffRemoved,
-            WireDetachReason::ConfigDiffIdentityChanged,
-            WireDetachReason::IpcDisabled,
-            WireDetachReason::MatchVanished,
-            WireDetachReason::TemplateDetached,
+            DetachReason::ConfigDiffRemoved,
+            DetachReason::ConfigDiffIdentityChanged,
+            DetachReason::IpcDisabled,
+            DetachReason::MatchVanished,
+            DetachReason::TemplateDetached,
         ] {
             assert!(matches!(
                 classify(WaitKind::Detach, &sub_detached(reason), TARGET),
@@ -235,7 +236,7 @@ mod tests {
     #[test]
     fn classify_fire_observes_detach_returns_detach_before_fire() {
         assert!(matches!(
-            classify(WaitKind::Fire, &sub_detached(WireDetachReason::IpcDisabled), TARGET),
+            classify(WaitKind::Fire, &sub_detached(DetachReason::IpcDisabled), TARGET),
             Match::DetachBeforeFire,
         ));
     }
@@ -251,7 +252,7 @@ mod tests {
                 minted_by: Some(TARGET),
             },
             profile: WireId(8),
-            reason: WireDetachReason::MatchVanished,
+            reason: DetachReason::MatchVanished,
         };
         for kind in [WaitKind::Fire, WaitKind::Detach] {
             assert!(matches!(classify(kind, &reaped, TARGET), Match::Skip));

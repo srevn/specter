@@ -439,6 +439,17 @@ pub enum StateLabel {
     Rebasing,
 }
 
+crate::words!(StateLabel {
+    Idle: "idle",
+    Parked: "parked",
+    Pending: "pending",
+    Batching: "batching",
+    Verifying: "verifying",
+    Draining: "draining",
+    Awaiting: "awaiting",
+    Rebasing: "rebasing"
+});
+
 /// State for a Profile undergoing pending-path descent.
 ///
 /// Lives inline on `ProfileState::Pending` for the duration of descent.

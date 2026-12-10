@@ -25,6 +25,7 @@ mod scan;
 mod snapshot;
 mod sub;
 mod tree;
+mod words;
 
 pub use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFireBurst,

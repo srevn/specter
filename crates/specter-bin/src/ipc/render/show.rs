@@ -11,6 +11,7 @@
 //! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`] and the `Unknown`
 //! arm is [`style::ERROR`]. Under `Styler::Plain` the output is byte-identical to the pre-color view.
 
+use specter_core::{AbsorbMode, ClassSet, EffectScope, StateLabel, UnwatchableKind, WindowTrigger};
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
 
@@ -20,9 +21,8 @@ use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction, WireState};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
 use crate::ipc::wire::{
-    WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
-    WireHolder, WireLastRun, WirePath, WirePathScope, WireReactionKind, WireSome, WireStateLabel,
-    WireTermination, WireUnwatchableKind, WireWindowTrigger,
+    WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WirePath, WirePathScope,
+    WireReactionKind, WireSome, WireTermination,
 };
 
 /// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
@@ -251,7 +251,7 @@ fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
     let Some(state) = state else {
         return missing_line(out, styler, "state");
     };
-    let label = WireStateLabel::from(state);
+    let label = StateLabel::from(state);
     let _ =
         write!(out, "{}{}", label_cell(styler, "state"), styler.paint(style::state(label), label));
     match state {
@@ -311,8 +311,8 @@ fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
 
 /// Write the `label` line: the classes of `events`, as a `[[watch]]` names them. An empty mask, which
 /// no `[[watch]]` can set, is the projection's word for a gone Profile: `-`, as its `state` is.
-fn events_line(out: &mut String, styler: Styler, label: &str, events: WireClassSet) {
-    if events.0.is_empty() {
+fn events_line(out: &mut String, styler: Styler, label: &str, events: ClassSet) {
+    if events.is_empty() {
         return missing_line(out, styler, label);
     }
     let _ = write!(out, "{}", label_cell(styler, label));
@@ -343,10 +343,10 @@ fn burst_lines(out: &mut String, styler: Styler, burst: &WireBurst) {
     }
     if let Some(opened) = &burst.opened {
         let what = match (opened.opened_by, &opened.opened_path) {
-            (WireWindowTrigger::Event, Some(_)) => "an event announced a change",
-            (WireWindowTrigger::Surprise, Some(_)) => "a read found a change no event announced",
-            (WireWindowTrigger::Event, None) => "changes were announced",
-            (WireWindowTrigger::Surprise, None) => "what an earlier read left is read again",
+            (WindowTrigger::Event, Some(_)) => "an event announced a change",
+            (WindowTrigger::Surprise, Some(_)) => "a read found a change no event announced",
+            (WindowTrigger::Event, None) => "changes were announced",
+            (WindowTrigger::Surprise, None) => "what an earlier read left is read again",
         };
         let _ = writeln!(out, "{}{what}", label_cell(styler, "last"));
         if let Some(path) = &opened.opened_path {
@@ -390,10 +390,10 @@ fn holders(held_by: &WireSome<WireHolder>) -> impl Display + '_ {
 }
 
 /// What holds a pending watch's name that no watch is put on.
-const fn unwatchable_kind(kind: WireUnwatchableKind) -> &'static str {
+const fn unwatchable_kind(kind: UnwatchableKind) -> &'static str {
     match kind {
-        WireUnwatchableKind::Symlink => "a symlink",
-        WireUnwatchableKind::Special => "a special file",
+        UnwatchableKind::Symlink => "a symlink",
+        UnwatchableKind::Special => "a special file",
     }
 }
 
@@ -428,13 +428,13 @@ fn missing_line(out: &mut String, styler: Styler, label: &str) {
     let _ = writeln!(out, "{}{}", label_cell(styler, label), styler.paint(style::MISSING, "-"));
 }
 
-/// View-local label for a [`WireEffectScope`] — hyphenated form already familiar from the config
-/// TOML (`scope = "subtree-root"`). The wire's own snake-case projection lives on
-/// [`WireEffectScope::as_str`]; `show.rs` chooses to diverge for the detail block.
-const fn effect_scope_str(scope: WireEffectScope) -> &'static str {
+/// View-local label for an [`EffectScope`] — hyphenated form already familiar from the config TOML
+/// (`scope = "subtree-root"`). The wire's own word is [`EffectScope::as_str`]'s; `show.rs` chooses
+/// to diverge for the detail block.
+const fn effect_scope_str(scope: EffectScope) -> &'static str {
     match scope {
-        WireEffectScope::SubtreeRoot => "subtree-root",
-        WireEffectScope::PerStableFile => "per-stable-file",
+        EffectScope::SubtreeRoot => "subtree-root",
+        EffectScope::PerStableFile => "per-stable-file",
     }
 }
 
@@ -451,12 +451,12 @@ fn ending(ended: WireTermination) -> impl Display {
 
 /// View-local mode label for the `absorbing until …` line. Hyphenated to match this view's label
 /// table (`subtree-root`, `per-stable-file`); `persist` is the bare form since the expiry instant
-/// already sits on the same line. The wire's own snake-case projection lives on
-/// [`WireAbsorbMode::as_str`]; `diagnostic`/`tail` reach it through `Display`.
-const fn absorb_mode_str(mode: WireAbsorbMode) -> &'static str {
+/// already sits on the same line. The wire's own word is [`AbsorbMode::as_str`]'s, which `diagnostic`
+/// and `tail` print through `Display`.
+const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
     match mode {
-        WireAbsorbMode::ConsumeOnFirst => "consume-on-first",
-        WireAbsorbMode::PersistUntil => "persist",
+        AbsorbMode::ConsumeOnFirst => "consume-on-first",
+        AbsorbMode::PersistUntil => "persist",
     }
 }
 
@@ -468,12 +468,11 @@ mod tests {
     };
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireAbsorbMode, WireAbsorbWindow, WireBurst, WireClassSet, WireEffectScope, WireFailures,
-        WireHolder, WireLastRun, WireMintedAbsorbing, WirePath, WirePathScope, WireSome,
-        WireTermination, WireTime, WireUnwatchableKind, WireUnwatchedEntries, WireWindowOpening,
-        WireWindowTrigger,
+        WireAbsorbWindow, WireBurst, WireFailures, WireHolder, WireLastRun, WireMintedAbsorbing,
+        WirePath, WirePathScope, WireSome, WireTermination, WireTime, WireUnwatchedEntries,
+        WireWindowOpening,
     };
-    use specter_core::ClassSet;
+    use specter_core::{AbsorbMode, ClassSet, EffectScope, UnwatchableKind, WindowTrigger};
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
@@ -498,11 +497,11 @@ mod tests {
             settle_ms: 500,
             minted_by: None,
             reaction: WireReaction::Spawn {
-                scope: WireEffectScope::SubtreeRoot,
+                scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
-                events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                events: ClassSet::DEFAULT_SUBTREE_ROOT,
                 unwatched: WireUnwatchedEntries {
-                    unannounced: WireClassSet(ClassSet::EMPTY),
+                    unannounced: ClassSet::EMPTY,
                     entries: WireSome { count: 0, first: vec![] },
                 },
                 program,
@@ -530,8 +529,8 @@ mod tests {
             reaction: WireReaction::Mint {
                 minted_settle_ms: 500,
                 minted_max_settle_ms: 3_600_000,
-                minted_scope: WireEffectScope::SubtreeRoot,
-                minted_events: WireClassSet(ClassSet::DEFAULT_SUBTREE_ROOT),
+                minted_scope: EffectScope::SubtreeRoot,
+                minted_events: ClassSet::DEFAULT_SUBTREE_ROOT,
                 minted_program,
                 minted_live: 3,
                 minted_absorbing: None,
@@ -621,7 +620,7 @@ mod tests {
                 armed,
                 last: WireAbsorbWindow {
                     expiry: WireTime::from(UNIX_EPOCH),
-                    mode: WireAbsorbMode::PersistUntil,
+                    mode: AbsorbMode::PersistUntil,
                 },
             });
             let mut out = String::new();
@@ -738,7 +737,7 @@ mod tests {
                 WireState::Pending {
                     awaits: "incoming".into(),
                     under: path("/srv/data"),
-                    unwatchable: Some(WireUnwatchableKind::Symlink),
+                    unwatchable: Some(UnwatchableKind::Symlink),
                 },
                 "state               pending   waiting for incoming under /srv/data\n\
                  \x20                   a symlink holds the name",
@@ -746,7 +745,7 @@ mod tests {
             (
                 WireState::Batching {
                     burst: burst(
-                        opened(37_123, WireWindowTrigger::Event, Some("/srv/media/new")),
+                        opened(37_123, WindowTrigger::Event, Some("/srv/media/new")),
                         120_000,
                         2_472_345,
                         some(0, &[]),
@@ -761,7 +760,7 @@ mod tests {
             (
                 WireState::Batching {
                     burst: burst(
-                        opened(150, WireWindowTrigger::Surprise, None),
+                        opened(150, WindowTrigger::Surprise, None),
                         200,
                         0,
                         some(4, &["/w/p"]),
@@ -785,7 +784,7 @@ mod tests {
             (
                 WireState::Verifying {
                     burst: burst(
-                        opened(300, WireWindowTrigger::Surprise, Some("/w/a")),
+                        opened(300, WindowTrigger::Surprise, Some("/w/a")),
                         200,
                         9_000,
                         some(0, &[]),
@@ -799,12 +798,7 @@ mod tests {
             ),
             (
                 WireState::Draining {
-                    burst: burst(
-                        opened(300, WireWindowTrigger::Event, None),
-                        200,
-                        9_000,
-                        some(0, &[]),
-                    ),
+                    burst: burst(opened(300, WindowTrigger::Event, None), 200, 9_000, some(0, &[])),
                     held_by: WireSome {
                         count: 1000,
                         first: vec![
@@ -853,11 +847,11 @@ mod tests {
         let lines = |max_settle_millis, events, unannounced, count, first: &[&str]| {
             let mut details = details("foo", None, vec![]);
             details.reaction = WireReaction::Spawn {
-                scope: WireEffectScope::SubtreeRoot,
+                scope: EffectScope::SubtreeRoot,
                 max_settle_ms: max_settle_millis,
-                events: WireClassSet(events),
+                events,
                 unwatched: WireUnwatchedEntries {
-                    unannounced: WireClassSet(unannounced),
+                    unannounced,
                     entries: WireSome { count, first: first.iter().map(|p| path(p)).collect() },
                 },
                 program: vec![],
@@ -921,7 +915,7 @@ mod tests {
         else {
             unreachable!("mint_details builds a mint row")
         };
-        (*minted_max_settle_ms, *minted_events) = (60_000, WireClassSet(ClassSet::CONTENT));
+        (*minted_max_settle_ms, *minted_events) = (60_000, ClassSet::CONTENT);
         let mut out = String::new();
         render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
         let block: Vec<&str> = out
@@ -990,7 +984,7 @@ mod tests {
             vec![],
             Some(WireAbsorbWindow {
                 expiry: WireTime::from(UNIX_EPOCH),
-                mode: WireAbsorbMode::ConsumeOnFirst,
+                mode: AbsorbMode::ConsumeOnFirst,
             }),
             4,
         );
@@ -1022,7 +1016,7 @@ mod tests {
             vec![],
             Some(WireAbsorbWindow {
                 expiry: WireTime::from(UNIX_EPOCH),
-                mode: WireAbsorbMode::PersistUntil,
+                mode: AbsorbMode::PersistUntil,
             }),
             0,
         );

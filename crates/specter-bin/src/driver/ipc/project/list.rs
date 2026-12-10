@@ -15,7 +15,7 @@ use specter_engine::Engine;
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireId};
-use crate::ipc::wire::{WirePath, WireReactionKind, WireStateLabel};
+use crate::ipc::wire::{WirePath, WireReactionKind};
 
 use super::{millis, project_last_run, project_wall};
 
@@ -65,7 +65,7 @@ pub(crate) fn list(
 /// operator-visible, not hidden behind a crash.
 fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &DriverState) -> ListRow {
     let profile = engine.profiles().get(sub.profile());
-    let state = profile.map(|p| WireStateLabel::from(p.state().label()));
+    let state = profile.map(|p| p.state().label());
     let anchor =
         profile.and_then(|p| engine.tree().path_of(p.resource())).map(|path| WirePath::from(&path));
     // Honest render across the reaction sum: a template has no fire history — its stat columns stay

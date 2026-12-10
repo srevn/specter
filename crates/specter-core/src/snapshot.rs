@@ -421,6 +421,8 @@ pub enum ResourceKind {
     Unknown,
 }
 
+crate::words!(ResourceKind { File: "file", Dir: "dir", Unknown: "unknown" });
+
 /// An entry no watch is put on, and so no kind of slot: a watch witnesses a regular file's bytes or
 /// a directory's entries, and these hold neither.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -429,6 +431,8 @@ pub enum UnwatchableKind {
     /// A FIFO, a socket or a device.
     Special,
 }
+
+crate::words!(UnwatchableKind { Symlink: "symlink", Special: "special" });
 
 impl TryFrom<EntryKind> for ResourceKind {
     type Error = UnwatchableKind;

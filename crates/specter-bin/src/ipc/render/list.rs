@@ -220,9 +220,9 @@ mod tests {
     use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::{
-        WireFailures, WireLastRun, WirePath, WireReactionKind, WireStateLabel, WireTermination,
-        WireTime,
+        WireFailures, WireLastRun, WirePath, WireReactionKind, WireTermination, WireTime,
     };
+    use specter_core::StateLabel;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::UNIX_EPOCH;
@@ -230,7 +230,7 @@ mod tests {
     fn attached_row(name: &str) -> ListRow {
         ListRow {
             name: name.to_string(),
-            state: Some(WireStateLabel::Idle),
+            state: Some(StateLabel::Idle),
             anchor: Some(WirePath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
             last_run: None,
@@ -249,7 +249,7 @@ mod tests {
     fn mint_row(name: &str) -> ListRow {
         ListRow {
             name: name.to_string(),
-            state: Some(WireStateLabel::Idle),
+            state: Some(StateLabel::Idle),
             anchor: Some(WirePath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
             last_run: None,

@@ -18,6 +18,8 @@ use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
 use crate::scan::{DISCOVERY_SETTLE, ProfileIdentity, SubtreeScan};
 use compact_str::CompactString;
+use serde::de::{Error as _, SeqAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
@@ -297,6 +299,8 @@ pub enum EffectScope {
     PerStableFile,
 }
 
+crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_stable_file" });
+
 /// User-facing event-class set on a [`Sub`] — the surface of the event filtering primitive.
 ///
 /// A class set names *what kinds of change* a watch cares about, in backend-agnostic vocabulary.
@@ -314,6 +318,9 @@ pub enum EffectScope {
 /// The set is backed by a `u8` bitmask — `bits()` is the canonical representation folded into the
 /// Profile config hash via [`ProfileIdentity::config_hash`] (two Subs differing only on classes fork
 /// separate Profiles).
+///
+/// A mask is told as its classes' words, in [`Self::WORDS`]' order (`["structure", "content"]`),
+/// and is read back from that list alone: each class once, in that order.
 #[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub struct ClassSet(u8);
 
@@ -322,6 +329,10 @@ impl ClassSet {
     pub const STRUCTURE: Self = Self(1 << 0);
     pub const CONTENT: Self = Self(1 << 1);
     pub const METADATA: Self = Self(1 << 2);
+
+    /// Each class beside the word it is told by, in the order a set of several lists them.
+    pub const WORDS: [(Self, &'static str); 3] =
+        [(Self::STRUCTURE, "structure"), (Self::CONTENT, "content"), (Self::METADATA, "metadata")];
 
     /// Default for [`EffectScope::SubtreeRoot`] — STRUCTURE | CONTENT. CONTENT implies per-file FDs,
     /// so in-place edits surface as events instead of going unseen until the next probe.
@@ -401,6 +412,14 @@ impl ClassSet {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// The words of its classes, in [`Self::WORDS`]' order.
+    pub fn words(self) -> impl Iterator<Item = &'static str> {
+        Self::WORDS
+            .into_iter()
+            .filter(move |&(class, _)| self.contains(class))
+            .map(|(_, word)| word)
+    }
 }
 
 impl std::fmt::Debug for ClassSet {
@@ -420,6 +439,43 @@ impl std::fmt::Debug for ClassSet {
             write!(f, " | {name}")?;
         }
         f.write_str(")")
+    }
+}
+
+impl Serialize for ClassSet {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.words())
+    }
+}
+
+impl<'de> Deserialize<'de> for ClassSet {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ClassSetVisitor;
+
+        impl<'de> Visitor<'de> for ClassSetVisitor {
+            type Value = ClassSet;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("event classes, each once and in their order")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<ClassSet, A::Error> {
+                // Read against the classes that remain in `WORDS`' order: a repeat, a class out of
+                // its order and a word of none each find nothing. A word is read owned: what holds
+                // a mask is read back buffered, its strings owned already.
+                let mut remaining = ClassSet::WORDS.iter();
+                let mut classes = ClassSet::EMPTY;
+                while let Some(word) = list.next_element::<String>()? {
+                    let &(class, _) = remaining
+                        .find(|(_, known)| *known == word)
+                        .ok_or_else(|| A::Error::invalid_value(Unexpected::Str(&word), &self))?;
+                    classes |= class;
+                }
+                Ok(classes)
+            }
+        }
+
+        deserializer.deserialize_seq(ClassSetVisitor)
     }
 }
 
@@ -1489,6 +1545,8 @@ mod tests {
 
     mod class_set {
         use super::super::ClassSet;
+        use serde::Deserialize;
+        use serde::de::value::{Error, SeqDeserializer};
 
         #[test]
         fn empty_is_default() {
@@ -1601,6 +1659,25 @@ mod tests {
             ];
             for (set, expected) in cases {
                 assert_eq!(set.bits(), expected, "{set:?} must encode as {expected:#05b}");
+            }
+        }
+
+        /// A mask reads back from the words it writes, and a list it never writes is refused: the
+        /// classes out of their order, one twice, a word of no class, a change's word.
+        #[test]
+        fn a_mask_off_its_canonical_form_is_refused() {
+            let read = |words: &[&str]| -> Result<ClassSet, Error> {
+                ClassSet::deserialize(SeqDeserializer::new(words.iter().copied()))
+            };
+            let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
+            assert_eq!(read(&all.words().collect::<Vec<_>>()), Ok(all));
+            for words in [
+                ["content", "structure"].as_slice(),
+                &["content", "content"],
+                &["contents"],
+                &["content_changed"],
+            ] {
+                assert!(read(words).is_err(), "{words:?} admitted");
             }
         }
 
