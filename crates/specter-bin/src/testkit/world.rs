@@ -59,11 +59,11 @@ use specter_core::{
     ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority,
     ProofObligation, ResourceId, SpawnSpec, StateLabel, Sub, SubAttachAnchor, SubAttachRequest,
     SubAttachTarget, SubId, SubParameters, SubRegistryDiff, Termination, TreeSnapshot,
-    WatchFailure,
+    WatchFailure, WatchOutcome,
 };
 use specter_engine::{Engine, Input, ProbeOp};
 use specter_sensor::testkit::EngineIn;
-use specter_sensor::{DefaultWatcher, FsWatcher, Prober, WatcherEvent, WorkerProber};
+use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WatcherEvent, WorkerProber};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -81,6 +81,9 @@ struct World {
     clock: Clock,
     engine: Engine,
     watcher: DefaultWatcher,
+    /// The path each slot's watch was last asked at, kept past its let-go and its reap: a line of
+    /// the step that let it go may still name it ([`Asks`]).
+    paths: BTreeMap<ResourceId, Arc<Path>>,
     walker: Walker,
     /// Walks the engine emitted that the walker has not read, in the order they were emitted.
     unread: Vec<Walk>,
@@ -154,6 +157,24 @@ impl Walker {
             panic!("a walk wanted a resource (errno {errno}): the world ran short");
         }
         response
+    }
+}
+
+/// The world's watcher as a round is lent it: each slot's path is kept as its watch is asked, before
+/// the platform's watcher takes the ask, and the trace says a slot by it.
+struct Asks<'w> {
+    watcher: &'w mut DefaultWatcher,
+    paths: &'w mut BTreeMap<ResourceId, Arc<Path>>,
+}
+
+impl Watcher for Asks<'_> {
+    fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
+        self.paths.insert(resource, Arc::clone(path));
+        self.watcher.watch(resource, path, events)
+    }
+
+    fn unwatch(&mut self, resource: ResourceId) {
+        self.watcher.unwatch(resource);
     }
 }
 
@@ -251,6 +272,7 @@ impl World {
             clock: Clock { start: Instant::now(), now: 0, origin: None },
             engine: Engine::new(),
             watcher,
+            paths: BTreeMap::new(),
             walker: Walker::new(),
             unread: Vec::new(),
             unanswered: Vec::new(),
@@ -513,7 +535,11 @@ impl World {
             self.tracked.iter().map(|tracked| self.label(tracked.profile)).collect();
         let now = self.clock.at(self.clock.now);
         let mut out = self.engine.step(input, now);
-        self.engine.answer_watches(&mut self.watcher, now, &mut out);
+        self.engine.answer_watches(
+            &mut Asks { watcher: &mut self.watcher, paths: &mut self.paths },
+            now,
+            &mut out,
+        );
         let (probe_ops, effects, diagnostics) = out.into_parts();
         let mut notes = Vec::new();
         for op in probe_ops.into_values() {
@@ -773,7 +799,7 @@ impl World {
     }
 
     fn slot(&self, resource: ResourceId) -> String {
-        self.engine.tree().path_of(resource).map_or_else(|| "?".to_owned(), |p| self.root.show(&p))
+        self.paths.get(&resource).map_or_else(|| "?".to_owned(), |path| self.root.show(path))
     }
 
     fn shape(&self, request: &ProbeRequest) -> String {
@@ -1022,7 +1048,12 @@ mod tests {
     fn an_overflow_loses_the_notes_of_its_instant() {
         let answer = append().overflow(1000).run();
         let trace = answer.trace();
-        assert!(trace.iter().any(|line| line.starts_with("1000 lost to an overflow: ")));
+        assert!(
+            trace.iter().any(|line| {
+                line.starts_with("1000 lost to an overflow: ") && line.ends_with(" @ w/log")
+            }),
+            "the lost note, at the path its watch was asked at: {trace:?}",
+        );
         assert!(!trace.iter().any(|line| line.starts_with("1000 event ")));
     }
 }
