@@ -110,20 +110,20 @@ impl WakingSink {
 
     /// Push an [`Input`] onto the channel then pulse the wake edge.
     ///
-    /// `tx.send` on the wrapped unbounded crossbeam channel is non-blocking — it only fails with
-    /// `Disconnected` once the driver-side receiver drops, at which point the calling worker surfaces
-    /// the error and exits its loop.
+    /// `tx.send` on the wrapped unbounded crossbeam channel is non-blocking — it fails only once
+    /// the driver-side receiver drops, at which point the calling worker surfaces the error and exits
+    /// its loop.
     ///
     /// The post-send `wake` is best-effort: it errors only on a destroyed Poll (the shutdown path),
     /// and the next surviving wake's drain picks up our message — nothing to propagate.
     ///
-    /// The [`Option::as_ref`] branch surfaces `SendError::Disconnected` if the sink's [`Drop`] has
-    /// already run (only reachable from a hypothetical post-Drop send — every production caller holds
-    /// the sink by reference for the call's lifetime, so the branch is unreachable in steady state
-    /// and well-predicted regardless).
+    /// The [`Option::as_ref`] branch surfaces [`SendError`] if the sink's [`Drop`] has already run
+    /// (only reachable from a hypothetical post-Drop send — every production caller holds the sink
+    /// by reference for the call's lifetime, so the branch is unreachable in steady state and
+    /// well-predicted regardless).
     pub(crate) fn send(&self, input: Input) -> Result<(), SendError> {
-        let tx = self.tx.as_ref().ok_or(SendError::Disconnected)?;
-        tx.send(input).map_err(|_| SendError::Disconnected)?;
+        let tx = self.tx.as_ref().ok_or(SendError)?;
+        tx.send(input).map_err(|_| SendError)?;
         let _ = self.waker.wake();
         Ok(())
     }

@@ -201,7 +201,7 @@ pub struct EngineIn(pub Sender<Input>);
 
 impl EffectCompleteSender for EngineIn {
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError> {
-        self.0.send(Input::EffectComplete(completion)).map_err(|_| SendError::Disconnected)
+        self.0.send(Input::EffectComplete(completion)).map_err(|_| SendError)
     }
 }
 

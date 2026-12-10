@@ -217,27 +217,14 @@ impl EffectCompletion {
     }
 }
 
-/// Sender-side error vocabulary for every cross-thread sink that lands at the engine boundary.
-///
-/// Both the sensor's [`crate::Input::ProbeResponse`] path and the actuator's
-/// [`crate::Input::EffectComplete`] path classify the same failure mode: "the engine's input consumer
-/// is gone." Single shared vocabulary lets the workspace-wide adapter glue stay symmetric across
-/// both sinks.
-///
-/// One variant today; reserved as an `enum` rather than `()` so future transports (bounded
-/// backpressure, batch submit) can extend the vocabulary without churning every call site.
+/// What a sink at the engine's input answers once the engine's side of it is gone: no later send on
+/// it succeeds.
 #[derive(Debug)]
-pub enum SendError {
-    /// The consumer dropped its receiver. No further send will succeed on this sender; the calling
-    /// worker should exit.
-    Disconnected,
-}
+pub struct SendError;
 
 impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Disconnected => f.write_str("engine input consumer disconnected"),
-        }
+        f.write_str("engine input consumer disconnected")
     }
 }
 

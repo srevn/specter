@@ -33,9 +33,9 @@
 //!
 //! The bin drops the engine driver as part of its shutdown sequence (see `App::run`). The drop
 //! releases the engine-side receiver, so the next [`ProberResponseSender::send`] from a worker
-//! returns [`crate::SendError::Disconnected`]. The worker logs that exit at `debug!` and unwinds
-//! its loop — the bin owns whatever shutdown cause logging the operator needs, at the right severity,
-//! on its own thread.
+//! returns [`crate::SendError`]. The worker logs that exit at `debug!` and unwinds its loop — the
+//! bin owns whatever shutdown cause logging the operator needs, at the right severity, on its own
+//! thread.
 //!
 //! # Cancellation discipline
 //!
@@ -394,7 +394,7 @@ mod tests {
 
     impl ProberResponseSender for TestProberSink {
         fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-            self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
+            self.tx.send(Input::ProbeResponse(response)).map_err(|_| SendError)
         }
     }
 

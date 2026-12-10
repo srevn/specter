@@ -19,8 +19,8 @@ use std::time::Duration;
 // `ProbeFailure`) via one crate path. The `pub use` doubles as the in-module import the definitions
 // below need. `ProbeResponse` is the payload [`ProberResponseSender::send`] carries — re-exported
 // so implementors don't have to reach across the `specter_core` crate boundary to name the type.
-// [`SendError`] is the workspace-shared sender-error vocabulary — re-exported so `sensor::SendError`
-// is a stable path for callers.
+// [`SendError`] is the workspace-shared sender error — re-exported so `sensor::SendError` is a stable
+// path for callers.
 pub use specter_core::{ProbeFailure, ProbeResponse, SendError, WatchFailure};
 
 /// Sensor-side extension on [`WatchFailure`] that classifies an `io::Error` from a watch-install
@@ -351,8 +351,8 @@ pub trait Prober: Send + Sync {
 /// on error — workers do not retry, the bin owns shutdown-cause logging at the appropriate severity,
 /// and dropping the response on the floor is the documented contract once the receiver disappears.
 pub trait ProberResponseSender: Send + Sync + 'static {
-    /// Deliver one probe response. Returns `Ok(())` on enqueue; `Err(SendError::Disconnected)` if
-    /// the consumer is gone — at which point the caller (a worker) exits its loop.
+    /// Deliver one probe response. Returns `Ok(())` on enqueue; `Err(SendError)` if the consumer is
+    /// gone — at which point the caller (a worker) exits its loop.
     fn send(&self, response: ProbeResponse) -> Result<(), SendError>;
 }
 

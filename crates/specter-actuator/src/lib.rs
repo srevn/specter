@@ -40,10 +40,10 @@ pub mod testkit;
 pub use os::SPAWN_DESCRIPTORS;
 pub use pool::{RunWiring, SubprocessActuator, default_concurrency};
 
-// The actuator's completion envelope and sender-error vocabulary both live on `specter-core`
-// (`EffectCompletion` is the engine-facing envelope; `SendError` is the workspace-shared sender
-// vocabulary shared with the sensor). Re-exported here so callers naming `actuator::EffectCompletion`
-// / `actuator::SendError` reach them through this crate's path.
+// The actuator's completion envelope and sender error both live on `specter-core` (`EffectCompletion`
+// is the engine-facing envelope; `SendError` the sender error shared with the sensor). Re-exported
+// here so callers naming `actuator::EffectCompletion` / `actuator::SendError` reach them through
+// this crate's path.
 pub use specter_core::{EffectCompletion, SendError};
 
 /// Sink for effect completions produced by the actuator.
@@ -69,7 +69,7 @@ pub use specter_core::{EffectCompletion, SendError};
 /// does not carry the rejected envelope back on error — completions do not retry once the engine is
 /// gone.
 pub trait EffectCompleteSender: Send + Sync + 'static {
-    /// Deliver one effect completion. Returns `Ok(())` on enqueue; `Err(SendError::Disconnected)`
-    /// if the engine-side consumer is gone.
+    /// Deliver one effect completion. Returns `Ok(())` on enqueue; `Err(SendError)` if the
+    /// engine-side consumer is gone.
     fn send(&self, completion: EffectCompletion) -> Result<(), SendError>;
 }

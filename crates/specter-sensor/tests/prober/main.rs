@@ -21,7 +21,7 @@ struct Sink(Sender<Input>);
 
 impl ProberResponseSender for Sink {
     fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.0.send(Input::ProbeResponse(response)).map_err(|_| SendError::Disconnected)
+        self.0.send(Input::ProbeResponse(response)).map_err(|_| SendError)
     }
 }
 

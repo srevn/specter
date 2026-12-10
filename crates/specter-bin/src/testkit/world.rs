@@ -914,7 +914,7 @@ struct Sink(Sender<ProbeResponse>);
 
 impl ProberResponseSender for Sink {
     fn send(&self, response: ProbeResponse) -> Result<(), SendError> {
-        self.0.send(response).map_err(|_| SendError::Disconnected)
+        self.0.send(response).map_err(|_| SendError)
     }
 }
 
