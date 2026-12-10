@@ -53,7 +53,6 @@
 //! - Splice and graft build *new* `Arc<DirSnapshot>`s — never mutate-through-Arc — so engine and
 //!   walker can share `Arc<DirSnapshot>` handles without locks.
 
-use crate::burst::PathSet;
 use crate::diff::{Diff, EntryRef, Rename};
 use crate::hash::{hasher_128, put_systemtime_into};
 use crate::inode::{FsIdentity, encode_into};
@@ -905,24 +904,27 @@ fn splice_dir<'a>(
 /// is kept and `prior` holds no listing of `view`'s own directory, whose state it keeps whole.
 ///
 /// `prior` is the prior tree at `base`, or none where nothing stood there. The paths are read under
-/// `base`; one outside it, or not UTF-8, keys nothing. Along a kept path the two trees are descended
-/// together while each holds a listing of one directory, by name and identity — at `base` too, so
-/// an anchor made again is another directory; below a directory `prior` holds no listing of, it holds
-/// nothing, and `view`'s listing is descended alone. Where `view` holds no listing on the way, the
-/// path is not in it, and its entry stands. A kept path takes `prior`'s entry there, or none; a
-/// directory both list as one keeps `prior`'s names and identities, each entry both hold keeping
-/// `view`'s content.
+/// `base`, in any order and each once however often named; one outside it, or not UTF-8, keys
+/// nothing. Along a kept path the two trees are descended together while each holds a listing of
+/// one directory, by name and identity — at `base` too, so an anchor made again is another directory;
+/// below a directory `prior` holds no listing of, it holds nothing, and `view`'s listing is descended
+/// alone. Where `view` holds no listing on the way, the path is not in it, and its entry stands. A
+/// kept path takes `prior`'s entry there, or none; a directory both list as one keeps `prior`'s names
+/// and identities, each entry both hold keeping `view`'s content.
 ///
 /// A listing no kept path changes is `view`'s own `Arc`; one it changes is rebuilt and its hash
 /// folded again whole, so the cost is the fanouts the kept paths run through, never the tree's.
 #[must_use]
-pub fn keeping(
-    view: &Arc<DirSnapshot>, prior: Option<&Arc<DirSnapshot>>, kept: &PathSet, base: &Path,
+pub fn keeping<'a>(
+    view: &Arc<DirSnapshot>, prior: Option<&Arc<DirSnapshot>>,
+    kept: impl IntoIterator<Item = &'a Path>, base: &Path,
 ) -> Option<Arc<DirSnapshot>> {
-    // Each path by its names below `base`, in the set's component order, so `base` itself, which
-    // has none, comes first.
-    let kept: Vec<Vec<&str>> =
-        kept.iter().filter_map(|path| names(path.strip_prefix(base).ok()?)).collect();
+    // Each path by its names below `base`, in name order and once, as `keep_listing` groups them:
+    // `base` itself, which has none, first, and a path before those below it.
+    let mut kept: Vec<Vec<&str>> =
+        kept.into_iter().filter_map(|path| names(path.strip_prefix(base).ok()?)).collect();
+    kept.sort_unstable();
+    kept.dedup();
     let (members, below) = match kept.split_first() {
         Some((root, below)) if root.is_empty() => (true, below),
         _ => (false, kept.as_slice()),
@@ -935,7 +937,7 @@ pub fn keeping(
 }
 
 /// [`keeping`] over `view`'s listing of one directory: `prior` is the prior tree's listing of it,
-/// or none where that tree holds none; `kept` is the paths below it, in component order, by their
+/// or none where that tree holds none; `kept` is the paths below it, in name order and once, by their
 /// names from the `depth`th on; and `members` keeps `prior`'s names and identities.
 fn keep_listing(
     view: &Arc<DirSnapshot>, prior: Option<&Arc<DirSnapshot>>, kept: &[Vec<&str>], depth: usize,
@@ -1450,7 +1452,6 @@ mod tests {
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, PriorDir,
         TreeSnapshot, diff_dir_pair, diff_tree, keeping, listing_at, splice,
     };
-    use crate::burst::PathSet;
     use crate::diff::{Diff, EntryRef, Rename};
     use crate::inode::FsIdentity;
     use compact_str::CompactString;
@@ -2150,16 +2151,12 @@ mod tests {
         make_dir(metadata(1, inode, 0), entries.into_iter().map(|(n, e)| (name(n), e)).collect())
     }
 
-    /// `paths` below `/w`, the base every `keeping` pin reads them under.
-    fn kept(paths: &[&str]) -> PathSet {
-        paths.iter().map(|path| Arc::from(Path::new("/w").join(path))).collect()
-    }
-
     #[test]
     fn keeping_a_file_takes_the_earlier_entry_or_none() {
         let view = listing(1, [("a", file(2, 10)), ("b", file(1, 11)), ("d", file(2, 13))]);
         let prior = listing(1, [("a", file(1, 10)), ("c", file(1, 12)), ("d", file(1, 13))]);
-        let got = keeping(&view, Some(&prior), &kept(&["a", "b", "c"]), Path::new("/w"));
+        let got =
+            keeping(&view, Some(&prior), ["/w/a", "/w/b", "/w/c"].map(Path::new), Path::new("/w"));
         assert_eq!(
             got.expect("the view stands").entries(),
             listing(1, [("a", file(1, 10)), ("c", file(1, 12)), ("d", file(2, 13))]).entries(),
@@ -2197,8 +2194,8 @@ mod tests {
                 ),
             )],
         );
-        let got =
-            keeping(&view, Some(&prior), &kept(&["d"]), Path::new("/w")).expect("the view stands");
+        let got = keeping(&view, Some(&prior), [Path::new("/w/d")], Path::new("/w"))
+            .expect("the view stands");
         assert_eq!(
             got.find_covered_dir("d").expect("`d` is listed").entries(),
             listing(2, [("a", file(2, 10)), ("gone", file(1, 12)), ("swapped", file(1, 13))])
@@ -2216,7 +2213,7 @@ mod tests {
         );
         let made_again = listing(1, [("d", dir(3, 0, Some(listing(3, [("a", file(1, 9))]))))]);
         for prior in [listing(1, []), made_again] {
-            let got = keeping(&view, Some(&prior), &kept(&["d/a"]), Path::new("/w"))
+            let got = keeping(&view, Some(&prior), [Path::new("/w/d/a")], Path::new("/w"))
                 .expect("the view stands");
             let d = got.find_covered_dir("d").expect("`d` is the view's");
             assert_eq!(d.root_metadata().fs_id(), FsIdentity::synthetic(2, 0));
@@ -2248,21 +2245,18 @@ mod tests {
             ],
         );
         let base = Path::new("/w");
-        let outside: PathSet = std::iter::once(Arc::from(Path::new("/elsewhere/y"))).collect();
-        for (paths, what) in [
-            (kept(&["f/g"]), "a path the view holds no listing on the way to"),
-            (kept(&["same"]), "an entry both hold alike"),
-            (kept(&["z/t"]), "an entry both hold alike, below a directory both list"),
-            (
-                kept(&["x/absent"]),
-                "an entry neither holds, below a directory the earlier tree lacks",
-            ),
-            (outside, "a path outside the base"),
+        for (path, what) in [
+            ("/w/f/g", "a path the view holds no listing on the way to"),
+            ("/w/same", "an entry both hold alike"),
+            ("/w/z/t", "an entry both hold alike, below a directory both list"),
+            ("/w/x/absent", "an entry neither holds, below a directory the earlier tree lacks"),
+            ("/elsewhere/y", "a path outside the base"),
         ] {
-            let got = keeping(&view, Some(&prior), &paths, base).expect("the view stands");
+            let got =
+                keeping(&view, Some(&prior), [Path::new(path)], base).expect("the view stands");
             assert!(Arc::ptr_eq(&got, &view), "{what}");
         }
-        let got = keeping(&view, Some(&prior), &kept(&["y"]), base).expect("the view stands");
+        let got = keeping(&view, Some(&prior), [Path::new("/w/y")], base).expect("the view stands");
         assert!(!Arc::ptr_eq(&got, &view));
         assert!(Arc::ptr_eq(got.find_covered_dir("x").expect("`x` is listed"), &x));
         assert!(Arc::ptr_eq(got.find_covered_dir("z").expect("`z` is listed"), &z));
@@ -2275,18 +2269,62 @@ mod tests {
         let made_again = listing(9, [("a", file(1, 8))]);
         let base = Path::new("/w");
         assert_eq!(
-            keeping(&view, Some(&same), &kept(&[""]), base).expect("one directory").entries(),
+            keeping(&view, Some(&same), [base], base).expect("one directory").entries(),
             listing(1, [("a", file(2, 10)), ("c", file(1, 12))]).entries(),
             "the anchor's names and identities are the earlier tree's",
         );
         for (prior, what) in [(Some(&made_again), "an anchor made again"), (None, "absence")] {
-            assert!(keeping(&view, prior, &kept(&[""]), base).is_none(), "{what} stands whole");
+            assert!(keeping(&view, prior, [base], base).is_none(), "{what} stands whole");
             assert_eq!(
-                keeping(&view, prior, &kept(&["a"]), base).expect("the view stands").entries(),
+                keeping(&view, prior, [Path::new("/w/a")], base)
+                    .expect("the view stands")
+                    .entries(),
                 listing(1, [("b", file(1, 11))]).entries(),
                 "below {what}, the earlier tree holds nothing",
             );
         }
+    }
+
+    #[test]
+    fn keeping_reads_its_paths_in_any_order_and_each_once() {
+        let view = listing(
+            1,
+            [
+                ("d", dir(2, 0, Some(listing(2, [("a", file(2, 10)), ("b", file(1, 11))])))),
+                ("f", file(2, 12)),
+                ("g", file(1, 14)),
+            ],
+        );
+        let prior = listing(
+            1,
+            [
+                ("d", dir(2, 0, Some(listing(2, [("a", file(1, 10)), ("c", file(1, 13))])))),
+                ("f", file(1, 12)),
+            ],
+        );
+        let base = Path::new("/w");
+        let in_order =
+            keeping(&view, Some(&prior), ["/w/d", "/w/d/a", "/w/f"].map(Path::new), base)
+                .expect("the view stands");
+        assert_eq!(
+            in_order.entries(),
+            listing(
+                1,
+                [
+                    ("d", dir(2, 0, Some(listing(2, [("a", file(1, 10)), ("c", file(1, 13))])))),
+                    ("f", file(1, 12)),
+                    ("g", file(1, 14)),
+                ],
+            )
+            .entries(),
+            "`d` and `f` the earlier tree's, `g` unkept and the view's",
+        );
+        let named = ["/w/f", "/w/d/a", "/w/d", "/w/d/a", "/w/d"].map(Path::new);
+        assert_eq!(
+            keeping(&view, Some(&prior), named, base).expect("the view stands").entries(),
+            in_order.entries(),
+            "a path named before its directory, and each twice",
+        );
     }
 
     // ---------------------------------------------------------------------------

@@ -928,7 +928,12 @@ impl Baseline {
                     Self::Snapshot(TreeSnapshot::Dir(prior)) => Some(prior),
                     Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
                 };
-                match crate::snapshot::keeping(&listing, prior, kept, base) {
+                match crate::snapshot::keeping(
+                    &listing,
+                    prior,
+                    kept.iter().map(AsRef::as_ref),
+                    base,
+                ) {
                     Some(listing) => TreeSnapshot::Dir(listing),
                     None => return,
                 }
