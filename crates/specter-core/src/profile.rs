@@ -1532,7 +1532,7 @@ impl Profile {
     /// The lifetime-stable canonical config hash — the config axis of the `(resource, config_hash)`
     /// partition key. A read through the frozen identity, which seals the hash when it is built.
     #[must_use]
-    pub const fn config_hash(&self) -> u64 {
+    const fn config_hash(&self) -> u64 {
         self.config.identity.config_hash()
     }
 
