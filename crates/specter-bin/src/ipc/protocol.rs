@@ -366,17 +366,12 @@ pub(crate) enum ShowResponse {
 /// for the `Vec<u8>`-returning wrapper without an `.expect`-at-a-distance.
 impl InfallibleSerialize for WireRequest {}
 
-/// [`ResponsePayload`] is structurally infallible to serialize: the variant payloads are plain-data
-/// structs ([`StatusResponse`], [`ListResponse`], [`ShowResponse`], [`SubDetails`]) whose fields
-/// are primitives, [`String`], [`Option`], [`Vec`], keys (a number each), [`WireTime`] (manual
-/// `serialize_str` over an invariant-by-construction RFC-3339 token), [`WirePath`] (transparent
-/// `String`), [`ClassSet`] (manual `collect_seq` over static words), or other `Wire*` enums and
-/// structs built from them (closed-set derives). [`SubDetails`]'s flattened [`WireReaction`] and
-/// [`WireState`] keep the property: internally-tagged serialization can fail only for variant
-/// payloads that cannot carry an inline tag (newtype/tuple variants), and every variant of theirs,
-/// as of the [`WirePathScope`] inside a state, is a struct or a unit. Marks the daemon-side response
-/// paths ([`crate::driver::Hub::enqueue_response`] + [`crate::driver::Hub::drain_accept`]'s
-/// best-effort Busy write to a refused client) safe for the wrapper.
+/// An answer cannot fail to serialize: a string it carries — a time, a word, a name, a path's text
+/// — is a `serialize_str`, a number a `serialize_u64` or a derive's, and a mask a sequence of its
+/// words; a payload a tag goes beside, and a value flattened into another, is written as an object.
+/// Every shape an answer takes is a pinned row, which
+/// `an_answer_crosses_the_wire_and_back_as_its_row` writes through
+/// [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for ResponsePayload {}
 
 /// `specter show <name>` detail block for an attached Sub.
@@ -550,23 +545,26 @@ impl From<&WireReaction> for WireReactionKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse, SubDetails,
-        WireErrorCode, WireLastReload, WireReaction, WireRequest, WireState,
+        DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
+        SubDetails, WireErrorCode, WireLastReload, WireReaction, WireRequest, WireState,
     };
-    use crate::ipc::framing::parse_strict;
+    use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::{
         WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
         WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTime,
         WireUnwatchedEntries, WireWindowOpening,
     };
+    use crate::testkit::id;
     use compact_str::CompactString;
-    use serde::Deserialize;
+    use serde_json::{Value, json};
     use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, ClassSet, EffectScope, Failures, StateLabel, Termination, UnwatchableKind,
         WindowTrigger,
     };
+    use std::ffi::OsStr;
     use std::num::NonZeroU32;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -687,82 +685,44 @@ mod tests {
         );
     }
 
-    /// `ResponsePayload`'s internal tag is the load-bearing wire commitment: every variant flattens
-    /// into one JSON object keyed by `kind`. A retrofit to external tagging would change the
-    /// operator-visible shape and fail this test.
-    ///
-    /// The Err arm exercises one [`WireErrorCode`] variant inline so the test's reach across
-    /// [`ResponsePayload`] stays intact; each code's word is the words' pin's
-    /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`).
+    /// Each shape an answer takes crosses the wire as the JSON its row spells, in the bytes the
+    /// daemon frames, and what a client's strict read takes from those bytes writes them again: no
+    /// shape fails to serialize, and none reads back as another.
     #[test]
-    fn response_payload_round_trips_internal_tag() {
-        let ok = serde_json::to_string(&ResponsePayload::Ok).unwrap();
-        assert_eq!(ok, r#"{"kind":"ok"}"#);
-
-        let err = serde_json::to_string(&ResponsePayload::Err {
-            code: WireErrorCode::UnknownSub,
-            error: "no watch named foo".into(),
-        })
-        .unwrap();
-        assert_eq!(err, r#"{"kind":"err","code":"unknown_sub","error":"no watch named foo"}"#);
-
-        let round_trip: ResponsePayload = serde_json::from_str(&err).unwrap();
-        match round_trip {
-            ResponsePayload::Err { code, error } => {
-                assert_eq!(code, WireErrorCode::UnknownSub);
-                assert_eq!(error, "no watch named foo");
-            }
-            other => panic!("expected Err, got {other:?}"),
+    fn an_answer_crosses_the_wire_and_back_as_its_row() {
+        for (answer, json) in answers() {
+            let bytes = encode_line(&answer);
+            let written: Value = serde_json::from_slice(&bytes).expect("an answer is JSON");
+            assert_eq!(written, json, "{answer:?}");
+            let read: ResponsePayload = parse_strict(&bytes).expect("a client reads it");
+            assert_eq!(str::from_utf8(&encode_line(&read)), str::from_utf8(&bytes));
         }
-
-        let ack = serde_json::to_string(&ResponsePayload::SubscribeAck { sub: None }).unwrap();
-        assert_eq!(ack, r#"{"kind":"subscribe_ack","sub":null}"#);
-
-        let ack_some =
-            serde_json::to_string(&ResponsePayload::SubscribeAck { sub: Some(key(7)) }).unwrap();
-        assert_eq!(ack_some, r#"{"kind":"subscribe_ack","sub":4294967303}"#);
     }
 
-    /// `StatusResponse.last_reload` flattens onto the wire — `Some` inlines `last_reload_at` and
-    /// `last_reload_via` next to the peer fields; `None` omits both keys entirely. No wrapper key
-    /// (`last_reload`) ever appears in the JSON form, on either side. The wire shape is the lift's
-    /// load-bearing contract: operator scripts that read `status.last_reload_at` /
-    /// `status.last_reload_via` keep working unchanged on the `Some` side.
+    /// A watch's block says its state in its label's word and its reaction in its kind's word, the
+    /// words `list` says them in, and the rows show every state and every reaction: one with no row
+    /// fails here.
     #[test]
-    fn status_response_flattens_last_reload_pair() {
-        let with = sample_status(Some(WireLastReload {
-            at: WireTime::from(UNIX_EPOCH + Duration::from_mins(2)),
-            via: WireReloadTrigger::Sighup,
-        }));
-        let json = serde_json::to_value(&with).expect("serialize");
-        assert!(json.get("last_reload_at").is_some(), "Some inlines last_reload_at: {json}");
-        assert!(json.get("last_reload_via").is_some(), "Some inlines last_reload_via: {json}");
-        assert!(json.get("last_reload").is_none(), "no wrapper key appears: {json}");
-
-        let without = sample_status(None);
-        let json = serde_json::to_value(&without).expect("serialize");
-        assert!(json.get("last_reload_at").is_none(), "None omits last_reload_at entirely: {json}");
-        assert!(
-            json.get("last_reload_via").is_none(),
-            "None omits last_reload_via entirely: {json}",
-        );
-    }
-
-    /// `StatusResponse` round-trips through serde with the flattened `last_reload` pair preserved
-    /// on the `Some` side. The serialize-deserialize chain reaches the wire field renames (`at` ↔
-    /// `last_reload_at`, `via` ↔ `last_reload_via`) in lockstep — a rename drift on either side fails
-    /// this test rather than silently dropping the value.
-    #[test]
-    fn status_response_round_trips_last_reload_pair() {
-        let original = sample_status(Some(WireLastReload {
-            at: WireTime::from(UNIX_EPOCH + Duration::from_mins(1)),
-            via: WireReloadTrigger::Ipc,
-        }));
-        let json = serde_json::to_string(&original).expect("serialize");
-        let parsed: StatusResponse = serde_json::from_str(&json).expect("deserialize");
-        let last_reload = parsed.last_reload.as_ref().expect("Some on the round-trip side too");
-        assert_eq!(last_reload.via, WireReloadTrigger::Ipc);
-        assert_eq!(last_reload, original.last_reload.as_ref().expect("Some originally"));
+    fn the_pinned_blocks_say_every_state_and_reaction_in_its_word() {
+        let mut labels = Vec::new();
+        let mut kinds = Vec::new();
+        for (answer, json) in answers() {
+            let ResponsePayload::Show(ShowResponse::Active(details)) = answer else { continue };
+            if let Some(state) = &details.state {
+                let label = StateLabel::from(state);
+                assert_eq!(json["state"], label.as_str(), "{json}");
+                labels.push(label);
+            }
+            let kind = WireReactionKind::from(&details.reaction);
+            assert_eq!(json["reaction"], kind.as_str(), "{json}");
+            kinds.push(kind);
+        }
+        for label in StateLabel::ALL {
+            assert!(labels.contains(&label), "no row shows a watch {label}");
+        }
+        for kind in WireReactionKind::ALL {
+            assert!(kinds.contains(&kind), "no row shows a watch whose reaction is {kind}");
+        }
     }
 
     /// A partial wire shape — one of the two `last_reload_*` keys present, the other absent — fails
@@ -773,308 +733,30 @@ mod tests {
     ///    the missing-sibling as a parse error.
     /// 2. [`parse_strict`] — the boundary every client response read routes through
     ///    ([`crate::ipc::client::connect::read_response`]) — catches the partial via its round-trip
-    ///    walk: the parsed `StatusResponse` round-trips with the orphan key omitted, so the
-    ///    original's `last_reload_at` (or `last_reload_via`) is reported as `unknown field` at the
-    ///    boundary.
-    ///
-    /// The wire-side invariant therefore holds at the operator-facing surface even though the inner
-    /// deserialize tolerates partial input — pinning both behaviors keeps the test honest about where
-    /// the structural gate actually lives.
+    ///    walk: the parsed answer round-trips with the orphan key omitted, so the original's
+    ///    `last_reload_at` (or `last_reload_via`) is reported as `unknown field` at the boundary.
     #[test]
     fn status_response_partial_last_reload_shape_caught_at_boundary() {
-        let at_only = partial_status_bytes("last_reload_via");
-        let via_only = partial_status_bytes("last_reload_at");
-
-        // Layer 1 — bare serde tolerates the partial shape by collapsing to `None`. The behavior is
-        // a serde-flatten property, not a load-bearing wire invariant.
-        let parsed: StatusResponse =
-            serde_json::from_slice(&at_only).expect("bare serde tolerates partial flatten");
-        assert!(parsed.last_reload.is_none(), "bare serde collapses partial flatten to None");
-
-        // Layer 2 — `parse_strict` catches it. The boundary gate every client response read routes
-        // through reports the orphan key as `unknown field` because the parsed `StatusResponse`
-        // round-trips without it.
-        let error = parse_strict::<StatusResponse>(&at_only)
-            .expect_err("parse_strict catches partial last_reload_at");
-        assert!(
-            error.to_string().contains("last_reload_at"),
-            "rejection names the orphan key; got {error}",
-        );
-        let error = parse_strict::<StatusResponse>(&via_only)
-            .expect_err("parse_strict catches partial last_reload_via");
-        assert!(
-            error.to_string().contains("last_reload_via"),
-            "rejection names the orphan key; got {error}",
-        );
-    }
-
-    /// `SubDetails.reaction` flattens onto the wire as an internally-tagged payload: the `reaction`
-    /// key carries the variant token (lockstep with [`WireReactionKind`]'s vocabulary — the `list`
-    /// discriminator and the `show` tag must never drift apart), the `spawn` payload inlines its
-    /// bare keys, and the `mint` payload inlines `minted_*` keys — crucially `minted_settle_ms`
-    /// coexisting with the top-level `settle_ms` (the flatten would emit a duplicate JSON key if
-    /// the template knob ever lost its prefix). Both variants round-trip through [`parse_strict`],
-    /// pinning that serde's flatten + internal-tag machinery deserializes the shape the daemon emits.
-    #[test]
-    fn sub_details_flattens_reaction_variants() {
-        let refused = ["/w/d219", "/w/d220", "/w/d221"].map(|p| WirePath::from(Path::new(p)));
-        let spawn = sample_details(WireReaction::Spawn {
-            scope: EffectScope::SubtreeRoot,
-            max_settle_ms: 3_600_000,
-            events: ClassSet::STRUCTURE,
-            unwatched: WireUnwatchedEntries {
-                unannounced: ClassSet::CONTENT,
-                entries: WireSome { count: 181, first: refused.to_vec() },
-            },
-            program: vec!["[0] exec /bin/true".to_string()],
-            last_fired_at: None,
-            last_run: None,
-            fire_count: 3,
-            dedup_suppressed_count: 1,
-            absorb: None,
-            absorb_count: 1,
-        });
-        let json = serde_json::to_value(&spawn).expect("serialize");
-        assert_eq!(
-            (&json["max_settle_ms"], &json["events"], &json["unwatched"]),
-            (
-                &serde_json::json!(3_600_000),
-                &serde_json::json!(["structure"]),
-                &serde_json::json!({
-                    "unannounced": ["content"],
-                    "count": 181,
-                    "first": ["/w/d219", "/w/d220", "/w/d221"],
-                }),
-            ),
-            "the mask's keys sit inline, what no kernel watch speaks for one object: {json}",
-        );
-        assert_eq!(
-            json.get("reaction").and_then(|v| v.as_str()),
-            Some(WireReactionKind::Spawn.as_str()),
-            "flatten tag carries the spawn token: {json}",
-        );
-        assert_eq!(
-            (
-                json.get("fire_count").and_then(serde_json::Value::as_u64),
-                json.get("absorb_count").and_then(serde_json::Value::as_u64),
-            ),
-            (Some(3), Some(1)),
-            "spawn payload inlines its bare keys, its absorb facts among them: {json}",
-        );
-        assert!(json.get("minted_live").is_none(), "spawn carries no mint keys: {json}");
-        let bytes = serde_json::to_vec(&spawn).expect("serialize");
-        let back: SubDetails = parse_strict(&bytes).expect("flattened spawn round-trips");
-        assert!(matches!(
-            back.reaction,
-            WireReaction::Spawn {
-                fire_count: 3,
-                unwatched: WireUnwatchedEntries { entries: WireSome { count: 181, .. }, .. },
-                ..
-            }
-        ));
-
-        let mint = sample_details(WireReaction::Mint {
-            minted_settle_ms: 500,
-            minted_max_settle_ms: 7_200_000,
-            minted_scope: EffectScope::PerStableFile,
-            minted_events: ClassSet::DEFAULT_PER_FILE,
-            minted_program: vec!["[0] exec /bin/true".to_string()],
-            minted_live: 2,
-            minted_absorbing: Some(WireMintedAbsorbing {
-                armed: 1,
-                last: WireAbsorbWindow {
-                    expiry: WireTime::from(UNIX_EPOCH),
-                    mode: AbsorbMode::PersistUntil,
-                },
-            }),
-        });
-        let json = serde_json::to_value(&mint).expect("serialize");
-        assert_eq!(
-            json.get("reaction").and_then(|v| v.as_str()),
-            Some(WireReactionKind::Mint.as_str()),
-            "flatten tag carries the mint token: {json}",
-        );
-        assert_eq!(
-            json.get("settle_ms").and_then(serde_json::Value::as_u64),
-            Some(150),
-            "the Sub's own settle stays top-level: {json}",
-        );
-        assert_eq!(
-            json.get("minted_settle_ms").and_then(serde_json::Value::as_u64),
-            Some(500),
-            "the template knob lands prefixed beside it: {json}",
-        );
-        assert_eq!(
-            (&json["minted_max_settle_ms"], &json["minted_events"]),
-            (
-                &serde_json::json!(7_200_000),
-                &serde_json::json!(["structure", "content", "metadata"])
-            ),
-            "what the matches take of the mask, prefixed: {json}",
-        );
-        assert!(
-            ["max_settle_ms", "events", "unwatched"].iter().all(|key| json.get(key).is_none()),
-            "a mint row carries no mask of its own walk: {json}",
-        );
-        assert!(
-            ["fire_count", "last_fired_at", "absorb", "absorb_count"]
-                .iter()
-                .all(|key| json.get(key).is_none()),
-            "a mint row carries no fire or fold stats of its own: {json}",
-        );
-        assert_eq!(
-            json.get("minted_absorbing"),
-            Some(&serde_json::json!({
-                "armed": 1,
-                "expiry": "1970-01-01T00:00:00Z",
-                "mode": "persist_until",
-            })),
-            "the matches' summary carries its last window's keys inline: {json}",
-        );
-        let bytes = serde_json::to_vec(&mint).expect("serialize");
-        let back: SubDetails = parse_strict(&bytes).expect("flattened mint round-trips");
-        assert!(matches!(back.reaction, WireReaction::Mint { minted_live: 2, .. }));
-    }
-
-    /// How a watch's last run ended crosses `show`'s strict parse as one nested object: its failures
-    /// flat beside its count where any failed, and absent where none did.
-    #[test]
-    fn a_last_run_crosses_shows_strict_parse_with_and_without_failures() {
-        let at = WireTime::from(UNIX_EPOCH);
-        let commands = NonZeroU32::new(4).expect("four");
-        let failed = Failures {
-            count: NonZeroU32::new(2).expect("two"),
-            last: Termination::Exit { code: 1 },
-        };
-        for (failures, json) in [
-            (
-                Some(failed),
-                serde_json::json!({
-                    "at": "1970-01-01T00:00:00Z", "commands": 4,
-                    "failed": 2, "last": {"kind": "exit", "code": 1},
-                }),
-            ),
-            (None, serde_json::json!({"at": "1970-01-01T00:00:00Z", "commands": 4})),
-        ] {
-            let last_run = WireLastRun { at: at.clone(), commands, failures };
-            let details = sample_details(WireReaction::Spawn {
-                scope: EffectScope::SubtreeRoot,
-                max_settle_ms: 3_600_000,
-                events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                unwatched: nothing_unwatched(),
-                program: vec![],
-                last_fired_at: None,
-                last_run: Some(last_run.clone()),
-                fire_count: 1,
-                dedup_suppressed_count: 0,
-                absorb: None,
-                absorb_count: 0,
-            });
-            let bytes = serde_json::to_vec(&details).expect("serialize");
-            let value: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
-            assert_eq!(value.get("last_run"), Some(&json), "{value}");
-            let back: SubDetails = parse_strict(&bytes).expect("the strict parse takes it");
-            let WireReaction::Spawn { last_run: parsed, .. } = back.reaction else {
-                panic!("a spawn row parses back as one")
-            };
-            assert_eq!(parsed, Some(last_run));
+        let (_, reloaded) = answers()
+            .into_iter()
+            .find(|(_, json)| json.get("last_reload_at").is_some())
+            .expect("a row says a reload");
+        for (orphan, dropped) in
+            [("last_reload_at", "last_reload_via"), ("last_reload_via", "last_reload_at")]
+        {
+            let mut partial = reloaded.clone();
+            partial.as_object_mut().expect("an answer is an object").remove(dropped);
+            let bytes = serde_json::to_vec(&partial).expect("JSON");
+            let parsed: ResponsePayload =
+                serde_json::from_slice(&bytes).expect("bare serde tolerates partial flatten");
+            assert!(
+                matches!(parsed, ResponsePayload::Status(StatusResponse { last_reload: None, .. })),
+                "bare serde collapses partial flatten to None",
+            );
+            let error = parse_strict::<ResponsePayload>(&bytes)
+                .expect_err("parse_strict catches the partial last_reload");
+            assert!(error.to_string().contains(orphan), "rejection names the orphan; got {error}");
         }
-    }
-
-    /// What scripts read of a `show` and a `list` answer, the oracle's daemon tests among them
-    /// (`tests/oracle/daemon.rs Shown`), parsed as they parse it: by key, at the top of the answer
-    /// and of each row, past every key they do not read.
-    #[test]
-    fn show_and_list_hold_the_keys_their_readers_read() {
-        #[derive(Debug, Deserialize, PartialEq, Eq)]
-        struct Shown {
-            name: String,
-            sub: u64,
-            anchor: String,
-            state: String,
-            fire_count: u64,
-            dedup_suppressed_count: u64,
-            program: Vec<String>,
-        }
-        #[derive(Debug, Deserialize, PartialEq, Eq)]
-        struct Listed {
-            rows: Vec<Row>,
-        }
-        #[derive(Debug, Deserialize, PartialEq, Eq)]
-        struct Row {
-            name: String,
-            sub: u64,
-            anchor: String,
-            state: String,
-            fire_count: u64,
-            dedup_suppressed_count: u64,
-        }
-
-        let anchor = || Some(WirePath::from(Path::new("/srv/app")));
-        let show = ResponsePayload::Show(ShowResponse::Active(Box::new(SubDetails {
-            state: Some(WireState::Idle { left_unread: None }),
-            anchor: anchor(),
-            ..sample_details(WireReaction::Spawn {
-                scope: EffectScope::SubtreeRoot,
-                max_settle_ms: 3_600_000,
-                events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                unwatched: nothing_unwatched(),
-                program: vec!["[0] exec /bin/true".to_string()],
-                last_fired_at: None,
-                last_run: None,
-                fire_count: 3,
-                dedup_suppressed_count: 1,
-                absorb: None,
-                absorb_count: 0,
-            })
-        })));
-        let shown: Shown = serde_json::from_slice(&serde_json::to_vec(&show).expect("serialize"))
-            .expect("a script reads the show answer");
-        assert_eq!(
-            shown,
-            Shown {
-                name: "foo".to_string(),
-                sub: 4_294_967_297,
-                anchor: "/srv/app".to_string(),
-                state: "idle".to_string(),
-                fire_count: 3,
-                dedup_suppressed_count: 1,
-                program: vec!["[0] exec /bin/true".to_string()],
-            },
-        );
-
-        let list = ResponsePayload::List(ListResponse {
-            rows: vec![ListRow {
-                name: "foo".to_string(),
-                state: Some(StateLabel::Idle),
-                anchor: anchor(),
-                last_fired_at: None,
-                last_run: None,
-                fire_count: Some(3),
-                dedup_suppressed_count: Some(1),
-                settle_ms: Some(150),
-                reaction: Some(WireReactionKind::Spawn),
-                disabled: None,
-                sub: Some(key(1)),
-                profile: Some(key(2)),
-                minted_by: None,
-            }],
-        });
-        let listed: Listed = serde_json::from_slice(&serde_json::to_vec(&list).expect("serialize"))
-            .expect("a script reads the list answer");
-        assert_eq!(
-            listed,
-            Listed {
-                rows: vec![Row {
-                    name: "foo".to_string(),
-                    sub: 4_294_967_297,
-                    anchor: "/srv/app".to_string(),
-                    state: "idle".to_string(),
-                    fire_count: 3,
-                    dedup_suppressed_count: 1,
-                }],
-            },
-        );
     }
 
     /// A cross-variant stray key — a `mint` payload key on a `spawn` row — fails the strict boundary
@@ -1083,173 +765,468 @@ mod tests {
     /// only wall against a daemon emitting, or an operator script forging, a chimera row.
     #[test]
     fn sub_details_cross_variant_key_caught_at_boundary() {
-        let spawn = sample_details(WireReaction::Spawn {
-            scope: EffectScope::SubtreeRoot,
-            max_settle_ms: 3_600_000,
-            events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            unwatched: nothing_unwatched(),
-            program: vec![],
-            last_fired_at: None,
-            last_run: None,
-            fire_count: 0,
-            dedup_suppressed_count: 0,
-            absorb: None,
-            absorb_count: 0,
-        });
-        let mut value = serde_json::to_value(&spawn).expect("serialize");
-        value
-            .as_object_mut()
-            .expect("SubDetails serializes as a JSON object")
-            .insert("minted_live".to_string(), serde_json::Value::from(3));
-        let bytes = serde_json::to_vec(&value).expect("re-serialize");
-        let error =
-            parse_strict::<SubDetails>(&bytes).expect_err("strict parse rejects cross-variant key");
+        let (_, mut block) = answers()
+            .into_iter()
+            .find(|(_, json)| json["reaction"] == "spawn")
+            .expect("a row shows a watch that runs a program");
+        block["minted_live"] = Value::from(3);
+        let bytes = serde_json::to_vec(&block).expect("JSON");
+        let error = parse_strict::<ResponsePayload>(&bytes)
+            .expect_err("strict parse rejects cross-variant key");
         assert!(
             error.to_string().contains("unknown field `minted_live`"),
             "rejection names the stray key; got {error}",
         );
     }
 
-    /// Each state crosses `show`'s strict parse flattened into the details, its tag the token its
-    /// label has on `list`, with its optional groups present or not; a holder is a word for what it
-    /// is beside its name, and what is left unread says of what.
-    #[test]
-    fn sub_details_flattens_each_state() {
-        let path = |p: &str| WirePath::from(Path::new(p));
-        let burst = |opened| WireBurst {
-            opened,
-            window_ms: 200,
-            deadline_in_ms: 5,
-            unread: WireSome { count: 4, first: vec![path("/w/x")] },
+    /// Each shape an answer takes, beside the JSON the daemon writes for it.
+    ///
+    /// A row holds a shape no other row holds: a key, a tag's word, an item of a list, or a `null`
+    /// where a value can stand; a word a field holds is its enum's row in the words' table
+    /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
+    /// the order its type declares its variants in. A block's rows are one watch's, which runs a
+    /// program and never fired, but for what each row sets, in the order the block declares its
+    /// fields: each state, then none, its Profile gone; a match; a run; a dynamic watch. Every path
+    /// ends in a byte that is not UTF-8, which the answer says as U+FFFD.
+    fn answers() -> Vec<(ResponsePayload, Value)> {
+        let path = |bytes: &[u8]| WirePath::from(Path::new(OsStr::from_bytes(bytes)));
+        let paths = |count, first: &[&[u8]]| WireSome {
+            count,
+            first: first.iter().map(|bytes| path(bytes)).collect(),
         };
-        let opened = || {
-            Some(WireWindowOpening {
-                quiet_ms: 37,
-                opened_by: WindowTrigger::Surprise,
-                opened_path: Some(path("/w/a")),
-            })
-        };
-        let spawn = || WireReaction::Spawn {
-            scope: EffectScope::SubtreeRoot,
-            max_settle_ms: 3_600_000,
-            events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            unwatched: nothing_unwatched(),
-            program: vec![],
-            last_fired_at: None,
-            last_run: None,
-            fire_count: 0,
-            dedup_suppressed_count: 0,
-            absorb: None,
-            absorb_count: 0,
-        };
-        let held_by = WireSome {
-            count: 2,
-            first: vec![WireHolder::Watch("inner".into()), WireHolder::Removed("old".into())],
-        };
-        for state in [
-            WireState::Idle { left_unread: None },
-            WireState::Idle { left_unread: Some(WirePathScope::Whole) },
-            WireState::Idle {
-                left_unread: Some(WirePathScope::Paths {
-                    paths: WireSome { count: 2, first: vec![path("/w/a")] },
-                }),
-            },
-            WireState::Parked { resumes_at: Some(path("/")) },
-            WireState::Pending {
-                awaits: "in".into(),
-                under: path("/srv"),
-                unwatchable: Some(UnwatchableKind::Special),
-            },
-            WireState::Batching { burst: burst(None), reads_in_ms: 19 },
-            WireState::Verifying { burst: burst(opened()), read_ms: 3 },
-            WireState::Draining { burst: burst(opened()), held_by: held_by.clone() },
-            WireState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
-            WireState::Rebasing { read_ms: 12 },
-        ] {
-            let details = SubDetails { state: Some(state.clone()), ..sample_details(spawn()) };
-            let bytes = serde_json::to_vec(&details).expect("serialize");
-            let value: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
-            assert_eq!(value["state"], StateLabel::from(&state).as_str(), "{value}");
-            let back: SubDetails = parse_strict(&bytes).expect("the strict parse takes it");
-            assert_eq!(back.state, Some(state), "{value}");
-        }
-
-        let value = |state| {
-            serde_json::to_value(SubDetails { state: Some(state), ..sample_details(spawn()) })
-                .expect("serialize")
-        };
-        let draining = value(WireState::Draining { burst: burst(None), held_by });
-        assert_eq!(
-            draining["held_by"],
-            serde_json::json!({"count": 2, "first": [{"watch": "inner"}, {"removed": "old"}]}),
-        );
-        assert_eq!(
-            value(WireState::Idle { left_unread: Some(WirePathScope::Whole) })["left_unread"],
-            { serde_json::json!({"of": "whole"}) }
-        );
-    }
-
-    /// Construct a [`SubDetails`] with constant scaffolding so the flatten tests focus on the
-    /// reaction payload. `settle_ms = 150` is the value the mint test asserts stays distinct from
-    /// the prefixed template knob.
-    fn sample_details(reaction: WireReaction) -> SubDetails {
-        SubDetails {
+        let at = |secs| WireTime::from(UNIX_EPOCH + Duration::from_secs(secs));
+        let commands = NonZeroU32::new(4).expect("four");
+        let details = |state| SubDetails {
             name: "foo".to_string(),
             sub: key(1),
             profile: key(2),
-            state: None,
-            anchor: None,
-            settle_ms: 150,
+            state: Some(state),
+            anchor: Some(path(b"/srv/app\xff")),
+            settle_ms: 500,
             minted_by: None,
-            reaction,
-        }
+            reaction: WireReaction::Spawn {
+                scope: EffectScope::SubtreeRoot,
+                max_settle_ms: 3_600_000,
+                events: ClassSet::DEFAULT_SUBTREE_ROOT,
+                unwatched: WireUnwatchedEntries {
+                    unannounced: ClassSet::EMPTY,
+                    entries: paths(0, &[]),
+                },
+                program: vec![],
+                last_fired_at: None,
+                last_run: None,
+                fire_count: 0,
+                dedup_suppressed_count: 0,
+                absorb: None,
+                absorb_count: 0,
+            },
+        };
+        let idle = || WireState::Idle { left_unread: None };
+        let answer = |details| ResponsePayload::Show(ShowResponse::Active(Box::new(details)));
+        let opening = |opened_by, opened_path| {
+            Some(WireWindowOpening { quiet_ms: 37, opened_by, opened_path })
+        };
+        let burst =
+            |opened, unread| WireBurst { opened, window_ms: 200, deadline_in_ms: 9_000, unread };
+        let status = |reload_count, last_reload, kernel_watch_share| {
+            ResponsePayload::Status(StatusResponse {
+                uptime_secs: 90_061,
+                start_wall: at(0),
+                reload_count,
+                last_reload,
+                sub_total: 12,
+                sub_disabled_toml: 1,
+                sub_disabled_runtime: 2,
+                profile_active: 4,
+                discovery_active: 5,
+                kernel_watch_held: 1_024,
+                kernel_watch_share,
+                config_path: path(b"/etc/specter.toml\xff"),
+                socket_path: path(b"/run/specter.sock\xff"),
+            })
+        };
+        let attached = |name: &str, reaction| ListRow {
+            name: name.to_string(),
+            state: Some(StateLabel::Batching),
+            anchor: Some(path(b"/srv/app\xff")),
+            last_fired_at: Some(at(60)),
+            last_run: Some(WireLastRun { at: at(65), commands, failures: None }),
+            fire_count: Some(7),
+            dedup_suppressed_count: Some(2),
+            settle_ms: Some(500),
+            reaction: Some(reaction),
+            disabled: None,
+            sub: Some(key(11)),
+            profile: Some(key(22)),
+            minted_by: None,
+        };
+        vec![
+            (ResponsePayload::Ok, json!({"kind": "ok"})),
+            (
+                status(0, None, None),
+                json!({
+                    "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
+                    "reload_count": 0, "sub_total": 12, "sub_disabled_toml": 1,
+                    "sub_disabled_runtime": 2, "profile_active": 4, "discovery_active": 5,
+                    "kernel_watch_held": 1_024, "kernel_watch_share": null,
+                    "config_path": "/etc/specter.toml\u{fffd}",
+                    "socket_path": "/run/specter.sock\u{fffd}",
+                }),
+            ),
+            (
+                status(
+                    3,
+                    Some(WireLastReload { at: at(120), via: WireReloadTrigger::Sighup }),
+                    Some(8_192),
+                ),
+                json!({
+                    "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
+                    "reload_count": 3, "last_reload_at": "1970-01-01T00:02:00Z",
+                    "last_reload_via": "sighup", "sub_total": 12, "sub_disabled_toml": 1,
+                    "sub_disabled_runtime": 2, "profile_active": 4, "discovery_active": 5,
+                    "kernel_watch_held": 1_024, "kernel_watch_share": 8_192,
+                    "config_path": "/etc/specter.toml\u{fffd}",
+                    "socket_path": "/run/specter.sock\u{fffd}",
+                }),
+            ),
+            (
+                ResponsePayload::List(ListResponse {
+                    rows: vec![
+                        attached("build", WireReactionKind::Spawn),
+                        ListRow {
+                            last_fired_at: None,
+                            last_run: None,
+                            fire_count: None,
+                            dedup_suppressed_count: None,
+                            settle_ms: Some(150),
+                            ..attached("disc", WireReactionKind::Mint)
+                        },
+                        ListRow {
+                            minted_by: Some(key(33)),
+                            ..attached("disc@/srv/a", WireReactionKind::Spawn)
+                        },
+                        ListRow {
+                            name: "off".to_string(),
+                            state: None,
+                            anchor: None,
+                            last_fired_at: None,
+                            last_run: None,
+                            fire_count: None,
+                            dedup_suppressed_count: None,
+                            settle_ms: None,
+                            reaction: None,
+                            disabled: Some(DisabledSource::Runtime),
+                            sub: None,
+                            profile: None,
+                            minted_by: None,
+                        },
+                    ],
+                }),
+                json!({"kind": "list", "rows": [
+                    {
+                        "name": "build", "state": "batching", "anchor": "/srv/app\u{fffd}",
+                        "last_fired_at": "1970-01-01T00:01:00Z",
+                        "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
+                        "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
+                        "reaction": "spawn", "disabled": null, "sub": id(11), "profile": id(22),
+                        "minted_by": null,
+                    },
+                    {
+                        "name": "disc", "state": "batching", "anchor": "/srv/app\u{fffd}",
+                        "last_fired_at": null, "last_run": null, "fire_count": null,
+                        "dedup_suppressed_count": null, "settle_ms": 150, "reaction": "mint",
+                        "disabled": null, "sub": id(11), "profile": id(22), "minted_by": null,
+                    },
+                    {
+                        "name": "disc@/srv/a", "state": "batching", "anchor": "/srv/app\u{fffd}",
+                        "last_fired_at": "1970-01-01T00:01:00Z",
+                        "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
+                        "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
+                        "reaction": "spawn", "disabled": null, "sub": id(11), "profile": id(22),
+                        "minted_by": id(33),
+                    },
+                    {
+                        "name": "off", "state": null, "anchor": null, "last_fired_at": null,
+                        "last_run": null, "fire_count": null, "dedup_suppressed_count": null,
+                        "settle_ms": null, "reaction": null, "disabled": "runtime", "sub": null,
+                        "profile": null, "minted_by": null,
+                    },
+                ]}),
+            ),
+            (answer(details(idle())), block(json!({"state": "idle", "left_unread": null}))),
+            (
+                answer(details(WireState::Idle { left_unread: Some(WirePathScope::Whole) })),
+                block(json!({"state": "idle", "left_unread": {"of": "whole"}})),
+            ),
+            (
+                answer(details(WireState::Idle {
+                    left_unread: Some(WirePathScope::Paths {
+                        paths: paths(5, &[b"/w/a\xff", b"/w/b\xff", b"/w/c\xff"]),
+                    }),
+                })),
+                block(json!({
+                    "state": "idle",
+                    "left_unread": {
+                        "of": "paths", "count": 5,
+                        "first": ["/w/a\u{fffd}", "/w/b\u{fffd}", "/w/c\u{fffd}"],
+                    },
+                })),
+            ),
+            (
+                answer(details(WireState::Parked { resumes_at: None })),
+                block(json!({"state": "parked", "resumes_at": null})),
+            ),
+            (
+                answer(details(WireState::Parked { resumes_at: Some(path(b"/srv\xff")) })),
+                block(json!({"state": "parked", "resumes_at": "/srv\u{fffd}"})),
+            ),
+            (
+                answer(details(WireState::Pending {
+                    awaits: "incoming".into(),
+                    under: path(b"/srv/data\xff"),
+                    unwatchable: None,
+                })),
+                block(json!({
+                    "state": "pending", "awaits": "incoming", "under": "/srv/data\u{fffd}",
+                    "unwatchable": null,
+                })),
+            ),
+            (
+                answer(details(WireState::Pending {
+                    awaits: "incoming".into(),
+                    under: path(b"/srv/data\xff"),
+                    unwatchable: Some(UnwatchableKind::Symlink),
+                })),
+                block(json!({
+                    "state": "pending", "awaits": "incoming", "under": "/srv/data\u{fffd}",
+                    "unwatchable": "symlink",
+                })),
+            ),
+            (
+                answer(details(WireState::Batching {
+                    burst: burst(
+                        opening(WindowTrigger::Event, Some(path(b"/srv/media/new\xff"))),
+                        paths(4, &[b"/w/p\xff"]),
+                    ),
+                    reads_in_ms: 163,
+                })),
+                block(json!({
+                    "state": "batching", "quiet_ms": 37, "opened_by": "event",
+                    "opened_path": "/srv/media/new\u{fffd}", "window_ms": 200,
+                    "deadline_in_ms": 9_000, "unread": {"count": 4, "first": ["/w/p\u{fffd}"]},
+                    "reads_in_ms": 163,
+                })),
+            ),
+            (
+                answer(details(WireState::Batching {
+                    burst: burst(None, paths(0, &[])),
+                    reads_in_ms: 0,
+                })),
+                block(json!({
+                    "state": "batching", "window_ms": 200, "deadline_in_ms": 9_000,
+                    "unread": {"count": 0, "first": []}, "reads_in_ms": 0,
+                })),
+            ),
+            (
+                answer(details(WireState::Verifying {
+                    burst: burst(opening(WindowTrigger::Surprise, None), paths(0, &[])),
+                    read_ms: 3_456,
+                })),
+                block(json!({
+                    "state": "verifying", "quiet_ms": 37, "opened_by": "surprise",
+                    "opened_path": null, "window_ms": 200, "deadline_in_ms": 9_000,
+                    "unread": {"count": 0, "first": []}, "read_ms": 3_456,
+                })),
+            ),
+            (
+                answer(details(WireState::Draining {
+                    burst: burst(None, paths(0, &[])),
+                    held_by: WireSome {
+                        count: 1_000,
+                        first: vec![
+                            WireHolder::Watch("inner".into()),
+                            WireHolder::Removed("old".into()),
+                        ],
+                    },
+                })),
+                block(json!({
+                    "state": "draining", "window_ms": 200, "deadline_in_ms": 9_000,
+                    "unread": {"count": 0, "first": []},
+                    "held_by": {"count": 1_000, "first": [{"watch": "inner"}, {"removed": "old"}]},
+                })),
+            ),
+            (
+                answer(details(WireState::Awaiting { commands, ended: 2 })),
+                block(json!({"state": "awaiting", "commands": 4, "ended": 2})),
+            ),
+            (
+                answer(details(WireState::Rebasing { read_ms: 12 })),
+                block(json!({"state": "rebasing", "read_ms": 12})),
+            ),
+            (
+                answer(SubDetails { state: None, anchor: None, ..details(idle()) }),
+                block(json!({"anchor": null})),
+            ),
+            (
+                answer(SubDetails {
+                    name: "disc@/srv/a".to_string(),
+                    minted_by: Some(key(9)),
+                    ..details(idle())
+                }),
+                block(json!({
+                    "state": "idle", "left_unread": null, "name": "disc@/srv/a",
+                    "minted_by": id(9),
+                })),
+            ),
+            (
+                answer(SubDetails {
+                    reaction: WireReaction::Spawn {
+                        scope: EffectScope::SubtreeRoot,
+                        max_settle_ms: 3_600_000,
+                        events: ClassSet::DEFAULT_SUBTREE_ROOT,
+                        unwatched: WireUnwatchedEntries {
+                            unannounced: ClassSet::CONTENT,
+                            entries: paths(181, &[b"/w/d219\xff", b"/w/d220\xff", b"/w/d221\xff"]),
+                        },
+                        program: vec!["[0] exec /bin/true".to_string()],
+                        last_fired_at: Some(at(60)),
+                        last_run: Some(WireLastRun {
+                            at: at(65),
+                            commands,
+                            failures: Some(Failures {
+                                count: NonZeroU32::MIN,
+                                last: Termination::Exit { code: 1 },
+                            }),
+                        }),
+                        fire_count: 7,
+                        dedup_suppressed_count: 2,
+                        absorb: Some(WireAbsorbWindow {
+                            expiry: at(3_600),
+                            mode: AbsorbMode::PersistUntil,
+                        }),
+                        absorb_count: 1,
+                    },
+                    ..details(idle())
+                }),
+                block(json!({
+                    "state": "idle", "left_unread": null,
+                    "unwatched": {
+                        "unannounced": ["content"], "count": 181,
+                        "first": ["/w/d219\u{fffd}", "/w/d220\u{fffd}", "/w/d221\u{fffd}"],
+                    },
+                    "program": ["[0] exec /bin/true"], "last_fired_at": "1970-01-01T00:01:00Z",
+                    "last_run": {
+                        "at": "1970-01-01T00:01:05Z", "commands": 4,
+                        "failed": 1, "last": {"kind": "exit", "code": 1},
+                    },
+                    "fire_count": 7, "dedup_suppressed_count": 2,
+                    "absorb": {"expiry": "1970-01-01T01:00:00Z", "mode": "persist_until"},
+                    "absorb_count": 1,
+                })),
+            ),
+            (
+                answer(SubDetails {
+                    settle_ms: 150,
+                    reaction: WireReaction::Mint {
+                        minted_settle_ms: 500,
+                        minted_max_settle_ms: 7_200_000,
+                        minted_scope: EffectScope::PerStableFile,
+                        minted_events: ClassSet::DEFAULT_PER_FILE,
+                        minted_program: vec!["[0] exec /bin/true".to_string()],
+                        minted_live: 3,
+                        minted_absorbing: None,
+                    },
+                    ..details(idle())
+                }),
+                json!({
+                    "kind": "show", "status": "active", "name": "foo", "sub": id(1),
+                    "profile": id(2), "state": "idle", "left_unread": null,
+                    "anchor": "/srv/app\u{fffd}", "settle_ms": 150, "minted_by": null,
+                    "reaction": "mint", "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
+                    "minted_scope": "per_stable_file",
+                    "minted_events": ["structure", "content", "metadata"],
+                    "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
+                    "minted_absorbing": null,
+                }),
+            ),
+            (
+                answer(SubDetails {
+                    settle_ms: 150,
+                    reaction: WireReaction::Mint {
+                        minted_settle_ms: 500,
+                        minted_max_settle_ms: 7_200_000,
+                        minted_scope: EffectScope::PerStableFile,
+                        minted_events: ClassSet::DEFAULT_PER_FILE,
+                        minted_program: vec!["[0] exec /bin/true".to_string()],
+                        minted_live: 3,
+                        minted_absorbing: Some(WireMintedAbsorbing {
+                            armed: 2,
+                            last: WireAbsorbWindow {
+                                expiry: at(3_600),
+                                mode: AbsorbMode::ConsumeOnFirst,
+                            },
+                        }),
+                    },
+                    ..details(idle())
+                }),
+                json!({
+                    "kind": "show", "status": "active", "name": "foo", "sub": id(1),
+                    "profile": id(2), "state": "idle", "left_unread": null,
+                    "anchor": "/srv/app\u{fffd}", "settle_ms": 150, "minted_by": null,
+                    "reaction": "mint", "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
+                    "minted_scope": "per_stable_file",
+                    "minted_events": ["structure", "content", "metadata"],
+                    "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
+                    "minted_absorbing": {
+                        "armed": 2, "expiry": "1970-01-01T01:00:00Z", "mode": "consume_on_first",
+                    },
+                }),
+            ),
+            (
+                ResponsePayload::Show(ShowResponse::Disabled {
+                    name: "foo".to_string(),
+                    source: DisabledSource::Runtime,
+                }),
+                json!({"kind": "show", "status": "disabled", "name": "foo", "source": "runtime"}),
+            ),
+            (
+                ResponsePayload::Show(ShowResponse::Unknown { name: "foo".to_string() }),
+                json!({"kind": "show", "status": "unknown", "name": "foo"}),
+            ),
+            (
+                ResponsePayload::SubscribeAck { sub: None },
+                json!({"kind": "subscribe_ack", "sub": null}),
+            ),
+            (
+                ResponsePayload::SubscribeAck { sub: Some(key(7)) },
+                json!({"kind": "subscribe_ack", "sub": id(7)}),
+            ),
+            (
+                ResponsePayload::Err {
+                    code: WireErrorCode::UnknownSub,
+                    error: "no watch named foo".to_string(),
+                },
+                json!({"kind": "err", "code": "unknown_sub", "error": "no watch named foo"}),
+            ),
+        ]
     }
 
-    /// What no kernel watch speaks for where the mask announces both classes and every entry holds
-    /// one: nothing.
-    fn nothing_unwatched() -> WireUnwatchedEntries {
-        WireUnwatchedEntries {
-            unannounced: ClassSet::EMPTY,
-            entries: WireSome { count: 0, first: vec![] },
+    /// `show`'s block of the watch `foo`, which runs a program and never fired, in no state, with
+    /// `keys` set over it.
+    fn block(keys: Value) -> Value {
+        let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
+        let mut block = json!({
+            "kind": "show", "status": "active", "name": "foo", "sub": id(1), "profile": id(2),
+            "anchor": "/srv/app\u{fffd}", "settle_ms": 500, "minted_by": null,
+            "reaction": "spawn", "scope": "subtree_root", "max_settle_ms": 3_600_000,
+            "events": ["structure", "content"],
+            "unwatched": {"unannounced": [], "count": 0, "first": []}, "program": [],
+            "last_fired_at": null, "last_run": null, "fire_count": 0,
+            "dedup_suppressed_count": 0, "absorb": null, "absorb_count": 0,
+        });
+        for (key, value) in keys {
+            block[key] = value;
         }
-    }
-
-    /// Construct a [`StatusResponse`] with constant scaffolding so the flatten / round-trip /
-    /// partial-shape tests focus on `last_reload`. Defaults are minimal — the surrounding fields
-    /// carry no semantic load for these tests.
-    fn sample_status(last_reload: Option<WireLastReload>) -> StatusResponse {
-        StatusResponse {
-            uptime_secs: 0,
-            start_wall: WireTime::from(UNIX_EPOCH),
-            reload_count: 0,
-            last_reload,
-            sub_total: 0,
-            sub_disabled_toml: 0,
-            sub_disabled_runtime: 0,
-            profile_active: 0,
-            discovery_active: 0,
-            kernel_watch_held: 0,
-            kernel_watch_share: None,
-            config_path: WirePath::from(Path::new("/etc/specter.toml")),
-            socket_path: WirePath::from(Path::new("/tmp/specter.sock")),
-        }
-    }
-
-    /// Serialize a fully-populated [`StatusResponse`] and drop `drop_key` from the JSON object,
-    /// yielding the partial wire shape the strict boundary test asserts against. Building the bytes
-    /// through serde rather than hand-typing the JSON keeps the test resilient to a future field
-    /// rename / reorder on `StatusResponse`.
-    fn partial_status_bytes(drop_key: &str) -> Vec<u8> {
-        let complete = sample_status(Some(WireLastReload {
-            at: WireTime::from(UNIX_EPOCH + Duration::from_mins(2)),
-            via: WireReloadTrigger::Sighup,
-        }));
-        let mut value = serde_json::to_value(&complete).expect("serialize");
-        value
-            .as_object_mut()
-            .expect("StatusResponse serializes as a JSON object")
-            .remove(drop_key)
-            .unwrap_or_else(|| panic!("complete sample_status must contain {drop_key}"));
-        serde_json::to_vec(&value).expect("re-serialize")
+        block
     }
 }

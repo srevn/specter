@@ -408,12 +408,10 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
     }
 }
 
-/// Reaction-discriminant projection of [`specter_core::Reaction`] — which kind of Sub a row
-/// describes, without the variant payload. Surfaces in `ListRow.reaction` so the table can attribute
-/// its n/a fire-stat cells (a `mint` row never fires) instead of leaving a bare `-` mysterious; the
-/// `show` detail block carries the full per-variant payload (`crate::ipc::protocol::WireReaction`)
-/// whose serde tag emits these same tokens — the lockstep is pinned by
-/// `protocol::tests::sub_details_flattens_reaction_variants`.
+/// Which kind of watch a row describes, without its payload: `list`'s `reaction`, which says why a
+/// `mint` row's fire columns are empty. Its word is the one `show`'s
+/// [`crate::ipc::protocol::WireReaction`] is tagged with, as
+/// `protocol::tests::the_pinned_blocks_say_every_state_and_reaction_in_its_word` pins.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WireReactionKind {
     Spawn,

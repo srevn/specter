@@ -835,6 +835,7 @@ fn at_the_epoch(mut line: Value) -> Value {
 }
 
 /// The number the wire carries for slot `number`'s first key.
-fn id(number: u64) -> u64 {
+#[must_use]
+pub fn id(number: u64) -> u64 {
     key::<SubId>(number).as_u64()
 }
