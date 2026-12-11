@@ -99,8 +99,7 @@ pub fn woken_over_its_baseline() -> (Engine, Config) {
     for spec in config.active_watches() {
         let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
     }
-    let sub = engine.subs().find_by_name("w").expect("the watch attaches");
-    let profile = engine.subs().get(sub).expect("a live Sub").profile();
+    let profile = engine.watch("w").expect("the watch attaches").profile();
     let tree = dir_snapshot(&[]);
     let seeded = seed_to_idle(&mut engine, profile, &tree, now);
     let input = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
@@ -120,8 +119,7 @@ pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant, Instant) {
     for spec in config.active_watches() {
         let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
     }
-    let sub = engine.subs().find_by_name("w").expect("the watch attaches");
-    let profile = engine.subs().get(sub).expect("a live Sub").profile();
+    let profile = engine.watch("w").expect("the watch attaches").profile();
     let seeded = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
     let input = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
     let _ = engine.step(input, seeded);
@@ -147,10 +145,7 @@ pub fn mint<const N: usize>(engine: &mut Engine, matches: [&str; N]) -> [SubId; 
         matches.iter().zip(1..).map(|(&name, inode)| (name, EntryKind::Dir, inode)).collect();
     let _ = seed_to_idle(engine, discovery, &dir_snapshot(&listing), now);
     matches.map(|name| {
-        engine
-            .subs()
-            .find_by_name(&format!("disc@/srv/{name}"))
-            .expect("the pass mints every match")
+        engine.watch(&format!("disc@/srv/{name}")).expect("the pass mints every match").id()
     })
 }
 

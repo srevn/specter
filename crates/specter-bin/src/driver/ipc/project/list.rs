@@ -278,7 +278,7 @@ mod tests {
     fn list_minted_sub_carries_minted_by() {
         let mut engine = Engine::new();
         let [minted] = mint(&mut engine, ["a"]);
-        let template = engine.subs().find_by_name("disc").expect("template attached");
+        let template = engine.watch("disc").expect("template attached").id();
         let guard = EngineGuard::wrap(engine);
 
         let response = list(

@@ -140,7 +140,7 @@ mod tests {
         conclude_with, drain_due, first_attached_sub, pre_place_dir, profile_of, seed_to_idle,
         watch_response,
     };
-    use specter_engine::{Engine, Input};
+    use specter_engine::{Engine, Input, WatchReaction};
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -195,7 +195,7 @@ mod tests {
             engine.tree().find(None, "/").and_then(|root| engine.tree().find(Some(root), "w"));
         let anchor = anchor.expect("the anchor's slot");
         let a = engine.tree().find(Some(anchor), "a").expect("the file's slot");
-        let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
+        let profile = engine.watch("w").expect("w").profile();
         let t0 = rested + Duration::from_millis(10);
         let _ = engine
             .step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
@@ -270,7 +270,7 @@ mod tests {
     fn show_says_what_a_pending_watch_waits_for() {
         let config = config_from_watches(&[("w", "/w", true)]);
         let mut engine = engine_with(&config);
-        let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
+        let profile = engine.watch("w").expect("w").profile();
         let now = Instant::now();
         let pending = |unwatchable| WatchState::Pending {
             awaits: CompactString::const_new("w"),
@@ -288,7 +288,7 @@ mod tests {
         let config = config_from_watches(&[("w", "/w", true)]);
         let mut engine = Engine::new();
         let rested = seeded(&mut engine, &config, &[&["w"]], Instant::now());
-        let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
+        let profile = engine.watch("w").expect("w").profile();
         let anchor = engine.profiles().get(profile).expect("w's Profile").resource();
         let t0 = rested + Duration::from_millis(10);
         let _ = engine.step(
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn show_says_when_a_watch_fired_and_when_its_window_lapses() {
         let (mut engine, config, fired, ended) = ran(EffectOutcome::Ok);
-        let sub = engine.subs().find_by_name("w").expect("w");
+        let sub = engine.watch("w").expect("w").id();
         let window = Duration::from_mins(1);
         let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, ended);
         let guard = EngineGuard::wrap(engine);
@@ -634,7 +634,7 @@ mod tests {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config = config_from_watches(&[("watched", temp_dir.path().to_str().unwrap(), true)]);
         let mut engine = engine_with(&config);
-        let sub = engine.subs().find_by_name("watched").expect("watched attached");
+        let sub = engine.watch("watched").expect("watched attached").id();
 
         let arm_now = Instant::now();
         let window = Duration::from_mins(1);
@@ -725,7 +725,7 @@ mod tests {
     fn show_answers_a_match_as_any_watch() {
         let mut engine = Engine::new();
         let [minted] = mint(&mut engine, ["a"]);
-        let template = engine.subs().find_by_name("disc").expect("the dynamic watch");
+        let template = engine.watch("disc").expect("the dynamic watch").id();
         let guard = EngineGuard::wrap(engine);
 
         let resource = show(
@@ -760,9 +760,9 @@ mod tests {
         let pattern = format!("{}/{{a,b}}/access.log", temp_dir.path().display());
         let config = config_from_watches(&[("disc", &pattern, true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
-        let sub = guard.engine().subs().find_by_name("disc").expect("template attached");
+        let template = guard.engine().watch("disc").expect("template attached");
         assert!(
-            guard.engine().subs().get(sub).expect("live sub").is_template(),
+            matches!(template.reaction(), WatchReaction::Mint { .. }),
             "fixture lowered to a template (load-bearing precondition)",
         );
 

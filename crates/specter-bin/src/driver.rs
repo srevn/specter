@@ -469,14 +469,14 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
         EntryStat, FsEvent, FsIdentity, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest,
-        ProbeResponse, ProfileId, ResourceId, SpawnSpec, Stamp, StateLabel, Sub, SubAttachAnchor,
+        ProbeResponse, ProfileId, ResourceId, SpawnSpec, Stamp, StateLabel, SubAttachAnchor,
         SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, WatchFailure, WatchOutcome,
     };
     use specter_engine::testkit::{
         DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach_request,
-        attach_seeded, conclude_with, drain_due, pre_place_dir, profile_of, seed_to_idle, verify,
+        attach_seeded, conclude_with, drain_due, pre_place_dir, seed_to_idle, verify,
     };
-    use specter_engine::{Engine, Input, StepOutput};
+    use specter_engine::{Engine, Input, StepOutput, Watch, WatchReaction};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
@@ -828,7 +828,7 @@ settle    = "50ms"
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("build").is_some());
+        assert!(rig.driver.engine.watch("build").is_some());
 
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
@@ -851,7 +851,7 @@ settle    = "50ms"
         }
         // The Sub stayed attached — the gate refused the verb before the engine surface mutated.
         assert!(
-            rig.driver.engine.subs().find_by_name("build").is_some(),
+            rig.driver.engine.watch("build").is_some(),
             "Disable refused without touching engine state",
         );
         assert!(
@@ -1144,9 +1144,7 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        let sub =
-            rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
-        assert!(rig.driver.engine.subs().get(sub).is_some());
+        assert!(rig.driver.engine.watch("build").is_some(), "static Sub 'build' attached");
 
         // No read has shown the path yet, so the attach descends from `/`: the prober is handed the
         // descent's walk.
@@ -1168,9 +1166,7 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        let sub =
-            rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
-        assert!(rig.driver.engine.subs().get(sub).is_some());
+        assert!(rig.driver.engine.watch("build").is_some(), "static Sub 'build' attached");
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1185,9 +1181,11 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        let id = rig.driver.engine.subs().find_by_name("logs").expect("template 'logs' registered");
-        let sub = rig.driver.engine.subs().get(id).expect("live Sub");
-        assert!(sub.is_template(), "dynamic watch lowers to a template");
+        let logs = rig.driver.engine.watch("logs").expect("template 'logs' registered");
+        assert!(
+            matches!(logs.reaction(), WatchReaction::Mint { .. }),
+            "dynamic watch lowers to a template",
+        );
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1222,8 +1220,8 @@ settle    = "50ms"
 
         let _ = rig.driver.run_initial_attach();
 
-        assert!(rig.driver.engine.subs().find_by_name("build").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("logs").is_some());
+        assert!(rig.driver.engine.watch("build").is_some());
+        assert!(rig.driver.engine.watch("logs").is_some());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1272,12 +1270,12 @@ enabled   = false
 
         let _ = rig.driver.run_initial_attach();
 
-        let subs = rig.driver.engine.subs();
-        assert!(subs.find_by_name("build").is_some());
-        assert!(subs.find_by_name("build_off").is_none());
-        assert!(subs.find_by_name("logs").is_some());
-        assert!(subs.find_by_name("logs_off").is_none());
-        assert_eq!(subs.len(), 2);
+        let engine = &rig.driver.engine;
+        assert!(engine.watch("build").is_some());
+        assert!(engine.watch("build_off").is_none());
+        assert!(engine.watch("logs").is_some());
+        assert!(engine.watch("logs_off").is_none());
+        assert_eq!(engine.watches().count(), 2);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1322,11 +1320,11 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(initial.clone(), config_path);
         let _ = rig.driver.run_initial_attach();
         let sub_before =
-            rig.driver.engine.subs().find_by_name("build").expect("static Sub 'build' attached");
+            rig.driver.engine.watch("build").expect("static Sub 'build' attached").id();
 
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
+        let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
         assert_eq!(sub_before, sub_after);
         assert_eq!(rig.driver.loader.current_config(), &initial);
 
@@ -1367,14 +1365,14 @@ settle    = "100ms"
 
         let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("a").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("b").is_none());
+        assert!(rig.driver.engine.watch("a").is_some());
+        assert!(rig.driver.engine.watch("b").is_none());
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        assert!(rig.driver.engine.subs().find_by_name("a").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("b").is_some());
+        assert!(rig.driver.engine.watch("a").is_some());
+        assert!(rig.driver.engine.watch("b").is_some());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1411,14 +1409,14 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("a").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("b").is_some());
+        assert!(rig.driver.engine.watch("a").is_some());
+        assert!(rig.driver.engine.watch("b").is_some());
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        assert!(rig.driver.engine.subs().find_by_name("a").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("b").is_none());
+        assert!(rig.driver.engine.watch("a").is_some());
+        assert!(rig.driver.engine.watch("b").is_none());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1443,19 +1441,13 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().is_empty());
+        assert!(rig.driver.engine.watches().next().is_none());
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let id = rig
-            .driver
-            .engine
-            .subs()
-            .find_by_name("logs")
-            .expect("template 'logs' attached on reload");
-        let sub = rig.driver.engine.subs().get(id).expect("live Sub");
-        assert!(sub.is_template());
+        let logs = rig.driver.engine.watch("logs").expect("template 'logs' attached on reload");
+        assert!(matches!(logs.reaction(), WatchReaction::Mint { .. }));
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1480,12 +1472,12 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("logs").is_some());
+        assert!(rig.driver.engine.watch("logs").is_some());
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        assert!(rig.driver.engine.subs().find_by_name("logs").is_none());
+        assert!(rig.driver.engine.watch("logs").is_none());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1519,35 +1511,43 @@ actions   = [{{ exec = ["{exec}"] }}]
         let segments: Vec<&str> = root.iter().skip(1).filter_map(|s| s.to_str()).collect();
         pre_place_dir(&mut rig.driver.engine, &segments);
         let _ = rig.driver.run_initial_attach();
-        let template = rig.driver.engine.subs().find_by_name("logs").expect("template attached");
-        let discovery = profile_of(&rig.driver.engine, template);
+        let logs = rig.driver.engine.watch("logs").expect("template attached");
+        let (template, discovery) = (logs.id(), logs.profile());
         let match_dir =
             |inode| covered_at(inode, &[("access.log", leaf(EntryKind::File, inode + 1))]);
         let walk = dir_snapshot_nested(&[("a", match_dir(1)), ("b", match_dir(3))]);
         let _ = seed_to_idle(&mut rig.driver.engine, discovery, &walk, Instant::now());
-        let minted: Vec<SubId> = rig.driver.engine.subs().minted(template).collect();
+        // The template's matches, in id order.
+        let matches = |engine: &Engine| -> Vec<SubId> {
+            engine
+                .watches()
+                .filter(|watch| watch.template().is_some_and(|logs| logs.id() == template))
+                .map(Watch::id)
+                .collect()
+        };
+        let minted = matches(&rig.driver.engine);
         assert_eq!(minted.len(), 2, "premise: the walk mints both matches");
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let subs = rig.driver.engine.subs();
-        assert_eq!(subs.find_by_name("logs"), Some(template), "the template keeps its id");
-        assert_eq!(
-            subs.minted(template).collect::<Vec<_>>(),
-            minted,
-            "and so does every Sub it minted",
-        );
+        let engine = &rig.driver.engine;
+        let logs = engine.watch("logs").expect("the template stays");
+        assert_eq!(logs.id(), template, "the template keeps its id");
+        assert_eq!(matches(engine), minted, "and so does every Sub it minted");
         let new_text_config = Config::from_str(&new_text).expect("new parses");
         let new_program = &new_text_config.watches[0].program;
-        let runs_new = |sub| {
-            subs.get(sub)
-                .and_then(Sub::spawn_spec)
-                .is_some_and(|spec| spec.program() == new_program)
+        // What a match runs, and what its template stamps on each.
+        let runs_new = |watch: Watch<'_>| match watch.reaction() {
+            WatchReaction::Spawn { parameters, .. } | WatchReaction::Mint { parameters, .. } => {
+                parameters.spawn.program() == new_program
+            }
         };
-        assert!(minted.iter().all(|&sub| runs_new(sub)), "each runs the new program");
-        let stamped = subs.get(template).and_then(Sub::mint_spec).expect("a template");
-        assert_eq!(stamped.parameters().spawn.program(), new_program, "and the template stamps it");
+        assert!(runs_new(logs), "the template stamps the new program");
+        assert!(
+            engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
+            "and each match runs it",
+        );
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1582,21 +1582,16 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let static_sub =
-            rig.driver.engine.subs().find_by_name("foo").expect("static Sub 'foo' attached");
-        assert!(!rig.driver.engine.subs().get(static_sub).expect("live Sub").is_template());
+        let foo = rig.driver.engine.watch("foo").expect("static Sub 'foo' attached");
+        assert!(matches!(foo.reaction(), WatchReaction::Spawn { .. }));
+        let static_sub = foo.id();
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let dynamic_sub = rig
-            .driver
-            .engine
-            .subs()
-            .find_by_name("foo")
-            .expect("template 'foo' attached post-migration");
-        assert_ne!(dynamic_sub, static_sub, "wholesale replace, not a rebind");
-        assert!(rig.driver.engine.subs().get(dynamic_sub).expect("live Sub").is_template());
+        let foo = rig.driver.engine.watch("foo").expect("template 'foo' attached post-migration");
+        assert_ne!(foo.id(), static_sub, "wholesale replace, not a rebind");
+        assert!(matches!(foo.reaction(), WatchReaction::Mint { .. }));
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1629,21 +1624,16 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial, config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let dynamic_sub =
-            rig.driver.engine.subs().find_by_name("foo").expect("template 'foo' attached");
-        assert!(rig.driver.engine.subs().get(dynamic_sub).expect("live Sub").is_template());
+        let foo = rig.driver.engine.watch("foo").expect("template 'foo' attached");
+        assert!(matches!(foo.reaction(), WatchReaction::Mint { .. }));
+        let dynamic_sub = foo.id();
 
         std::fs::write(&config_path, &new_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
-        let static_sub = rig
-            .driver
-            .engine
-            .subs()
-            .find_by_name("foo")
-            .expect("static Sub 'foo' attached post-migration");
-        assert_ne!(static_sub, dynamic_sub, "wholesale replace, not a rebind");
-        assert!(!rig.driver.engine.subs().get(static_sub).expect("live Sub").is_template());
+        let foo = rig.driver.engine.watch("foo").expect("static Sub 'foo' attached post-migration");
+        assert_ne!(foo.id(), dynamic_sub, "wholesale replace, not a rebind");
+        assert!(matches!(foo.reaction(), WatchReaction::Spawn { .. }));
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1695,7 +1685,7 @@ settle    = "100ms"
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
         assert_eq!(rig.driver.loader.config_metadata(), expected_metadata);
-        assert!(rig.driver.engine.subs().find_by_name("b").is_some());
+        assert!(rig.driver.engine.watch("b").is_some());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -1720,7 +1710,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let mut rig = rig_for(initial.clone(), config_path.clone());
         let _ = rig.driver.run_initial_attach();
-        let sub_before = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let sub_before = rig.driver.engine.watch("build").expect("attached").id();
 
         std::fs::write(&config_path, &config_text).unwrap();
         let expected_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
@@ -1730,7 +1720,7 @@ actions   = [{{ exec = ["true"] }}]
 
         assert_eq!(rig.driver.loader.config_metadata(), expected_metadata);
         assert_eq!(rig.driver.loader.current_config(), &initial);
-        let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
+        let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
         assert_eq!(sub_before, sub_after);
 
         let _ = rig.driver.begin_shutdown();
@@ -1899,7 +1889,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(initial.clone(), config_path);
         rig.driver.loader.rotate_metadata_only(real_metadata);
         let _ = rig.driver.run_initial_attach();
-        let sub_snapshot = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let sub_snapshot = rig.driver.engine.watch("build").expect("attached").id();
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
@@ -1908,7 +1898,7 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
         assert_eq!(rig.driver.loader.current_config(), &initial);
-        let sub_after = rig.driver.engine.subs().find_by_name("build").expect("still attached");
+        let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
         assert_eq!(sub_snapshot, sub_after);
 
         let _ = rig.driver.begin_shutdown();
@@ -1935,8 +1925,8 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config_v1, config_path.clone());
         rig.driver.loader.rotate_metadata_only(metadata_v1);
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("a").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("b").is_none());
+        assert!(rig.driver.engine.watch("a").is_some());
+        assert!(rig.driver.engine.watch("b").is_none());
 
         let text_v2 = format!(
             r#"
@@ -1963,8 +1953,8 @@ actions   = [{{ exec = ["true"] }}]
 
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
-        assert!(rig.driver.engine.subs().find_by_name("a").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("b").is_some());
+        assert!(rig.driver.engine.watch("a").is_some());
+        assert!(rig.driver.engine.watch("b").is_some());
         assert_eq!(rig.driver.loader.current_config().watches.len(), 2);
 
         let _ = rig.driver.begin_shutdown();
@@ -2174,26 +2164,21 @@ actions   = [{{ exec = ["true"] }}]
         // Step 1 — initial-attach against the loader's boot config. Engine ends with just `foo`
         // attached.
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("foo").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("bar").is_none());
-        assert_eq!(rig.driver.engine.subs().len(), 1);
+        assert!(rig.driver.engine.watch("foo").is_some());
+        assert!(rig.driver.engine.watch("bar").is_none());
+        assert_eq!(rig.driver.engine.watches().count(), 1);
 
         // Step 2 — startup-TOCTOU reload sees the drifted file, computes `diff(boot, drift)` =
         // `{added: [bar, logs]}`, and applies. With the engine in sync with the loader's pre-rotation
         // boot state, the `added` bucket dispatches cleanly.
         let _ = rig.driver.reload(ReloadTrigger::Startup, Instant::now());
 
-        assert!(rig.driver.engine.subs().find_by_name("foo").is_some());
-        assert!(rig.driver.engine.subs().find_by_name("bar").is_some());
-        let logs_sub = rig
-            .driver
-            .engine
-            .subs()
-            .find_by_name("logs")
-            .expect("template 'logs' attached exactly once");
-        assert!(rig.driver.engine.subs().get(logs_sub).expect("live Sub").is_template());
+        assert!(rig.driver.engine.watch("foo").is_some());
+        assert!(rig.driver.engine.watch("bar").is_some());
+        let logs = rig.driver.engine.watch("logs").expect("template 'logs' attached exactly once");
+        assert!(matches!(logs.reaction(), WatchReaction::Mint { .. }));
         assert_eq!(
-            rig.driver.engine.subs().len(),
+            rig.driver.engine.watches().count(),
             3,
             "foo + bar + logs each attached exactly once"
         );
@@ -2259,10 +2244,6 @@ actions   = [{{ exec = ["true"] }}]
         rig.actuator_side.effects_rx.try_iter().collect()
     }
 
-    fn label(rig: &TestRig, profile: ProfileId) -> StateLabel {
-        rig.driver.engine.profiles().get(profile).expect("the watch's Profile").state().label()
-    }
-
     /// Every Effect of a step reaches the wire, in the step's order, however many: a per-file fire
     /// over a checkout of three thousand files hands the actuator three thousand Effects.
     #[test]
@@ -2326,22 +2307,14 @@ actions   = [{{ exec = ["true"] }}]
 
         let _ = rig.driver.run_initial_attach();
         // The Seed burst left a probe armed on the attached Profile.
-        let sub = rig.driver.engine.subs().find_by_name("build").expect("attached");
-        let profile = rig
-            .driver
-            .engine
-            .subs()
-            .get(sub)
-            .map(specter_core::Sub::profile)
-            .expect("Sub has a Profile");
         assert!(
-            rig.driver.engine.pending_probe_for(profile).is_some(),
+            rig.driver.engine.watch("build").expect("attached").is_probing(),
             "Seed-Verifying probe armed at attach time",
         );
 
         let _ = rig.driver.begin_shutdown();
         assert!(
-            rig.driver.engine.pending_probe_for(profile).is_none(),
+            !rig.driver.engine.watch("build").expect("attached").is_probing(),
             "begin_shutdown drained the probe"
         );
 
@@ -2367,8 +2340,7 @@ actions   = [{{ exec = ["true"] }}]
         let anchor = SubAttachAnchor::Path(PathBuf::from("/w/a"));
         let request = SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", anchor) };
         assert_eq!(rig.driver.step(Input::AttachSub(request), now), ControlFlow::Continue(()));
-        let sub = rig.driver.engine.subs().find_by_name("a").expect("the watch attached");
-        let profile = profile_of(&rig.driver.engine, sub);
+        let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
         let correlation = rig.driver.engine.pending_probe_for(profile).expect("the descent walks");
         let _ = rig.prober.take_submitted();
         rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
@@ -2386,7 +2358,7 @@ actions   = [{{ exec = ["true"] }}]
             [profile],
             "its cancel reaches the prober in its place"
         );
-        assert_eq!(label(&rig, profile), StateLabel::Parked);
+        assert_eq!(rig.driver.engine.watch("a").map(Watch::label), Some(StateLabel::Parked));
         let _ = rig.driver.begin_shutdown();
     }
 
@@ -2653,7 +2625,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
 
-        let expected_sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
+        let expected_sub = rig.driver.engine.watch("build").expect("build attached").id();
 
         let mut client = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -2965,7 +2937,7 @@ actions   = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
+        let sub = rig.driver.engine.watch("build").expect("build attached").id();
 
         let mut client = ipc_connect(&rig);
         let _ = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
@@ -3127,7 +3099,7 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.subs().find_by_name("build").is_some());
+        assert!(rig.driver.engine.watch("build").is_some());
 
         let mut client = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -3137,7 +3109,7 @@ actions    = [{{ exec = ["true"] }}]
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
 
-        assert!(rig.driver.engine.subs().find_by_name("build").is_none());
+        assert!(rig.driver.engine.watch("build").is_none());
         assert!(rig.driver.disabled_runtime.contains(&CompactString::const_new("build")));
 
         let _ = rig.driver.begin_shutdown();
@@ -3198,7 +3170,7 @@ actions    = [{{ exec = ["true"] }}]
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
         let [minted] = mint(&mut rig.driver.engine, ["a"]);
-        let name = rig.driver.engine.subs().get(minted).expect("live").name.clone();
+        let name = CompactString::const_new("disc@/srv/a");
 
         let mut client = ipc_connect(&rig);
         let reply =
@@ -3214,7 +3186,7 @@ actions    = [{{ exec = ["true"] }}]
             other => panic!("expected Err, got {other:?}"),
         }
         assert!(rig.driver.disabled_runtime.is_empty());
-        assert_eq!(rig.driver.engine.subs().find_by_name(&name), Some(minted));
+        assert_eq!(rig.driver.engine.watch(&name).map(Watch::id), Some(minted));
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3230,10 +3202,12 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_discovery(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        let id = rig.driver.engine.subs().find_by_name("logs").expect("template attached");
-        let sub = rig.driver.engine.subs().get(id).expect("live sub");
-        assert!(sub.is_template(), "fixture lowered to a template");
-        assert_eq!(sub.minted_by(), None, "a template is operator-declared");
+        let logs = rig.driver.engine.watch("logs").expect("template attached");
+        assert!(
+            matches!(logs.reaction(), WatchReaction::Mint { .. }),
+            "fixture lowered to a template",
+        );
+        assert!(logs.template().is_none(), "a template is operator-declared");
 
         let mut client_a = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -3242,7 +3216,7 @@ actions    = [{{ exec = ["true"] }}]
             &WireRequest::Disable { name: CompactString::const_new("logs") },
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(rig.driver.engine.subs().find_by_name("logs").is_none());
+        assert!(rig.driver.engine.watch("logs").is_none());
         assert!(rig.driver.disabled_runtime.contains(&CompactString::const_new("logs")));
 
         let mut client_b = ipc_connect(&rig);
@@ -3253,9 +3227,9 @@ actions    = [{{ exec = ["true"] }}]
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         assert!(rig.driver.disabled_runtime.is_empty());
-        let id = rig.driver.engine.subs().find_by_name("logs").expect("template re-attached");
+        let logs = rig.driver.engine.watch("logs").expect("template re-attached");
         assert!(
-            rig.driver.engine.subs().get(id).expect("live sub").is_template(),
+            matches!(logs.reaction(), WatchReaction::Mint { .. }),
             "re-attach went through the discovery lowering",
         );
 
@@ -3303,7 +3277,7 @@ actions    = [{{ exec = ["true"] }}]
             &mut client_a,
             &WireRequest::Disable { name: CompactString::const_new("build") },
         );
-        assert!(rig.driver.engine.subs().find_by_name("build").is_none());
+        assert!(rig.driver.engine.watch("build").is_none());
         assert_eq!(rig.driver.disabled_runtime.len(), 1);
 
         let mut client_b = ipc_connect(&rig);
@@ -3313,7 +3287,7 @@ actions    = [{{ exec = ["true"] }}]
             &WireRequest::Enable { name: CompactString::const_new("build") },
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(rig.driver.engine.subs().find_by_name("build").is_some());
+        assert!(rig.driver.engine.watch("build").is_some());
         assert!(rig.driver.disabled_runtime.is_empty());
 
         let _ = rig.driver.begin_shutdown();
@@ -3394,8 +3368,8 @@ actions    = [{{ exec = ["true"] }}]
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
-        let [minted] = mint(&mut rig.driver.engine, ["a"]);
-        let name = rig.driver.engine.subs().get(minted).expect("live").name.clone();
+        let _ = mint(&mut rig.driver.engine, ["a"]);
+        let name = CompactString::const_new("disc@/srv/a");
 
         let mut client = ipc_connect(&rig);
         let reply =
@@ -3417,18 +3391,11 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
-        let profile = rig.driver.engine.subs().get(sub).expect("live sub").profile();
-        assert!(
-            rig.driver
-                .engine
-                .profiles()
-                .get(profile)
-                .expect("live profile")
-                .absorb_window()
-                .is_none(),
-            "no window armed before the absorb verb",
-        );
+        let absorbing = |rig: &TestRig| {
+            let build = rig.driver.engine.watch("build").expect("build attached");
+            build.absorb_windows(Instant::now()).next().is_some()
+        };
+        assert!(!absorbing(&rig), "no window armed before the absorb verb");
 
         let mut client = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -3440,16 +3407,7 @@ actions    = [{{ exec = ["true"] }}]
             },
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(
-            rig.driver
-                .engine
-                .profiles()
-                .get(profile)
-                .expect("live profile")
-                .absorb_window()
-                .is_some(),
-            "absorb verb armed a window on the Sub's Profile",
-        );
+        assert!(absorbing(&rig), "absorb verb armed a window on the Sub's Profile");
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3464,9 +3422,6 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        let sub = rig.driver.engine.subs().find_by_name("build").expect("build attached");
-        let profile = rig.driver.engine.subs().get(sub).expect("live sub").profile();
-
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
 
@@ -3483,14 +3438,9 @@ actions    = [{{ exec = ["true"] }}]
             }
             other => panic!("expected Err(ShuttingDown), got {other:?}"),
         }
+        let build = rig.driver.engine.watch("build").expect("build attached");
         assert!(
-            rig.driver
-                .engine
-                .profiles()
-                .get(profile)
-                .expect("live profile")
-                .absorb_window()
-                .is_none(),
+            build.absorb_windows(Instant::now()).next().is_none(),
             "absorb refused without arming a window",
         );
 
@@ -3521,7 +3471,7 @@ actions    = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
         let _ = rig.driver.run_initial_attach();
-        let sub = rig.driver.engine.subs().find_by_name("build").expect("attached");
+        let sub = rig.driver.engine.watch("build").expect("attached").id();
 
         let mut client = ipc_connect(&rig);
         client.set_read_timeout(Some(Duration::from_millis(50))).expect("set read timeout");

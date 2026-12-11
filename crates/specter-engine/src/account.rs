@@ -192,6 +192,12 @@ impl<'e> Watch<'e> {
         self.sub.profile()
     }
 
+    /// Whether a read of its tree is in flight.
+    #[must_use]
+    pub const fn is_probing(self) -> bool {
+        self.profile.state().probe_correlation().is_some()
+    }
+
     /// What `burst`, its tree's burst before its run, holds at `now`: its window, the `settle` it
     /// opens for, its deadline and the directories it could not read.
     fn burst_account(self, burst: &PreFireBurst, settle: Duration, now: Instant) -> BurstAccount {
