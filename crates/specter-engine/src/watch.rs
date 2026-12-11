@@ -765,14 +765,14 @@ mod tests {
         assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
     }
 
-    /// The round's own order, as a step runs it over a watcher that answers from a stated disk: what
-    /// each answer does joins the step before its ops leave, an answer's asks are the next round's,
-    /// a round's are put in slot order, and the rounds end.
+    /// The round where no test of the edge reads it: a watcher of its own answers `/` empty, as no
+    /// stated disk does, so the rounds end where nothing is found even there; and a read an answer
+    /// cancels in the step that would send it never leaves, which the step's probe ops alone show.
     mod round {
         use super::*;
         use crate::ProbeOp;
-        use crate::testkit::{DiskWatcher, probe_requests, probes};
-        use specter_core::{Departure, FsEvent, ProbeRequest};
+        use crate::testkit::{DiskWatcher, probes};
+        use specter_core::{Departure, FsEvent};
 
         /// No watch finds anything at its name: a descent waiting at `/x/y` hears it leave, and the
         /// round runs over a watcher of its own whose disk holds nothing, `/` answered empty as no
@@ -797,31 +797,6 @@ mod tests {
             assert_eq!(label(&engine, profile), StateLabel::Parked);
             assert_eq!(watcher.asks(), ["/x", "/"], "each found empty, once");
             let _ = engine.cancel_all_probes();
-        }
-
-        /// A round's asks are put in slot order, whichever answer made them. Two descents wait at
-        /// `/q/a` and `/r/b`, `/r`'s slot made before `/q`'s by a watch since detached; both removed
-        /// unheard, an overflow asks for both in one round, where each answer rewinds its descent
-        /// to the parent, `/q`'s rewind made first, and the next round asks for `/r` first.
-        #[test]
-        fn a_rounds_asks_are_put_in_slot_order() {
-            let mut harness = Harness::new(["/r/c/", "/q/a/", "/r/b/"]);
-            harness.attach(request("c", "/r/c"));
-            harness.read("c");
-            harness.attach(request("a", "/q/a/x"));
-            harness.attach(request("b", "/r/b/y"));
-            harness.step(Input::DetachSub(harness.watch("c").id()));
-            harness.disk_mut().remove("/q/a");
-            harness.disk_mut().remove("/r/b");
-            let asked = harness.watcher().asks().len();
-
-            harness.step(Input::SensorOverflow);
-
-            assert_eq!(
-                harness.watcher().asks()[asked..],
-                ["/q/a", "/r/b", "/r", "/q"],
-                "the rewind to /q is made first, /r asked first"
-            );
         }
 
         /// The step in which a descent finds its anchor asks for the anchor's watch beside the Seed's
@@ -852,65 +827,6 @@ mod tests {
                 "its cancel leaves in its place",
             );
             assert_eq!(harness.watch("a").label(), StateLabel::Parked);
-        }
-
-        /// A descent asks for its prefix's watch beside its walk there. The disk holds nothing at
-        /// the prefix by then, the look that found it answered as the disk stood before: the round
-        /// takes in what the answer does before the walk leaves, which rewinds the descent, so the
-        /// walk the step hands on is the parent's.
-        #[test]
-        fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
-            let mut harness = Harness::new(["/w/"]);
-            harness.step(Input::AttachSub(SubAttachRequest {
-                events: DEFAULT_EVENTS,
-                ..request("a", "/w/a")
-            }));
-            // The descent's look at `/`, answered with `w` there, as it stood before its removal.
-            let found = harness.disk().probe(harness.request("a"));
-            harness.disk_mut().remove("/w");
-
-            let advanced = harness.answer("a", found);
-
-            let walks: Vec<&ProbeRequest> = probe_requests(&advanced).collect();
-            assert!(
-                matches!(
-                    walks.as_slice(),
-                    [ProbeRequest::Descent { target_path, segment, .. }]
-                        if target_path.as_ref() == Path::new("/") && segment == "w"
-                ),
-                "one walk, at the parent: {walks:?}",
-            );
-            assert_eq!(harness.watch("a").label(), StateLabel::Pending);
-        }
-
-        /// An outer watch's first read widens what an inner watch's anchor and one of its files are
-        /// watched for, in one round; the watcher refuses the anchor's. Its answer parks the inner
-        /// watch, which lets its claim on the file go: that narrowing is put after the round's
-        /// widening of the same file, so the file is left watched for what the outer watch asks
-        /// alone.
-        #[test]
-        fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
-            let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
-            let mut harness = Harness::new(["/p/w/f"]);
-            harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("inner", "/p/w") });
-            harness.read("inner");
-            harness.attach(SubAttachRequest { events: outer_mask, ..request("outer", "/p") });
-            harness.refuse_next("/p/w", PRESSURE);
-            let asked = harness.watcher().asks().len();
-
-            harness.read("outer");
-
-            assert_eq!(
-                harness.watcher().asks()[asked..],
-                ["/p/w", "/p/w/f", "/p/w/f"],
-                "the round widens the inner anchor, then its file, and the next narrows the file"
-            );
-            assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
-            assert_eq!(
-                harness.watcher().watched("/p/w/f"),
-                Some(outer_mask),
-                "the file is watched for what the outer watch asks alone",
-            );
         }
     }
 }

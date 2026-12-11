@@ -1035,10 +1035,8 @@ mod tests {
         assert_eq!(engine.effect_correlations.upcoming(), CorrelationId::from(1));
     }
 
-    // ===== Engine-level attach-rejection contract =====
-    //
     /// A `Resource` anchor naming a dead slot is re-gated at the boundary — graceful
-    /// `AttachResourceStale` + `None`, no panic, zero engine-state mutation.
+    /// `AttachResourceStale`, no panic, zero engine-state mutation.
     #[test]
     fn attach_with_stale_resource_emits_diagnostic_and_no_state() {
         let mut engine = Engine::new();

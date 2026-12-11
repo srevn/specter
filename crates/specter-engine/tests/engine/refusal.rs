@@ -1,12 +1,15 @@
 //! A watch the kernel refuses: each claim on the refused slot purged, a line each, the watch whose
-//! anchor or descent leaned on it parked, and a view's claim kept.
+//! anchor or descent leaned on it parked, the claims the park gives back put after the rest of the
+//! round the refusal came in, and a view's claim kept.
 
 use compact_str::CompactString;
 use specter_core::{
     ClaimKind, ClassSet, Diagnostic, FsEvent, LossyPath, ProbeOutcome, ProfileId, ReapTrigger,
     StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
 };
-use specter_engine::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
+};
 use specter_engine::{Input, StepOutput};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -169,4 +172,33 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
     harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("late", "/p/w") });
     assert_eq!(harness.watcher().asks().last(), Some(&Path::new("/p/w")), "the next claim asks");
+}
+
+/// An outer watch's first read widens what an inner watch's anchor and one of its files are watched
+/// for, in one round; the kernel refuses the anchor's. Its answer parks the inner watch, which lets
+/// its claim on the file go: that narrowing is put after the round's widening of the same file, so
+/// the file is left watched for what the outer watch asks alone.
+#[test]
+fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
+    let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
+    let mut harness = Harness::new(["/p/w/f"]);
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("inner", "/p/w") });
+    harness.read("inner");
+    harness.attach(SubAttachRequest { events: outer_mask, ..request("outer", "/p") });
+    harness.refuse_next("/p/w", PRESSURE);
+    let asked = harness.watcher().asks().len();
+
+    harness.read("outer");
+
+    assert_eq!(
+        harness.watcher().asks()[asked..],
+        ["/p/w", "/p/w/f", "/p/w/f"],
+        "the round widens the inner anchor, then its file, and the next narrows the file"
+    );
+    assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
+    assert_eq!(
+        harness.watcher().watched("/p/w/f"),
+        Some(outer_mask),
+        "the file is watched for what the outer watch asks alone",
+    );
 }

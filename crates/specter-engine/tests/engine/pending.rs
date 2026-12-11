@@ -418,6 +418,30 @@ fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
     assert!(burst.opened.is_some(), "the departure is the absence: the anchor's arrival opens it");
 }
 
+/// A descent asks for its prefix's watch beside its look there, in one step. Where the prefix holds
+/// nothing by then, the look that found it answered as the disk stood before, the step takes in what
+/// the watch's answer does before its look leaves: the descent rewinds, and the look the step hands
+/// on is the parent's.
+#[test]
+fn a_descent_whose_prefix_holds_nothing_looks_from_its_parent() {
+    let mut harness = Harness::new(["/w/"]);
+    harness.step(Input::AttachSub(request("a", "/w/a", DEFAULT_EVENTS)));
+    // The descent's look at `/`, answered with `w` there, as it stood before its removal.
+    let found = harness.disk().probe(harness.request("a"));
+    harness.disk_mut().remove("/w");
+
+    harness.answer("a", found);
+
+    let rewound = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("a").state(harness.now()), rewound);
+    let look = harness.request("a");
+    assert!(
+        matches!(look, ProbeRequest::Descent { target_path, segment, .. }
+            if target_path.as_ref() == Path::new("/") && segment == "w"),
+        "one look, at the parent: {look:?}",
+    );
+}
+
 /// A change at a descent's prefix while its look is in flight is owed a look of its own, repaid once
 /// even where the look in flight fails; a look that fails with no change behind it owes none, so a
 /// prefix that keeps failing is not looked at in a loop.

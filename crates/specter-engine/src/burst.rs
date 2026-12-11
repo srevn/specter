@@ -1038,13 +1038,13 @@ mod tests {
         engine_with_two_children_masked(EVENTS_COMPLETE)
     }
 
-    /// `w` on `/root` under `config`, of the mask that hears both classes, at rest over `snapshot`:
+    /// `w` on `/root` under `scan`, of the mask that hears both classes, at rest over `snapshot`:
     /// hands back the slot of `/root` and of each anchor-relative path of `slots`, which the view's
     /// commit claimed.
     fn engine_listing(
-        config: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
+        scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
     ) -> (Engine, ProfileId, ResourceId, Vec<ResourceId>) {
-        let (engine, profile) = seeded("/root/", config, EVENTS_COMPLETE, proven(snapshot));
+        let (engine, profile) = seeded("/root/", scan, EVENTS_COMPLETE, proven(snapshot));
         let root = engine.profiles.get(profile).expect("at rest").resource();
         let slots = slots
             .iter()
@@ -2136,7 +2136,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_over_no_paths_is_no_walk() {
+        fn over_no_paths_is_no_walk() {
             // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
             // takes no read for an empty one either.
             let (tree, profile, ..) = profile_with_two_children();
@@ -2146,7 +2146,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_one_path_at_the_anchor_roots_at_the_anchor() {
+        fn one_path_at_the_anchor_roots_at_the_anchor() {
             // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent
             // never leaves it.
             let (tree, profile, root, _a, _b) = profile_with_two_children();
@@ -2154,7 +2154,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_one_deep_path_roots_at_itself() {
+        fn one_deep_path_roots_at_itself() {
             // One path at a deeper directory the listing holds as read: the lone-path LCA is that
             // path, and the descent reaches its slot.
             let (tree, profile, _root, a, _b) = profile_with_two_children();
@@ -2162,7 +2162,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_a_lone_file_roots_at_its_parent_dir() {
+        fn a_lone_file_roots_at_its_parent_dir() {
             // The dominant single-file-edit case: the lone path is a File leaf, so its component-LCA
             // is the file itself. The listing holds it as a leaf, not as a directory it read, so
             // the descent stops at the directory that lists it. A walk reads directories — a
@@ -2180,14 +2180,14 @@ mod tests {
         }
 
         #[test]
-        fn walk_two_siblings_root_at_their_parent() {
+        fn two_siblings_root_at_their_parent() {
             // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
             let (tree, profile, root, _a, _b) = profile_with_two_children();
             assert_eq!(root_of(&tree, &profile, path_set(&["/root/a", "/root/b"])), root);
         }
 
         #[test]
-        fn walk_roots_at_a_shared_intermediate_ancestor() {
+        fn roots_at_a_shared_intermediate_ancestor() {
             // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
             // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read;
             // the descent reaches it — not collapsing to the anchor and not returning either leaf.
@@ -2213,7 +2213,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_a_boundary_roots_at_its_parent_dir() {
+        fn a_boundary_roots_at_its_parent_dir() {
             // max_depth = 2: the walker admits the depth-2 Dir `l2` but does not descend into it,
             // so the listing holds it as a boundary (`Uncovered`); an exempt identity event (`rm`
             // of the dir, observed through co-located demand) can still name it. The descent stops
@@ -2232,7 +2232,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_recursive_false_roots_at_the_anchor() {
+        fn recursive_false_roots_at_the_anchor() {
             // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone,
             // so the descent never leaves the anchor — the wholesale-replace arm that always grafts.
             let (tree, profile, root, _slots) = profile_listing(
@@ -2244,7 +2244,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_a_mount_root_roots_at_its_parent_dir() {
+        fn a_mount_root_roots_at_its_parent_dir() {
             // A mount inside a recursive subtree watch. The shape descends into `mnt` (no depth
             // bound) and the engine, whose Tree slots carry no device, watches it, so the mount's
             // own churn names it; but the walker stopped at the device boundary and listed it
@@ -2263,7 +2263,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_an_unlisted_slot_roots_at_the_nearest_listed_dir() {
+        fn an_unlisted_slot_roots_at_the_nearest_listed_dir() {
             // The Tree holds `a/c`, a slot this Profile's listing does not hold — another Profile
             // anchored inside the subtree keeps it alive, and an event there reaches this Profile
             // by scope. The descent stops at `a`, the deepest directory the listing holds on the
@@ -2282,7 +2282,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_a_denied_dir_roots_at_its_parent_dir() {
+        fn a_denied_dir_roots_at_its_parent_dir() {
             // The listing holds `a` denied — the walk could not read it — while another Profile
             // anchored beneath it keeps the slots alive and an event there reaches this Profile by
             // scope. The descent stops at the anchor, which lists `a`: a walk rooted at `a` would
@@ -2300,7 +2300,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_a_reaped_slot_roots_one_level_up() {
+        fn a_reaped_slot_roots_one_level_up() {
             // The listing still holds `a/gone`, but its slot was reaped, so the Tree names nothing
             // there: the descent stops one level up, at `a` — not at the anchor. The path stays the
             // basis and the stop moves the root only up; silently (no diagnostic — delete-recreate
@@ -2330,7 +2330,7 @@ mod tests {
         }
 
         #[test]
-        fn walk_the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
+        fn the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
             // A file anchor is the whole of what it reads: kqueue per-file FDs surface events at
             // the file directly, and rooting past it would route the probe outside the Profile's
             // coverage. The whole subtree owed reads the anchor whole, whatever paths a directory
