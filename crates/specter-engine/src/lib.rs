@@ -3,6 +3,7 @@
 // `forbid` cannot be lifted at any inner scope, so no unsafe code compiles in the engine.
 #![forbid(unsafe_code)]
 
+mod account;
 mod burst;
 mod claims;
 mod counter;
@@ -20,7 +21,7 @@ mod timer;
 mod transitions;
 mod watch;
 
-pub use burst::UnwatchedEntries;
+pub use account::{Watch, WatchReaction};
 pub use coverage::covers;
 pub use engine::Engine;
 pub use input::Input;

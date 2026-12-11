@@ -1,8 +1,10 @@
 //! Free-function projections of engine + driver state into
-//! [`ResponsePayload`](crate::ipc::protocol::ResponsePayload)-bound carriers.
+//! [`ResponsePayload`](crate::ipc::protocol::ResponsePayload)-bound carriers: what a watch says of
+//! itself ([`specter_engine::Engine::watch`]), with what the engine cannot say — an instant on the
+//! wall clock, and a program as the config spells it.
 //!
-//! Pure functions: every parameter is `&_`, and each carrier owns what it holds, written to a client
-//! after the borrow ends. No I/O, no `Arc<Mutex>`, no engine mutation.
+//! Pure functions: each carrier owns what it holds, written to a client after the borrow ends. No
+//! I/O, no `Arc<Mutex>`, no engine mutation.
 //!
 //! Lives on the daemon side ([`crate::driver::ipc::project`]) because the source data
 //! ([`specter_engine::Engine`] + [`crate::driver::DriverState`]) is driver-owned. The "projection
@@ -14,15 +16,6 @@
 //!
 //! `pub(super)` — the verb dispatcher ([`crate::driver::ipc::dispatch`]) is the sole caller;
 //! client-side rendering reads through the response carriers, not through the helpers.
-//!
-//! # Projections
-//!
-//! - [`status()`] — `specter status` summary.
-//! - [`list()`] — `specter list` row union over engine + disabled sources.
-//! - [`show()`] — `specter show <name>` detail block.
-//!
-//! `program` lowers each [`specter_core::ActionProgram`] op to operator-readable lines for `show`.
-//! Every projection reuses the same `&Engine`/`&DriverState`/`&BTreeSet`/`&Config` parameter pattern.
 
 mod list;
 mod program;

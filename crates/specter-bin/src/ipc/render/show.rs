@@ -103,13 +103,8 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     out.reserve(512);
     let _ = writeln!(out, "{}", styler.paint(style::LABEL, details.name.as_str()));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(details.name.len().max(40))));
-    state_lines(out, details.state.as_ref(), styler);
-    match details.anchor.as_ref() {
-        Some(anchor) => {
-            let _ = writeln!(out, "{}{}", label_cell(styler, "anchor"), anchor);
-        }
-        None => missing_line(out, styler, "anchor"),
-    }
+    state_lines(out, &details.state, styler);
+    let _ = writeln!(out, "{}{}", label_cell(styler, "anchor"), details.anchor);
     // The reaction token shares `WireReactionKind`'s wire vocabulary, so the human view and `list`'s
     // REACTION column read identically.
     let _ = writeln!(out, "{}{}", label_cell(styler, "reaction"), details.reaction.kind());
@@ -240,12 +235,8 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
 
 /// Write the `state` line, the one wait that governs the state beside its label, and, under a burst
 /// before its run, what else bounds the wait: its deadline, what last opened its window, and the
-/// directories it cannot read. A missing state — the projection surfaces a gone Profile rather than
-/// panicking the daemon — is `-`, as `list`'s `STATE` has it.
-fn state_lines(out: &mut String, state: Option<&WatchState>, styler: Styler) {
-    let Some(state) = state else {
-        return missing_line(out, styler, "state");
-    };
+/// directories it cannot read.
+fn state_lines(out: &mut String, state: &WatchState, styler: Styler) {
     let label = state.label();
     let _ =
         write!(out, "{}{}", label_cell(styler, "state"), styler.paint(style::state(label), label));
@@ -304,12 +295,8 @@ fn state_lines(out: &mut String, state: Option<&WatchState>, styler: Styler) {
     }
 }
 
-/// Write the `label` line: the classes of `events`, as a `[[watch]]` names them. An empty mask, which
-/// no `[[watch]]` can set, is the projection's word for a gone Profile: `-`, as its `state` is.
+/// Write the `label` line: the classes of `events`, as a `[[watch]]` names them.
 fn events_line(out: &mut String, styler: Styler, label: &str, events: ClassSet) {
-    if events.is_empty() {
-        return missing_line(out, styler, label);
-    }
     let _ = write!(out, "{}", label_cell(styler, label));
     let mut joiner = "";
     for word in events.words() {
@@ -417,8 +404,7 @@ fn absorbing_line(out: &mut String, styler: Styler, lead: impl Display, window: 
 }
 
 /// Write a `label   -` line for a value the projection surfaced as `None` — the `-` painted
-/// [`style::MISSING`]. Shared by the optional `Active` fields (`state` / `anchor` / `last fired` /
-/// `last run`).
+/// [`style::MISSING`]. Shared by the optional `Active` fields (`last fired` / `last run`).
 fn missing_line(out: &mut String, styler: Styler, label: &str) {
     let _ = writeln!(out, "{}{}", label_cell(styler, label), styler.paint(style::MISSING, "-"));
 }
@@ -473,8 +459,8 @@ mod tests {
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
-    fn details(name: &str, anchor: Option<LossyPath>, program: Vec<String>) -> SubDetails {
-        details_full(name, anchor, program, None, 0)
+    fn details(name: &str, program: Vec<String>) -> SubDetails {
+        details_full(name, program, None, 0)
     }
 
     /// `details` with explicit `absorb` window + `absorb_count` — the fold-surface fields the
@@ -482,15 +468,14 @@ mod tests {
     /// The reaction is a never-fired `Spawn`; mint-arm tests build their payload through
     /// [`mint_details`].
     fn details_full(
-        name: &str, anchor: Option<LossyPath>, program: Vec<String>,
-        absorb: Option<WireAbsorbWindow>, absorb_count: u64,
+        name: &str, program: Vec<String>, absorb: Option<WireAbsorbWindow>, absorb_count: u64,
     ) -> SubDetails {
         SubDetails {
             name: name.to_string(),
             sub: key(1),
             profile: key(2),
-            state: Some(WatchState::Idle { left_unread: None }),
-            anchor,
+            state: WatchState::Idle { left_unread: None },
+            anchor: LossyPath::from(std::path::Path::new("/etc/specter")),
             settle_ms: 500,
             minted_by: None,
             reaction: WireReaction::Spawn {
@@ -519,8 +504,8 @@ mod tests {
             name: name.to_string(),
             sub: key(1),
             profile: key(2),
-            state: Some(WatchState::Idle { left_unread: None }),
-            anchor: None,
+            state: WatchState::Idle { left_unread: None },
+            anchor: LossyPath::from(std::path::Path::new("/srv/logs")),
             settle_ms: 150,
             minted_by: None,
             reaction: WireReaction::Mint {
@@ -541,7 +526,6 @@ mod tests {
     fn show_human_active_renders_program_lines_indented() {
         let details = details(
             "foo",
-            Some(LossyPath::from(std::path::Path::new("/etc/specter"))),
             vec![
                 "[0] exec /bin/build  ok→#1 fail→terminate".to_string(),
                 "[1] exec /bin/notify  ok→escape fail→terminate".to_string(),
@@ -639,7 +623,7 @@ mod tests {
     #[test]
     fn show_human_says_how_the_last_run_ended() {
         let line = |last_run| {
-            let mut details = details("foo", None, vec![]);
+            let mut details = details("foo", vec![]);
             let WireReaction::Spawn { last_run: shown, .. } = &mut details.reaction else {
                 unreachable!("details builds a spawn row")
             };
@@ -699,8 +683,8 @@ mod tests {
             unread,
         };
         let lines = |state| {
-            let mut details = details("foo", None, vec![]);
-            details.state = Some(state);
+            let mut details = details("foo", vec![]);
+            details.state = state;
             let mut out = String::new();
             render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             let block: Vec<&str> =
@@ -840,12 +824,12 @@ mod tests {
     }
 
     /// A watch's block says its mask in the words a `[[watch]]` takes, and the entries that hold no
-    /// kernel watch, three named; `max_settle` as it is set. An empty mask is a gone Profile's: `-`.
+    /// kernel watch, three named; `max_settle` as it is set.
     #[test]
     fn show_human_says_a_mask_and_what_holds_no_kernel_watch() {
         let path = |p: &str| LossyPath::from(std::path::Path::new(p));
         let lines = |max_settle_millis, events, unannounced, count, first: &[&str]| {
-            let mut details = details("foo", None, vec![]);
+            let mut details = details("foo", vec![]);
             details.reaction = WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: max_settle_millis,
@@ -899,11 +883,6 @@ mod tests {
              unwatched           1 entry holds no kernel watch\n\
              \x20                   /w/a",
         );
-        assert_eq!(
-            lines(0, ClassSet::EMPTY, ClassSet::EMPTY, 0, &[]),
-            "max_settle          0s\n\
-             events              -",
-        );
     }
 
     /// A dynamic watch's block says the `max_settle` and the mask each of its matches takes, as a
@@ -936,7 +915,7 @@ mod tests {
             render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
             out.lines().find(|line| line.starts_with(label)).map(str::to_owned)
         };
-        let mut spawn = details("foo", None, vec![]);
+        let mut spawn = details("foo", vec![]);
         spawn.settle_ms = 120_000;
         assert_eq!(line(spawn, "settle").as_deref(), Some("settle              2m"));
         let mut mint = mint_details("disc", vec![]);
@@ -947,31 +926,6 @@ mod tests {
         assert_eq!(line(mint, "minted settle").as_deref(), Some("minted settle       1s 500ms"));
     }
 
-    /// Anchor-vanish (`None`) renders as `-` rather than an empty-string sentinel — list and show
-    /// carry the same `Option<LossyPath>` semantics on the wire.
-    #[test]
-    fn show_human_active_anchor_none_renders_dash() {
-        let details = details("foo", None, vec![]);
-        let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
-        let anchor_line =
-            out.lines().find(|l| l.starts_with("anchor")).expect("anchor line present");
-        assert!(anchor_line.contains('-'), "anchor=None must render as '-': {anchor_line:?}");
-    }
-
-    /// `state: None` renders as `-` — the operator-visible signal for the engine-invariant breach
-    /// the projection surfaces gracefully instead of panicking. Mirrors `list -o human`'s `col_state`
-    /// `None → "-"` arm; pinning it on `show` keeps the two verbs' vocabulary aligned.
-    #[test]
-    fn show_human_active_state_none_renders_dash() {
-        let mut details = details("foo", None, vec![]);
-        details.state = None;
-        let mut out = String::new();
-        render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
-        let state_line = out.lines().find(|l| l.starts_with("state")).expect("state line present");
-        assert!(state_line.contains('-'), "state=None must render as '-': {state_line:?}");
-    }
-
     /// An armed `absorb` window renders an `absorbing   until <T> (mode)` line with the hyphenated
     /// mode label, and the `fires` line always carries the `absorbed: <n>` fold counter. A `None`
     /// window omits the `absorbing` line entirely (the projection already dropped an inert window,
@@ -980,7 +934,6 @@ mod tests {
     fn show_human_active_renders_absorb_window_and_count() {
         let details = details_full(
             "foo",
-            None,
             vec![],
             Some(WireAbsorbWindow {
                 expiry: WireTime::from(UNIX_EPOCH),
@@ -1012,7 +965,6 @@ mod tests {
     fn show_human_active_persist_label_and_absent_window() {
         let with = details_full(
             "foo",
-            None,
             vec![],
             Some(WireAbsorbWindow {
                 expiry: WireTime::from(UNIX_EPOCH),
@@ -1027,7 +979,7 @@ mod tests {
             "PersistUntil renders the bare `persist` label: {out}",
         );
 
-        let without = details("foo", None, vec![]);
+        let without = details("foo", vec![]);
         let mut out = String::new();
         render(&mut out, &ShowResponse::Active(Box::new(without)), Styler::Plain);
         assert!(
@@ -1075,7 +1027,6 @@ mod tests {
 
         let active_arm = ShowResponse::Active(Box::new(details(
             "foo",
-            Some(LossyPath::from(std::path::Path::new("/etc/specter"))),
             vec!["[0] exec /bin/build  ok→#1 fail→terminate".to_string()],
         )));
         let mint_arm = ShowResponse::Active(Box::new(mint_details(

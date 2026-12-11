@@ -235,14 +235,13 @@ pub(crate) struct StatusResponse {
     /// `None`. Mirrors the source-side `Option<crate::driver::state::LastReload>`.
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reload: Option<WireLastReload>,
-    /// `engine.subs().len()` — every currently-attached Sub.
+    /// Every watch the engine holds, each match of a dynamic watch among them.
     pub(crate) sub_total: usize,
     /// `config.disabled_names().0.len()` — TOML-disabled rows (`enabled = false`).
     pub(crate) sub_disabled_toml: usize,
     /// Operator-runtime-disabled Subs (`disabled_runtime.len()`).
     pub(crate) sub_disabled_runtime: usize,
-    /// `engine.profiles().active_count()` — Profiles at work: a burst in flight, or a pending
-    /// descent.
+    /// Profiles at work: a burst in flight, or a pending descent.
     pub(crate) profile_active: usize,
     /// Count of templates — the operator's "how many dynamic watches are live" view.
     pub(crate) discovery_active: usize,
@@ -313,7 +312,7 @@ pub(crate) struct ListResponse {
 ///   never fires an Effect, so there is no history to report; the `reaction` discriminator attributes
 ///   the n/a.
 /// - Runtime-disabled rows fill `name` + `disabled = Some(Runtime)`; engine-derived fields are `None`
-///   (the Sub is not in `engine.subs()`, so the Profile / state / anchor / counters do not exist).
+///   (the engine holds no watch by the name, so it has no state, anchor or counters).
 /// - TOML-disabled rows fill `name` + `disabled = Some(Toml)`; same reason.
 ///
 /// `Option<u64>` on the counter columns over plain `u64 = 0` for missing rows makes "field doesn't
@@ -367,8 +366,8 @@ pub(crate) struct ListRow {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum ShowResponse {
-    /// Sub is in `engine.subs()` — the full [`SubDetails`] block, boxed: it outweighs the other two
-    /// arms many times over.
+    /// The engine holds a watch by the name — the full [`SubDetails`] block, boxed: it outweighs
+    /// the other two arms many times over.
     Active(Box<SubDetails>),
     /// Sub is operator-declared but not attached. `source` says why.
     Disabled { name: String, source: DisabledSource },
@@ -405,18 +404,12 @@ pub(crate) struct SubDetails {
     pub(crate) sub: SubId,
     /// The Sub's hosting Profile.
     pub(crate) profile: ProfileId,
-    /// The state and what it waits for, flattened — see [`WatchState`]. `None` signals an
-    /// engine-invariant breach: the attached Sub's Profile is gone, as [`ListRow::state`] says it,
-    /// or a path the state names resolves to none; the answer then holds no `state` key, where `list`
-    /// says `null`. The IPC layer projects the breach rather than panicking the daemon out from under
-    /// every concurrent operator session; its loudness lives engine-side (the `ProbeSlot` tripwire,
-    /// the registries' `debug_assert!`).
+    /// The state and what it waits for, flattened — see [`WatchState`].
     #[serde(flatten)]
-    pub(crate) state: Option<WatchState>,
-    /// Anchor path (`engine.tree().path_of(profile.resource)`), held by the Profile however its
-    /// anchor stands: a pending watch's resolves, as a lost one's does. `None` signals the breach a
-    /// missing `state` does, as [`ListRow::anchor`] says it on `list` (`null`).
-    pub(crate) anchor: Option<LossyPath>,
+    pub(crate) state: WatchState,
+    /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
+    /// one's.
+    pub(crate) anchor: LossyPath,
     /// `Sub::settle().as_millis()` — this Sub's own debounce. On a `mint` row this is the discovery
     /// walk's debounce, distinct from the template knob `minted_settle_ms` the minted Subs inherit.
     pub(crate) settle_ms: u64,
@@ -716,11 +709,9 @@ mod tests {
         let mut kinds = Vec::new();
         for (answer, json) in answers() {
             let ResponsePayload::Show(ShowResponse::Active(details)) = answer else { continue };
-            if let Some(state) = &details.state {
-                let label = state.label();
-                assert_eq!(json["state"], label.as_str(), "{json}");
-                labels.push(label);
-            }
+            let label = details.state.label();
+            assert_eq!(json["state"], label.as_str(), "{json}");
+            labels.push(label);
             let kind = details.reaction.kind();
             assert_eq!(json["reaction"], kind.as_str(), "{json}");
             kinds.push(kind);
@@ -794,8 +785,8 @@ mod tests {
     /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
     /// the order its type declares its variants in. A block's rows are one watch's, which runs a
     /// program and never fired, but for what each row sets, in the order the block declares its
-    /// fields: each state, then none, its Profile gone; a match; a run; a dynamic watch. Every path
-    /// ends in a byte that is not UTF-8, which the answer says as U+FFFD.
+    /// fields: each state; a match; a run; a dynamic watch. Every path ends in a byte that is not
+    /// UTF-8, which the answer says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -808,8 +799,8 @@ mod tests {
             name: "foo".to_string(),
             sub: key(1),
             profile: key(2),
-            state: Some(state),
-            anchor: Some(path(b"/srv/app\xff")),
+            state,
+            anchor: path(b"/srv/app\xff"),
             settle_ms: 500,
             minted_by: None,
             reaction: WireReaction::Spawn {
@@ -1069,10 +1060,6 @@ mod tests {
                 block(json!({"state": "rebasing", "read_ms": 12})),
             ),
             (
-                answer(SubDetails { state: None, anchor: None, ..details(idle()) }),
-                block(json!({"anchor": null})),
-            ),
-            (
                 answer(SubDetails {
                     name: "disc@/srv/a".to_string(),
                     minted_by: Some(key(9)),
@@ -1216,8 +1203,8 @@ mod tests {
         ]
     }
 
-    /// `show`'s block of the watch `foo`, which runs a program and never fired, in no state, with
-    /// `keys` set over it.
+    /// `show`'s block of the watch `foo`, which runs a program and never fired, with `keys`, its
+    /// state's among them, set over it.
     fn block(keys: Value) -> Value {
         let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
         let mut block = json!({

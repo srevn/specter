@@ -16,11 +16,11 @@ use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
 use compact_str::{CompactString, format_compact};
 use specter_core::{
-    AnchorClaim, BurstFinish, ClassSet, CorrelationId, Deadline, DescentEntry, DescentState,
-    DescentWitness, DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, MintEntry,
-    MintSpec, ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState,
-    ReapTrigger, ResourceId, ResourceKind, ScanPath, Sub, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubId, SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath,
+    AnchorClaim, BurstFinish, ClassSet, CorrelationId, DescentEntry, DescentState, DescentWitness,
+    DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, MintEntry, MintSpec,
+    ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState, ReapTrigger,
+    ResourceId, ResourceKind, ScanPath, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
+    SubId, SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -456,7 +456,7 @@ impl Engine {
     /// armed one as it is. `None` for a stale id; a live Profile with neither is a breach of the
     /// attach and detach edges, loud in debug.
     #[must_use]
-    pub fn settle_floor(&self, id: ProfileId) -> Option<Duration> {
+    pub(crate) fn settle_floor(&self, id: ProfileId) -> Option<Duration> {
         let profile = self.profiles.get(id)?;
         if let Some(BurstFinish::Reap { settle }) = profile.state().burst_finish() {
             return Some(settle);
@@ -711,56 +711,28 @@ impl Engine {
         out.diagnostics.push(Diagnostic::ProfileReaped { profile: id, via });
     }
 
-    /// Read-only view of the Engine's `Tree`.
-    ///
-    /// The bin uses this to inspect Resource topology; tests use it for setup verification.
+    /// The Tree, for a test to read; an answer reads a watch through [`Self::watch`].
     #[must_use]
     pub const fn tree(&self) -> &Tree {
         &self.tree
     }
 
-    /// Mutable access for path-to-`ResourceId` materialization.
-    ///
-    /// The bin uses this at startup to walk a config's `path` strings into the Tree before calling
-    /// `attach_sub`. Use the dedicated refcount helpers to modify `watch_demand` — direct mutation
-    /// breaks the 0↔non-empty contributions-edge invariant.
+    /// The Tree, for a test to place slots in by hand. Use the dedicated refcount helpers to modify
+    /// `watch_demand` — direct mutation breaks the 0↔non-empty contributions-edge invariant.
     pub const fn tree_mut(&mut self) -> &mut Tree {
         &mut self.tree
     }
 
-    /// Read-only view of the `ProfileMap`.
-    ///
-    /// For inspection only; state-machine mutations route through `step` and `attach_sub`.
+    /// The Profiles, for a test to read; an answer reads a watch through [`Self::watch`].
     #[must_use]
     pub const fn profiles(&self) -> &ProfileMap {
         &self.profiles
     }
 
-    /// Read-only view of the `SubRegistry`.
+    /// The Subs, for a test to read; an answer reads a watch through [`Self::watch`].
     #[must_use]
     pub const fn subs(&self) -> &SubRegistry {
         &self.subs
-    }
-
-    /// When `profile`'s burst reaches its deadline; `None` where none is armed: no burst before its
-    /// fire, or one whose deadline is reached.
-    #[must_use]
-    pub fn burst_deadline(&self, profile: ProfileId) -> Option<Instant> {
-        match self.profiles.get(profile)?.pre_fire_burst()?.deadline {
-            Deadline::Armed(timer) => self.timers.due(timer),
-            Deadline::Reached => None,
-        }
-    }
-
-    /// The Profiles that hold `profile`'s fire back: each covered descendant that holds its covering
-    /// ancestors ([`Profile::holds_ancestors`]), asked fresh at each call.
-    pub fn holders(&self, profile: ProfileId) -> impl Iterator<Item = ProfileId> {
-        crate::coverage::holding_descendants(
-            &self.tree,
-            &self.profiles,
-            profile,
-            ScanPath::default(),
-        )
     }
 
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's

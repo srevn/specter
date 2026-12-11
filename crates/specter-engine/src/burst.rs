@@ -18,13 +18,13 @@ use std::time::Instant;
 /// What a Profile's view holds that no kernel watch speaks for ([`Engine::unwatched_entries`]): the
 /// classes no watch speaks for at any entry, and the entries whose own watch the Tree holds unbound.
 #[derive(Debug)]
-pub struct UnwatchedEntries<I> {
+pub(crate) struct UnwatchedEntries<I> {
     /// The classes of the shape's proof the mask leaves unannounced ([`Profile::unannounced`]).
-    pub unannounced: ClassSet,
+    pub(crate) unannounced: ClassSet,
     /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
     /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
     /// another Profile's among them, is tested for this Profile's claim.
-    pub entries: I,
+    pub(crate) entries: I,
 }
 
 impl<'a, I: Iterator<Item = &'a Arc<Path>>> UnwatchedEntries<I> {
@@ -526,7 +526,7 @@ impl Engine {
     /// it, and the closing read at its end. A rebase reads it too: no event names what such an entry
     /// did while the command ran.
     #[must_use]
-    pub fn unwatched_entries(
+    pub(crate) fn unwatched_entries(
         &self, profile: ProfileId,
     ) -> UnwatchedEntries<impl Iterator<Item = &Arc<Path>> + '_> {
         let key = ContribKey::Descendant(profile);

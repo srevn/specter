@@ -1,17 +1,17 @@
 //! `specter list` projection — union three populations (engine-attached, runtime-disabled,
 //! TOML-disabled) into one alphabetically-sorted row set.
 //!
-//! [`BTreeMap`]-keyed by owned `String`: insertion-time conflict-resolution (engine wins) AND
-//! alphabetic iteration are both structural to the data structure, not the algorithm. The map
-//! allocates once per request and drops on send; the cost is operator-paced (single requests,
-//! human-latency tolerance), not per-tick.
+//! [`BTreeMap`]-keyed by name: insertion-time conflict-resolution (engine wins) AND alphabetic
+//! iteration are both structural to the data structure, not the algorithm. The map allocates once
+//! per request and drops on send; the cost is operator-paced (single requests, human-latency
+//! tolerance), not per-tick.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
 use specter_config::Config;
-use specter_core::{LossyPath, Profile, Reaction, Sub, SubId, millis};
-use specter_engine::Engine;
+use specter_core::millis;
+use specter_engine::{Engine, Watch, WatchReaction};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKind};
@@ -22,73 +22,65 @@ use super::{project_last_run, project_wall};
 ///
 /// Order of insertion mirrors the engine-wins conflict-resolution rule (a name in the engine *and*
 /// the runtime-disabled set can only race during an in-flight IPC `disable`):
-/// 1. Engine-attached rows first (every Sub in the registry — declared AND minted).
-///    [`BTreeMap::insert`] semantics overwrite by key, but no other insertion follows for the same
-///    name; the engine row is the authoritative one.
+/// 1. The engine's watches first — declared, dynamic and minted. [`BTreeMap::insert`] semantics
+///    overwrite by key, but no other insertion follows for the same name; the engine row is the
+///    authoritative one.
 /// 2. Runtime-disabled rows — <code>[BTreeMap::entry].or_insert_with</code> skips when the engine
 ///    already claimed the name.
 /// 3. TOML-disabled rows — same [`BTreeMap::entry`] rule.
 ///
-/// Owned `String` keys (not `&str`): each source has a different borrow lifetime (engine's
-/// `&Sub.name`, the runtime set's `&CompactString`, the config's `&SubSpec.name`). An owned key
-/// outlives every borrow and round-trips into [`ListRow::name`] without a second allocation —
-/// [`BTreeMap::into_values`] consumes the map.
+/// A key borrows its name from its source, each of which outlives the map; a row owns its own.
 pub(crate) fn list(
     engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
     config: &Config,
 ) -> ListResponse {
-    let mut rows: BTreeMap<String, ListRow> = BTreeMap::new();
+    let mut rows: BTreeMap<&str, ListRow> = BTreeMap::new();
 
-    for (id, sub) in engine.subs().iter() {
-        rows.insert(sub.name.to_string(), project_attached(id, sub, engine, driver_state));
+    for watch in engine.watches() {
+        rows.insert(watch.name(), attached_row(watch, driver_state));
     }
 
     for name in disabled_runtime {
-        rows.entry(name.to_string())
+        rows.entry(name.as_str())
             .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Runtime));
     }
 
     for spec in config.watches.iter().filter(|s| !s.enabled) {
-        rows.entry(spec.name.to_string())
+        rows.entry(spec.name.as_str())
             .or_insert_with(|| disabled_row(spec.name.as_str(), DisabledSource::Toml));
     }
 
     ListResponse { rows: rows.into_values().collect() }
 }
 
-/// Project a registry-attached `(SubId, &Sub)` into a [`ListRow`].
-///
-/// Looks up the hosting Profile and anchor path. Both lookups must succeed for an attached Sub: a
-/// missing Profile or unresolved anchor is an engine invariant breach. The projection surfaces the
-/// partial row (`state: None` / `anchor: None`) rather than panicking — the breach is
-/// operator-visible, not hidden behind a crash.
-fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &DriverState) -> ListRow {
-    let profile = engine.profiles().get(sub.profile());
-    let state = profile.map(|p| p.state().label());
-    let anchor = profile.and_then(|p| engine.tree().path_of(p.resource())).map(LossyPath::from);
-    // Honest render across the reaction sum: a template has no fire history — its stat columns stay
-    // `None`, attributed by the `reaction` discriminator.
-    let history = sub.fire_history();
-    let last_fired_at =
-        history.and_then(|h| h.last_fired_at).map(|t| project_wall(driver_state, t));
-    let last_run = history.and_then(|h| h.last_run).map(|run| project_last_run(driver_state, run));
-    ListRow {
-        name: sub.name.to_string(),
-        state,
-        anchor,
-        last_fired_at,
-        last_run,
-        fire_count: history.map(|h| h.fire_count),
-        dedup_suppressed_count: history.and(profile).map(Profile::suppressed_count),
-        settle_ms: Some(millis(sub.settle())),
-        reaction: Some(match sub.reaction() {
-            Reaction::Spawn { .. } => WireReactionKind::Spawn,
-            Reaction::Mint { .. } => WireReactionKind::Mint,
-        }),
+/// The row of a watch the engine holds. A dynamic watch runs nothing, so its fire columns stay
+/// `None`, its `reaction` saying why; a watch that runs a program fills them from its runs.
+fn attached_row(watch: Watch<'_>, driver_state: &DriverState) -> ListRow {
+    let row = ListRow {
+        name: watch.name().to_string(),
+        state: Some(watch.label()),
+        anchor: Some(watch.anchor().into()),
+        last_fired_at: None,
+        last_run: None,
+        fire_count: None,
+        dedup_suppressed_count: None,
+        settle_ms: Some(millis(watch.settle())),
+        reaction: Some(WireReactionKind::Mint),
         disabled: None,
-        sub: Some(id),
-        profile: Some(sub.profile()),
-        minted_by: sub.minted_by(),
+        sub: Some(watch.id()),
+        profile: Some(watch.profile()),
+        minted_by: watch.template().map(Watch::id),
+    };
+    match watch.reaction() {
+        WatchReaction::Spawn { history, suppressed_count, .. } => ListRow {
+            last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
+            last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
+            fire_count: Some(history.fire_count),
+            dedup_suppressed_count: Some(suppressed_count),
+            reaction: Some(WireReactionKind::Spawn),
+            ..row
+        },
+        WatchReaction::Mint { .. } => row,
     }
 }
 

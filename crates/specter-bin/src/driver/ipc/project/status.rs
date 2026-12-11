@@ -7,7 +7,7 @@ use crate::ipc::wire::WireTime;
 use compact_str::CompactString;
 use specter_config::Config;
 use specter_core::LossyPath;
-use specter_engine::Engine;
+use specter_engine::{Engine, WatchReaction};
 use specter_sensor::WatchCount;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -18,9 +18,9 @@ use std::path::Path;
 /// response is a fresh allocation (mostly `WireTime` strings, and a copy of each of the two
 /// filesystem paths).
 ///
-/// **`sub_total` semantics** — every Sub currently in the engine registry, *including* minted Subs.
-/// An operator wanting "only declared, only attached" derives it from `list`. The minimal `status`
-/// shape avoids carrying multiple counts that would skew interpretation at a glance.
+/// **`sub_total` semantics** — every watch the engine holds, *including* each match of a dynamic
+/// watch. An operator wanting "only declared, only attached" derives it from `list`. The minimal
+/// `status` shape avoids carrying multiple counts that would skew interpretation at a glance.
 pub(crate) fn status(
     engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
     config: &Config, config_path: &Path, kernel_watches: WatchCount,
@@ -30,14 +30,17 @@ pub(crate) fn status(
         start_wall: WireTime::from(driver_state.start_wall),
         reload_count: driver_state.reload_count,
         last_reload: driver_state.last_reload.map(WireLastReload::from),
-        sub_total: engine.subs().len(),
+        sub_total: engine.watches().count(),
         // Inline filter+count over `config.watches` rather than `Config::disabled_names()` — the
         // latter allocates a `Vec<&str>` just to read `.len()`, a heap allocation for what is
         // structurally a counter.
         sub_disabled_toml: config.watches.iter().filter(|s| !s.enabled).count(),
         sub_disabled_runtime: disabled_runtime.len(),
-        profile_active: engine.profiles().active_count(),
-        discovery_active: engine.subs().iter().filter(|(_, s)| s.is_template()).count(),
+        profile_active: engine.active_profile_count(),
+        discovery_active: engine
+            .watches()
+            .filter(|watch| matches!(watch.reaction(), WatchReaction::Mint { .. }))
+            .count(),
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
         config_path: LossyPath::from(config_path),

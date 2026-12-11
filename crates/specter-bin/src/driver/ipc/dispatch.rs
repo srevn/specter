@@ -41,7 +41,7 @@ use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRe
 use compact_str::CompactString;
 use mio::Token;
 use specter_core::SubId;
-use specter_engine::Input;
+use specter_engine::{Input, Watch};
 use specter_sensor::FsWatcher;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
@@ -290,7 +290,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             return ControlFlow::Continue(());
         }
         // Gate 2: refuse Some(name) that doesn't resolve. None (unfiltered tail) always resolves.
-        let resolved = name.and_then(|n| self.engine.subs().find_by_name(n));
+        let resolved = name.and_then(|n| self.engine.watch(n)).map(Watch::id);
         if let Some(requested) = name
             && resolved.is_none()
         {
@@ -343,30 +343,23 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// The Sub a mutating verb addresses by `name` — a declared watch, or a dynamic watch's template
-    /// — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownSub`] for a name
-    /// no Sub holds, [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for a Sub its template
-    /// minted.
+    /// The watch a mutating verb addresses by `name`, by its number — a declared watch or a dynamic
+    /// one — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownSub`] for a
+    /// name no watch holds, [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for one of
+    /// its matches.
     fn admit_watch(&mut self, token: Token, name: &str) -> Option<SubId> {
-        let subs = self.engine.subs();
-        let (code, error) = match subs.find_by_name(name) {
+        let (code, error) = match self.engine.watch(name) {
             None => (WireErrorCode::UnknownSub, format!("no watch named {name}")),
-            Some(id) => {
-                let sub = subs
-                    .get(id)
-                    .expect("by_name resolves to live SubId — registry lockstep invariant");
-                let Some(template) = sub.minted_by() else {
-                    return Some(id);
+            Some(watch) => {
+                let Some(template) = watch.template() else {
+                    return Some(watch.id());
                 };
-                let watch = &subs
-                    .get(template)
-                    .expect("a minted Sub's template is registered — it leaves with what it minted")
-                    .name;
                 (
                     WireErrorCode::MintedSubNoOp,
                     format!(
-                        "{name} is a match of the dynamic watch {watch}; \
-                         address the watch by its own name"
+                        "{name} is a match of the dynamic watch {}; \
+                         address the watch by its own name",
+                        template.name(),
                     ),
                 )
             }

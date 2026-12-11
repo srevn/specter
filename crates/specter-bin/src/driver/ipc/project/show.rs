@@ -6,17 +6,12 @@
 //! ([`crate::driver::ipc`]).
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use compact_str::CompactString;
 use specter_config::Config;
-use specter_core::{
-    AbsorbWindow, ActiveBurst, BurstAccount, ClassSet, Holder, LossyPath, PathScope, PostFirePhase,
-    PreFireBurst, PreFirePhase, Profile, ProfileId, ProfileState, Reaction, Sample, ScopeAccount,
-    Sub, SubId, SubParameters, UnwatchedAccount, WatchState, WindowAccount, millis,
-};
-use specter_engine::{Engine, UnwatchedEntries};
+use specter_core::{AbsorbWindow, millis};
+use specter_engine::{Engine, Watch, WatchReaction};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{
@@ -28,8 +23,8 @@ use super::{program, project_last_run, project_wall};
 /// Resolve `name` and emit the matching [`ShowResponse`] arm.
 ///
 /// Resolution is total:
-/// 1. `engine.subs().find_by_name(name)` resolves to a Sub — a declared watch, a template, or a match
-///    one minted → `Active`.
+/// 1. [`Engine::watch`] finds a watch by `name` — a declared watch, a dynamic one, or a match one
+///    minted → `Active`.
 /// 2. `disabled_runtime.contains(name)?`  → `Disabled { Runtime }`
 /// 3. `config.watches[*].name == name && !enabled` → `Disabled { Toml }`
 /// 4. otherwise → `Unknown`
@@ -37,12 +32,8 @@ pub(crate) fn show(
     engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
     config: &Config, name: &str, now: Instant,
 ) -> ShowResponse {
-    if let Some(id) = engine.subs().find_by_name(name) {
-        let sub = engine
-            .subs()
-            .get(id)
-            .expect("by_name resolves to live SubId — registry lockstep invariant");
-        return ShowResponse::Active(Box::new(project_details(id, sub, engine, driver_state, now)));
+    if let Some(watch) = engine.watch(name) {
+        return ShowResponse::Active(Box::new(details(watch, driver_state, now)));
     }
 
     if disabled_runtime.contains(name) {
@@ -56,185 +47,67 @@ pub(crate) fn show(
     ShowResponse::Unknown { name: name.to_string() }
 }
 
-/// Project a registry-attached `(SubId, &Sub)` into a [`SubDetails`].
-///
-/// Profile-lookup verdict: graceful, mirroring `super::list::project_attached`. Every attached Sub
-/// has a Profile by engine construction (`SubRegistry::insert` runs in the same engine step as
-/// `ProfileMap::attach`), but the IPC projection layer never panics on engine-invariant breach — it
-/// surfaces `state: None` / `anchor: None` so the operator's introspection lifeline keeps serving
-/// every other concurrent session during incidents. The engine's own panic discipline (the
-/// `ProbeSlot` tripwire, the registry `debug_assert!`s) catches the breach loudly engine-side.
-fn project_details(
-    id: SubId, sub: &Sub, engine: &Engine, driver_state: &DriverState, now: Instant,
-) -> SubDetails {
-    let profile = engine.profiles().get(sub.profile());
-    let state = profile.and_then(|p| project_state(engine, sub.profile(), p, now));
-    let anchor = profile.and_then(|p| engine.tree().path_of(p.resource())).map(LossyPath::from);
-    let reaction = match sub.reaction() {
-        Reaction::Spawn { parameters: SubParameters { spawn, .. }, history, .. } => {
-            WireReaction::Spawn {
-                scope: spawn.scope(),
-                max_settle_ms: profile.map_or(0, |p| millis(p.max_settle())),
-                events: profile.map_or(ClassSet::EMPTY, Profile::events),
-                unwatched: unwatched(engine, sub.profile()),
-                program: program::render(spawn.program()),
-                last_fired_at: history.last_fired_at.map(|t| project_wall(driver_state, t)),
-                last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
-                fire_count: history.fire_count,
-                dedup_suppressed_count: profile.map_or(0, Profile::suppressed_count),
-                absorb: profile
-                    .and_then(|p| p.absorb_window_if_live(now))
-                    .map(|w| wire_window(driver_state, w)),
-                absorb_count: profile.map_or(0, Profile::absorb_count),
+/// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — an
+/// instant on the wall clock, and a program as the config spells it.
+fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDetails {
+    let reaction = match watch.reaction() {
+        WatchReaction::Spawn {
+            parameters,
+            max_settle,
+            events,
+            history,
+            suppressed_count,
+            absorb_count,
+        } => WireReaction::Spawn {
+            scope: parameters.spawn.scope(),
+            max_settle_ms: millis(max_settle),
+            events,
+            unwatched: watch.unwatched(),
+            program: program::render(parameters.spawn.program()),
+            last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
+            last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
+            fire_count: history.fire_count,
+            dedup_suppressed_count: suppressed_count,
+            absorb: watch
+                .absorb_windows(now)
+                .max_by_key(|window| window.expiry)
+                .map(|window| wire_window(driver_state, window)),
+            absorb_count,
+        },
+        WatchReaction::Mint { parameters, max_settle, events, minted_count } => {
+            WireReaction::Mint {
+                minted_settle_ms: millis(parameters.settle),
+                minted_max_settle_ms: millis(max_settle),
+                minted_scope: parameters.spawn.scope(),
+                minted_events: events,
+                minted_program: program::render(parameters.spawn.program()),
+                minted_live: minted_count,
+                minted_absorbing: minted_absorbing(watch, driver_state, now),
             }
         }
-        Reaction::Mint { spec, .. } => WireReaction::Mint {
-            minted_settle_ms: millis(spec.parameters().settle),
-            minted_max_settle_ms: millis(spec.identity().max_settle()),
-            minted_scope: spec.parameters().spawn.scope(),
-            minted_events: spec.identity().events(),
-            minted_program: program::render(spec.parameters().spawn.program()),
-            minted_live: engine.subs().minted(id).len(),
-            minted_absorbing: minted_absorbing(engine, id, driver_state, now),
-        },
     };
     SubDetails {
-        name: sub.name.to_string(),
-        sub: id,
-        profile: sub.profile(),
-        state,
-        anchor,
-        settle_ms: millis(sub.settle()),
-        minted_by: sub.minted_by(),
+        name: watch.name().to_string(),
+        sub: watch.id(),
+        profile: watch.profile(),
+        state: watch.state(now),
+        anchor: watch.anchor().into(),
+        settle_ms: millis(watch.settle()),
+        minted_by: watch.template().map(Watch::id),
         reaction,
     }
 }
 
-/// What `profile`'s state waits for, each duration counted from `now`; `None` where the engine no
-/// longer holds what the state names — a path, a settle floor — a breach surfaced as a gone Profile's
-/// is.
-fn project_state(
-    engine: &Engine, id: ProfileId, profile: &Profile, now: Instant,
-) -> Option<WatchState> {
-    let path = |resource| engine.tree().path_of(resource).map(LossyPath::from);
-    Some(match profile.state() {
-        ProfileState::Idle => {
-            WatchState::Idle { left_unread: left_unread(profile.standing_obligation()) }
-        }
-        ProfileState::Parked => WatchState::Parked {
-            resumes_at: match profile.watch_root_parent() {
-                Some(parent) => Some(path(parent)?),
-                None => None,
-            },
-        },
-        ProfileState::Pending(descent) => WatchState::Pending {
-            awaits: descent.remaining_segments().head().clone(),
-            under: path(descent.current_prefix())?,
-            unwatchable: descent.unwatchable(),
-        },
-        ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
-            let settle = engine.settle_floor(id)?;
-            let account = burst_account(engine, id, burst, settle, now);
-            match &burst.phase {
-                PreFirePhase::Batching { .. } => WatchState::Batching {
-                    burst: account,
-                    reads_in_ms: millis(burst.rest(settle).1.saturating_duration_since(now)),
-                },
-                PreFirePhase::Verifying { sent, .. } => WatchState::Verifying {
-                    burst: account,
-                    read_ms: millis(now.saturating_duration_since(*sent)),
-                },
-                PreFirePhase::Draining => {
-                    WatchState::Draining { burst: account, held_by: held_by(engine, id) }
-                }
-            }
-        }
-        ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
-            PostFirePhase::Awaiting(run) => WatchState::Awaiting {
-                commands: run.len(),
-                ended: run.len().get().saturating_sub(run.outstanding()),
-            },
-            PostFirePhase::Rebasing { sent, .. } => {
-                WatchState::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
-            }
-        },
-    })
-}
-
-/// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where
-/// nothing is owed.
-fn left_unread(owed: &PathScope) -> Option<ScopeAccount> {
-    match owed {
-        PathScope::Whole => Some(ScopeAccount::Whole),
-        PathScope::Paths(paths) => (!paths.is_empty()).then(|| {
-            ScopeAccount::Paths(Sample::new(paths.iter(), |path| Arc::clone(path).into()))
-        }),
-    }
-}
-
-/// What `burst`, `profile`'s burst before its run, holds at `now`: its window, the `settle` it opens
-/// for, its deadline and the directories it could not read.
-fn burst_account(
-    engine: &Engine, profile: ProfileId, burst: &PreFireBurst, settle: Duration, now: Instant,
-) -> BurstAccount {
-    BurstAccount {
-        opened: burst.opened.as_ref().map(|opened| WindowAccount {
-            quiet_ms: millis(now.saturating_duration_since(opened.at)),
-            opened_by: opened.by,
-            opened_path: opened.path.as_ref().map(|path| Arc::clone(path).into()),
-        }),
-        window_ms: millis(settle),
-        deadline_in_ms: engine
-            .burst_deadline(profile)
-            .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
-        unread: Sample::new(burst.unread.iter(), |path| Arc::clone(path).into()),
-    }
-}
-
-/// The watches that hold `profile`'s run back ([`Engine::holders`]), by name: each holder's Subs,
-/// or, where its last Sub left while its run's commands still run, the run's, removed. One that left
-/// while it reads after its run is named by no one: it holds for that read alone.
-fn held_by(engine: &Engine, profile: ProfileId) -> Sample<Holder> {
-    let (subs, profiles) = (engine.subs(), engine.profiles());
-    let names = engine.holders(profile).flat_map(|holder| {
-        let held = subs.at(holder);
-        let removed = profiles
-            .get(holder)
-            .filter(|_| held.is_empty())
-            .and_then(Profile::post_fire_burst)
-            .and_then(|burst| match &burst.phase {
-                PostFirePhase::Awaiting(run) => Some(run.subs()),
-                PostFirePhase::Rebasing { .. } => None,
-            });
-        held.iter()
-            .filter_map(|&sub| subs.get(sub))
-            .map(|sub| Holder::Watch(sub.name.clone()))
-            .chain(removed.into_iter().flatten().map(|sub| Holder::Removed(sub.name.clone())))
-    });
-    Sample::new(names, std::convert::identity)
-}
-
-/// What no kernel watch speaks for on `profile`'s tree ([`Engine::unwatched_entries`]): the classes
-/// no event announces, and the entries that hold no kernel watch, counted, the first few named.
-fn unwatched(engine: &Engine, profile: ProfileId) -> UnwatchedAccount {
-    let UnwatchedEntries { unannounced, entries } = engine.unwatched_entries(profile);
-    UnwatchedAccount { unannounced, entries: Sample::new(entries, |path| Arc::clone(path).into()) }
-}
-
-/// How many of `template`'s matches hold a live `absorb` window
-/// ([`specter_core::SubRegistry::firing_profiles`]), and the window that lapses last; `None` while
-/// none does.
+/// How many of a dynamic watch's matches hold a live `absorb` window, and the window that lapses
+/// last; `None` while none does.
 fn minted_absorbing(
-    engine: &Engine, template: SubId, driver_state: &DriverState, now: Instant,
+    watch: Watch<'_>, driver_state: &DriverState, now: Instant,
 ) -> Option<WireMintedAbsorbing> {
-    let live = || {
-        engine
-            .subs()
-            .firing_profiles(template)
-            .filter_map(|profile| engine.profiles().get(profile)?.absorb_window_if_live(now))
-    };
-    let last = live().max_by_key(|w| w.expiry)?;
-    Some(WireMintedAbsorbing { armed: live().count(), last: wire_window(driver_state, last) })
+    let last = watch.absorb_windows(now).max_by_key(|window| window.expiry)?;
+    Some(WireMintedAbsorbing {
+        armed: watch.absorb_windows(now).count(),
+        last: wire_window(driver_state, last),
+    })
 }
 
 fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbWindow {
@@ -276,7 +149,7 @@ mod tests {
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     /// What `show` says of `name`'s state at `now`.
-    fn state_of(engine: &Engine, config: &Config, name: &str, now: Instant) -> Option<WatchState> {
+    fn state_of(engine: &Engine, config: &Config, name: &str, now: Instant) -> WatchState {
         match show(engine, &fresh_state(), &BTreeSet::new(), config, name, now) {
             ShowResponse::Active(details) => details.state,
             other => panic!("expected {name} active, got {other:?}"),
@@ -316,10 +189,7 @@ mod tests {
         let config = config_from_watches(&[("w", "/w", true)]);
         let mut engine = Engine::new();
         let rested = seeded(&mut engine, &config, &[&["w"]], Instant::now());
-        assert_eq!(
-            state_of(&engine, &config, "w", rested),
-            Some(WatchState::Idle { left_unread: None }),
-        );
+        assert_eq!(state_of(&engine, &config, "w", rested), WatchState::Idle { left_unread: None });
 
         let anchor =
             engine.tree().find(None, "/").and_then(|root| engine.tree().find(Some(root), "w"));
@@ -341,14 +211,14 @@ mod tests {
         };
         assert_eq!(
             state_of(&engine, &config, "w", t0 + Duration::from_millis(50)),
-            Some(WatchState::Batching { burst: window(50), reads_in_ms: 150 }),
+            WatchState::Batching { burst: window(50), reads_in_ms: 150 },
         );
 
         let sent = t0 + Duration::from_millis(200);
         let _ = drain_due(&mut engine, sent);
         assert_eq!(
             state_of(&engine, &config, "w", sent + Duration::from_millis(30)),
-            Some(WatchState::Verifying { burst: window(230), read_ms: 30 }),
+            WatchState::Verifying { burst: window(230), read_ms: 30 },
         );
 
         let grown =
@@ -362,14 +232,14 @@ mod tests {
         let effect = fired.effects().first().expect("the grown file runs the watch").clone();
         assert_eq!(
             state_of(&engine, &config, "w", sent),
-            Some(WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 }),
+            WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
         );
 
         let ended = sent + Duration::from_secs(1);
         let _ = complete_effect_to_rebasing(&mut engine, &effect, ended);
         assert_eq!(
             state_of(&engine, &config, "w", ended + Duration::from_millis(7)),
-            Some(WatchState::Rebasing { read_ms: 7 }),
+            WatchState::Rebasing { read_ms: 7 },
         );
 
         let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
@@ -384,12 +254,12 @@ mod tests {
         );
         assert_eq!(
             state_of(&engine, &config, "w", ended),
-            Some(WatchState::Idle {
+            WatchState::Idle {
                 left_unread: Some(ScopeAccount::Paths(Sample {
                     count: 1,
                     first: vec![path("/w")]
                 })),
-            }),
+            },
             "what the run absorbed, left unread by the read after it",
         );
     }
@@ -402,16 +272,14 @@ mod tests {
         let mut engine = engine_with(&config);
         let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
         let now = Instant::now();
-        let pending = |unwatchable| {
-            Some(WatchState::Pending {
-                awaits: CompactString::const_new("w"),
-                under: path("/"),
-                unwatchable,
-            })
+        let pending = |unwatchable| WatchState::Pending {
+            awaits: CompactString::const_new("w"),
+            under: path("/"),
+            unwatchable,
         };
         assert_eq!(state_of(&engine, &config, "w", now), pending(None));
         let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Symlink)), now);
-        assert_eq!(state_of(&engine, &config, "w", now), pending(Some(UnwatchableKind::Symlink)),);
+        assert_eq!(state_of(&engine, &config, "w", now), pending(Some(UnwatchableKind::Symlink)));
     }
 
     /// A watch whose anchor refused its read rests parked until a change in the anchor's parent.
@@ -436,7 +304,7 @@ mod tests {
         );
         assert_eq!(
             state_of(&engine, &config, "w", t0),
-            Some(WatchState::Parked { resumes_at: Some(path("/")) }),
+            WatchState::Parked { resumes_at: Some(path("/")) },
         );
     }
 
@@ -488,7 +356,7 @@ mod tests {
 
         let empty = Config::from_str("").expect("empty");
         let held_by = |engine: &Engine| match state_of(engine, &empty, "outer", settled) {
-            Some(WatchState::Draining { held_by, .. }) => held_by,
+            WatchState::Draining { held_by, .. } => held_by,
             other => panic!("expected the outer draining, got {other:?}"),
         };
         assert_eq!(
@@ -572,9 +440,8 @@ mod tests {
         );
     }
 
-    /// An engine-attached name returns `Active` with a populated `SubDetails`. Anchor is `Some(path)`
-    /// for a freshly attached Sub (the engine descends synchronously when the path exists);
-    /// `last_fired_at` is `None` until first fire.
+    /// An engine-attached name returns `Active` with a populated `SubDetails`; `last_fired_at` is
+    /// `None` until first fire.
     #[test]
     fn show_active_returns_full_details() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -592,8 +459,6 @@ mod tests {
         match resource {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "watched");
-                assert!(details.state.is_some(), "attached Sub's Profile lookup populates state");
-                assert!(details.anchor.is_some(), "attached Sub has resolved anchor path");
                 assert!(details.minted_by.is_none(), "static Sub has no minted_by");
                 match details.reaction {
                     WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
@@ -876,7 +741,7 @@ mod tests {
         };
         assert_eq!((details.sub, details.minted_by), (minted, Some(template)));
         assert!(
-            matches!(details.state, Some(WatchState::Verifying { .. })),
+            matches!(details.state, WatchState::Verifying { .. }),
             "its own Seed reads: {:?}",
             details.state,
         );

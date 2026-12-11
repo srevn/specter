@@ -1,0 +1,285 @@
+//! The engine's read door: a watch, found by its name, and what it says of itself when asked.
+
+use crate::burst::UnwatchedEntries;
+use crate::coverage::holding_descendants;
+use crate::engine::Engine;
+use crate::path::empty_path;
+use specter_core::{
+    AbsorbWindow, ActiveBurst, BurstAccount, ClassSet, Deadline, FireHistory, Holder, LossyPath,
+    PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileId, ProfileState,
+    Reaction, Sample, ScanPath, ScopeAccount, StateLabel, Sub, SubId, SubParameters,
+    UnwatchedAccount, WatchState, WindowAccount, millis,
+};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+impl Engine {
+    /// The watch `name` names, a match of a dynamic watch among them; `None` where no watch does.
+    #[must_use]
+    pub fn watch(&self, name: &str) -> Option<Watch<'_>> {
+        Watch::new(self, self.subs.find_by_name(name)?)
+    }
+
+    /// Every watch the engine holds, in the registry's order.
+    pub fn watches(&self) -> impl Iterator<Item = Watch<'_>> {
+        self.subs.iter().filter_map(|(id, _)| Watch::new(self, id))
+    }
+
+    /// How many Profiles are at work ([`specter_core::ProfileMap::active_count`]).
+    #[must_use]
+    pub fn active_profile_count(&self) -> usize {
+        self.profiles.active_count()
+    }
+}
+
+/// A watch the engine holds, read off the engine as it stands, for the life of one answer.
+///
+/// Its state, its view and its counts are its Profile's, which every watch on its tree shares; its
+/// name, its settle and its runs are its own.
+#[derive(Clone, Copy)]
+pub struct Watch<'e> {
+    engine: &'e Engine,
+    id: SubId,
+    sub: &'e Sub,
+    profile: &'e Profile,
+}
+
+impl<'e> Watch<'e> {
+    /// The watch `id` is, joined to its Profile. `None` where the registry holds no such id, or where
+    /// the watch's Profile is gone, which the attach and detach edges forbid: a watch in that breach
+    /// is none to every reader, and a match whose dynamic watch is in it has no [`Self::template`].
+    fn new(engine: &'e Engine, id: SubId) -> Option<Self> {
+        let sub = engine.subs.get(id)?;
+        let profile = engine.profiles.get(sub.profile())?;
+        Some(Self { engine, id, sub, profile })
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'e str {
+        &self.sub.name
+    }
+
+    /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
+    /// one's.
+    #[must_use]
+    pub fn anchor(self) -> Arc<Path> {
+        self.engine.anchor_path(self.profile.resource())
+    }
+
+    /// Its own settle; a dynamic watch's is its walk's. A tree several watches share opens its
+    /// windows for the least of theirs.
+    #[must_use]
+    pub const fn settle(self) -> Duration {
+        self.sub.settle()
+    }
+
+    /// Its state by its word alone: [`Self::state`] without what it waits for.
+    #[must_use]
+    pub const fn label(self) -> StateLabel {
+        self.profile.state().label()
+    }
+
+    /// Its state and what it waits for, each duration counted from `now`.
+    #[must_use]
+    pub fn state(self, now: Instant) -> WatchState {
+        // A parked watch's parent and a descent's prefix are held by claims of its Profile; where
+        // the Tree holds no path, the empty path stands in, as at the engine's other held slots.
+        let path =
+            |slot| LossyPath::from(self.engine.tree.path_of(slot).unwrap_or_else(empty_path));
+        match self.profile.state() {
+            ProfileState::Idle => {
+                WatchState::Idle { left_unread: left_unread(self.profile.standing_obligation()) }
+            }
+            ProfileState::Parked => {
+                WatchState::Parked { resumes_at: self.profile.watch_root_parent().map(path) }
+            }
+            ProfileState::Pending(descent) => WatchState::Pending {
+                awaits: descent.remaining_segments().head().clone(),
+                under: path(descent.current_prefix()),
+                unwatchable: descent.unwatchable(),
+            },
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
+                // Never `None`, the floor folding this watch's own settle; a breach, loud in a debug
+                // build, degrades to that settle: the floor of a tree the watch held alone.
+                let settle =
+                    self.engine.settle_floor(self.profile()).unwrap_or_else(|| self.settle());
+                let account = self.burst_account(burst, settle, now);
+                match &burst.phase {
+                    PreFirePhase::Batching { .. } => WatchState::Batching {
+                        burst: account,
+                        reads_in_ms: millis(burst.rest(settle).1.saturating_duration_since(now)),
+                    },
+                    PreFirePhase::Verifying { sent, .. } => WatchState::Verifying {
+                        burst: account,
+                        read_ms: millis(now.saturating_duration_since(*sent)),
+                    },
+                    PreFirePhase::Draining => {
+                        WatchState::Draining { burst: account, held_by: self.held_by() }
+                    }
+                }
+            }
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
+                PostFirePhase::Awaiting(run) => WatchState::Awaiting {
+                    commands: run.len(),
+                    ended: run.len().get().saturating_sub(run.outstanding()),
+                },
+                PostFirePhase::Rebasing { sent, .. } => {
+                    WatchState::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
+                }
+            },
+        }
+    }
+
+    /// What no kernel watch speaks for on its tree: the classes no event announces at any of its
+    /// entries, and the entries that hold no kernel watch, counted, the first few named.
+    #[must_use]
+    pub fn unwatched(self) -> UnwatchedAccount {
+        let UnwatchedEntries { unannounced, entries } =
+            self.engine.unwatched_entries(self.profile());
+        UnwatchedAccount {
+            unannounced,
+            entries: Sample::new(entries, |path| Arc::clone(path).into()),
+        }
+    }
+
+    /// What it does when its tree settles, and what that has left.
+    #[must_use]
+    pub fn reaction(self) -> WatchReaction<'e> {
+        match self.sub.reaction() {
+            Reaction::Spawn { parameters, history, .. } => WatchReaction::Spawn {
+                parameters,
+                max_settle: self.profile.max_settle(),
+                events: self.profile.events(),
+                history,
+                suppressed_count: self.profile.suppressed_count(),
+                absorb_count: self.profile.absorb_count(),
+            },
+            Reaction::Mint { spec, .. } => WatchReaction::Mint {
+                parameters: spec.parameters(),
+                max_settle: spec.identity().max_settle(),
+                events: spec.identity().events(),
+                minted_count: self.engine.subs.minted(self.id).len(),
+            },
+        }
+    }
+
+    /// The `absorb` windows live at `now` on the trees it fires on: its own, or, a dynamic watch's,
+    /// each of its matches' ([`specter_core::SubRegistry::firing_profiles`]), in that order.
+    pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
+        let profiles = &self.engine.profiles;
+        self.engine
+            .subs
+            .firing_profiles(self.id)
+            .filter_map(move |profile| profiles.get(profile)?.absorb_window_if_live(now))
+    }
+
+    /// The dynamic watch it is a match of; `None` for a watch a request declared.
+    #[must_use]
+    pub fn template(self) -> Option<Self> {
+        Self::new(self.engine, self.sub.minted_by()?)
+    }
+
+    /// Its number, which a verb's input and a line carry.
+    #[must_use]
+    pub const fn id(self) -> SubId {
+        self.id
+    }
+
+    /// Its Profile's number, which an answer carries beside its own.
+    #[must_use]
+    pub const fn profile(self) -> ProfileId {
+        self.sub.profile()
+    }
+
+    /// What `burst`, its tree's burst before its run, holds at `now`: its window, the `settle` it
+    /// opens for, its deadline and the directories it could not read.
+    fn burst_account(self, burst: &PreFireBurst, settle: Duration, now: Instant) -> BurstAccount {
+        BurstAccount {
+            opened: burst.opened.as_ref().map(|opened| WindowAccount {
+                quiet_ms: millis(now.saturating_duration_since(opened.at)),
+                opened_by: opened.by,
+                opened_path: opened.path.as_ref().map(|path| Arc::clone(path).into()),
+            }),
+            window_ms: millis(settle),
+            deadline_in_ms: match burst.deadline {
+                Deadline::Armed(timer) => self
+                    .engine
+                    .timers
+                    .due(timer)
+                    .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
+                Deadline::Reached => 0,
+            },
+            unread: Sample::new(burst.unread.iter(), |path| Arc::clone(path).into()),
+        }
+    }
+
+    /// The watches that hold its run back ([`holding_descendants`]), by name: each holder's, or,
+    /// where a holder's last watch left while its run's commands still run, the run's, removed. One
+    /// that left while it reads after its run is named by no one: it holds for that read alone.
+    fn held_by(self) -> Sample<Holder> {
+        let Engine { tree, profiles, subs, .. } = self.engine;
+        let holders = holding_descendants(tree, profiles, self.profile(), ScanPath::default());
+        let names = holders.flat_map(|holder| {
+            let held = subs.at(holder);
+            let removed = profiles
+                .get(holder)
+                .filter(|_| held.is_empty())
+                .and_then(Profile::post_fire_burst)
+                .and_then(|burst| match &burst.phase {
+                    PostFirePhase::Awaiting(run) => Some(run.subs()),
+                    PostFirePhase::Rebasing { .. } => None,
+                });
+            held.iter()
+                .filter_map(|&sub| subs.get(sub))
+                .map(|sub| Holder::Watch(sub.name.clone()))
+                .chain(removed.into_iter().flatten().map(|sub| Holder::Removed(sub.name.clone())))
+        });
+        Sample::new(names, std::convert::identity)
+    }
+}
+
+/// Names the watch: a derive would print the whole engine it borrows.
+impl std::fmt::Debug for Watch<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watch")
+            .field("name", &self.sub.name)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a watch does when its tree settles, and what that has left.
+#[derive(Debug)]
+pub enum WatchReaction<'e> {
+    /// It runs its program (`parameters`) over a tree read under `max_settle` and `events`. `history`
+    /// is what its own runs left; `suppressed_count` counts the bursts that woke and owed no run,
+    /// and `absorb_count` those an `absorb` folded, both its Profile's.
+    Spawn {
+        parameters: &'e SubParameters,
+        max_settle: Duration,
+        events: ClassSet,
+        history: &'e FireHistory,
+        suppressed_count: u64,
+        absorb_count: u64,
+    },
+    /// A dynamic watch: it mints a watch a match, each running `parameters` over a tree read under
+    /// `max_settle` and `events`, and holds `minted_count` of them.
+    Mint {
+        parameters: &'e SubParameters,
+        max_settle: Duration,
+        events: ClassSet,
+        minted_count: usize,
+    },
+}
+
+/// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where
+/// nothing is owed.
+fn left_unread(owed: &PathScope) -> Option<ScopeAccount> {
+    match owed {
+        PathScope::Whole => Some(ScopeAccount::Whole),
+        PathScope::Paths(paths) => (!paths.is_empty()).then(|| {
+            ScopeAccount::Paths(Sample::new(paths.iter(), |path| Arc::clone(path).into()))
+        }),
+    }
+}
