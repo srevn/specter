@@ -2,13 +2,17 @@
 //! parent at once, the read it sends once it finds it again takes the shape it finds, and it runs
 //! where what returned differs from the baseline the loss kept.
 
-use super::path;
+use super::{path, unreadable};
+use specter_core::testkit::target_path;
 use specter_core::{
-    Baseline, ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRequest,
-    StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WatchState,
+    Baseline, ClassSet, Departure, Diagnostic, FsEvent, LossyPath, ProbeFailure, ProbeOutcome,
+    ProbeRequest, StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WatchState,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, anchor_request, probe_response};
-use std::path::PathBuf;
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, anchor_request, probe_response,
+};
+use std::path::{Path, PathBuf};
+use std::slice;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing `events`.
@@ -211,7 +215,7 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
         owner: cancelled.owner(),
         correlation: cancelled.correlation(),
     };
-    assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
+    assert_eq!(stale.diagnostics[..], [line], "said once, by the one gate an answer passes");
     assert_eq!(harness.request("mid-verify").correlation(), look, "the look stands");
 
     harness.read("mid-verify");
@@ -260,4 +264,79 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     assert!(harness.watch("del-then-write").is_probing(), "the return's Seed reads at its birth");
     let fired = harness.conclude("del-then-write");
     assert_eq!(fired.effects().len(), 1, "the save runs once its anchor is back");
+}
+
+/// `w` on `/w`, whose view lists `d/e/f`: a write at `f` heard, and the closing read it rests for
+/// in flight, rooted at `f`'s listing.
+fn walking_below_the_anchor() -> Harness {
+    let mut harness = Harness::new(["/w/d/e/f"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().write("/w/d/e/f", 1);
+    harness.inject("/w/d/e/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("w");
+    assert_eq!(target_path(harness.request("w")), Path::new("/w/d/e"), "rooted at f's listing");
+    harness
+}
+
+/// A read whose root below the anchor is gone, an `rm -rf` racing it, is no loss of the anchor: the
+/// next read roots at the listing that held the root, and climbs no further than the removal reached,
+/// at depth two, then at depth one, nothing let go and nothing said.
+#[test]
+fn a_walk_whose_root_below_the_anchor_is_gone_reads_the_listing_that_held_it() {
+    let mut harness = walking_below_the_anchor();
+    harness.disk_mut().remove("/w/d");
+    let held: Vec<PathBuf> = harness.watcher().held().into_iter().map(Path::to_path_buf).collect();
+
+    for listing in ["/w/d", "/w"] {
+        let gone = harness.read("w");
+        assert!(
+            !gone.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
+            "a root below the anchor says nothing: {:?}",
+            gone.diagnostics,
+        );
+        assert_eq!(harness.watcher().held(), held, "nothing let go");
+        harness.advance_to_read("w");
+        assert_eq!(target_path(harness.request("w")), Path::new(listing));
+    }
+}
+
+/// A read whose root below the anchor may not be read could not read that directory: it is named
+/// once, read again a window later, and at the deadline the burst's evidence is set aside, the
+/// directory named again; the watch neither parks nor lets a watch go.
+#[test]
+fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() {
+    let mut harness = walking_below_the_anchor();
+    let deadline = harness.now() + MAX_SETTLE;
+    let held: Vec<PathBuf> = harness.watcher().held().into_iter().map(Path::to_path_buf).collect();
+    let denied = || ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+    let root = LossyPath::from(Path::new("/w/d/e"));
+
+    let first = harness.answer("w", denied());
+    assert_eq!(
+        unreadable(&first),
+        slice::from_ref(&root),
+        "named as a directory it could not read"
+    );
+    assert!(
+        !first.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeFailed { .. })),
+        "it says nothing of the anchor: {:?}",
+        first.diagnostics,
+    );
+    harness.advance_to_read("w");
+    assert_eq!(target_path(harness.request("w")), Path::new("/w/d/e"), "the same root, again");
+    let mut last = harness.answer("w", denied());
+    assert!(unreadable(&last).is_empty(), "named once a burst");
+    while harness.watch("w").label() != StateLabel::Idle {
+        harness.advance_to_read("w");
+        assert!(harness.now() <= deadline, "its deadline ends the burst");
+        last = harness.answer("w", denied());
+    }
+
+    let ceiling = Diagnostic::QuiescenceCeilingUnreadable {
+        profile: harness.watch("w").profile(),
+        first_unread: root,
+    };
+    assert!(last.diagnostics.contains(&ceiling), "{:?}", last.diagnostics);
+    assert_eq!(harness.watcher().held(), held, "set aside, not parked: nothing let go");
 }

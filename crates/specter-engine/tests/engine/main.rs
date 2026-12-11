@@ -64,6 +64,17 @@ fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason)> {
         .collect()
 }
 
+/// Each directory `out` says a read could not read, in the order it says them.
+fn unreadable(out: &StepOutput) -> Vec<LossyPath> {
+    out.diagnostics
+        .iter()
+        .filter_map(|line| match line {
+            Diagnostic::QuiescenceUnreadable { unread, .. } => Some(unread.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What a walk of `harness`'s disk answers `request` where it cannot read `dirs`, directories of
 /// the listing the request reads that its prior does not hold: the disk's own answer (`Disk::probe`),
 /// each of `dirs` held by its identity alone, denied, and the proof certified short of them. A

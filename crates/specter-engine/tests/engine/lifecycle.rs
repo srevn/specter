@@ -1,9 +1,16 @@
-//! A watch's Seed and its burst's bound, over a stated disk: what the Seed's first read watches and
-//! says, and the run a burst's deadline forces.
+//! A watch's reads, over a stated disk: what the Seed's first read watches and says, what a read's
+//! answer commits before it is judged and names where it could not read, and the run a burst's
+//! deadline forces.
 
-use specter_core::{ClassSet, Diagnostic, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest};
+use super::{undischarged, unreadable};
+use specter_core::{
+    ClassSet, Diagnostic, ForcedWindow, FsEvent, LossyPath, ProbeFailure, ProbeOutcome,
+    ProofAuthority, StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WindowTrigger,
+};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The fixtures' watch `name` on `anchor`.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
@@ -27,6 +34,19 @@ fn vanished_during_seed_diagnoses() {
     );
 }
 
+/// A file anchor's Seed whose read cannot read it says why.
+#[test]
+fn failed_during_seed_diagnoses() {
+    let mut harness = Harness::new(["/log.txt"]);
+    harness.attach(request("fmt", "/log.txt"));
+    let denied = ProbeFailure::Denied { errno: 13 };
+
+    let failed = harness.answer("fmt", ProbeOutcome::Failed(denied));
+
+    let line = Diagnostic::ProbeFailed { profile: harness.watch("fmt").profile(), failure: denied };
+    assert!(failed.diagnostics.contains(&line), "{:?}", failed.diagnostics);
+}
+
 /// A Seed's first read watches what it lists from its answer: under a mask that hears nothing, each
 /// directory, and no file.
 #[test]
@@ -38,6 +58,84 @@ fn seed_burst_descendants_watched_via_first_probe() {
     harness.read("build");
 
     assert_eq!(harness.watcher().asks()[asked..], ["/src/bar"], "the directory's watch alone");
+}
+
+/// A read's answer is committed before it is judged: one that concludes nothing, showing an entry
+/// for the first time, is the view all the same, and the directory it shows is watched from it. One
+/// that could not read what it was sent for changes nothing: no watch asked, the view as it was.
+#[test]
+fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
+    let mut harness = Harness::new(["/w/"]);
+    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("w", "/w") });
+    harness.read("w");
+    let listed = |harness: &Harness| -> Vec<String> {
+        let Some(TreeSnapshot::Dir(view)) = harness.watch("w").view() else { panic!("a listing") };
+        view.entries().keys().map(ToString::to_string).collect()
+    };
+    harness.disk_mut().create("/w/d/");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("w");
+    let asked = harness.watcher().asks().len();
+
+    let read = harness.read("w");
+
+    assert!(read.effects().is_empty(), "d, shown for the first time, concludes nothing");
+    assert_eq!(listed(&harness), ["d"], "the answer is the view");
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/d"], "and d is watched from it");
+
+    harness.disk_mut().create("/w/late/");
+    harness.disk_mut().create("/w/sealed/");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("w");
+    let asked = harness.watcher().asks().len();
+    harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/sealed"]));
+
+    assert_eq!(harness.watcher().asks().len(), asked, "an unread answer asks for no watch");
+    assert_eq!(listed(&harness), ["d"], "and is not the view");
+}
+
+/// A read that could not read a directory names it at the first answer that meets it, and again only
+/// for one that joins it, until a read of all it was sent for clears the set: a change heard inside
+/// that read keeps the burst from concluding on it, and the directory is named again.
+#[test]
+fn an_unread_directory_is_named_once_until_a_full_read() {
+    let mut harness = Harness::new(["/w/"]);
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("w", "/w") });
+    harness.read("w");
+    let path = |path: &str| LossyPath::from(Path::new(path));
+
+    harness.disk_mut().create("/w/a/");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("w");
+    let first = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
+    assert_eq!(unreadable(&first), [path("/w/a")], "named at the first answer that meets it");
+    harness.advance_to_read("w");
+    let again = harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a"]));
+    assert!(unreadable(&again).is_empty(), "and not at the next");
+    harness.disk_mut().create("/w/b/");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("w");
+    let joined =
+        harness.answer("w", undischarged(&harness, harness.request("w"), ["/w/a", "/w/b"]));
+    assert_eq!(unreadable(&joined), [path("/w/b")], "the one that joins it alone");
+
+    harness.advance_to_read("w");
+    harness.disk_mut().create("/w/c");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    let full = harness.read("w");
+    assert!(full.effects().is_empty(), "the change heard inside the read keeps its window open");
+
+    // `a`, listed by the full read, cannot be read again: the walker stands that listing in for it
+    // and names it.
+    harness.advance_to_read("w");
+    let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(harness.request("w"))
+    else {
+        panic!("a listing")
+    };
+    let denied = BTreeSet::from([Arc::from(Path::new("/w/a"))]);
+    let authority = ProofAuthority::certify(denied);
+    let stood_in = harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
+    assert_eq!(unreadable(&stood_in), [path("/w/a")], "named again after a full read");
 }
 
 /// A burst its changes keep from settling past its deadline reads at the deadline, and the read,
@@ -64,4 +162,15 @@ fn force_fire_emits_effect_with_forced_true() {
 
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert!(effect.forced, "a forced run's Effect says so");
+    let cut_short = fired.diagnostics.iter().find_map(|line| match line {
+        Diagnostic::SubFired { forced, .. } => Some(forced),
+        _ => None,
+    });
+    let window =
+        ForcedWindow { by: WindowTrigger::Event, path: Some(LossyPath::from(Path::new("/src/a"))) };
+    assert_eq!(
+        cut_short,
+        Some(&Some(window)),
+        "and its line what the deadline cut short, and where"
+    );
 }

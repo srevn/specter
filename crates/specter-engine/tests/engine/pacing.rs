@@ -3,7 +3,7 @@
 //! converges a `settle` after the storm stops, unforced.
 
 use super::{read_ms, undischarged};
-use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest};
+use specter_core::{ClassSet, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest};
 use specter_engine::testkit::{Harness, SETTLE, anchor_request};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,6 +37,25 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let fired = harness.read("build");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert!(!effect.forced, "unforced: the window closed short of the deadline");
+}
+
+/// An answer is judged by the window its read met between its send and its answer: a write heard
+/// while the read is in flight keeps that window open, however late the answer comes, so the burst
+/// rests and runs nothing.
+#[test]
+fn an_event_inside_a_walk_keeps_its_window_open_however_late_it_answers() {
+    let mut harness = watching(["/src/a.rs"]);
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("build");
+    harness.disk_mut().write("/src/a.rs", 2);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance(SETTLE * 3);
+
+    let late = harness.read("build");
+
+    assert!(late.effects().is_empty(), "the window the read met is open: no run");
+    assert_eq!(harness.watch("build").label(), StateLabel::Batching, "it rests");
 }
 
 /// Every answer that could not read what it was sent for — here a directory the walk may not read —

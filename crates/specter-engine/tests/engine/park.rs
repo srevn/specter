@@ -9,7 +9,7 @@ use specter_core::{
     ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -203,6 +203,41 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert_eq!(harness.watch("P").label(), StateLabel::Idle, "a watch at rest is not sent looking");
+}
+
+/// A read that fails for want of a resource is no loss: said, it rests the burst for another window
+/// while the deadline holds — a look's for the closing read, a closing read's for another — and one
+/// at the deadline ends the burst at rest. The anchor stays watched and the baseline as it was — the
+/// want says nothing of the tree — and what the burst was told is left unread for the next change's
+/// burst.
+#[test]
+fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
+    let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
+    let mut harness = Harness::new(["/watch/src/"]);
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("P", "/watch/src") });
+    harness.read("P");
+    let found = harness.watch("P").baseline().clone();
+    harness.disk_mut().create("/watch/src/a");
+    harness.inject("/watch/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let deadline = harness.now() + MAX_SETTLE;
+    harness.advance_to_read("P");
+
+    let retry = harness.answer("P", pressure.clone());
+
+    let failure = ProbeFailure::Pressure { errno: 24 };
+    let said = Diagnostic::ProbeFailed { profile: harness.watch("P").profile(), failure };
+    assert!(retry.diagnostics.contains(&said), "{:?}", retry.diagnostics);
+    assert_eq!(harness.watch("P").label(), StateLabel::Batching, "another window");
+    while harness.watch("P").label() != StateLabel::Idle {
+        harness.advance_to_read("P");
+        assert!(harness.now() <= deadline, "its deadline ends the burst");
+        harness.answer("P", pressure.clone());
+    }
+    let watch = harness.watch("P");
+    assert_eq!(watch.baseline(), &found, "the baseline as it was");
+    let at_rest = watch.state(harness.now());
+    assert!(matches!(at_rest, WatchState::Idle { left_unread: Some(_) }), "{at_rest:?}");
+    assert_eq!(harness.watcher().watched("/watch/src"), Some(DEFAULT_EVENTS), "anchor watched");
 }
 
 /// A watch that joins a tree parked with a parent to resume at sends it looking under that parent

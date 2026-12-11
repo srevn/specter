@@ -6,9 +6,9 @@ use super::{chains, path, undischarged};
 use specter_core::testkit::empty_program;
 use specter_core::{
     Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, Failures, FsEvent, ReapTrigger, RunEnd, SpawnSpec, StateLabel,
-    SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination, TreeSnapshot,
-    WatchState, WindowAccount, WindowTrigger,
+    EffectScope, EffectTarget, Failures, FsEvent, ProbeRequest, ReapTrigger, ResourceKind, RunEnd,
+    SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
+    TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -16,6 +16,7 @@ use specter_engine::testkit::{
 use specter_engine::{Input, StepOutput, WatchReaction};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
@@ -82,6 +83,49 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     let again = harness.conclude("test");
     assert!(again.effects().is_empty(), "a view equal to its baseline runs nothing");
     assert_eq!(harness.watch("test").label(), StateLabel::Idle);
+}
+
+/// A burst that concludes on a view that differs from its baseline runs its watch's program once
+/// over its subtree, unforced: the Effect names the watch, its program and the anchor it runs in, a
+/// directory, and carries no diff its program does not name.
+#[test]
+fn a_run_carries_its_watch_its_program_and_its_anchor() {
+    let (harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let WatchReaction::Spawn { parameters, .. } = harness.watch("test").reaction() else {
+        panic!("a watch runs its program")
+    };
+
+    assert_eq!(effect.sub_name, "test");
+    assert!(Arc::ptr_eq(&effect.program, parameters.spawn.program()), "the watch's program");
+    assert!(!effect.forced, "its window closed short of its deadline");
+    assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);
+    assert_eq!((&*effect.anchor_path, effect.anchor_kind), (Path::new("/src"), ResourceKind::Dir));
+    assert!(effect.diff().is_none(), "its program names no diff");
+}
+
+/// A file anchor's burst reads the file itself: its closing read stats the file, its view stays the
+/// file's, and its run's Effect is anchored at the file, its command running over the file itself.
+#[test]
+fn a_file_anchors_burst_reads_and_runs_on_the_file() {
+    let mut harness = Harness::new(["/parentdir/main.rs"]);
+    harness.attach(request("build", "/parentdir/main.rs"));
+    harness.read("build");
+    harness.disk_mut().write("/parentdir/main.rs", 1);
+    harness.inject("/parentdir/main.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("build");
+    let file = Path::new("/parentdir/main.rs");
+    let ProbeRequest::AnchorFile { target_path, .. } = harness.request("build") else {
+        panic!("a file's stat: {:?}", harness.request("build"))
+    };
+    assert_eq!(**target_path, *file, "of the file itself");
+
+    let fired = harness.read("build");
+
+    assert!(matches!(harness.watch("build").view(), Some(TreeSnapshot::File(_))), "a file's view");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    assert_eq!((&*effect.anchor_path, effect.anchor_kind), (file, ResourceKind::File));
+    assert_eq!(effect.relative(), "", "over the file itself");
 }
 
 /// A change heard under the tree while its command runs is the run's: said absorbed, it sends no
