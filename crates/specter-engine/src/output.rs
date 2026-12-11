@@ -22,9 +22,7 @@
 //!
 //! Residual discipline: every `StepOutput`-returning entry point calls
 //! [`StepOutput::sort_for_emission`] before returning, and so does each round of
-//! [`crate::Engine::answer_watches`], which writes answers into one. Pinned at the engine boundary
-//! by `crates/specter-engine/tests/engine/lifecycle.rs` — `step_output_is_sorted` and
-//! `cancel_all_probes_returns_sealed_output`.
+//! [`crate::Engine::answer_watches`], which writes answers into one.
 
 use crate::probe::ProbeOp;
 use crate::watch::WatchOp;

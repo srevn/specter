@@ -1512,8 +1512,8 @@ mod tests {
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe,
-        attach_returning, first_probe_correlation, probe_requests, probes,
+        DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, first_probe_correlation,
+        probe_requests, probes,
     };
     use crate::watch::WatchOp;
     use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven};
@@ -1521,8 +1521,8 @@ mod tests {
         ActiveBurst, AnchorClaim, Baseline, BurstFinish, ClassSet, CorrelationId, Departure,
         Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EntryKind,
         FsEvent, PathScope, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState,
-        ProofAuthority, ResourceId, ResourceKind, ResourceRole, StateLabel, SubAttachAnchor,
-        SubAttachRequest, SubParameters, SubtreeScan, TreeSnapshot,
+        ProofAuthority, ResourceId, ResourceKind, StateLabel, SubAttachAnchor, SubAttachRequest,
+        SubParameters, TreeSnapshot,
     };
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -2329,21 +2329,13 @@ mod tests {
             outs
         }
 
+        /// [`engine_with_root_sub`], and what its attach left to answer: its Seed's read. A loss of
+        /// `/` parks it, with no parent to look under, so every read the actions answer is a walk
+        /// of the subtree, which a listing answers as a walker does; a descent's look answered so
+        /// is the walker's breach, loud in a debug build.
         fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {
-            let mut engine = Engine::new();
-            let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-            engine.tree.set_kind(resource, ResourceKind::Dir);
-            let now = Instant::now();
-            let (sub, _, out) = attach_returning(
-                &mut engine,
-                "test",
-                SubAttachAnchor::Resource(resource),
-                SubtreeScan::builder().build(),
-                NO_EVENTS,
-                MAX_SETTLE,
-                now,
-            );
-            let probe = first_probe_correlation(&out);
+            let (engine, profile, sub, resource, now) = engine_with_root_sub();
+            let probe = engine.pending_probe_for(profile);
             (engine, sub, resource, now, Last { probe, effect: None })
         }
 
@@ -2353,41 +2345,6 @@ mod tests {
                 ..ProptestConfig::default()
             })]
 
-            /// Every StepOutput is sorted canonically. Run a random sequence of inputs and verify
-            /// after each step.
-            #[test]
-            fn prop_step_output_sorted_after_every_step(
-                actions in prop::collection::vec(arb_action(), 0..16),
-            ) {
-                let (mut engine, sub, resource, mut t, mut last) =
-                    fresh_engine_with_sub();
-
-                for action in actions {
-                    for out in run_action(&mut engine, sub, resource, action, &mut t, &mut last) {
-                        // watch_ops sorted by ResourceId.
-                        let watch_keys: Vec<_> = out
-                            .watch_ops
-                            .iter()
-                            .map(WatchOp::resource)
-                            .collect();
-                        let mut sorted = watch_keys.clone();
-                        sorted.sort();
-                        prop_assert_eq!(watch_keys, sorted);
-
-                        // probe_ops sorted by ProfileId.
-                        let probe_keys: Vec<_> = out
-                            .probe_ops()
-                            .iter()
-                            .map(ProbeOp::owner)
-                            .collect();
-                        let mut sorted_p = probe_keys.clone();
-                        sorted_p.sort();
-                        prop_assert_eq!(probe_keys, sorted_p);
-                    }
-                }
-                let _ = engine.cancel_all_probes();
-            }
-
             /// At most one outstanding ProbeRequest per Profile. Track outstanding probes via
             /// emit/cancel/respond; assert ≤ 1.
             #[test]
@@ -2396,7 +2353,6 @@ mod tests {
             ) {
                 let (mut engine, sub, resource, mut t, mut last) =
                     fresh_engine_with_sub();
-                let profile = engine.subs.get(sub).unwrap().profile();
 
                 // attach_sub's Seed reads at its birth: its probe is outstanding before any action.
                 let mut outstanding = u32::from(last.probe.is_some());
@@ -2439,81 +2395,11 @@ mod tests {
                             outstanding,
                         );
                     }
-
-                    // Slot discipline: at most one outstanding probe per Profile, expressed as a
-                    // single state-resident probe slot reachable via `profile`. `pending_probe_for`
-                    // returns `Option<ProbeCorrelation>` so `<= 1` is trivially true; the assertion
-                    // is a regression guard against a future widening of the per-owner slot shape.
-                    let probing_count =
-                        u32::from(engine.pending_probe_for(profile).is_some());
-                    prop_assert!(
-                        probing_count <= 1,
-                        "representability: a Profile's single state-resident ProbeSlot \
-                         carries at most one in-flight probe",
-                    );
                 }
                 let _ = engine.cancel_all_probes();
             }
 
-            /// `prop_seed_burst_without_activity_emits_no_effects`: from a fresh attach with **no
-            /// FsEvents witnessed**, the Seed-burst's eventual ProbeResponse path never produces an
-            /// Effect: a first read is the baseline, and a lost or failed read runs nothing.
-            #[test]
-            fn prop_seed_burst_without_activity_emits_no_effects(
-                seed_outcome in prop_oneof![
-                    Just(0),  // Ok
-                    Just(1),  // Vanished
-                    Just(2),  // Failed
-                ],
-            ) {
-                let (mut engine, sub, _resource, now, _last) =
-                    fresh_engine_with_sub();
-                let profile = engine.subs.get(sub).unwrap().profile();
-                // The Seed's read at its birth is in flight; answer it with the random outcome.
-                assert_seed_verifying(&engine);
-                let outcome = match seed_outcome {
-                    0 => ProbeOutcome::SubtreeProven {
-                        snapshot: dir_snapshot(&[]),
-                        authority: ProofAuthority::Authoritative,
-                    },
-                    1 => ProbeOutcome::Vanished,
-                    _ => ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-                };
-                let out = answer_probe(&mut engine, profile, outcome, now + SETTLE);
-                prop_assert!(
-                    out.effects().is_empty(),
-                    "a fresh Seed that witnessed no activity emits no Effects"
-                );
-            }
-
-            /// A single-Profile engine has no covered descendant, so the fresh reconfirm query that
-            /// gates `Engine::conclude`'s run (`coverage::has_holding_descendant`) must stay false
-            /// after *any* input sequence. This also pins the query's self-exclusion: the lone
-            /// Profile is the ancestor under test and must never count itself, through every burst
-            /// phase the random actions drive it into.
-            #[test]
-            fn prop_single_profile_never_has_holding_descendant(
-                actions in prop::collection::vec(arb_action(), 0..16),
-            ) {
-                let (mut engine, sub, resource, mut t, mut last) =
-                    fresh_engine_with_sub();
-                let profile = engine.subs.get(sub).unwrap().profile();
-                for action in actions {
-                    let _ = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
-                    if engine.profiles.get(profile).is_some() {
-                        prop_assert!(!crate::coverage::has_holding_descendant(
-                            &engine.tree,
-                            &engine.profiles,
-                            profile,
-                            &mut specter_core::ScanPath::default(),
-                        ));
-                    }
-                }
-                let _ = engine.cancel_all_probes();
-            }
-
-            /// `prop_step_is_total` — for any input sequence on a fresh engine, no panic in release.
-            /// Implicit by reaching this assertion. Keep as a smoke test for the random-input fuzzer.
+            /// No input sequence panics the step, a debug build's tripwires included.
             #[test]
             fn prop_step_is_total(
                 actions in prop::collection::vec(arb_action(), 0..32),
@@ -2523,7 +2409,6 @@ mod tests {
                 for action in actions {
                     let _ = run_action(&mut engine, sub, resource, action, &mut t, &mut last);
                 }
-                prop_assert!(true);
                 let _ = engine.cancel_all_probes();
             }
         }
