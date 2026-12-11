@@ -49,7 +49,7 @@ pub enum WatchState {
     /// The anchor's path is not there yet: its next name, `awaits`, is not under `under`, or holds
     /// what no watch is put on (`unwatchable`).
     Pending { awaits: CompactString, under: LossyPath, unwatchable: Option<UnwatchableKind> },
-    /// Resting for its next read, due in `reads_in_ms`.
+    /// Resting for its next read, due in `reads_in_ms`: a deadline that falls first takes it.
     Batching {
         #[serde(flatten)]
         burst: BurstAccount,

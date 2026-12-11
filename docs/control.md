@@ -352,9 +352,10 @@ it `show` says what the watch waits for.
   read. While the quiet window governs, `show` says `quiet 37s of 2m`: the
   tree has been quiet that long of the `settle` it waits for, and each
   change it hears starts the count again. Where its next read is due
-  later — a directory it could not read is read again a `settle` later —
-  or no window is open, it says `reads again in 19s`. Its next read ends
-  it, and `max_settle` takes that read at once.
+  later — a directory it could not read is read again a `settle` later,
+  and a `settle` shortened while it rests does not hurry that read — or
+  no window is open, it says `reads again in 19s`. Its next read ends it,
+  and `max_settle` takes that read at once.
 - **`verifying`** — a read is under way (`reading for 3s`). It ends in a
   run (`awaiting`), in nothing to run (`idle`), in another wait
   (`batching`, `draining`), or, its path gone or refused, in `pending` or
