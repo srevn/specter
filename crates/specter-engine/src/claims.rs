@@ -274,21 +274,24 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    //! Unit tests for `Engine::discard_anchor_state` — pins the helper's contract: which Profile
-    //! fields are cleared, which are preserved, idempotence, and invariance of the lifetime-fixed
-    //! fields (`events_union`, `has_per_file_fds`).
+    //! The claims' edges, and an anchor's loss (`Engine::discard_anchor_state`): which of a Profile's
+    //! fields it clears on each Profile it reaches, which it keeps, the lifetime-fixed ones
+    //! (`events_union`, `has_per_file_fds`) among them, and that a second loss changes nothing.
 
     use crate::Engine;
     use crate::input::Input;
     use crate::output::StepOutput;
-    use crate::testkit::{MAX_SETTLE, PRESSURE, attach, refused, seed_to_idle};
+    use crate::testkit::{
+        Harness, MAX_SETTLE, PRESSURE, anchor_request, attach, refused, seed_to_idle,
+    };
     use crate::watch::WatchOp;
     use specter_core::testkit::{covered_at, dir_snapshot_nested};
     use specter_core::{
-        AnchorClaim, Baseline, ClassSet, FsEvent, ProfileId, ResourceId, ResourceKind,
-        ResourceRole, SubAttachAnchor, SubId, SubtreeScan, TreeSnapshot,
+        AnchorClaim, Baseline, ClassSet, FsEvent, Profile, ProfileId, ResourceId, ResourceKind,
+        ResourceRole, SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TreeSnapshot,
     };
-    use std::time::Instant;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     /// Build an Engine + a Profile materialised at `root`. Returns the `(SubId, ProfileId, anchor_id,
     /// parent_id)` tuple. The anchor sits under a parent slot so `watch_root_parent` is set; both
@@ -638,6 +641,35 @@ mod tests {
         engine.install_anchor_claim(profile, &mut out);
         assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
         assert!(out.watch_ops.is_empty(), "a second install emits nothing: {:?}", out.watch_ops);
+    }
+
+    /// One refusal at an anchor two Profiles share runs the anchor's loss for each claimer, which
+    /// clears the kind each cached: a recovery reads the anchor afresh, whatever comes back under
+    /// its name.
+    #[test]
+    fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
+        let mut harness = Harness::new(["/src/"]);
+        // Q's bound gives it a Profile of its own on the same anchor.
+        for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
+            let anchor = SubAttachAnchor::Path(PathBuf::from("/src"));
+            harness.attach(SubAttachRequest {
+                events: ClassSet::CONTENT,
+                max_settle,
+                ..anchor_request(name, anchor)
+            });
+            harness.read(name);
+        }
+        let profiles = [harness.watch("P").profile(), harness.watch("Q").profile()];
+        let kinds = |harness: &Harness| {
+            profiles.map(|id| harness.engine().profiles.get(id).and_then(Profile::kind))
+        };
+        assert_eq!(kinds(&harness), [Some(ResourceKind::Dir); 2]);
+
+        // An overflow reseeds both, and their anchor's watch, asked for again, is refused.
+        harness.refuse_next("/src", PRESSURE);
+        harness.step(Input::SensorOverflow);
+
+        assert_eq!(kinds(&harness), [None; 2]);
     }
 
     /// A recovery descent's terminus re-installs the watch-root parent claim on a Profile whose claim

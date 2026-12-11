@@ -57,6 +57,12 @@ impl Harness {
         &mut self.watcher.disk
     }
 
+    /// The engine, for a reader that takes one: the binary's projections, [`Engine::watches`].
+    #[must_use]
+    pub const fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     /// The watcher each step's asks are put to: what the kernel was asked, and what it holds.
     #[must_use]
     pub const fn watcher(&self) -> &DiskWatcher {
@@ -438,6 +444,14 @@ impl Disk {
             }
             Some(_) | None => panic!("{path} names no regular file"),
         }
+    }
+
+    /// What `path` names gone, and everything under it.
+    pub fn remove(&mut self, path: &str) {
+        let mtime = self.next_mtime();
+        let (dir, name) = self.parent_mut(path);
+        assert!(dir.entries.remove(name).is_some(), "{path} names nothing");
+        dir.mtime = mtime;
     }
 
     /// A symbolic link at `path`, which nothing on the disk follows.

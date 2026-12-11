@@ -1,366 +1,177 @@
-use specter_core::testkit::{covered_at, dir_snapshot, dir_snapshot_nested};
+//! A watch the kernel refuses: each claim on the refused slot purged, a line each, the watch whose
+//! anchor or descent leaned on it parked, and a view's claim kept.
+
+use compact_str::CompactString;
 use specter_core::{
-    AnchorClaim, ClaimKind, ClassSet, ContribKey, Departure, Diagnostic, FsEvent, ProbeOutcome,
-    ProbeResponse, ProfileState, ResourceKind, ResourceRole, SubAttachAnchor, SubtreeScan,
+    ClaimKind, ClassSet, Diagnostic, FsEvent, LossyPath, ProbeOutcome, ProbeResponse, ProfileId,
+    ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
 };
-use specter_engine::testkit::{
-    MAX_SETTLE, PRESSURE, SETTLE, attach, attach_returning, attach_seeded, first_probe_correlation,
-    pre_place_dir, refused, seed_to_idle,
-};
-use specter_engine::{Engine, Input, ProbeOp, WatchOp};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use specter_engine::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request};
+use specter_engine::{Input, StepOutput};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-// ───────────────────────────────────────────────────────────────────────
-// Anchor case — single Profile
-// ───────────────────────────────────────────────────────────────────────
+/// The fixtures' watch `name` on `anchor`.
+fn request(name: &str, anchor: &str) -> SubAttachRequest {
+    anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
+}
 
+/// The Profiles whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
+fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<ProfileId> {
+    let refused = out.diagnostics.iter().find_map(|line| match line {
+        Diagnostic::WatchOpRejected { resource, .. } => Some(*resource),
+        _ => None,
+    });
+    out.diagnostics
+        .iter()
+        .filter_map(|line| match line {
+            Diagnostic::ProfileClaimPurged { profile, claim: kind, resource, .. }
+                if *kind == claim && Some(*resource) == refused =>
+            {
+                Some(*profile)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A watch whose anchor's watch is refused loses its anchor's claim, which lets the watch go, and
+/// parks; its detach then reaps it.
 #[test]
 fn anchor_claim_purged_then_detach_no_panic() {
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("build", "/src") });
+    harness.read("build");
+    let profile = harness.watch("build").profile();
+    assert_eq!(harness.watcher().watched("/src"), Some(ClassSet::CONTENT));
 
-    let t0 = Instant::now();
-    let (sub, profile) = attach(
-        &mut engine,
-        "build",
-        SubAttachAnchor::Resource(root),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        t0,
-    );
-    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), t0);
-    assert_eq!(engine.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 1);
+    // An overflow reseeds the watch, and its anchor's watch, asked for again, is refused.
+    harness.refuse_next("/src", PRESSURE);
+    let overflow = harness.step(Input::SensorOverflow);
 
-    // Reject the kernel watch on the anchor.
-    let purge_out = engine.step(refused(root, PRESSURE), Instant::now());
-
-    // Anchor claim cleared; counter zeroed.
-    assert_eq!(engine.profiles().get(profile).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 0);
-    // ProfileClaimPurged{Anchor} surfaces.
-    assert!(
-        purge_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile: p, claim, resource, ..
-            } if *p == profile
-                && *claim == ClaimKind::Anchor
-                && *resource == root)),
-        "ProfileClaimPurged{{Anchor}} emitted",
-    );
-
-    let _ = engine.step(Input::DetachSub(sub), Instant::now());
-    assert!(engine.profiles().get(profile).is_none(), "Profile reaped cleanly");
+    assert_eq!(purges(&overflow, ClaimKind::Anchor), [profile]);
+    assert_eq!(harness.watch("build").label(), StateLabel::Parked);
+    assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
+    let detach = harness.step(Input::DetachSub(harness.watch("build").id()));
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
 }
 
-// ───────────────────────────────────────────────────────────────────────
-// Anchor case — multi-Profile (transitive bug surface)
-// ───────────────────────────────────────────────────────────────────────
-
-#[test]
-fn anchor_claim_purged_for_two_profiles_clears_kind_on_both() {
-    // Two Profiles share an anchor classified as Dir. WatchOpRejected on the anchor purges the kernel
-    // watch and runs `lose_anchor` for each anchor claimer; the helper's `discard_anchor_state` must
-    // clear `Profile.kind` on each so any subsequent recovery uses the safe Subtree fallback rather
-    // than misrouting against a recreated anchor of a different shape.
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
-
-    let t_p = Instant::now();
-    let (_sub_p, profile_p) = attach(
-        &mut engine,
-        "P",
-        SubAttachAnchor::Resource(root),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        t_p,
-    );
-    let t_q = t_p + SETTLE * 4;
-    let (_sub_q, profile_q) = attach(
-        &mut engine,
-        "Q",
-        SubAttachAnchor::Resource(root),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE + Duration::from_secs(1),
-        t_q,
-    );
-    // Each Seed burst is driven on its own settle timer (the helper steps only the named Profile's
-    // Batching id), so P and Q never cross-fire despite sharing the anchor.
-    let _ = seed_to_idle(&mut engine, profile_p, &dir_snapshot(&[]), t_p);
-    let _ = seed_to_idle(&mut engine, profile_q, &dir_snapshot(&[]), t_q);
-
-    // Pre-condition: both Profiles cache the anchor's kind.
-    assert_eq!(engine.profiles().get(profile_p).unwrap().kind(), Some(ResourceKind::Dir));
-    assert_eq!(engine.profiles().get(profile_q).unwrap().kind(), Some(ResourceKind::Dir));
-
-    let _ = engine.step(refused(root, PRESSURE), Instant::now());
-
-    assert!(
-        engine.profiles().get(profile_p).unwrap().kind().is_none(),
-        "P's kind cleared by WatchOpRejected anchor purge",
-    );
-    assert!(
-        engine.profiles().get(profile_q).unwrap().kind().is_none(),
-        "Q's kind cleared by WatchOpRejected anchor purge",
-    );
-    // Sibling assertion that the existing claim-side discipline is also intact — both anchor claims
-    // released, counter zeroed.
-    assert_eq!(engine.profiles().get(profile_p).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(engine.profiles().get(profile_q).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 0);
-}
-
+/// One refusal at an anchor two watches share purges each one's claim, a line each, and parks both;
+/// the anchor's removal, heard at its parent, sends each looking for it, and either detaches alone.
 #[test]
 fn anchor_claim_purged_for_two_profiles_each_no_panic() {
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
+    let mut harness = Harness::new(["/src/"]);
+    // Q's bound gives it a Profile of its own on the same anchor.
+    for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
+        harness.attach(SubAttachRequest {
+            events: ClassSet::CONTENT,
+            max_settle,
+            ..request(name, "/src")
+        });
+        harness.read(name);
+    }
+    let (p, q) = (harness.watch("P").profile(), harness.watch("Q").profile());
 
-    let t_p = Instant::now();
-    let (sub_p, profile_p) = attach(
-        &mut engine,
-        "P",
-        SubAttachAnchor::Resource(root),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        t_p,
-    );
-    let t_q = t_p + SETTLE * 4;
-    let (_sub_q, profile_q) = attach(
-        &mut engine,
-        "Q",
-        SubAttachAnchor::Resource(root),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE + Duration::from_secs(1),
-        t_q,
-    );
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 2);
-    // Per-Profile settle stepping keeps P and Q from cross-firing.
-    let _ = seed_to_idle(&mut engine, profile_p, &dir_snapshot(&[]), t_p);
-    let _ = seed_to_idle(&mut engine, profile_q, &dir_snapshot(&[]), t_q);
+    harness.refuse_next("/src", PRESSURE);
+    let overflow = harness.step(Input::SensorOverflow);
+    assert_eq!(purges(&overflow, ClaimKind::Anchor), [p, q], "one purge a watch");
+    assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
 
-    // Reject the kernel watch.
-    let purge_out = engine.step(refused(root, PRESSURE), Instant::now());
+    harness.disk_mut().remove("/src");
+    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    let looking = WatchState::Pending {
+        awaits: CompactString::const_new("src"),
+        under: LossyPath::from(Path::new("/")),
+        unwatchable: None,
+    };
+    for name in ["P", "Q"] {
+        assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
+    }
 
-    // Both claims cleared.
-    assert_eq!(engine.profiles().get(profile_p).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(engine.profiles().get(profile_q).unwrap().anchor_claim(), AnchorClaim::None);
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 0);
-
-    // Two anchor purge diagnostics surface.
-    let anchor_purge_count = purge_out
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            matches!(diagnostic, Diagnostic::ProfileClaimPurged {
-            claim: ClaimKind::Anchor, resource, ..
-        } if *resource == root)
-        })
-        .count();
-    assert_eq!(anchor_purge_count, 2, "one purge per Profile");
-
-    let seed_vanished_p = engine.step(
-        Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-        Instant::now(),
-    );
-    // No panic. Profile P (Idle, anchor_claim=None) is left alone by covering_profiles' filter
-    // (P.state is Idle, not Pending, so it would normally route through lose_anchor). But wait —
-    // covering_profiles still includes Idle Profiles. The route is lose_anchor(P) which is a no-op
-    // because anchor_claim is already None (post-purge) and was_active is false (state is Idle, not
-    // Active). So it's a clean no-op.
-    let _ = seed_vanished_p;
-
-    // Detach P; assert clean reap.
-    let _ = engine.step(Input::DetachSub(sub_p), Instant::now());
-    assert!(engine.profiles().get(profile_p).is_none());
-    // Q remains alive.
-    assert!(engine.profiles().get(profile_q).is_some());
+    let detach = harness.step(Input::DetachSub(harness.watch("P").id()));
+    let reaped = Diagnostic::ProfileReaped { profile: p, via: ReapTrigger::Immediate };
+    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
+    assert_eq!(harness.watch("Q").state(harness.now()), looking, "Q looks on");
 }
 
-// ───────────────────────────────────────────────────────────────────────
-// Watch-root parent case
-// ───────────────────────────────────────────────────────────────────────
-
+/// A watch whose anchor's parent's watch is refused loses its parent's claim, which lets that watch
+/// go, and keeps its anchor watched: the anchor's removal or rename goes unheard. Its detach then
+/// reaps it.
 #[test]
 fn watch_root_parent_claim_purged_then_reap_no_panic() {
-    let mut engine = Engine::new();
-    // Build a parent / anchor pair.
-    let parent = engine.tree_mut().ensure_root("var", ResourceRole::User);
-    engine.tree_mut().set_kind(parent, ResourceKind::Dir);
-    let anchor = engine
-        .tree_mut()
-        .ensure_child(parent, "log", ResourceRole::User)
-        .expect("test live parent");
-    engine.tree_mut().set_kind(anchor, ResourceKind::Dir);
+    let mut harness = Harness::new(["/var/log/"]);
+    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("watch", "/var/log") });
+    harness.read("watch");
+    let profile = harness.watch("watch").profile();
+    assert_eq!(harness.watcher().held(), ["/var", "/var/log"]);
 
-    let t0 = Instant::now();
-    let (sub, profile) = attach(
-        &mut engine,
-        "watch",
-        SubAttachAnchor::Resource(anchor),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        t0,
+    harness.refuse_next("/var", PRESSURE);
+    let overflow = harness.step(Input::SensorOverflow);
+
+    assert_eq!(purges(&overflow, ClaimKind::WatchRootParent), [profile]);
+    assert_eq!(
+        harness.watcher().held(),
+        ["/var/log"],
+        "the parent's watch let go, the anchor's kept"
     );
-    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), t0);
-    // The attach installed the watch-root parent claim; parent has +1 STRUCTURE.
-    assert_eq!(engine.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
-    assert_eq!(engine.tree().get(parent).unwrap().watch_demand(), 1);
-    assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
-
-    // Reject the kernel watch on the parent (not the anchor).
-    let purge_out = engine.step(refused(parent, PRESSURE), Instant::now());
-
-    // Parent's flag cleared on the Profile; anchor stays watched.
-    assert_eq!(engine.profiles().get(profile).unwrap().watch_root_parent(), None);
-    assert_eq!(engine.tree().get(parent).map_or(0, specter_core::Resource::watch_demand), 0);
-    assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
-
-    // Diagnostic surfaces.
-    assert!(
-        purge_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile: p, claim, resource, ..
-            } if *p == profile
-                && *claim == ClaimKind::WatchRootParent
-                && *resource == parent)),
-        "ProfileClaimPurged{{WatchRootParent}} emitted",
-    );
-
-    let _ = engine.step(Input::DetachSub(sub), Instant::now());
-    assert!(engine.profiles().get(profile).is_none(), "Profile reaped cleanly");
+    // The overflow's reseed, read: the watch rests before it detaches.
+    harness.read("watch");
+    let detach = harness.step(Input::DetachSub(harness.watch("watch").id()));
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
 }
 
-// ───────────────────────────────────────────────────────────────────────
-// Descent prefix case (regression-pinning the existing path)
-// ───────────────────────────────────────────────────────────────────────
-
+/// A descent whose prefix's watch is refused loses its prefix's claim and parks with no way back:
+/// its read in flight is cancelled, nothing is held that would hear its anchor appear, and the read's
+/// late answer is stale.
 #[test]
 fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
-    // Pending Profile with prefix=/foo. WatchOpRejected at /foo purges the descent. The Profile parks
-    // (`ProfileState::Parked`); operator restart is required to recover (no automatic recovery via
-    // parent's structure change because the parent watch failed).
-    let mut engine = Engine::new();
-    let foo = pre_place_dir(&mut engine, &["foo"]);
+    let mut harness = Harness::new(["/foo/"]);
+    harness.step(Input::AttachSub(request("watch", "/foo/bar")));
+    harness.read("watch");
+    // Its descent waits at `/foo` for `bar`, its read in flight.
+    let late = harness.request("watch").clone();
 
-    let (_, profile, attach_out) = attach_returning(
-        &mut engine,
-        "watch",
-        SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
-        SubtreeScan::builder().build(),
-        ClassSet::EMPTY,
-        MAX_SETTLE,
-        Instant::now(),
-    );
-    let initial_correlation = first_probe_correlation(&attach_out).expect("descent probe");
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)));
+    harness.refuse_next("/foo", PRESSURE);
+    let overflow = harness.step(Input::SensorOverflow);
 
-    // Reject the kernel watch on the descent prefix.
-    let purge_out = engine.step(refused(foo, PRESSURE), Instant::now());
-
-    // The descent's claim purged — the Profile parks (no recovery channel).
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Parked));
-    // Cancel + ProfileClaimPurged{DescentPrefix} surface.
-    assert!(
-        purge_out
-            .probe_ops()
-            .iter()
-            .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile)),
-        "in-flight descent probe cancelled",
-    );
-    assert!(
-        purge_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile: p, claim, resource, ..
-            } if *p == profile
-                && *claim == ClaimKind::DescentPrefix
-                && *resource == foo)),
-        "ProfileClaimPurged{{DescentPrefix}} emitted",
-    );
-
-    // Late ProbeResponse for the cancelled correlation drops cleanly.
-    let late = engine.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: profile,
-            correlation: initial_correlation,
-            outcome: ProbeOutcome::Vanished,
-        }),
-        Instant::now(),
-    );
-    assert!(late.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. })));
+    assert_eq!(purges(&overflow, ClaimKind::DescentPrefix), [late.owner()]);
+    let watch = harness.watch("watch");
+    assert_eq!(watch.state(harness.now()), WatchState::Parked { resumes_at: None });
+    assert!(!watch.is_probing(), "its read cancelled");
+    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
+    let response = ProbeResponse {
+        owner: late.owner(),
+        correlation: late.correlation(),
+        outcome: ProbeOutcome::Vanished,
+    };
+    let stale = harness.step(Input::ProbeResponse(response));
+    let line =
+        Diagnostic::StaleProbeResponse { owner: late.owner(), correlation: late.correlation() };
+    assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
 }
 
-// ───────────────────────────────────────────────────────────────────────
-// The slot's mark
-// ───────────────────────────────────────────────────────────────────────
-
 /// A refusal unbinds its slot and keeps a view's claim on it: the anchor's purge asks no narrowed
-/// union of the refused watch, the outer watch's entry stays claimed, and the next claim to arrive
-/// asks.
+/// union of the refused watch, the outer watch's entry stays claimed, so no let-go reaches the
+/// kernel, and the next claim to arrive asks.
 #[test]
 fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
-    let mut engine = Engine::new();
-    let w = pre_place_dir(&mut engine, &["p", "w"]);
-    let p = engine.tree().parent(w).expect("w's parent");
-    let scan = SubtreeScan::builder().build();
-    let start = Instant::now();
-    let _ = attach_seeded(
-        &mut engine,
-        "inner",
-        SubAttachAnchor::Resource(w),
-        scan.clone(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        &dir_snapshot(&[]),
-        start,
-    );
-    let (_, outer, at) = attach_seeded(
-        &mut engine,
-        "outer",
-        SubAttachAnchor::Resource(p),
-        scan.clone(),
-        ClassSet::STRUCTURE,
-        MAX_SETTLE,
-        &dir_snapshot_nested(&[("w", covered_at(2, &[]))]),
-        start,
-    );
+    let mut harness = Harness::new(["/p/w/"]);
+    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("inner", "/p/w") });
+    harness.read("inner");
+    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("outer", "/p") });
+    let inner = harness.watch("inner").profile();
 
-    let out = engine.step(refused(w, PRESSURE), at);
+    // The outer watch's first read claims `w`, widening its watch: the kernel refuses the widening.
+    harness.refuse_next("/p/w", PRESSURE);
+    let asked = harness.watcher().asks().len();
+    let read = harness.read("outer");
 
-    assert!(
-        !out.watch_ops
-            .iter()
-            .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == w)),
-        "no narrowed union is asked of the refused watch: {:?}",
-        out.watch_ops,
-    );
-    let claims: Vec<ContribKey> =
-        engine.tree().get(w).expect("the view holds w").contributions().keys().copied().collect();
-    assert_eq!(claims, [ContribKey::Descendant(outer)], "the view's claim stays");
-
-    let (_, late, attach) = attach_returning(
-        &mut engine,
-        "late",
-        SubAttachAnchor::Resource(w),
-        scan,
-        ClassSet::STRUCTURE,
-        MAX_SETTLE,
-        at,
-    );
-    assert!(
-        attach.watch_ops.iter().any(|op| matches!(
-            op,
-            WatchOp::Watch { resource, asker: Some(key), .. }
-                if *resource == w && *key == ContribKey::Anchor(late)
-        )),
-        "the next claim to arrive asks: {:?}",
-        attach.watch_ops,
-    );
-    let _ = engine.cancel_all_probes();
+    assert_eq!(purges(&read, ClaimKind::Anchor), [inner], "the anchor's purge");
+    assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "from rest");
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the refused ask, and no narrowing");
+    assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
+    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("late", "/p/w") });
+    assert_eq!(harness.watcher().asks().last(), Some(&Path::new("/p/w")), "the next claim asks");
 }
