@@ -131,7 +131,7 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
                 };
                 format!("{elapsed}{} #{nth}{forced} held {held}{view}{target}", who(name))
             }
-            Event::Rest { name, label } => format!("{elapsed}{} {}", who(name), state(*label)),
+            Event::Rest { name, label } => format!("{elapsed}{} {label}", who(name)),
             Event::Gone { name } => format!("{elapsed}{} gone", who(name)),
         })
         .collect();
@@ -153,16 +153,12 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
         let walking = if end.walking { ", walking" } else { "" };
         format!(
             "end{at}: {}{walking}{disk}; view {}; reference {}",
-            state(end.label),
+            end.label,
             side(&end.view),
             side(&end.reference),
         )
     }));
     lines
-}
-
-pub(super) fn state(label: StateLabel) -> String {
-    format!("{label:?}").to_lowercase()
 }
 
 /// A snapshot's label: what the engine holds of a tree.

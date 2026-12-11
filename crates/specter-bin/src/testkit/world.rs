@@ -711,8 +711,8 @@ impl World {
             if Some(label) == prior {
                 continue;
             }
-            let from = prior.map_or_else(|| "-".to_owned(), answer::state);
-            moves.push(format!("{} {from}->{}", tracked.name, answer::state(label)));
+            let from = prior.map_or("-", StateLabel::as_str);
+            moves.push(format!("{} {from}->{label}", tracked.name));
             if let Some(elapsed) = since_origin
                 && matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked)
             {
