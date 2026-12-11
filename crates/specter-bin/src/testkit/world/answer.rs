@@ -149,10 +149,10 @@ pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<
             }
             _ => String::new(),
         };
-        let at = if named { format!(" {}", end.name) } else { String::new() };
         let walking = if end.walking { ", walking" } else { "" };
         format!(
-            "end{at}: {}{walking}{disk}; view {}; reference {}",
+            "end{}: {}{walking}{disk}; view {}; reference {}",
+            who(&end.name),
             end.label,
             side(&end.view),
             side(&end.reference),
