@@ -2,7 +2,7 @@
 //! departure no mask filters, and each watch let go with the last claim on it — at a detach, a loss
 //! or a read.
 
-use super::path;
+use super::{chains, path};
 use specter_core::{
     ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, ProbeFailure,
     ProbeOutcome, ProbeRequest, ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest,
@@ -10,10 +10,10 @@ use specter_core::{
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, probe_response,
 };
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing `events`.
@@ -455,8 +455,8 @@ fn one_profiles_reap_leaves_the_other_its_watches() {
 /// Two watches of one directory, of a `content` and a `metadata` mask, share the watch of a directory
 /// in it. Removed, and read before its departure is heard, it is let go claim by claim: the content
 /// watch's read, which finds it gone, gives back its own claim alone, so the watch is asked for again
-/// under the other's mask, and that bind, finding nothing, tells the metadata watch, whose own read
-/// then lets it go.
+/// under the other's mask, and that bind, finding nothing, tells the metadata watch, whose look reads
+/// the listing that held it, its own name holding nothing to read, and whose read then lets it go.
 #[test]
 fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
@@ -483,6 +483,44 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
         released.diagnostics,
     );
     assert_ne!(harness.watch("metadata").label(), StateLabel::Idle, "whose burst opens on it");
+    harness.advance_to_read("metadata");
+    assert_eq!(chains(&harness, "metadata"), [Path::new("/src")], "read at the listing it left");
     harness.conclude("metadata");
     assert_eq!(harness.watcher().watched("/src/subdir"), None, "and whose read lets it go");
+}
+
+/// A watched directory's departure, heard at its own watch, is read at the listing that held it, as
+/// a bind's finding is: the event alone, with no word from that listing's watch, roots the look
+/// there.
+#[test]
+fn a_watched_directorys_departure_is_read_at_its_listing() {
+    let mut harness = Harness::new(["/w/d/"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().remove("/w/d");
+
+    harness.inject("/w/d", FsEvent::Gone(Departure::Removed));
+    harness.advance(Duration::ZERO);
+
+    assert_eq!(chains(&harness, "w"), [Path::new("/w")]);
+}
+
+/// A directory's departure, heard at its own watch, unbinds it before what waits there acts: the
+/// descent waiting at it climbs off and gives back its claim, asking no narrowed watch of a name
+/// that holds nothing, and the watch is let go with the last claim on it, the anchor's that left.
+#[test]
+fn a_departed_directory_is_asked_for_no_narrowed_watch() {
+    let mut harness = Harness::new(["/q/"]);
+    harness.attach(request("q", "/q", ClassSet::CONTENT));
+    harness.read("q");
+    harness.attach(request("deep", "/q/r/s", NO_EVENTS));
+    let widened = ClassSet::CONTENT | ClassSet::STRUCTURE;
+    assert_eq!(harness.watcher().watched("/q"), Some(widened), "the descent hears its listing");
+    harness.disk_mut().remove("/q");
+    let asked = harness.watcher().asks().len();
+
+    harness.inject("/q", FsEvent::Gone(Departure::Removed));
+
+    assert!(harness.watcher().asks()[asked..].is_empty(), "{:?}", harness.watcher().asks());
+    assert_eq!(harness.watcher().held(), ["/"], "q's watch let go");
 }

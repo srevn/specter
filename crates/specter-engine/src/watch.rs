@@ -548,21 +548,17 @@ mod tests {
     use crate::input::Input;
     use crate::output::StepOutput;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
-        answer_probe, attach_returning, attach_seeded, pre_place_dir, refused, verify_walk,
-        watch_response,
+        DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, refused, watch_response,
     };
-    use specter_core::testkit::{
-        anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, file_leaf, segment_observed,
-    };
+    use specter_core::testkit::file_leaf;
     use specter_core::{
-        ClassSet, ContribKey, Departure, DescentState, DescentWitness, Diagnostic, DirMetadata,
-        EntryKind, EntryStat, FsEvent, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId,
-        Resource, ResourceId, ResourceRole, Stamp, StateLabel, SubAttachAnchor, SubtreeScan, Tree,
+        ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
+        EntryStat, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource, ResourceId,
+        ResourceRole, Stamp, StateLabel, SubAttachAnchor, SubAttachRequest, Tree, TreeSnapshot,
         WatchOutcome,
     };
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant, UNIX_EPOCH};
+    use std::time::{Duration, UNIX_EPOCH};
 
     /// A regular file's stat, as the fixtures' leaves are read: size `size`, mtime the epoch.
     fn file(inode: u64, size: u64) -> EntryStat {
@@ -578,6 +574,11 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(secs),
             FsIdentity::synthetic(inode, 0),
         ))
+    }
+
+    /// The fixtures' watch `name` on `anchor`.
+    fn request(name: &str, anchor: &str) -> SubAttachRequest {
+        anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
     }
 
     fn label(engine: &Engine, profile: ProfileId) -> StateLabel {
@@ -629,116 +630,34 @@ mod tests {
         assert_eq!(ViewVerdict::identity(boundary, &dir(6, 0)), ViewVerdict::Other);
     }
 
-    /// A watch that stood vouches for the views on its slot, all but the asker's, which read its
-    /// entry before it asked: as bound, it draws nothing; moved, it is named itself for a read, and
-    /// opens a burst from rest.
-    #[test]
-    fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
-        let mut engine = Engine::new();
-        let w = pre_place_dir(&mut engine, &["w"]);
-        let (_, profile, at) = attach_seeded(
-            &mut engine,
-            "w",
-            SubAttachAnchor::Resource(w),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
-            Instant::now(),
-        );
-        let d = engine.tree().find(Some(w), "d").expect("the read holds d");
-        let kept = |stat| {
-            watch_response(d, Some(ContribKey::Descendant(profile)), WatchOutcome::Kept(stat))
-        };
-
-        let as_read = engine.step(kept(dir(2, 0)), at);
-        assert_eq!(not_as_read(&as_read), []);
-        assert_eq!(label(&engine, profile), StateLabel::Idle);
-
-        let moved = engine.step(kept(dir(2, 1)), at);
-        assert_eq!(not_as_read(&moved), [(profile, d)]);
-        assert_eq!(label(&engine, profile), StateLabel::Batching);
-
-        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
-        assert_eq!(walked.as_path(), Path::new("/w/d"), "the moved directory, read itself");
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// A new registration vouches for no read before it: every view on its slot is compared. An
-    /// anchor that finds another object under its name is lost, its descent born a witness; an entry
-    /// of an outer listing that does is named by that listing, which its walk then reads.
-    #[test]
-    fn a_placed_watch_compares_every_view_on_its_slot() {
-        let mut engine = Engine::new();
-        let w = pre_place_dir(&mut engine, &["p", "w"]);
-        let p = engine.tree().parent(w).expect("w's parent");
-        let scan = SubtreeScan::builder().build();
-        let start = Instant::now();
-        let (_, inner, _) = attach_seeded(
-            &mut engine,
-            "inner",
-            SubAttachAnchor::Resource(w),
-            scan.clone(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot(&[]),
-            start,
-        );
-        let (_, outer, at) = attach_seeded(
-            &mut engine,
-            "outer",
-            SubAttachAnchor::Resource(p),
-            scan,
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot_nested(&[("w", covered_at(2, &[]))]),
-            start,
-        );
-
-        let out = engine.step(watch_response(w, None, WatchOutcome::Placed(dir(9, 0))), at);
-
-        assert_eq!(label(&engine, inner), StateLabel::Pending, "the inner anchor is lost");
-        assert_eq!(
-            engine.descent_state(inner).map(DescentState::witness),
-            Some(DescentWitness::Appeared)
-        );
-        assert_eq!(not_as_read(&out), [(outer, w)]);
-        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the outer burst walks");
-        assert_eq!(walked.as_path(), Path::new("/p"), "the listing that held w");
-        let _ = engine.cancel_all_probes();
-    }
-
     /// An anchor's own read is compared as an entry's is: a file anchor bound as read draws nothing;
     /// moved, it is named itself, and opens a burst from rest; another file under its name is its
-    /// loss, the descent born a witness.
+    /// loss, the descent born a witness. No round places a watch on an anchor its Seed has read, so
+    /// each answer is stepped by hand.
     #[test]
     fn a_placed_watch_compares_a_file_anchors_own_read() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let _ = pre_place_dir(&mut engine, &["w"]);
-        let (_, profile, _) = attach_returning(
-            &mut engine,
-            "f",
-            SubAttachAnchor::Path(PathBuf::from("/w/f")),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::File)), now);
-        let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 7)), now);
-        assert_eq!(label(&engine, profile), StateLabel::Idle);
-        let anchor = engine.profiles().get(profile).expect("the watch's Profile").resource();
+        let mut harness = Harness::new(["/w/f"]);
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("f", "/w/f") });
+        harness.read("f");
+        let (profile, now) = (harness.watch("f").profile(), harness.now());
+        let mut engine = harness.into_engine();
+        let read = engine.profiles.get(profile).expect("at rest");
+        let (anchor, Some(TreeSnapshot::File(leaf))) = (read.resource(), read.view()) else {
+            panic!("a file anchor reads a leaf")
+        };
         let placed = |stat| watch_response(anchor, None, WatchOutcome::Placed(stat));
+        let stamp = leaf.stamp().expect("a regular file's");
 
-        let as_read = engine.step(placed(file(7, 0)), now);
+        let as_read = engine.step(placed(EntryStat::File { fs_id: leaf.fs_id(), stamp }), now);
         assert_eq!(not_as_read(&as_read), []);
 
-        let moved = engine.step(placed(file(7, 1)), now);
+        let written = Stamp::synthetic(stamp.size() + 1, UNIX_EPOCH);
+        let moved =
+            engine.step(placed(EntryStat::File { fs_id: leaf.fs_id(), stamp: written }), now);
         assert_eq!(not_as_read(&moved), [(profile, anchor)]);
         assert_eq!(label(&engine, profile), StateLabel::Batching);
 
-        let _ = engine.step(placed(file(8, 0)), now);
+        let _ = engine.step(placed(file(99, 0)), now);
         assert_eq!(label(&engine, profile), StateLabel::Pending);
         assert_eq!(
             engine.descent_state(profile).map(DescentState::witness),
@@ -749,44 +668,24 @@ mod tests {
 
     /// On a new registration, what waits at the slot for a watch looks again: a park whose parent
     /// the slot is descends anew. The descent that asked does not walk again: its walk went with
-    /// its ask.
+    /// its ask. The park's own claim on the parent holds its watch, so no round asks for it at the
+    /// descent's arrival, and the answer is stepped by hand.
     #[test]
     fn a_placed_watch_has_what_waits_at_its_slot_look_again_but_the_asker() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let a = pre_place_dir(&mut engine, &["q", "a"]);
-        let q = engine.tree().parent(a).expect("a's parent");
-        let scan = SubtreeScan::builder().build();
-        let (_, parked, _) = attach_returning(
-            &mut engine,
-            "parked",
-            SubAttachAnchor::Resource(a),
-            scan.clone(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        let _ = engine.step(refused(a, PRESSURE), now);
-        assert_eq!(label(&engine, parked), StateLabel::Parked);
-        let (_, asker, _) = attach_returning(
-            &mut engine,
-            "asker",
-            SubAttachAnchor::Path(PathBuf::from("/q/b/c")),
-            scan,
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
+        let mut harness = Harness::new(["/q/a/"]);
+        harness.refuse_next("/q/a", PRESSURE);
+        harness.attach(request("parked", "/q/a"));
+        assert_eq!(harness.watch("parked").label(), StateLabel::Parked);
+        // The park's descent kinded `/q`: the asker's begins there, its look in flight.
+        harness.step(Input::AttachSub(request("asker", "/q/b/c")));
+        let (parked, asker) = (harness.watch("parked").profile(), harness.watch("asker").profile());
+        let now = harness.now();
+        let mut engine = harness.into_engine();
         let walking = engine.pending_probe_for(asker).expect("the descent walks at q");
+        let q = engine.descent_state(asker).map(DescentState::current_prefix).expect("at q");
 
-        let _ = engine.step(
-            watch_response(
-                q,
-                Some(ContribKey::DescentPrefix(asker)),
-                WatchOutcome::Placed(dir(4, 0)),
-            ),
-            now,
-        );
+        let placed = WatchOutcome::Placed(dir(4, 0));
+        let _ = engine.step(watch_response(q, Some(ContribKey::DescentPrefix(asker)), placed), now);
 
         assert_eq!(label(&engine, parked), StateLabel::Pending, "the park descends anew from q");
         assert_eq!(engine.pending_probe_for(asker), Some(walking), "the asker's walk stands");
@@ -802,176 +701,13 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    /// A descent asks for its prefix's watch as it enters; nothing there is the prefix's departure,
-    /// which rewinds the descent at once — never the park a refusal takes.
-    #[test]
-    fn a_descent_whose_prefix_holds_nothing_rewinds() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let foo = pre_place_dir(&mut engine, &["foo"]);
-        let root = engine.tree().parent(foo).expect("foo hangs under the FS root");
-        let (_, profile, attach) = attach_returning(
-            &mut engine,
-            "guard",
-            SubAttachAnchor::Path(PathBuf::from("/foo/bar")),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        let asker = ContribKey::DescentPrefix(profile);
-        assert!(attach.watch_ops.iter().any(|op| matches!(
-            op,
-            WatchOp::Watch { resource, asker: Some(key), .. } if *resource == foo && *key == asker
-        )));
-
-        let out = engine.step(watch_response(foo, Some(asker), WatchOutcome::Vanished), now);
-
-        assert_eq!(engine.descent_state(profile).map(DescentState::current_prefix), Some(root));
-        assert!(!out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileParked { .. })));
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// A departure unbinds its slot before what waits there acts: the descent that rewinds off it,
-    /// beside a claim of another mask, asks no narrowed union of a watch on nothing.
-    #[test]
-    fn a_departure_unbinds_its_slot_before_what_waits_there_acts() {
-        let mut engine = Engine::new();
-        let q = pre_place_dir(&mut engine, &["q"]);
-        let scan = SubtreeScan::builder().build();
-        let (_, _, at) = attach_seeded(
-            &mut engine,
-            "q",
-            SubAttachAnchor::Resource(q),
-            scan.clone(),
-            ClassSet::CONTENT,
-            MAX_SETTLE,
-            &dir_snapshot(&[]),
-            Instant::now(),
-        );
-        let _ = attach_returning(
-            &mut engine,
-            "deep",
-            SubAttachAnchor::Path(PathBuf::from("/q/r/s")),
-            scan,
-            NO_EVENTS,
-            MAX_SETTLE,
-            at,
-        );
-
-        let out = engine
-            .step(Input::FsEvent { resource: q, event: FsEvent::Gone(Departure::Removed) }, at);
-
-        assert!(
-            !out.watch_ops
-                .iter()
-                .any(|op| matches!(op, WatchOp::Watch { resource, .. } if *resource == q)),
-            "{:?}",
-            out.watch_ops
-        );
-        assert!(
-            out.watch_ops
-                .iter()
-                .any(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == q)),
-            "the last claim's release lets the watch go: {:?}",
-            out.watch_ops
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// An anchor whose own watch finds nothing at its name is lost, whether its Seed has read or
-    /// not: its claim would otherwise rest on no watch. The loss is witnessed, as an observed loss
-    /// is.
-    #[test]
-    fn an_anchor_whose_watch_finds_nothing_is_lost_before_its_seed_reads() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let w = pre_place_dir(&mut engine, &["w"]);
-        let (_, profile, attach) = attach_returning(
-            &mut engine,
-            "w",
-            SubAttachAnchor::Resource(w),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        assert!(engine.pending_probe_for(profile).is_some(), "the Seed walks: nothing read yet");
-        let asker = ContribKey::Anchor(profile);
-        assert!(attach.watch_ops.iter().any(|op| matches!(
-            op,
-            WatchOp::Watch { resource, asker: Some(key), .. } if *resource == w && *key == asker
-        )));
-
-        let _ = engine.step(watch_response(w, Some(asker), WatchOutcome::Vanished), now);
-
-        assert_eq!(label(&engine, profile), StateLabel::Pending);
-        assert_eq!(
-            engine.descent_state(profile).map(DescentState::witness),
-            Some(DescentWitness::Appeared)
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// A watched directory that a bind finds gone is noted gone, and read at the listing that held
-    /// it: its own name holds nothing to read.
-    #[test]
-    fn a_watched_directory_found_gone_is_read_at_its_listing() {
-        let mut engine = Engine::new();
-        let w = pre_place_dir(&mut engine, &["w"]);
-        let (_, profile, at) = attach_seeded(
-            &mut engine,
-            "w",
-            SubAttachAnchor::Resource(w),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
-            Instant::now(),
-        );
-        let d = engine.tree().find(Some(w), "d").expect("the read holds d");
-
-        let out = engine.step(watch_response(d, None, WatchOutcome::Vanished), at);
-
-        assert_eq!(not_as_read(&out), [(profile, d)]);
-        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
-        assert_eq!(walked.as_path(), Path::new("/w"));
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// A watched directory's own departure is read at the listing that held it, as a bind's finding
-    /// is: the event alone, with no word from that listing's watch, roots the next walk there.
-    #[test]
-    fn a_watched_directorys_departure_is_read_at_its_listing() {
-        let mut engine = Engine::new();
-        let w = pre_place_dir(&mut engine, &["w"]);
-        let (_, _, at) = attach_seeded(
-            &mut engine,
-            "w",
-            SubAttachAnchor::Resource(w),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot_nested(&[("d", covered_at(2, &[]))]),
-            Instant::now(),
-        );
-        let d = engine.tree().find(Some(w), "d").expect("the read holds d");
-
-        let _ = engine
-            .step(Input::FsEvent { resource: d, event: FsEvent::Gone(Departure::Removed) }, at);
-
-        let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
-        assert_eq!(walked.as_path(), Path::new("/w"));
-        let _ = engine.cancel_all_probes();
-    }
-
     /// A refusal at a slot no claim holds — every claim let go since its ask was put — is said, and
     /// moves nothing: no claim to purge, no watch to ask for or let go. Here `/`, which a descent
     /// held and left behind on its way to the anchor.
     #[test]
     fn a_refusal_at_a_slot_no_claim_holds_is_said_and_moves_nothing() {
         let mut harness = Harness::new(["/p/w/"]);
-        harness.attach(anchor_request("w", SubAttachAnchor::Path(PathBuf::from("/p/w"))));
+        harness.attach(request("w", "/p/w"));
         harness.read("w");
         let (profile, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();
@@ -1029,70 +765,63 @@ mod tests {
         assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
     }
 
-    /// The round, over a watcher that answers from a stated disk.
+    /// The round's own order, as a step runs it over a watcher that answers from a stated disk: what
+    /// each answer does joins the step before its ops leave, an answer's asks are the next round's,
+    /// a round's are put in slot order, and the rounds end.
     mod round {
         use super::*;
         use crate::ProbeOp;
-        use crate::testkit::{
-            DiskWatcher, anchor_request, probe_requests, probes, seed_to_idle_with,
-        };
-        use specter_core::{ProbeRequest, SubRegistryDiff};
+        use crate::testkit::{DiskWatcher, probe_requests, probes};
+        use specter_core::{Departure, FsEvent, ProbeRequest};
 
-        /// No watch finds anything at its name: the disk holds nothing under `/`, and `/` itself is
-        /// answered empty. A descent rewinds a segment toward `/` at each answer, and at `/`, which
-        /// has no parent, it parks — once: the park is no carrier of the departure that made it, so
-        /// the round ends.
+        /// No watch finds anything at its name: a descent waiting at `/x/y` hears it leave, and the
+        /// round runs over a watcher of its own whose disk holds nothing, `/` answered empty as no
+        /// disk answers it. The descent rewinds a segment toward `/` at each answer, and at `/`,
+        /// which has no parent, it parks — once: the park is no carrier of the departure that made
+        /// it, so the round ends.
         #[test]
         fn the_round_ends_where_no_watch_finds_anything() {
-            let mut engine = Engine::new();
-            let now = Instant::now();
-            let _ = pre_place_dir(&mut engine, &["x", "y"]);
-            let (_, profile, mut out) = attach_returning(
-                &mut engine,
-                "a",
-                SubAttachAnchor::Path(PathBuf::from("/x/y/a")),
-                SubtreeScan::builder().build(),
-                NO_EVENTS,
-                MAX_SETTLE,
-                now,
-            );
+            let mut harness = Harness::new(["/x/y/"]);
+            harness.attach(request("a", "/x/y/a"));
+            let (profile, now) = (harness.watch("a").profile(), harness.now());
+            let mut engine = harness.into_engine();
+            let y =
+                engine.descent_state(profile).map(DescentState::current_prefix).expect("at /x/y");
+            let removed = FsEvent::Gone(Departure::Removed);
+            let mut out = engine.step(Input::FsEvent { resource: y, event: removed }, now);
             let mut watcher = DiskWatcher::new([]);
             watcher.answer_next("/", WatchOutcome::Vanished);
 
             engine.answer_watches(&mut watcher, now, &mut out);
 
             assert_eq!(label(&engine, profile), StateLabel::Parked);
-            assert_eq!(watcher.asks(), ["/x/y", "/x", "/"], "each found empty, once");
+            assert_eq!(watcher.asks(), ["/x", "/"], "each found empty, once");
             let _ = engine.cancel_all_probes();
         }
 
-        /// A round's asks are put in slot order, whichever answer made them: two descents whose
-        /// prefixes hold nothing rewind in one round, the first to the later slot, and the next round
-        /// asks for the earlier one first.
+        /// A round's asks are put in slot order, whichever answer made them. Two descents wait at
+        /// `/q/a` and `/r/b`, `/r`'s slot made before `/q`'s by a watch since detached; both removed
+        /// unheard, an overflow asks for both in one round, where each answer rewinds its descent
+        /// to the parent, `/q`'s rewind made first, and the next round asks for `/r` first.
         #[test]
         fn a_rounds_asks_are_put_in_slot_order() {
-            let mut engine = Engine::new();
-            let now = Instant::now();
-            let _ = pre_place_dir(&mut engine, &["r"]);
-            let _ = pre_place_dir(&mut engine, &["q", "a"]);
-            let _ = pre_place_dir(&mut engine, &["r", "b"]);
-            let descending =
-                |name, path| anchor_request(name, SubAttachAnchor::Path(PathBuf::from(path)));
-            let added = vec![descending("a", "/q/a/x"), descending("b", "/r/b/y")];
-            let mut out = engine.step(
-                Input::ConfigDiff(SubRegistryDiff { added, ..SubRegistryDiff::default() }),
-                now,
-            );
-            let mut watcher = DiskWatcher::new(["/q/", "/r/"]);
+            let mut harness = Harness::new(["/r/c/", "/q/a/", "/r/b/"]);
+            harness.attach(request("c", "/r/c"));
+            harness.read("c");
+            harness.attach(request("a", "/q/a/x"));
+            harness.attach(request("b", "/r/b/y"));
+            harness.step(Input::DetachSub(harness.watch("c").id()));
+            harness.disk_mut().remove("/q/a");
+            harness.disk_mut().remove("/r/b");
+            let asked = harness.watcher().asks().len();
 
-            engine.answer_watches(&mut watcher, now, &mut out);
+            harness.step(Input::SensorOverflow);
 
             assert_eq!(
-                watcher.asks(),
+                harness.watcher().asks()[asked..],
                 ["/q/a", "/r/b", "/r", "/q"],
                 "the rewind to /q is made first, /r asked first"
             );
-            let _ = engine.cancel_all_probes();
         }
 
         /// The step in which a descent finds its anchor asks for the anchor's watch beside the Seed's
@@ -1100,35 +829,20 @@ mod tests {
         /// the refusal does, which parks the watch and cancels the walk in its place.
         #[test]
         fn a_refused_anchors_walk_never_leaves() {
-            let mut engine = Engine::new();
-            let now = Instant::now();
-            let _ = pre_place_dir(&mut engine, &["w"]);
-            let (_, profile, mut attach) = attach_returning(
-                &mut engine,
-                "a",
-                SubAttachAnchor::Path(PathBuf::from("/w/a")),
-                SubtreeScan::builder().build(),
-                DEFAULT_EVENTS,
-                MAX_SETTLE,
-                now,
-            );
-            let mut watcher = DiskWatcher::new(["/w/a/"]);
-            engine.answer_watches(&mut watcher, now, &mut attach);
-            let mut found =
-                answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), now);
-            assert!(
-                matches!(
-                    found.watch_ops.as_slice(),
-                    [WatchOp::Watch { path, .. }] if **path == *Path::new("/w/a")
-                ),
-                "the anchor's watch is the step's one op: {:?}",
-                found.watch_ops,
-            );
-            assert!(probes(&found, profile), "the Seed's walk is emitted beside it");
-            watcher.answer_next("/w/a", WatchOutcome::Failed(PRESSURE));
+            let mut harness = Harness::new(["/w/a/"]);
+            harness.step(Input::AttachSub(SubAttachRequest {
+                events: DEFAULT_EVENTS,
+                ..request("a", "/w/a")
+            }));
+            // `/` lists `w`: the descent's look at `/w` in flight.
+            harness.read("a");
+            harness.refuse_next("/w/a", PRESSURE);
+            let asked = harness.watcher().asks().len();
 
-            engine.answer_watches(&mut watcher, now, &mut found);
+            let found = harness.read("a");
 
+            let profile = harness.watch("a").profile();
+            assert_eq!(harness.watcher().asks()[asked..], ["/w/a"], "the anchor's, the step's one");
             assert!(!probes(&found, profile), "the Seed's walk never leaves");
             assert!(
                 found
@@ -1137,32 +851,27 @@ mod tests {
                     .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile)),
                 "its cancel leaves in its place",
             );
-            assert_eq!(label(&engine, profile), StateLabel::Parked);
-            let _ = engine.cancel_all_probes();
+            assert_eq!(harness.watch("a").label(), StateLabel::Parked);
         }
 
         /// A descent asks for its prefix's watch beside its walk there. The disk holds nothing at
-        /// the prefix: the round takes in what the answer does before the walk leaves, which rewinds
-        /// the descent, so the walk the step hands on is the parent's.
+        /// the prefix by then, the look that found it answered as the disk stood before: the round
+        /// takes in what the answer does before the walk leaves, which rewinds the descent, so the
+        /// walk the step hands on is the parent's.
         #[test]
         fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
-            let mut engine = Engine::new();
-            let now = Instant::now();
-            let _ = pre_place_dir(&mut engine, &["w"]);
-            let (_, profile, mut attach) = attach_returning(
-                &mut engine,
-                "a",
-                SubAttachAnchor::Path(PathBuf::from("/w/a")),
-                SubtreeScan::builder().build(),
-                DEFAULT_EVENTS,
-                MAX_SETTLE,
-                now,
-            );
-            let mut watcher = DiskWatcher::new([]);
+            let mut harness = Harness::new(["/w/"]);
+            harness.step(Input::AttachSub(SubAttachRequest {
+                events: DEFAULT_EVENTS,
+                ..request("a", "/w/a")
+            }));
+            // The descent's look at `/`, answered with `w` there, as it stood before its removal.
+            let found = harness.disk().probe(harness.request("a"));
+            harness.disk_mut().remove("/w");
 
-            engine.answer_watches(&mut watcher, now, &mut attach);
+            let advanced = harness.answer("a", found);
 
-            let walks: Vec<&ProbeRequest> = probe_requests(&attach).collect();
+            let walks: Vec<&ProbeRequest> = probe_requests(&advanced).collect();
             assert!(
                 matches!(
                     walks.as_slice(),
@@ -1171,8 +880,7 @@ mod tests {
                 ),
                 "one walk, at the parent: {walks:?}",
             );
-            assert_eq!(label(&engine, profile), StateLabel::Pending);
-            let _ = engine.cancel_all_probes();
+            assert_eq!(harness.watch("a").label(), StateLabel::Pending);
         }
 
         /// An outer watch's first read widens what an inner watch's anchor and one of its files are
@@ -1183,80 +891,25 @@ mod tests {
         #[test]
         fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
             let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
-            let mut engine = Engine::new();
-            let now = Instant::now();
-            let mut watcher = DiskWatcher::new(["/p/w/f"]);
-            let w = pre_place_dir(&mut engine, &["p", "w"]);
-            let p = engine.tree().parent(w).expect("w's parent");
-            let (_, inner, attach) = attach_returning(
-                &mut engine,
-                "inner",
-                SubAttachAnchor::Resource(w),
-                SubtreeScan::builder().build(),
-                DEFAULT_EVENTS,
-                MAX_SETTLE,
-                now,
-            );
-            let seed = watcher.disk().probe(probe_requests(&attach).next().expect("its Seed"));
-            let _ = seed_to_idle_with(&mut engine, inner, seed, now);
-            let f = engine.tree().find(Some(w), "f").expect("the inner watch's read holds f");
-            let (_, outer, attach) = attach_returning(
-                &mut engine,
-                "outer",
-                SubAttachAnchor::Resource(p),
-                SubtreeScan::builder().build(),
-                outer_mask,
-                MAX_SETTLE,
-                now,
-            );
-            let read = watcher.disk().probe(probe_requests(&attach).next().expect("its Seed"));
-            let mut first_read = answer_probe(&mut engine, outer, read, now);
-            let asked: Vec<ResourceId> =
-                first_read.watch_ops.iter().map(WatchOp::resource).collect();
-            assert_eq!(asked, [w, f], "the round widens the inner anchor, then its file");
-            watcher.answer_next("/p/w", WatchOutcome::Failed(PRESSURE));
+            let mut harness = Harness::new(["/p/w/f"]);
+            harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("inner", "/p/w") });
+            harness.read("inner");
+            harness.attach(SubAttachRequest { events: outer_mask, ..request("outer", "/p") });
+            harness.refuse_next("/p/w", PRESSURE);
+            let asked = harness.watcher().asks().len();
 
-            engine.answer_watches(&mut watcher, now, &mut first_read);
+            harness.read("outer");
 
-            assert_eq!(label(&engine, inner), StateLabel::Parked);
-            assert_eq!(watcher.watched("/p/w"), None, "the refused anchor holds no watch");
             assert_eq!(
-                watcher.watched("/p/w/f"),
+                harness.watcher().asks()[asked..],
+                ["/p/w", "/p/w/f", "/p/w/f"],
+                "the round widens the inner anchor, then its file, and the next narrows the file"
+            );
+            assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
+            assert_eq!(
+                harness.watcher().watched("/p/w/f"),
                 Some(outer_mask),
                 "the file is watched for what the outer watch asks alone",
-            );
-            let _ = engine.cancel_all_probes();
-        }
-
-        /// A slot whose last claim goes is let go: the round puts the let-go to the watcher, which
-        /// held the watch until then.
-        #[test]
-        fn a_let_go_reaches_the_watcher() {
-            let mut engine = Engine::new();
-            let now = Instant::now();
-            let w = pre_place_dir(&mut engine, &["w"]);
-            let (sub, profile, mut attach) = attach_returning(
-                &mut engine,
-                "w",
-                SubAttachAnchor::Resource(w),
-                SubtreeScan::builder().build(),
-                NO_EVENTS,
-                MAX_SETTLE,
-                now,
-            );
-            let mut watcher = DiskWatcher::new(["/w/"]);
-            engine.answer_watches(&mut watcher, now, &mut attach);
-            let seed = watcher.disk().probe(probe_requests(&attach).next().expect("its Seed"));
-            let at = seed_to_idle_with(&mut engine, profile, seed, now);
-            assert!(watcher.watched("/w").is_some(), "the anchor holds its watch");
-            let mut detach = engine.step(Input::DetachSub(sub), at);
-
-            engine.answer_watches(&mut watcher, at, &mut detach);
-
-            assert!(
-                watcher.held().is_empty(),
-                "every watch the attach placed is let go: {:?}",
-                watcher.held()
             );
         }
     }

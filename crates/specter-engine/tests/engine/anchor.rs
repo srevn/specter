@@ -24,6 +24,29 @@ fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
     SubAttachRequest { events, ..anchor_request(name, anchor) }
 }
 
+/// An anchor whose own watch finds nothing at its name is lost, whether its Seed has read or not:
+/// its claim would otherwise rest on no watch. Here the look that found it is answered as the disk
+/// stood before its removal, so the watch its arrival asks for finds nothing. The loss is witnessed,
+/// as an observed one is: the watch looks for its anchor under its parent, and runs on its return.
+#[test]
+fn an_anchor_whose_watch_finds_nothing_is_lost_before_its_seed_reads() {
+    let mut harness = Harness::new(["/w/"]);
+    harness.step(Input::AttachSub(request("w", "/w", DEFAULT_EVENTS)));
+    let found = harness.disk().probe(harness.request("w"));
+    harness.disk_mut().remove("/w");
+
+    harness.answer("w", found);
+
+    let looking = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("w").state(harness.now()), looking);
+    harness.read("w");
+    harness.disk_mut().create("/w/");
+    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.read("w");
+    let fired = harness.conclude("w");
+    assert_eq!(fired.effects().len(), 1, "its return runs: {:?}", fired.diagnostics);
+}
+
 /// A file anchor a directory took the place of is read as a directory once it is found again: the
 /// watch's first read stats a file, and the read its recovery sends walks the directory.
 #[test]

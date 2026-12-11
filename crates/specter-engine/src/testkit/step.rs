@@ -2,19 +2,19 @@
 //! alone: an [`Engine`] is stepped with no round, so a step's watch asks go unanswered, and its
 //! Profiles, Subs and slots are named by their numbers.
 
-use super::{SETTLE, anchor_request, discovery_request};
+use super::{SETTLE, discovery_request};
 use crate::{Engine, Input, ProbeOp, StepOutput};
-use specter_core::testkit::{proven, target_path};
+use specter_core::testkit::proven;
 use specter_core::{
-    ActiveBurst, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot, FS_ROOT_SEGMENT,
-    PreFirePhase, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubId,
-    SubtreeScan, TimerId, Tree, WatchFailure, WatchOutcome,
+    ActiveBurst, ContribKey, Deadline, Diagnostic, DirSnapshot, FS_ROOT_SEGMENT, PreFirePhase,
+    ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
+    ResourceId, ResourceKind, ResourceRole, SubAttachRequest, SubId, TimerId, Tree, WatchFailure,
+    WatchOutcome,
 };
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Blanket-drain every timer due at `at`, stepping each.
 ///
@@ -87,12 +87,6 @@ pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelati
     probe_requests(out).next().map(ProbeRequest::correlation)
 }
 
-/// The path the last read `out` sends targets ([`probe_requests`]).
-#[must_use]
-fn last_probe_path(out: &StepOutput) -> Option<PathBuf> {
-    probe_requests(out).next_back().map(|request| target_path(request).to_path_buf())
-}
-
 /// Read `id`'s `Active(PreFire(Batching))` settle-timer id, or panic with the actual state.
 ///
 /// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-Profile
@@ -141,33 +135,6 @@ fn attach_request(
     let sub = first_attached_sub(&out).expect("the request attached");
     let profile = profile_of(engine, sub);
     (sub, profile, out)
-}
-
-/// Attach a subtree-root Sub at `anchor`, returning the attach `StepOutput` too — for tests asserting
-/// on the attach step (probe present/absent, diagnostics).
-///
-/// The request is [`anchor_request`]'s, scanning `scan` under `events` and `max_settle`. `max_settle`
-/// is explicit, not defaulted: it folds into `config_hash`, so a distinct `max_settle` forks a
-/// distinct Profile — the multi-Profile fork tests rely on that.
-#[must_use]
-pub(crate) fn attach_returning(
-    engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
-    max_settle: Duration, at: Instant,
-) -> (SubId, ProfileId, StepOutput) {
-    let request = SubAttachRequest { scan, max_settle, events, ..anchor_request(name, anchor) };
-    attach_request(engine, request, at)
-}
-
-/// [`attach_returning`] then drive the fresh Seed burst to pinned `Idle`. Returns `(SubId, ProfileId,
-/// seed_done_instant)` — rebase later timelines strictly past `seed_done`.
-#[must_use]
-pub(crate) fn attach_seeded(
-    engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
-    max_settle: Duration, snapshot: &Arc<DirSnapshot>, start: Instant,
-) -> (SubId, ProfileId, Instant) {
-    let (sub, profile, _) = attach_returning(engine, name, anchor, scan, events, max_settle, start);
-    let done = seed_to_idle(engine, profile, snapshot, start);
-    (sub, profile, done)
 }
 
 /// Drive a fresh cold Seed burst for `profile` through its quiescence verdict to pinned `Idle`,
@@ -287,17 +254,4 @@ pub(crate) fn minted_subs_of(engine: &Engine, template: SubId) -> BTreeMap<Resou
             (anchor, sub)
         })
         .collect()
-}
-
-/// Step every timer due at `at`: where the last walk the steps emit is rooted, where one does — a
-/// burst's verify, its settle timer expired.
-#[must_use]
-pub(crate) fn verify_walk(engine: &mut Engine, at: Instant) -> Option<PathBuf> {
-    let mut walked = None;
-    while let Some(due) = engine.pop_expired(at) {
-        let out = engine
-            .step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
-        walked = last_probe_path(&out).or(walked);
-    }
-    walked
 }

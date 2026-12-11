@@ -1,15 +1,16 @@
 //! An overflow: the kernel lost what it would have said, so nothing a watch read before it stands.
 //! A watch at rest reseeds, a burst still proving its quiet reads its whole tree at once, in place,
-//! and a descent looks again; each bound watch no read would ask for again is asked for at once.
+//! and a descent looks again; each bound watch no read would ask for again is asked for at once,
+//! and each the reseed's commit asks for is compared, as it binds, with that read.
 
-use super::{path, reads_whole};
+use super::{chains, path, reads_whole};
 use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, ProbeRequest, StateLabel, SubAttachAnchor,
     SubAttachRequest, WatchFailure, WatchState,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use std::path::PathBuf;
+use specter_engine::{Input, StepOutput};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
@@ -131,4 +132,30 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
     harness.read("w");
     let fired = harness.conclude("w");
     assert_eq!(fired.effects().len(), 1, "the appearance runs: {:?}", fired.diagnostics);
+}
+
+/// The commit of a reseed's read asks again for each watch its view claims, and a watch that stood
+/// vouches for every change since it was asked but the read that claim made before asking, which
+/// its bind is compared with: a directory as read draws nothing; one an entry was made in after the
+/// read was taken is named, and the burst it opens at rest reads it.
+#[test]
+fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
+    let mut harness = watching(["/w/d/"]);
+    let named = |out: &StepOutput| {
+        out.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }))
+    };
+    harness.step(Input::SensorOverflow);
+    let as_read = harness.read("w");
+    assert!(!named(&as_read), "{:?}", as_read.diagnostics);
+    assert_eq!(harness.watch("w").label(), StateLabel::Idle);
+
+    harness.step(Input::SensorOverflow);
+    let read = harness.disk().probe(harness.request("w"));
+    harness.disk_mut().create("/w/d/e");
+    let moved = harness.answer("w", read);
+
+    assert!(named(&moved), "{:?}", moved.diagnostics);
+    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst opens from rest");
+    harness.advance_to_read("w");
+    assert_eq!(chains(&harness, "w"), [Path::new("/w/d")], "the moved directory, read itself");
 }
