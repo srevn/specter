@@ -1513,39 +1513,24 @@ mod tests {
     use crate::probe::ProbeOp;
     use crate::testkit::{
         DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, first_probe_correlation,
-        probe_requests, probes,
+        probe_requests, probes, seed_to_idle,
     };
     use crate::watch::WatchOp;
     use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven};
     use specter_core::{
-        ActiveBurst, AnchorClaim, Baseline, BurstFinish, ClassSet, CorrelationId, Departure,
-        Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome, EntryKind,
-        FsEvent, PathScope, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState,
-        ProofAuthority, ResourceId, ResourceKind, StateLabel, SubAttachAnchor, SubAttachRequest,
-        SubParameters, TreeSnapshot,
+        AnchorClaim, Baseline, BurstFinish, ClassSet, CorrelationId, Departure, Diagnostic, Effect,
+        EffectCompletion, EffectKey, EffectOutcome, EntryKind, FsEvent, PathScope, ProbeFailure,
+        ProbeOutcome, ProbeResponse, ProfileState, ProofAuthority, ResourceId, ResourceKind,
+        StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, TreeSnapshot,
     };
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// `test-sub` on `/anchor`, hearing both classes of its tree's proof, its Seed's read in flight:
-    /// the engine handed over for the pure step, the watch's Profile and number, its anchor's slot,
-    /// and the instant it attached at.
-    fn engine_with_attached_sub()
-    -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
-        let mut harness = Harness::new(["/anchor/"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
-        let request = anchor_request("test-sub", anchor);
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
-        let watch = harness.watch("test-sub");
-        let (profile, sub, now) = (watch.profile(), watch.id(), harness.now());
-        let engine = harness.into_engine();
-        let resource = engine.profiles.get(profile).expect("attached").resource();
-        (engine, profile, sub, resource, now)
-    }
-
-    /// [`engine_with_attached_sub`] on `/`: an anchor no directory holds, so its loss parks it with
-    /// no parent to look for it under, and whose slot no read has kinded yet.
+    /// `test-sub` on `/`, hearing both classes of its tree's proof, its Seed's read in flight: the
+    /// engine handed over for the pure step, the watch's Profile and number, its anchor's slot, and
+    /// the instant it attached at. No directory holds `/`, so its loss parks it with no parent to
+    /// look for it under, and no read has kinded its slot yet.
     fn engine_with_root_sub()
     -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
         let mut harness = Harness::new([]);
@@ -1559,59 +1544,35 @@ mod tests {
         (engine, profile, sub, resource, now)
     }
 
-    /// Drive a fresh-attach cold Seed burst from `Active(PreFire(Verifying))` through its quiescence
-    /// verdict to pinned `Idle`, pinning against `snapshot`. After this, `Profile::view` and
-    /// `Profile.baseline` are set to `snapshot`.
-    ///
-    /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline,
-    /// so its answer is not sorted, its window is closed, and the fold reaches
-    /// `Stable(StableReason::Natural)` over a view equal to its baseline, which pins and finishes
-    /// to Idle. A Seed reads at its birth, so the helper answers that read directly — no Batching
-    /// settle expiry, no second read.
-    ///
-    /// Returns the pinning response's [`StepOutput`] so callers can assert the Seed-completion
-    /// emission (a first read runs nothing, so it is effect-empty).
-    fn complete_seed_burst_with(
-        engine: &mut Engine, profile: specter_core::ProfileId, snapshot: Arc<DirSnapshot>,
-    ) -> StepOutput {
-        let at = Instant::now();
-        let last = answer_probe(engine, profile, proven(snapshot), at);
-        assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
-            "one Authoritative Seed sample pins the baseline → Idle",
-        );
-        last
+    /// `test-sub` on `/anchor`, which holds `a`, hearing both classes of its tree's proof, its Seed's
+    /// read in flight.
+    fn seeding() -> Harness {
+        let mut harness = Harness::new(["/anchor/a"]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
+        let request = anchor_request("test-sub", anchor);
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        harness
     }
 
-    /// [`complete_seed_burst_with`] against an empty baseline — the common case for attach→Idle
-    /// setups that don't pin specific children.
-    fn complete_seed_burst(engine: &mut Engine, profile: specter_core::ProfileId) -> StepOutput {
-        complete_seed_burst_with(engine, profile, dir_snapshot(&[]))
+    /// [`seeding`] at rest, a write to `a` heard, and the closing read it rests for in flight.
+    fn reading() -> Harness {
+        let mut harness = seeding();
+        harness.read("test-sub");
+        harness.disk_mut().write("/anchor/a", 1);
+        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.advance_to_read("test-sub");
+        harness
     }
 
-    /// Assert every Seed — a pre-fire burst owing the whole subtree — is in
-    /// `Active(PreFire(Verifying))` with a probe in flight from its birth.
-    ///
-    /// Pure state projection over the whole `ProfileMap`: `start_seed_burst` puts every Seed in
-    /// `Verifying` at its birth with its probe in flight, so this helper does not advance time. For
-    /// the full Seed pin use [`complete_seed_burst`].
-    fn assert_seed_verifying(engine: &Engine) {
-        let profiles: Vec<_> = engine.profiles.iter().map(|(profile, _)| profile).collect();
-        for profile in profiles {
-            let Some(live) = engine.profiles.get(profile) else {
-                continue;
-            };
-            let ProfileState::Active(ActiveBurst::PreFire(burst), _) = live.state() else {
-                continue;
-            };
-            if matches!(burst.owed, PathScope::Whole) {
-                assert!(
-                    matches!(burst.phase, PreFirePhase::Verifying { .. }),
-                    "a Seed reads at its birth: expected Verifying, got {:?}",
-                    burst.phase,
-                );
-            }
-        }
+    /// [`reading`]'s run, its command having written `a` again: the read after it in flight.
+    fn rebasing() -> Harness {
+        let mut harness = reading();
+        let fired = harness.conclude("test-sub");
+        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        harness.disk_mut().write("/anchor/a", 2);
+        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+        harness
     }
 
     // ---- a first answer kinds the anchor ----
@@ -1748,7 +1709,6 @@ mod tests {
     fn probe_response_seed_vanished_parks_and_diagnoses() {
         let (mut engine, profile, _sub, _resource, now) = engine_with_root_sub();
         // Answer the Seed's read at its birth Vanished — a terminal outcome regardless of verdict.
-        assert_seed_verifying(&engine);
         let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, now + SETTLE);
         let live = engine.profiles.get(profile).unwrap();
         // Root anchor — no recovery parent, so the observed-loss wrapper's fallback parks.
@@ -1762,10 +1722,9 @@ mod tests {
 
     #[test]
     fn fs_event_removed_at_anchor_active_terminates() {
-        let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
-        complete_seed_burst(&mut engine, profile);
+        let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
+        let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         // Drive a Standard burst: a listing's change, all a directory raises.
-        let now = Instant::now();
         engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
@@ -1801,16 +1760,14 @@ mod tests {
         // — while the baseline stays, for the anchor's return to be measured against. This root
         // anchor has no recovery parent, so the loss wrapper's fallback parks the Profile; the
         // `Parked` state is what the event-scan recovery arm selects on later activity at the slot.
-        let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
-        complete_seed_burst(&mut engine, profile);
+        let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
+        let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
         assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
         assert!(engine.profiles.get(profile).unwrap().view().is_some());
 
-        let _ = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-            Instant::now(),
-        );
+        let _ = engine
+            .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
 
         // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
         assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Parked));
@@ -1836,8 +1793,8 @@ mod tests {
         // `classify_event_carriers` runs on every covering scan here (and across the whole suite),
         // so a desync panics in debug regardless of the explicit asserts below — this test pins the
         // *implication* and the loss balance the tripwire alone does not state.
-        let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
-        complete_seed_burst(&mut engine, profile);
+        let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
+        let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
 
         let empty =
             |e: &Engine, resource: ResourceId| e.classify_event_carriers(resource).is_empty();
@@ -1860,10 +1817,8 @@ mod tests {
         // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor
         // has no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that
         // must move the count 0 → 1.
-        engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-            Instant::now(),
-        );
+        engine
+            .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
 
         {
             let live = engine.profiles().get(profile).unwrap();
@@ -1929,7 +1884,9 @@ mod tests {
     /// reap left to the burst's end.
     #[test]
     fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
-        let (mut engine, profile, sub, _root, _) = engine_with_attached_sub();
+        let harness = seeding();
+        let (profile, sub) = (harness.watch("test-sub").profile(), harness.watch("test-sub").id());
+        let mut engine = harness.into_engine();
         let walk = engine
             .pending_probe_for(profile)
             .expect("fixture: a Seed's walk is in flight from its birth");
@@ -2020,37 +1977,6 @@ mod tests {
     // (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the kind-clear cannot
     // regress at any one of them without a test failure.
 
-    /// `test-sub` on `/anchor`, which holds `a`, hearing both classes of its tree's proof, its Seed's
-    /// read in flight.
-    fn seeding() -> Harness {
-        let mut harness = Harness::new(["/anchor/a"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
-        let request = anchor_request("test-sub", anchor);
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
-        harness
-    }
-
-    /// [`seeding`] at rest, a write to `a` heard, and the closing read it rests for in flight.
-    fn reading() -> Harness {
-        let mut harness = seeding();
-        harness.read("test-sub");
-        harness.disk_mut().write("/anchor/a", 1);
-        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        harness.advance_to_read("test-sub");
-        harness
-    }
-
-    /// [`reading`]'s run, its command having written `a` again: the read after it in flight.
-    fn rebasing() -> Harness {
-        let mut harness = reading();
-        let fired = harness.conclude("test-sub");
-        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-        harness.disk_mut().write("/anchor/a", 2);
-        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
-        harness
-    }
-
     /// The kind `test-sub`'s Profile holds of its anchor.
     fn kind(harness: &Harness) -> Option<ResourceKind> {
         let profile = harness.watch("test-sub").profile();
@@ -2124,13 +2050,13 @@ mod tests {
     /// otherwise silently break the burst-end pathway.
     #[test]
     fn lose_anchor_was_active_pre_helper_ordering() {
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-        // Re-enter Active by injecting an FsEvent → Standard Batching.
-        let _ = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            Instant::now(),
-        );
+        let mut harness = seeding();
+        harness.read("test-sub");
+        // Re-enter Active: a write heard at `a` opens a Standard burst, resting for its read.
+        harness.disk_mut().write("/anchor/a", 1);
+        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
+        let profile = harness.watch("test-sub").profile();
+        let mut engine = harness.into_engine();
         assert!(
             matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
             "harness pre-condition: Profile is Active",
