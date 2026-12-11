@@ -1056,4 +1056,15 @@ mod tests {
         );
         assert!(!trace.iter().any(|line| line.starts_with("1000 event ")));
     }
+
+    /// The scenario ends in the instant the append's first read is sent: its end says the walk out.
+    #[test]
+    fn an_end_says_a_walk_still_out() {
+        append().until(2000).run().pins(
+            "
+            4 idle
+            end: verifying, walking; disk {log=2}; view {log=1}; reference {log=1}
+            ",
+        );
+    }
 }
