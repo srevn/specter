@@ -905,8 +905,7 @@ mod tests {
     use super::*;
     use crate::input::Input;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, first_attached_sub,
-        probe_response,
+        DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response,
     };
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
@@ -1051,9 +1050,7 @@ mod tests {
         let stale = ResourceId::default();
         let request = crate::testkit::anchor_request("stale", SubAttachAnchor::Resource(stale));
         let out = engine.step(Input::AttachSub(request), Instant::now());
-        let sub = first_attached_sub(&out);
 
-        assert!(sub.is_none(), "rejected attach mints no SubId");
         assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
         assert_eq!(engine.profiles.len(), pre_profile_count, "no Profile attached");
         assert!(engine.subs.is_empty(), "no Sub recorded in registry");

@@ -355,9 +355,8 @@ mod tests {
     //! Dir view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
-    use crate::Engine;
     use crate::output::StepOutput;
-    use crate::testkit::{attach_discovery, minted_subs_of, pre_place_dir};
+    use crate::testkit::{Harness, discovery_request};
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
@@ -366,7 +365,6 @@ mod tests {
         Tree, UnwatchableKind,
     };
     use std::path::Path;
-    use std::time::Instant;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
     fn anchored() -> (Tree, ResourceId) {
@@ -491,10 +489,11 @@ mod tests {
     /// mints enumerations, not a storm of appearances.
     #[test]
     fn reconcile_without_dir_view_mints_nothing() {
-        let mut engine = Engine::new();
-        pre_place_dir(&mut engine, &["srv"]);
-        let now = Instant::now();
-        let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*", now);
+        let mut harness = Harness::new(["/srv/"]);
+        harness.attach(discovery_request("disc", "/srv/*"));
+        let template = harness.watch("disc");
+        let (sub, profile, now) = (template.id(), template.profile(), harness.now());
+        let mut engine = harness.into_engine();
 
         let mut out = StepOutput::default();
         engine.reconcile_matches(profile, now, &mut out);
@@ -503,9 +502,9 @@ mod tests {
             "no termini ⇒ no mints, no narration; got {:?}",
             out.diagnostics,
         );
-        assert!(minted_subs_of(&engine, sub).is_empty(), "nothing minted");
+        assert_eq!(engine.subs.minted(sub).len(), 0, "nothing minted");
         assert_eq!(
-            engine.subs().get(sub).unwrap().mint_state().unwrap().miss(),
+            engine.subs.get(sub).unwrap().mint_state().unwrap().miss(),
             MintEntry::Enumerated,
             "an early-returned pass walked nothing — the enumeration stays open",
         );

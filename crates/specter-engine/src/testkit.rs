@@ -15,9 +15,8 @@ mod step;
 pub use harness::{Disk, DiskWatcher, Harness, probe_response};
 #[cfg(test)]
 pub(crate) use step::{
-    answer_probe, attach_discovery, conclude_with, deadline_timer, drain_due, first_attached_sub,
-    first_probe_correlation, minted_subs_of, pre_place_dir, probe_requests, probes, refused,
-    seed_to_idle, seed_to_idle_with, settle_timer, watch_response,
+    answer_probe, conclude_with, deadline_timer, drain_due, first_probe_correlation,
+    probe_requests, probes, refused, seed_to_idle, seed_to_idle_with, settle_timer, watch_response,
 };
 
 use specter_core::{

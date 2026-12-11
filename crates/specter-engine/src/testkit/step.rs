@@ -1,18 +1,15 @@
 //! The drivers of the pure step and the readers of what it hands back, for the crate's unit tests
 //! alone: an [`Engine`] is stepped with no round, so a step's watch asks go unanswered, and its
-//! Profiles, Subs and slots are named by their numbers.
+//! Profiles and slots are named by their numbers.
 
-use super::{SETTLE, discovery_request};
+use super::SETTLE;
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
-    ActiveBurst, ContribKey, Deadline, Diagnostic, DirSnapshot, FS_ROOT_SEGMENT, PreFirePhase,
-    ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState,
-    ResourceId, ResourceKind, ResourceRole, SubAttachRequest, SubId, TimerId, Tree, WatchFailure,
-    WatchOutcome,
+    ActiveBurst, ContribKey, Deadline, Diagnostic, DirSnapshot, PreFirePhase, ProbeCorrelation,
+    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId, TimerId,
+    WatchFailure, WatchOutcome,
 };
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -61,12 +58,6 @@ pub(crate) const fn refused(resource: ResourceId, failure: WatchFailure) -> Inpu
     watch_response(resource, None, WatchOutcome::Failed(failure))
 }
 
-/// `SubId` → its `ProfileId` via the public registry.
-#[must_use]
-fn profile_of(engine: &Engine, sub: SubId) -> ProfileId {
-    engine.subs().get(sub).expect("sub present").profile()
-}
-
 /// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.
 pub(crate) fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item = &ProbeRequest> {
     out.probe_ops().iter().filter_map(|op| match op {
@@ -112,29 +103,6 @@ pub(crate) fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
             profile.state()
         ),
     }
-}
-
-/// First [`SubId`] minted by a [`Diagnostic::SubAttached`].
-///
-/// Returns `None` if no such diagnostic is present — i.e., the attach was rejected at the path gate
-/// ([`Diagnostic::AttachPathInvalid`]) or the output is from a non-attach step.
-#[must_use]
-pub(crate) fn first_attached_sub(out: &StepOutput) -> Option<SubId> {
-    out.diagnostics.iter().find_map(|d| match d {
-        Diagnostic::SubAttached { sub, .. } => Some(sub.id),
-        _ => None,
-    })
-}
-
-/// Step `request` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
-#[must_use]
-fn attach_request(
-    engine: &mut Engine, request: SubAttachRequest, at: Instant,
-) -> (SubId, ProfileId, StepOutput) {
-    let out = engine.step(Input::AttachSub(request), at);
-    let sub = first_attached_sub(&out).expect("the request attached");
-    let profile = profile_of(engine, sub);
-    (sub, profile, out)
 }
 
 /// Drive a fresh cold Seed burst for `profile` through its quiescence verdict to pinned `Idle`,
@@ -205,53 +173,4 @@ pub(crate) fn conclude_with(
         }
     }
     panic!("conclude_with: {profile:?}'s burst kept reopening");
-}
-
-/// Pre-place a chain of `Dir` slots (FS-root through `segments`, its leaf `User`-roled), returning
-/// the leaf.
-///
-/// Every real (non-root) segment is classified `Dir`, so the chain models directories the engine
-/// has already discovered on disk — each slot reads [`specter_core::Resource::is_disk_observed`],
-/// not as a never-observed scaffold. The FS-root stays the `Unknown` wildcard the bootstrap intends.
-/// Kinding only the leaf would leave intermediates looking unobserved, so a `Path` attach over them
-/// would descend from `/` rather than the pre-placed prefix.
-pub(crate) fn pre_place_dir(engine: &mut Engine, segments: &[&str]) -> ResourceId {
-    let path = Tree::parse_attach_path(&Path::new(FS_ROOT_SEGMENT).join(segments.join("/")))
-        .expect("an absolute fixture");
-    let leaf = engine.tree_mut().ensure_path(&path, ResourceRole::User);
-    let mut current = leaf;
-    while let Some(parent) = engine.tree().parent(current) {
-        engine.tree_mut().set_kind(current, ResourceKind::Dir);
-        current = parent;
-    }
-    leaf
-}
-
-/// Attach the fixture template ([`discovery_request`]) for `pattern`.
-///
-/// It anchors at the pattern's literal prefix: one the fixture pre-placed ([`pre_place_dir`])
-/// resolves at once, any other descends.
-#[must_use]
-pub(crate) fn attach_discovery(
-    engine: &mut Engine, name: &str, pattern: &str, at: Instant,
-) -> (SubId, ProfileId) {
-    let (sub, profile, _) = attach_request(engine, discovery_request(name, pattern), at);
-    (sub, profile)
-}
-
-/// The Subs `template` minted, keyed by each one's anchor slot.
-#[must_use]
-pub(crate) fn minted_subs_of(engine: &Engine, template: SubId) -> BTreeMap<ResourceId, SubId> {
-    engine
-        .subs()
-        .minted(template)
-        .map(|sub| {
-            let anchor = engine
-                .profiles()
-                .get(profile_of(engine, sub))
-                .expect("a live minted Sub's Profile is live")
-                .resource();
-            (anchor, sub)
-        })
-        .collect()
 }
