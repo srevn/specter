@@ -1007,63 +1007,26 @@ mod tests {
         assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
     }
 
-    /// The round, over a watcher a test scripts.
+    /// The round, over a watcher that answers from a stated disk.
     mod round {
         use super::*;
         use crate::ProbeOp;
-        use crate::testkit::{anchor_request, attach, probe_requests, probes, seed_to_idle};
-        use specter_core::testkit::{leaf, proven};
-        use specter_core::{ProbeRequest, SubRegistryDiff, Watcher};
-        use std::collections::{BTreeMap, VecDeque};
+        use crate::testkit::{
+            DiskWatcher, anchor_request, attach, probe_requests, probes, seed_to_idle,
+        };
+        use specter_core::testkit::{covered, dir_snapshot_nested_at, leaf, proven};
+        use specter_core::{ProbeRequest, SubRegistryDiff};
         use std::sync::Arc;
 
-        /// A watcher as a test scripts it: each ask answered by the next outcome set for it, else
-        /// kept where it holds the slot and placed where it does not, with the stat served at the
-        /// ask's path or a directory's at the zero identity, the root `dir_snapshot` lists under.
-        /// Only a kept or placed watch holds its slot; what it holds, and the slots it was asked to
-        /// watch, are read back.
-        #[derive(Default)]
-        struct MockWatcher {
-            answers: VecDeque<WatchOutcome>,
-            stats: BTreeMap<PathBuf, EntryStat>,
-            held: BTreeMap<ResourceId, ClassSet>,
-            asked: Vec<ResourceId>,
-        }
-
-        impl Watcher for MockWatcher {
-            fn watch(
-                &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
-            ) -> WatchOutcome {
-                self.asked.push(resource);
-                let stat = self.stats.get(path.as_ref()).copied().unwrap_or_else(|| dir(0, 0));
-                let outcome = self.answers.pop_front().unwrap_or_else(|| {
-                    if self.held.contains_key(&resource) {
-                        WatchOutcome::Kept(stat)
-                    } else {
-                        WatchOutcome::Placed(stat)
-                    }
-                });
-                if let WatchOutcome::Kept(_) | WatchOutcome::Placed(_) = outcome {
-                    self.held.insert(resource, events);
-                }
-                outcome
-            }
-
-            fn unwatch(&mut self, resource: ResourceId) {
-                self.held.remove(&resource);
-            }
-        }
-
-        /// Every watch finds nothing at its name. A descent rewinds a segment toward `/` at each
-        /// answer, and at `/`, which has no parent, it parks — once: the park is no carrier of the
-        /// departure that made it, so the round ends with answers to spare.
+        /// No watch finds anything at its name: the disk holds nothing under `/`, and `/` itself is
+        /// answered empty. A descent rewinds a segment toward `/` at each answer, and at `/`, which
+        /// has no parent, it parks — once: the park is no carrier of the departure that made it, so
+        /// the round ends.
         #[test]
         fn the_round_ends_where_no_watch_finds_anything() {
             let mut engine = Engine::new();
             let now = Instant::now();
-            let y = pre_place_dir(&mut engine, &["x", "y"]);
-            let x = engine.tree().parent(y).expect("y's parent");
-            let root = engine.tree().parent(x).expect("x's parent");
+            let _ = pre_place_dir(&mut engine, &["x", "y"]);
             let (_, profile, mut out) = attach_returning(
                 &mut engine,
                 "a",
@@ -1073,15 +1036,13 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let mut watcher = MockWatcher {
-                answers: VecDeque::from([WatchOutcome::Vanished; 16]),
-                ..MockWatcher::default()
-            };
+            let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
+            watcher.answer_next("/", WatchOutcome::Vanished);
 
             engine.answer_watches(&mut watcher, now, &mut out);
 
             assert_eq!(label(&engine, profile), StateLabel::Parked);
-            assert_eq!(watcher.asked, [y, x, root], "y, x and `/` each found empty, once");
+            assert_eq!(watcher.asks(), ["/x/y", "/x", "/"], "each found empty, once");
             let _ = engine.cancel_all_probes();
         }
 
@@ -1092,10 +1053,9 @@ mod tests {
         fn a_rounds_asks_are_put_in_slot_order() {
             let mut engine = Engine::new();
             let now = Instant::now();
-            let r = pre_place_dir(&mut engine, &["r"]);
-            let a = pre_place_dir(&mut engine, &["q", "a"]);
-            let q = engine.tree().parent(a).expect("a's parent");
-            let b = pre_place_dir(&mut engine, &["r", "b"]);
+            let _ = pre_place_dir(&mut engine, &["r"]);
+            let _ = pre_place_dir(&mut engine, &["q", "a"]);
+            let _ = pre_place_dir(&mut engine, &["r", "b"]);
             let descending =
                 |name, path| anchor_request(name, SubAttachAnchor::Path(PathBuf::from(path)));
             let added = vec![descending("a", "/q/a/x"), descending("b", "/r/b/y")];
@@ -1103,14 +1063,17 @@ mod tests {
                 Input::ConfigDiff(SubRegistryDiff { added, ..SubRegistryDiff::default() }),
                 now,
             );
-            let mut watcher = MockWatcher {
-                answers: VecDeque::from([WatchOutcome::Vanished; 2]),
-                ..MockWatcher::default()
-            };
+            let disk =
+                dir_snapshot_nested_at(1, &[("q", covered_at(2, &[])), ("r", covered_at(3, &[]))]);
+            let mut watcher = DiskWatcher::new(disk);
 
             engine.answer_watches(&mut watcher, now, &mut out);
 
-            assert_eq!(watcher.asked, [a, b, r, q], "the rewind to q is made first, r asked first");
+            assert_eq!(
+                watcher.asks(),
+                ["/q/a", "/r/b", "/r", "/q"],
+                "the rewind to /q is made first, /r asked first"
+            );
             let _ = engine.cancel_all_probes();
         }
 
@@ -1131,21 +1094,22 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let mut watcher = MockWatcher::default();
+            let disk =
+                dir_snapshot_nested_at(1, &[("w", covered_at(2, &[("a", covered_at(3, &[]))]))]);
+            let mut watcher = DiskWatcher::new(disk);
             engine.answer_watches(&mut watcher, now, &mut attach);
             let mut found =
                 answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), now);
-            let anchor = engine.profiles().get(profile).expect("the watch's Profile").resource();
             assert!(
                 matches!(
                     found.watch_ops.as_slice(),
-                    [WatchOp::Watch { resource, .. }] if *resource == anchor
+                    [WatchOp::Watch { path, .. }] if **path == *Path::new("/w/a")
                 ),
                 "the anchor's watch is the step's one op: {:?}",
                 found.watch_ops,
             );
             assert!(probes(&found, profile), "the Seed's walk is emitted beside it");
-            watcher.answers.push_back(WatchOutcome::Failed(PRESSURE));
+            watcher.answer_next("/w/a", WatchOutcome::Failed(PRESSURE));
 
             engine.answer_watches(&mut watcher, now, &mut found);
 
@@ -1161,9 +1125,9 @@ mod tests {
             let _ = engine.cancel_all_probes();
         }
 
-        /// A descent asks for its prefix's watch beside its walk there. The watcher finds nothing
-        /// at the prefix: the round takes in what the answer does before the walk leaves, which
-        /// rewinds the descent, so the walk the step hands on is the parent's.
+        /// A descent asks for its prefix's watch beside its walk there. The disk holds nothing at
+        /// the prefix: the round takes in what the answer does before the walk leaves, which rewinds
+        /// the descent, so the walk the step hands on is the parent's.
         #[test]
         fn a_descent_whose_prefix_holds_nothing_walks_from_its_parent() {
             let mut engine = Engine::new();
@@ -1178,10 +1142,7 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let mut watcher = MockWatcher {
-                answers: VecDeque::from([WatchOutcome::Vanished]),
-                ..MockWatcher::default()
-            };
+            let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
 
             engine.answer_watches(&mut watcher, now, &mut attach);
 
@@ -1230,25 +1191,24 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let read =
-                dir_snapshot_nested(&[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))]);
-            let mut first_read = answer_probe(&mut engine, outer, proven(read), now);
+            let read = dir_snapshot_nested_at(
+                3,
+                &[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))],
+            );
+            let mut first_read = answer_probe(&mut engine, outer, proven(Arc::clone(&read)), now);
             let asked: Vec<ResourceId> =
                 first_read.watch_ops.iter().map(WatchOp::resource).collect();
             assert_eq!(asked, [w, f], "the round widens the inner anchor, then its file");
-            let mut watcher = MockWatcher {
-                answers: VecDeque::from([WatchOutcome::Failed(PRESSURE)]),
-                stats: BTreeMap::from([(PathBuf::from("/p/w/f"), file(7, 0))]),
-                ..MockWatcher::default()
-            };
+            let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[("p", covered(read))]));
+            watcher.answer_next("/p/w", WatchOutcome::Failed(PRESSURE));
 
             engine.answer_watches(&mut watcher, now, &mut first_read);
 
             assert_eq!(label(&engine, inner), StateLabel::Parked);
-            assert!(!watcher.held.contains_key(&w), "the refused anchor holds no watch");
+            assert_eq!(watcher.watched("/p/w"), None, "the refused anchor holds no watch");
             assert_eq!(
-                watcher.held.get(&f),
-                Some(&outer_mask),
+                watcher.watched("/p/w/f"),
+                Some(outer_mask),
                 "the file is watched for what the outer watch asks alone",
             );
             let _ = engine.cancel_all_probes();
@@ -1270,18 +1230,20 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let mut watcher = MockWatcher::default();
+            let listing = dir_snapshot_nested_at(2, &[]);
+            let disk = dir_snapshot_nested_at(1, &[("w", covered(Arc::clone(&listing)))]);
+            let mut watcher = DiskWatcher::new(disk);
             engine.answer_watches(&mut watcher, now, &mut attach);
-            let at = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-            assert!(watcher.held.contains_key(&w), "the anchor holds its watch");
+            let at = seed_to_idle(&mut engine, profile, &listing, now);
+            assert!(watcher.watched("/w").is_some(), "the anchor holds its watch");
             let mut detach = engine.step(Input::DetachSub(sub), at);
 
             engine.answer_watches(&mut watcher, at, &mut detach);
 
             assert!(
-                watcher.held.is_empty(),
+                watcher.held().is_empty(),
                 "every watch the attach placed is let go: {:?}",
-                watcher.held
+                watcher.held()
             );
         }
     }

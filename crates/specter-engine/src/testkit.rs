@@ -1,4 +1,5 @@
-//! Engine-driving test harness.
+//! The engine's test fixtures: the functions that drive an `Engine` a step at a time, and
+//! [`DiskWatcher`], the watcher over one stated disk a step's round is lent.
 //!
 //! Gated behind the `testkit` feature. Written against the **public** `Engine` surface only, so one
 //! body serves both the integration suite (`tests/engine/`) and the inline unit tests — touching no
@@ -8,6 +9,10 @@
 //! Discipline: a fn drives the engine and returns what its caller reads next; it asserts only what
 //! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
 //! test's claim stay at the call site — the harness drives, the test proves.
+
+pub mod harness;
+
+pub use harness::DiskWatcher;
 
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::{proven, target_path};
