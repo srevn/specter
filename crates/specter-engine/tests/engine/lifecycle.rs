@@ -2,15 +2,18 @@
 //! answer commits before it is judged and names where it could not read, and the run a burst's
 //! deadline forces.
 
-use super::{undischarged, unreadable};
+use super::{chains, undischarged, unreadable};
 use specter_core::{
-    ClassSet, Diagnostic, ForcedWindow, FsEvent, LossyPath, ProbeFailure, ProbeOutcome,
-    ProofAuthority, StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WindowTrigger,
+    ClassSet, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent, LossyPath,
+    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachAnchor, SubAttachRequest,
+    TreeSnapshot, WindowTrigger,
 };
+use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
@@ -173,4 +176,42 @@ fn force_fire_emits_effect_with_forced_true() {
         Some(&Some(window)),
         "and its line what the deadline cut short, and where"
     );
+}
+
+/// A burst its deadline cuts short while a surprise holds its window open — an entry a read showed
+/// that no event had said — names that entry on its run's line, and leaves the listing that showed
+/// it owed to the read after the run, though the run absorbed nothing: nothing will announce the
+/// next motion there.
+#[test]
+fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
+    let mut harness = Harness::new(["/src/"]);
+    // A bound inside the window: the deadline falls before the closing read is due.
+    harness.attach(SubAttachRequest {
+        events: DEFAULT_EVENTS,
+        max_settle: SETTLE / 2,
+        ..request("build", "/src")
+    });
+    harness.read("build");
+    harness.disk_mut().create("/src/draft");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance(Duration::ZERO);
+    harness.read("build");
+    // `late` is made, and no event says it: the deadline takes the closing read at once.
+    harness.disk_mut().create("/src/late");
+    harness.advance_to_read("build");
+
+    let fired = harness.read("build");
+
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let cut_short = fired.diagnostics.iter().find_map(|line| match line {
+        Diagnostic::SubFired { forced, .. } => Some(forced),
+        _ => None,
+    });
+    let window = ForcedWindow {
+        by: WindowTrigger::Surprise,
+        path: Some(LossyPath::from(Path::new("/src/late"))),
+    };
+    assert_eq!(cut_short, Some(&Some(window)), "the entry the surprise showed");
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert_eq!(chains(&harness, "build"), [Path::new("/src")], "the read after the run");
 }

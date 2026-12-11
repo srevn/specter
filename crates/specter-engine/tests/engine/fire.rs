@@ -3,12 +3,12 @@
 //! it left; one that concludes on its baseline runs nothing.
 
 use super::{chains, path, undischarged};
-use specter_core::testkit::empty_program;
+use specter_core::testkit::{empty_program, single_exec_program};
 use specter_core::{
-    Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, Failures, FsEvent, ProbeRequest, ReapTrigger, ResourceKind, RunEnd,
-    SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
-    TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
+    ArgPart, ArgTemplate, Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion,
+    EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeRequest,
+    ReapTrigger, ResourceKind, RunEnd, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
+    SubParameters, SubRef, Termination, TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -104,6 +104,33 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
     assert!(effect.diff().is_none(), "its program names no diff");
 }
 
+/// A run whose program names the diff is handed it: what its view holds that its baseline does not,
+/// each entry by its place under the anchor.
+#[test]
+fn a_run_whose_program_names_the_diff_is_handed_it() {
+    let mut harness = Harness::new(["/src/"]);
+    let request = request("fmt", "/src");
+    let program = single_exec_program(
+        [ArgTemplate::new([ArgPart::literal("fmt"), ArgPart::Placeholder(Placeholder::Created)])],
+        Duration::MAX,
+    );
+    let spawn = SpawnSpec::new(program, EffectScope::SubtreeRoot);
+    harness.attach(SubAttachRequest {
+        parameters: SubParameters { spawn, ..request.parameters },
+        ..request
+    });
+    harness.read("fmt");
+    harness.disk_mut().create("/src/new.rs");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    let fired = harness.conclude("fmt");
+
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let diff = effect.diff().expect("its program names the diff");
+    let created: Vec<&str> = diff.created.iter().map(|entry| entry.relative.as_str()).collect();
+    assert_eq!(created, ["new.rs"]);
+}
+
 /// A file anchor's burst reads the file itself: its closing read stats the file, its view stays the
 /// file's, and its run's Effect is anchored at the file, its command running over the file itself.
 #[test]
@@ -155,6 +182,27 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the read after the run");
 }
 
+/// A run that absorbed nothing and left nothing owed still reads after it what no kernel watch speaks
+/// for: a file whose watch the kernel refused, its chain alone, where a run whose every entry is
+/// watched sends no read (`fire_cycle_terminates_in_one_run_for_idempotent_command`).
+#[test]
+fn a_run_over_an_entry_no_watch_speaks_for_reads_it_after_the_run() {
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(request("test", "/src"));
+    harness.read("test");
+    harness.disk_mut().create("/src/a.rs");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    // The look's commit asks for `a.rs`'s watch, which the kernel refuses.
+    harness.refuse_next("/src/a.rs", PRESSURE);
+    let fired = harness.conclude("test");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    assert_eq!(harness.watcher().watched("/src/a.rs"), None, "no watch speaks for a.rs");
+
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+
+    assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the read after the run");
+}
+
 /// A change said while the read after the run is in flight, the command having ended, is no write
 /// of the command's: the burst that read restarts is told it, its window opening where and when the
 /// change was said, and rests for its closing read, which reads that change alone. The anchor's watch
@@ -196,6 +244,64 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
 
     harness.advance_to_read("test");
     assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the closing read");
+}
+
+/// A run that left nothing to read restarts at its last completion where what it leaves names
+/// anything, with no read: here what the fire's own bind found, `a.rs` written past the read that
+/// ran it, whose watch the run's commit asked for again where an overflow had lost word of it. The
+/// burst it restarts rests, its window opened at the completion by no one entry, and its closing
+/// read reads what was named.
+#[test]
+fn a_quiet_run_restarts_at_its_completion_on_what_its_own_bind_found() {
+    let mut harness = Harness::new(["/src/a.rs"]);
+    harness.attach(request("test", "/src"));
+    harness.read("test");
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("test");
+    // The overflow sends the closing read again, whole, and leaves `a.rs`'s watch, which views claim
+    // alone, to the commit that still shows it.
+    harness.step(Input::SensorOverflow);
+    let read = harness.disk().probe(harness.request("test"));
+    harness.disk_mut().write("/src/a.rs", 2);
+    let fired = harness.answer("test", read);
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+
+    assert!(!harness.watch("test").is_probing(), "what was named is the restart's to read");
+    let WatchState::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
+        panic!("a burst restarts: {:?}", harness.watch("test").state(harness.now()))
+    };
+    let opened = WindowAccount { quiet_ms: 0, opened_by: WindowTrigger::Event, opened_path: None };
+    assert_eq!(burst.opened, Some(opened), "opened at the completion, by no one entry");
+    harness.advance_to_read("test");
+    assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the closing read");
+}
+
+/// What another watch's bind finds against the run's view is the run's: another object under a name
+/// the run's view holds, bound by a watch of another tree as its first read claims it. While the
+/// command runs it is absorbed, read after the run at the listing that held it; while that read is
+/// in flight it is the run's still, and restarts no burst.
+#[test]
+fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    // Each watch's bound makes it a tree of its own.
+    let attach = |harness: &mut Harness, name: &str, max_settle| {
+        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src") });
+        harness.read(name);
+    };
+    harness.disk_mut().replace("/src/a.rs");
+    attach(&mut harness, "other", MAX_SETTLE + Duration::from_secs(1));
+
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert_eq!(chains(&harness, "test"), [Path::new("/src")], "the read after the run");
+
+    harness.disk_mut().replace("/src/a.rs");
+    attach(&mut harness, "third", MAX_SETTLE + Duration::from_secs(2));
+    harness.read("test");
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "no burst restarts");
 }
 
 /// The anchor's removal while its command runs is the run's: the burst waits for its run, whose
@@ -258,8 +364,9 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 /// Run 1's anchor watch is refused while its command runs, as an overflow asks for it again: the
 /// watch parks, which ends its burst, and the pool still owes the run's completion. A change at the
 /// parent sends the watch looking for its anchor, and the Seed born there runs run 2 on the same
-/// key. Run 1's completion then names an Effect run 2 did not emit: it counts for nothing, and run
-/// 2 waits for its own.
+/// key. Run 1's completion, failed, then names an Effect run 2 did not emit: said with how its
+/// command ended, it counts for nothing — run 2 waits for its own, whose end says no failure and
+/// moves the baseline to the tree run 2 ran on.
 #[test]
 fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
@@ -284,20 +391,28 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let [own] = run_2.effects() else { panic!("run 2 is one Effect: {:?}", run_2.effects()) };
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
 
-    let late =
-        harness.step(Input::EffectComplete(EffectCompletion::new(earlier, EffectOutcome::Ok)));
+    let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
+    let late = harness.step(Input::EffectComplete(EffectCompletion::new(earlier, failed)));
     let unawaited = Diagnostic::EffectCompleteUnawaited {
         sub: SubRef { id: sub, name: "test".into(), minted_by: None },
         profile,
         correlation: earlier.correlation,
-        outcome: EffectOutcome::Ok,
+        outcome: failed,
     };
     assert!(late.diagnostics.contains(&unawaited), "{:?}", late.diagnostics);
     let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
     assert_eq!(harness.watch("test").state(harness.now()), awaiting, "run 2 awaits its own");
 
-    harness.step(Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)));
-    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "run 2's own completion ends it");
+    let ended = harness.step(Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)));
+    assert!(
+        !ended.diagnostics.iter().any(|line| matches!(line, Diagnostic::RunFailed { .. })),
+        "run 1's failure is no part of run 2: {:?}",
+        ended.diagnostics,
+    );
+    let test = harness.watch("test");
+    assert_eq!(test.label(), StateLabel::Idle, "run 2's own completion ends it");
+    let view = test.view().expect("read");
+    assert_eq!(test.baseline(), &Baseline::Snapshot(view), "the tree run 2 ran on");
 }
 
 /// A watch's first read is its baseline: its Seed concludes on it and runs nothing, whatever the
@@ -583,6 +698,40 @@ fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
     assert!(listing.entries().is_empty(), "x gone");
     let view = TreeSnapshot::Dir(listing);
     assert_eq!(fmt.baseline(), &Baseline::Snapshot(view), "the view is the baseline");
+}
+
+/// A per-file watch runs on the files a change holds alone: a directory the change makes runs
+/// nothing.
+#[test]
+fn a_per_file_watch_runs_no_directory_a_change_makes() {
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(per_file_request("fmt", "/src"));
+    harness.read("fmt");
+
+    harness.disk_mut().create("/src/main.rs");
+    harness.disk_mut().create("/src/newdir/");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("fmt");
+
+    let files: Vec<&str> = fired.effects().iter().map(Effect::relative).collect();
+    assert_eq!(files, ["main.rs"], "newdir runs nothing");
+}
+
+/// A file renamed inside the tree reaches the diff as renamed alone, neither created nor modified:
+/// a per-file watch runs it once, under its new name.
+#[test]
+fn a_file_renamed_into_place_runs_once_under_its_new_name() {
+    let mut harness = Harness::new(["/src/a.rs.tmp"]);
+    harness.attach(per_file_request("fmt", "/src"));
+    harness.read("fmt");
+
+    harness.disk_mut().rename("/src/a.rs.tmp", "/src/a.rs");
+    harness.inject("/src/a.rs.tmp", FsEvent::Gone(Departure::Renamed));
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("fmt");
+
+    let files: Vec<&str> = fired.effects().iter().map(Effect::relative).collect();
+    assert_eq!(files, ["a.rs"]);
 }
 
 /// The per-file mirror of the phantom: a formatter that rewrites its file in place — the same object,
