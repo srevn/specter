@@ -548,8 +548,9 @@ mod tests {
     use crate::input::Input;
     use crate::output::StepOutput;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, answer_probe, attach_returning,
-        attach_seeded, pre_place_dir, refused, verify_walk, watch_response,
+        DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
+        answer_probe, attach_returning, attach_seeded, pre_place_dir, refused, verify_walk,
+        watch_response,
     };
     use specter_core::testkit::{
         anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, file_leaf, segment_observed,
@@ -962,6 +963,27 @@ mod tests {
         let walked = verify_walk(&mut engine, at + SETTLE * 2).expect("the burst walks");
         assert_eq!(walked.as_path(), Path::new("/w"));
         let _ = engine.cancel_all_probes();
+    }
+
+    /// A refusal at a slot no claim holds — every claim let go since its ask was put — is said, and
+    /// moves nothing: no claim to purge, no watch to ask for or let go. Here `/`, which a descent
+    /// held and left behind on its way to the anchor.
+    #[test]
+    fn a_refusal_at_a_slot_no_claim_holds_is_said_and_moves_nothing() {
+        let mut harness = Harness::new(["/p/w/"]);
+        harness.attach(anchor_request("w", SubAttachAnchor::Path(PathBuf::from("/p/w"))));
+        harness.read("w");
+        let (profile, now) = (harness.watch("w").profile(), harness.now());
+        let mut engine = harness.into_engine();
+        let w = engine.profiles().get(profile).expect("at rest").resource();
+        let root = engine.tree().ancestors(w).last().expect("w lies under /");
+
+        let out = engine.step(refused(root, PRESSURE), now);
+
+        assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
+        let line = Diagnostic::WatchOpRejected { resource: root, failure: PRESSURE };
+        assert_eq!(out.diagnostics[..], [line], "said alone");
+        assert_eq!(label(&engine, profile), StateLabel::Idle);
     }
 
     fn fresh() -> (Tree, ResourceId) {

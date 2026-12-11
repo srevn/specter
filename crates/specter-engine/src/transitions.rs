@@ -1512,9 +1512,9 @@ mod tests {
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
-        answer_probe, attach, attach_request, attach_returning, first_probe_correlation,
-        pre_place_dir, probe_requests, probes, refused, watch_response,
+        DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe,
+        attach, attach_request, attach_returning, first_probe_correlation, pre_place_dir,
+        probe_requests, probes, watch_response,
     };
     use crate::watch::WatchOp;
     use compact_str::CompactString;
@@ -1522,13 +1522,13 @@ mod tests {
         anchor_ok, dir_snapshot, dir_snapshot_nested, empty_program, file_leaf, proven,
     };
     use specter_core::{
-        ActiveBurst, AnchorClaim, Baseline, BurstFinish, ChildEntry, ClaimKind, ClassSet,
-        CorrelationId, Departure, DescentWitness, Diagnostic, DirMetadata, DirSnapshot, Effect,
-        EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, FsIdentity,
-        LeafEntry, PathScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeOutcome,
-        ProbeRequest, ProbeResponse, ProfileState, ProofAuthority, ProofObligation, Reach,
-        ResourceId, ResourceKind, ResourceRole, SpawnSpec, StateLabel, SubAttachAnchor,
-        SubAttachRequest, SubParameters, SubtreeScan, TimerKind, TreeSnapshot,
+        ActiveBurst, AnchorClaim, Baseline, BurstFinish, ChildEntry, ClassSet, CorrelationId,
+        Departure, DescentWitness, Diagnostic, DirMetadata, DirSnapshot, Effect, EffectCompletion,
+        EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, FsIdentity, LeafEntry,
+        PathScope, PostFirePhase, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest,
+        ProbeResponse, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
+        ResourceKind, ResourceRole, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
+        SubParameters, SubtreeScan, TimerKind, TreeSnapshot,
     };
     use std::num::NonZeroU32;
     use std::path::PathBuf;
@@ -1934,148 +1934,6 @@ mod tests {
         );
         let stale = out.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleTimer { .. }));
         assert!(stale);
-    }
-
-    // ---- refused ----
-
-    #[test]
-    fn watch_op_rejected_already_unwatched_emits_diagnostic_only() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("x", ResourceRole::User);
-        let result = engine.step(refused(resource, PRESSURE), Instant::now());
-        assert!(result.watch_ops.is_empty());
-        assert!(result.diagnostics.iter().any(|d| matches!(d, Diagnostic::WatchOpRejected { .. })));
-    }
-
-    // ---- WatchOpRejected purges descents at the rejected resource ----
-
-    #[test]
-    fn watch_op_rejected_purges_pending_descent_at_rejected_prefix() {
-        // Set up: pre-existing /foo, attach `/foo/bar` (descent at /foo).
-        let mut engine = Engine::new();
-        let foo = pre_place_dir(&mut engine, &["foo"]);
-        let (_, profile) = attach(
-            &mut engine,
-            "guard",
-            SubAttachAnchor::Path(std::path::PathBuf::from("/foo/bar")),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            Instant::now(),
-        );
-        assert!(engine.descent_state(profile).is_some());
-        let initial_correlation = engine.pending_probe_for(profile).expect("first probe in flight");
-        let initial_demand = engine.tree.get(foo).unwrap().watch_demand();
-        assert_eq!(initial_demand, 1);
-
-        // Inject WatchOpRejected (e.g., EMFILE) for the descent prefix.
-        let result = engine.step(refused(foo, PRESSURE), Instant::now());
-
-        // The clamp zeroed watch_demand; the descent has been purged.
-        assert_eq!(engine.tree.get(foo).unwrap().watch_demand(), 0);
-        assert!(engine.descent_state(profile).is_none(), "descent purged on rejection");
-
-        // A Cancel for the in-flight probe was emitted.
-        assert!(
-            result
-                .probe_ops()
-                .iter()
-                .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile)),
-            "ProbeOp::Cancel emitted for the in-flight descent probe",
-        );
-
-        // ProfileClaimPurged{DescentPrefix} surfaces (in addition to WatchOpRejected).
-        assert!(
-            result.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                    profile: p, claim, resource, failure
-                } if *p == profile
-                    && *claim == ClaimKind::DescentPrefix
-                    && *resource == foo
-                    && *failure == PRESSURE)),
-            "ProfileClaimPurged{{DescentPrefix}} diagnostic emitted",
-        );
-
-        // Late `ProbeResponse` for the cancelled correlation arrives — must be silently discarded
-        // (descent removed, correlation no longer matches anything).
-        let late = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: initial_correlation,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            Instant::now(),
-        );
-        // Stale-response diagnostic, no panic.
-        assert!(
-            late.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleProbeResponse { .. }))
-        );
-    }
-
-    #[test]
-    fn watch_op_rejected_for_anchored_profile_emits_anchor_claim_purged() {
-        // Materialized Profile, WatchOpRejected at its anchor — emits ProfileClaimPurged{Anchor} +
-        // WatchOpRejected.
-        let (mut engine, profile, _sub, resource, _now) = engine_with_attached_sub();
-        let result = engine.step(refused(resource, PRESSURE), Instant::now());
-        assert!(
-            result.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProfileClaimPurged {
-                profile: p, claim, resource: r, ..
-            } if *p == profile && *claim == ClaimKind::Anchor && *r == resource)),
-            "ProfileClaimPurged{{Anchor}} emitted for anchored Profile",
-        );
-        assert!(result.diagnostics.iter().any(|d| matches!(d, Diagnostic::WatchOpRejected { .. })));
-        // Anchor claim cleared.
-        assert_eq!(
-            engine.profiles.get(profile).unwrap().anchor_claim(),
-            AnchorClaim::None,
-            "anchor_claim cleared by purge",
-        );
-    }
-
-    #[test]
-    fn watch_op_rejected_purges_multiple_descents_at_same_prefix() {
-        // Two Profiles share a descent prefix (e.g., two Subs anchored at siblings under the same
-        // scaffold). WatchOpRejected purges both.
-        let mut engine = Engine::new();
-        let foo = pre_place_dir(&mut engine, &["foo"]);
-        let (_, profile_a) = attach(
-            &mut engine,
-            "a",
-            SubAttachAnchor::Path(std::path::PathBuf::from("/foo/sib_a")),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            Instant::now(),
-        );
-        let (_, profile_b) = attach(
-            &mut engine,
-            "b",
-            SubAttachAnchor::Path(std::path::PathBuf::from("/foo/sib_b")),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            Instant::now(),
-        );
-        // Both descents at /foo (different anchors).
-        assert!(engine.descent_state(profile_a).is_some());
-        assert!(engine.descent_state(profile_b).is_some());
-        assert_eq!(engine.tree.get(foo).unwrap().watch_demand(), 2);
-
-        let result = engine.step(refused(foo, PRESSURE), Instant::now());
-
-        assert!(engine.descent_state(profile_a).is_none());
-        assert!(engine.descent_state(profile_b).is_none());
-        let purged_count = result
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| {
-                matches!(
-                    diagnostic,
-                    Diagnostic::ProfileClaimPurged { claim: ClaimKind::DescentPrefix, .. }
-                )
-            })
-            .count();
-        assert_eq!(purged_count, 2, "one ProfileClaimPurged{{DescentPrefix}} per descent");
     }
 
     // ---- SensorOverflow reseeds every Profile ----
