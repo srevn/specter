@@ -1,8 +1,8 @@
-//! A watch's reads, over a stated disk: what the Seed's first read watches and says, what a read's
-//! answer commits before it is judged and names where it could not read, and the run a burst's
-//! deadline forces.
+//! A watch's attach and its reads, over a stated disk: what an attach its gate refuses says, what
+//! the Seed's first read watches and says, what a read's answer commits before it is judged and names
+//! where it could not read, and the run a burst's deadline forces.
 
-use super::{chains, undischarged, unreadable};
+use super::{chains, path, undischarged, unreadable};
 use specter_core::{
     ClassSet, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent, LossyPath,
     ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachAnchor, SubAttachRequest,
@@ -18,6 +18,26 @@ use std::time::Duration;
 /// The fixtures' watch `name` on `anchor`.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
     anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
+}
+
+/// An attach whose path the gate refuses attaches nothing: its line, naming the path and why, is
+/// all its step says, and no watch takes the name, no tree is founded and the kernel is asked
+/// nothing.
+#[test]
+fn attach_with_relative_path_emits_diagnostic_and_no_state() {
+    let mut harness = Harness::new([]);
+
+    let refused = harness.step(Input::AttachSub(request("rel", "relative/path")));
+
+    let [Diagnostic::AttachPathInvalid { path: said, hint }] = refused.diagnostics.as_slice()
+    else {
+        panic!("the refusal's line alone: {:?}", refused.diagnostics)
+    };
+    assert_eq!(said, &path("relative/path"));
+    assert!(hint.contains("absolute"), "why: {hint}");
+    assert!(harness.engine().watch("rel").is_none(), "no watch takes the name");
+    assert_eq!(harness.engine().active_profile_count(), 0, "no tree is founded");
+    assert!(harness.watcher().asks().is_empty(), "the kernel is asked nothing");
 }
 
 /// A file anchor's Seed whose read finds nothing there says the read vanished.

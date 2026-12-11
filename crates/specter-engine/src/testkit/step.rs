@@ -134,7 +134,7 @@ pub(crate) fn first_attached_sub(out: &StepOutput) -> Option<SubId> {
 
 /// Step `request` in, returning the Sub it attached, that Sub's Profile, and the attach `StepOutput`.
 #[must_use]
-pub(crate) fn attach_request(
+fn attach_request(
     engine: &mut Engine, request: SubAttachRequest, at: Instant,
 ) -> (SubId, ProfileId, StepOutput) {
     let out = engine.step(Input::AttachSub(request), at);
@@ -249,16 +249,6 @@ pub(crate) fn conclude_with(
         }
     }
     panic!("conclude_with: {profile:?}'s burst kept reopening");
-}
-
-/// Ensure a `User`-roled `Dir` root named `name`, returning its id.
-///
-/// The single-root sibling of [`pre_place_dir`] (an FS-root chain): the anchor a subtree-root Sub
-/// attaches at. A File-anchor test overrides the kind at the call site (`set_kind(.., File)`).
-pub(crate) fn anchor_dir(engine: &mut Engine, name: &str) -> ResourceId {
-    let resource = engine.tree_mut().ensure_root(name, ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    resource
 }
 
 /// Pre-place a chain of `Dir` slots (FS-root through `segments`, its leaf `User`-roled), returning

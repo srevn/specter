@@ -282,6 +282,8 @@ mod tests {
     use crate::input::Input;
     use crate::output::StepOutput;
     use crate::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request};
+    use crate::transitions::ParkNarration;
+    use crate::watch::WatchOp;
     use specter_core::{
         AnchorClaim, Baseline, ClassSet, Profile, ProfileId, Resource, ResourceId, ResourceKind,
         SubAttachAnchor, SubAttachRequest,
@@ -486,5 +488,112 @@ mod tests {
             "no second bump on the cached parent",
         );
         assert!(out.watch_ops.is_empty(), "no Watch op re-emitted: {:?}", out.watch_ops);
+    }
+
+    // ===== the release quartet =====
+
+    /// What the four releases leave of a Profile's claims: the bookkeeping they clear — the Profile's
+    /// flags and view, each slot's `watch_demand` — and the ops they send the kernel, as a step hands
+    /// them on. Two runs that leave equal states acted alike.
+    #[derive(Debug, Eq, PartialEq)]
+    struct QuartetFinalState {
+        anchor_claim: AnchorClaim,
+        watch_root_parent: Option<ResourceId>,
+        view_taken: bool,
+        anchor_watch_demand: u32,
+        parent_watch_demand: u32,
+        nested_watch_demand: u32,
+        ops: Vec<(ResourceId, Option<ClassSet>)>,
+    }
+
+    /// Run the release quartet in the order `perm` gives, over the fixture's three live claims, and
+    /// capture what it leaves.
+    fn run_quartet_permutation(perm: [usize; 4]) -> QuartetFinalState {
+        let (mut engine, profile, anchor, parent, nested) =
+            engine_with_materialised_profile(ClassSet::EMPTY);
+        let releases: [fn(&mut Engine, ProfileId, &mut StepOutput); 4] = [
+            // The reap-shaped quartet: the descent release rides the teardown narration exactly as
+            // `reap_profile` invokes it.
+            |e, profile, out| e.release_descent_prefix_claim(profile, ParkNarration::Teardown, out),
+            Engine::release_descendant_claim,
+            Engine::release_anchor_claim,
+            Engine::release_watch_root_parent_claim,
+        ];
+        let mut out = StepOutput::default();
+        for &index in &perm {
+            releases[index](&mut engine, profile, &mut out);
+        }
+        let mut ops: Vec<_> = out
+            .watch_ops
+            .iter()
+            .map(|op| match *op {
+                WatchOp::Watch { resource, events, .. } => (resource, Some(events)),
+                WatchOp::Unwatch { resource } => (resource, None),
+            })
+            .collect();
+        // As the step's seal hands them on: in slot order, a slot's in the order they were made.
+        ops.sort_by_key(|&(resource, _)| resource);
+        let demand = |slot| engine.tree.get(slot).map_or(0, Resource::watch_demand);
+        let live = engine.profiles.get(profile);
+        QuartetFinalState {
+            anchor_claim: live.map_or(AnchorClaim::None, Profile::anchor_claim),
+            watch_root_parent: live.and_then(Profile::watch_root_parent),
+            view_taken: live.is_none_or(|p| p.view().is_none()),
+            anchor_watch_demand: demand(anchor),
+            parent_watch_demand: demand(parent),
+            nested_watch_demand: demand(nested),
+            ops,
+        }
+    }
+
+    /// Enumerate every permutation of `[0, 1, 2, 3]` via Heap's algorithm. 24 results.
+    fn all_quartet_permutations() -> Vec<[usize; 4]> {
+        fn heaps(permutation: &mut [usize; 4], count: usize, out: &mut Vec<[usize; 4]>) {
+            if count == 1 {
+                out.push(*permutation);
+                return;
+            }
+            for index in 0..count {
+                heaps(permutation, count - 1, out);
+                if count.is_multiple_of(2) {
+                    permutation.swap(index, count - 1);
+                } else {
+                    permutation.swap(0, count - 1);
+                }
+            }
+        }
+        let mut buf = [0_usize, 1, 2, 3];
+        let mut out = Vec::with_capacity(24);
+        heaps(&mut buf, 4, &mut out);
+        out
+    }
+
+    /// Pin the partial-order claim in `reap_profile`'s rustdoc: every permutation of the four release
+    /// helpers leaves the same claim state and sends the same ops. The fixture exercises three live
+    /// claims (anchor + `watch_root_parent` + descendants); the fourth helper
+    /// (`release_descent_prefix_claim`) no-ops on the non-Pending Profile but still occupies a
+    /// position in the permutation.
+    #[test]
+    fn release_quartet_is_permutation_invariant() {
+        let permutations = all_quartet_permutations();
+        assert_eq!(permutations.len(), 24, "Heap's algorithm enumerates 4! = 24");
+
+        let canonical = run_quartet_permutation([0, 1, 2, 3]);
+        // Final state pins the helpers actually did their work: anchor released, watch_root_parent
+        // released, the view taken, every slot's watch_demand at zero.
+        assert_eq!(canonical.anchor_claim, AnchorClaim::None);
+        assert_eq!(canonical.watch_root_parent, None);
+        assert!(canonical.view_taken);
+        assert_eq!(canonical.anchor_watch_demand, 0);
+        assert_eq!(canonical.parent_watch_demand, 0);
+        assert_eq!(canonical.nested_watch_demand, 0);
+
+        for perm in permutations {
+            let observed = run_quartet_permutation(perm);
+            assert_eq!(
+                observed, canonical,
+                "permutation {perm:?} produced state diverging from canonical [0,1,2,3]",
+            );
+        }
     }
 }

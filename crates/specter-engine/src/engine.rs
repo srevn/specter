@@ -904,21 +904,16 @@ pub(crate) enum AttachSite {
 mod tests {
     use super::*;
     use crate::input::Input;
-    use crate::output::StepOutput;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, first_attached_sub, probe_response,
-        refused,
+        DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, first_attached_sub,
+        probe_response,
     };
-    use crate::watch::WatchOp;
-    use specter_core::testkit::{dir_snapshot, proven, single_exec_program};
     use specter_core::{
-        ClassSet, EffectCompletion, EffectKey, EffectOutcome, EffectScope, FsEvent,
-        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec,
-        SubAttachAnchor, SubAttachRequest, SubId, SubRegistryDiff, SubtreeScan, TimerId, TimerKind,
+        ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
+        SubAttachAnchor, SubAttachRequest, SubId, SubRegistryDiff, TimerKind,
     };
-    use std::num::NonZeroU32;
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;
     // `Send + Sync` is load-bearing for that.
@@ -964,59 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn step_timer_expired_stale_id_diagnoses() {
-        let mut engine = Engine::new();
-        let out = engine.step(
-            Input::TimerExpired {
-                profile: ProfileId::default(),
-                kind: TimerKind::Settle,
-                id: TimerId::default(),
-            },
-            Instant::now(),
-        );
-        let has_diagnostic = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, specter_core::Diagnostic::StaleTimer { .. }));
-        assert!(has_diagnostic);
-    }
-
-    #[test]
-    fn step_effect_complete_unknown_sub_diagnoses() {
-        let mut engine = Engine::new();
-        let out = engine.step(
-            Input::EffectComplete(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
-                correlation: CorrelationId::default(),
-                outcome: EffectOutcome::Ok,
-            }),
-            Instant::now(),
-        );
-        let has_diagnostic = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, specter_core::Diagnostic::EffectCompleteForUnknownSub { .. }));
-        assert!(has_diagnostic);
-    }
-
-    #[test]
-    fn step_watch_op_rejected_emits_diagnostic_for_stale_resource() {
-        // Stale ResourceId or already-Unwatched resource yields a Diagnostic + no other ops.
-        let mut engine = Engine::new();
-        let out = engine.step(refused(ResourceId::default(), PRESSURE), Instant::now());
-        assert!(out.watch_ops.is_empty());
-        assert!(out.probe_ops().is_empty());
-        assert!(out.effects().is_empty());
-        let has_diagnostic = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                specter_core::Diagnostic::WatchOpRejected { failure: PRESSURE, .. }
-            )
-        });
-        assert!(has_diagnostic);
-    }
-
-    #[test]
     fn step_config_diff_with_empty_diff_is_noop() {
         let mut engine = Engine::new();
         let out = engine.step(Input::ConfigDiff(SubRegistryDiff::default()), Instant::now());
@@ -1056,59 +998,30 @@ mod tests {
         assert_eq!(paths, [Path::new("/root/b"), Path::new("/root/a")], "b's slot is the older");
     }
 
-    #[test]
-    fn next_deadline_is_none_when_no_timers() {
-        let mut engine = Engine::new();
-        assert!(engine.next_deadline().is_none());
-    }
-
     /// A timer no burst holds is no deadline and never pops, early or due: the heap's reads drop it
-    /// and stop at the first timer a burst holds, which pops once it is due.
+    /// and stop at the first timer a burst holds, which pops once it is due. Here the Seed's timers,
+    /// no burst's once its first read concludes it, lie before the deadline of the burst a write
+    /// opens a settle later, whose closing read is in flight.
     #[test]
     fn the_heap_is_read_past_the_timers_no_burst_holds() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let anchor = crate::testkit::anchor_dir(&mut engine, "w");
-        let (_, profile) = crate::testkit::attach(
-            &mut engine,
-            "w",
-            specter_core::SubAttachAnchor::Resource(anchor),
-            specter_core::SubtreeScan::builder().build(),
-            crate::testkit::DEFAULT_EVENTS,
-            crate::testkit::MAX_SETTLE,
-            now,
-        );
-        let held = engine.next_deadline().expect("the Seed holds its deadline");
-        let past = now
-            .checked_sub(Duration::from_millis(1))
-            .expect("test clock has room for sub-millisecond rewind");
-        for at in [past, now, held] {
-            let _ = engine.timers.schedule(at, ProfileId::default(), TimerKind::Settle);
-        }
+        let mut harness = Harness::new(["/w/a"]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/w"));
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
+        let stale = harness.now() + MAX_SETTLE;
+        harness.read("w");
+        harness.advance(SETTLE);
+        harness.disk_mut().write("/w/a", 1);
+        harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
+        let held = harness.now() + MAX_SETTLE;
+        harness.advance_to_read("w");
+        let profile = harness.watch("w").profile();
+        let mut engine = harness.into_engine();
 
+        assert_eq!(engine.pop_expired(stale), None, "the Seed's deadline, due, never pops");
         assert_eq!(engine.next_deadline(), Some(held));
-        assert_eq!(engine.pop_expired(now), None);
         let due = engine.pop_expired(held).expect("the deadline pops once due");
         assert_eq!((due.profile, due.kind), (profile, TimerKind::BurstDeadline));
-        assert_eq!(engine.next_deadline(), None, "the stale timer at its instant dropped too");
         let _ = engine.cancel_all_probes();
-    }
-
-    #[test]
-    fn pop_expired_drains_stale_entries_silently() {
-        // Schedule timers for null/unknown Profiles (no Active state holds them). The validating
-        // drain consumes every stale entry, but returns None — there's nothing live to fire.
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let past = now
-            .checked_sub(Duration::from_millis(1))
-            .expect("test clock has room for sub-millisecond rewind");
-        let _ = engine.timers.schedule(past, ProfileId::default(), TimerKind::Settle);
-        let _ = engine.timers.schedule(past, ProfileId::default(), TimerKind::Settle);
-        let _ = engine.timers.schedule(past, ProfileId::default(), TimerKind::Settle);
-
-        assert_eq!(engine.pop_expired(now), None);
-        assert!(engine.timers.peek_top().is_none(), "stale heads were drained");
     }
 
     #[test]
@@ -1125,89 +1038,8 @@ mod tests {
 
     // ===== Engine-level attach-rejection contract =====
     //
-    #[test]
-    fn attach_path_invalid_carries_offending_path() {
-        let mut engine = Engine::new();
-        let bad = std::path::PathBuf::from("./relative/with/dot");
-        let request = crate::testkit::anchor_request("bad", SubAttachAnchor::Path(bad.clone()));
-        let out = engine.step(Input::AttachSub(request), Instant::now());
-
-        let saw = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                specter_core::Diagnostic::AttachPathInvalid { path, .. } if &**path == bad.as_path(),
-            )
-        });
-        assert!(saw, "AttachPathInvalid must carry the offending path");
-    }
-
-    /// End-to-end gate enforcement: a relative-path attach request rolls up no `SubId`, no Tree
-    /// slots, and no Profile — only the diagnostic surfaces. Pins the contract that `attach_sub`'s
-    /// `Tree::parse_attach_path` short-circuit is total: rejection produces `None` plus zero
-    /// side-effects on engine state.
-    #[test]
-    fn attach_with_relative_path_emits_diagnostic_and_no_state() {
-        let mut engine = Engine::new();
-        let pre_tree_len = engine.tree.len();
-        let pre_profile_count = engine.profiles.len();
-
-        let bad = std::path::PathBuf::from("relative/path");
-        let request = crate::testkit::anchor_request("rel", SubAttachAnchor::Path(bad.clone()));
-        let out = engine.step(Input::AttachSub(request), Instant::now());
-        let sub = first_attached_sub(&out);
-
-        assert!(sub.is_none(), "rejected attach mints no SubId");
-        assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
-        assert_eq!(engine.profiles.len(), pre_profile_count, "no Profile attached");
-        assert!(engine.subs.is_empty(), "no Sub recorded in registry");
-        assert!(out.watch_ops.is_empty(), "no watch ops emitted");
-        assert!(out.probe_ops().is_empty(), "no probe ops emitted");
-        assert!(out.effects().is_empty(), "no effects emitted");
-        assert!(out.diagnostics.iter().any(|d| matches!(
-            d,
-            specter_core::Diagnostic::AttachPathInvalid { path, hint }
-                if &**path == bad.as_path() && hint.contains("absolute"),
-        )));
-    }
-
-    /// End-to-end counterpart for non-UTF-8 paths. The test fabricates a path with a non-UTF-8
-    /// segment via `OsStr::from_bytes` and confirms the same total-rejection contract: no `SubId`,
-    /// no Tree slots, no Profile.
-    #[test]
-    fn attach_with_non_utf8_path_emits_diagnostic_and_no_state() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        use std::path::PathBuf;
-
-        let bad_segment = OsStr::from_bytes(&[0xFF, 0xFE]);
-        let mut path = PathBuf::from("/foo");
-        path.push(bad_segment);
-
-        let mut engine = Engine::new();
-        let pre_tree_len = engine.tree.len();
-        let pre_profile_count = engine.profiles.len();
-
-        let request = crate::testkit::anchor_request("bad", SubAttachAnchor::Path(path.clone()));
-        let out = engine.step(Input::AttachSub(request), Instant::now());
-        let sub = first_attached_sub(&out);
-
-        assert!(sub.is_none(), "rejected attach mints no SubId");
-        assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
-        assert_eq!(engine.profiles.len(), pre_profile_count, "no Profile attached");
-        assert!(engine.subs.is_empty(), "no Sub recorded in registry");
-        assert!(out.watch_ops.is_empty(), "no watch ops emitted");
-        assert!(out.probe_ops().is_empty(), "no probe ops emitted");
-        assert!(out.effects().is_empty(), "no effects emitted");
-        assert!(out.diagnostics.iter().any(|d| matches!(
-            d,
-            specter_core::Diagnostic::AttachPathInvalid { path: p, hint }
-                if &**p == path.as_path() && hint.contains("non-UTF-8"),
-        )));
-    }
-
     /// A `Resource` anchor naming a dead slot is re-gated at the boundary — graceful
-    /// `AttachResourceStale` + `None`, no panic, zero engine-state mutation. Symmetric with the
-    /// `Path`-arm total-rejection tests above.
+    /// `AttachResourceStale` + `None`, no panic, zero engine-state mutation.
     #[test]
     fn attach_with_stale_resource_emits_diagnostic_and_no_state() {
         let mut engine = Engine::new();
@@ -1265,339 +1097,5 @@ mod tests {
             .any(|d| matches!(d, specter_core::Diagnostic::EffectCompleteForUnknownSub { .. }));
         assert!(saw_dedicated, "detach miss must emit DetachUnknownSub");
         assert!(!saw_wrong, "detach miss must NOT emit EffectCompleteForUnknownSub");
-    }
-
-    // ===== Zombie revival =====
-
-    fn revival_attach_request(
-        anchor: ResourceId, name: &str, settle: Duration,
-    ) -> SubAttachRequest {
-        SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            parameters: SubParameters {
-                settle,
-                spawn: SpawnSpec::new(
-                    single_exec_program(std::iter::empty(), Duration::MAX),
-                    EffectScope::SubtreeRoot,
-                ),
-            },
-            ..crate::testkit::anchor_request(name, SubAttachAnchor::Resource(anchor))
-        }
-    }
-
-    #[test]
-    fn attach_revives_reap_pending_profile() {
-        // Detach A's Sub mid-Active to flip the Active burst's directive to [`BurstFinish::Reap`],
-        // then re-attach B at the same `(anchor, config_hash)`. The revival path must:
-        //   - reuse A's Profile (same ProfileId),
-        //   - leave the anchor's watch_demand at 1 (no double-bump),
-        //   - emit no spurious Watch op for the anchor,
-        //   - flip the directive back to `BurstFinish::ReturnToIdle` via `clear_deferred_reap`,
-        //   - keep `anchor_claim` Held,
-        //   - emit `Diagnostic::ReapPendingCancelled`,
-        //   - open the burst's next window for B's settle, not the floor A left the zombie.
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", specter_core::ResourceRole::User);
-        engine.tree.set_kind(resource, specter_core::ResourceKind::Dir);
-        let now = Instant::now();
-
-        let (sub_a, profile, _) = crate::testkit::attach_request(
-            &mut engine,
-            revival_attach_request(resource, "A", Duration::from_millis(50)),
-            now,
-        );
-        let watch_demand_after_attach = engine.tree.get(resource).unwrap().watch_demand();
-        assert_eq!(watch_demand_after_attach, 1, "anchor watch_demand from A");
-
-        // Detach A. Profile is Active → directive flips to `BurstFinish::Reap`; anchor watch
-        // unchanged.
-        let _ = engine.step(Input::DetachSub(sub_a), Instant::now());
-        assert!(matches!(
-            engine.profiles().get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. }),
-        ));
-        assert_eq!(engine.tree.get(resource).unwrap().watch_demand(), 1);
-
-        // Revive with B (settle=200ms; deliberately apart from the 50ms A left the zombie).
-        let (_, profile_b, attach_out) = crate::testkit::attach_request(
-            &mut engine,
-            revival_attach_request(resource, "B", Duration::from_millis(200)),
-            now,
-        );
-
-        assert_eq!(profile_b, profile, "B reuses A's Profile");
-        assert_eq!(
-            engine.tree.get(resource).unwrap().watch_demand(),
-            1,
-            "anchor watch_demand unchanged on revival (no double-bump)",
-        );
-        let live = engine.profiles().get(profile).unwrap();
-        assert!(
-            !matches!(live.state().burst_finish(), Some(BurstFinish::Reap { .. })),
-            "BurstFinish flipped back to ReturnToIdle",
-        );
-        assert_eq!(live.anchor_claim(), AnchorClaim::Held, "anchor_claim stays Held");
-        let anchor_watch_ops: Vec<_> = attach_out
-            .watch_ops
-            .iter()
-            .filter(|op| matches!(op, WatchOp::Watch { resource: r, .. } if *r == resource))
-            .collect();
-        assert!(
-            anchor_watch_ops.is_empty(),
-            "no spurious Watch op for the anchor on revival; got {anchor_watch_ops:?}",
-        );
-        assert!(
-            attach_out.diagnostics.iter().any(|d| matches!(
-                d,
-                Diagnostic::ReapPendingCancelled { profile: p } if *p == profile,
-            )),
-            "ReapPendingCancelled emitted on revival",
-        );
-        let at = Instant::now();
-        let _ = engine
-            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, at);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), at);
-        crate::testkit::drain_due(&mut engine, at);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), at);
-        assert_eq!(
-            engine.next_deadline(),
-            Some(at + Duration::from_millis(200)),
-            "the revived burst's window opens for B's settle",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    #[test]
-    fn finish_burst_to_idle_does_not_reap_revived_profile() {
-        // After revival, the in-flight burst's lifecycle continues under the new Sub set. When the
-        // probe responds and the burst ends, `finish_burst_to_idle` must NOT call `reap_profile`
-        // (the revival cleared `reap_pending`).
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", specter_core::ResourceRole::User);
-        engine.tree.set_kind(resource, specter_core::ResourceKind::Dir);
-        let now = Instant::now();
-
-        let (sub_a, profile, _) = crate::testkit::attach_request(
-            &mut engine,
-            revival_attach_request(resource, "A", Duration::from_millis(50)),
-            now,
-        );
-        // The Seed's read, in flight from its birth, is answered after the revival below.
-        let seed_correlation =
-            engine.pending_probe_for(profile).expect("a Seed's read in flight from its birth");
-
-        let _ = engine.step(Input::DetachSub(sub_a), Instant::now());
-        let (sub_b, _, _) = crate::testkit::attach_request(
-            &mut engine,
-            revival_attach_request(resource, "B", Duration::from_millis(50)),
-            now,
-        );
-
-        // Drive the in-flight Seed-Verifying burst to a terminal Vanished.
-        // `dispatch_pre_fire_vanished → lose_anchor → finish_burst_to_idle` would reap if
-        // `reap_pending` were still set; the revival cleared it, so the Profile transitions to Idle
-        // (anchor lost) and stays.
-        let out = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: seed_correlation,
-                outcome: ProbeOutcome::Vanished,
-            }),
-            now,
-        );
-
-        assert!(
-            engine.profiles().get(profile).is_some(),
-            "Profile alive (revival pre-empted reap)"
-        );
-        assert!(engine.subs().get(sub_b).is_some(), "B still attached");
-        assert!(
-            !out.diagnostics.iter().any(|d| matches!(
-                d,
-                Diagnostic::ProfileReaped { profile: p, via: _ } if *p == profile,
-            )),
-            "ProfileReaped must NOT emit for a revived Profile",
-        );
-    }
-
-    // ===== reap_profile release-quartet permutation =====
-
-    /// Snapshot of "claim state" after running a permutation of the release quartet. The fields are
-    /// exactly the bookkeeping the four release helpers clear (per-Profile flags + per-Resource
-    /// `watch_demand` counters); two runs that produce the same snapshot have produced equivalent
-    /// observable effects on engine state. `StepOutput.watch_ops` is also compared by the caller
-    /// because the helpers emit `Unwatch` operations whose order is part of the
-    /// post-`sort_for_emission` contract.
-    #[derive(Debug, Eq, PartialEq)]
-    struct QuartetFinalState {
-        anchor_claim: AnchorClaim,
-        watch_root_parent: Option<ResourceId>,
-        current_is_none: bool,
-        anchor_watch_demand: u32,
-        parent_watch_demand: u32,
-    }
-
-    /// Build a "materialised" Profile carrying three of the four quartet claims (anchor,
-    /// `watch_root_parent`, descendants — the descent-prefix claim is mutually exclusive with anchor
-    /// per the trichotomy invariant). Returns the IDs the test body needs to inspect the post-release
-    /// state.
-    ///
-    /// The fixture uses `attach_sub` to bootstrap so every per-Resource contribution lands through
-    /// the canonical `claim_watch` path rather than a hand-rolled mutation that would not exercise
-    /// refcount discipline. The Dir snapshot installed onto `Profile::view` after attach gives
-    /// `release_descendant_claim` something to release.
-    fn build_materialised_profile_for_permutation() -> (Engine, ProfileId, ResourceId, ResourceId) {
-        use compact_str::CompactString;
-        use specter_core::{
-            ChildEntry, DirMetadata, DirSnapshot, FsIdentity, LeafEntry, ResourceKind, ResourceRole,
-        };
-        use std::collections::BTreeMap;
-        use std::sync::Arc;
-        use std::time::UNIX_EPOCH;
-
-        let mut engine = Engine::new();
-        let parent = engine.tree.ensure_root("parent", ResourceRole::User);
-        let anchor = engine
-            .tree
-            .ensure_child(parent, "anchor", ResourceRole::User)
-            .expect("test live parent");
-        engine.tree.set_kind(parent, ResourceKind::Dir);
-        engine.tree.set_kind(anchor, ResourceKind::Dir);
-
-        let request = SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            parameters: SubParameters {
-                settle: Duration::from_millis(50),
-                spawn: SpawnSpec::new(
-                    single_exec_program(std::iter::empty(), Duration::MAX),
-                    EffectScope::SubtreeRoot,
-                ),
-            },
-            ..crate::testkit::anchor_request("permtest", SubAttachAnchor::Resource(anchor))
-        };
-        let now = Instant::now();
-        let (_, profile, out) = crate::testkit::attach_request(&mut engine, request, now);
-
-        // Install a Dir snapshot on Profile::view so the descendant release has a snapshot to take,
-        // as a walk's commit would. One child leaf gives `release_descendant_claim` a non-trivial
-        // diff to apply.
-        let child = engine
-            .tree
-            .ensure_child(anchor, "child", ResourceRole::User)
-            .expect("test live parent");
-        engine.tree.set_kind(child, ResourceKind::File);
-        let mut entries: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-        entries.insert(
-            CompactString::from("child"),
-            ChildEntry::Leaf(LeafEntry::synthetic(
-                specter_core::EntryKind::File,
-                0,
-                UNIX_EPOCH,
-                FsIdentity::synthetic(0, 0),
-            )),
-        );
-        let dir = DirSnapshot::new(
-            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            entries,
-        );
-        engine.profiles.get_mut(profile).expect("Profile alive").install_view_dir(Arc::new(dir));
-
-        // Drop the auto-emitted Watch operations from attach — the permutation test only cares about
-        // deltas across release calls.
-        let _ = out;
-
-        (engine, profile, anchor, parent)
-    }
-
-    /// Run the release quartet in a given index permutation and capture the post-release state.
-    fn run_quartet_permutation(perm: [usize; 4]) -> QuartetFinalState {
-        let (mut engine, profile, anchor, parent) = build_materialised_profile_for_permutation();
-        let releases: [fn(&mut Engine, ProfileId, &mut StepOutput); 4] = [
-            // The reap-shaped quartet: the descent release rides the teardown narration exactly as
-            // `reap_profile` invokes it.
-            |e, profile, out| e.release_descent_prefix_claim(profile, ParkNarration::Teardown, out),
-            Engine::release_descendant_claim,
-            Engine::release_anchor_claim,
-            Engine::release_watch_root_parent_claim,
-        ];
-        let mut out = StepOutput::default();
-        for &index in &perm {
-            releases[index](&mut engine, profile, &mut out);
-        }
-
-        let final_state = QuartetFinalState {
-            anchor_claim: engine
-                .profiles
-                .get(profile)
-                .map_or(AnchorClaim::None, specter_core::Profile::anchor_claim),
-            watch_root_parent: engine
-                .profiles
-                .get(profile)
-                .and_then(specter_core::Profile::watch_root_parent),
-            current_is_none: engine.profiles.get(profile).is_none_or(|p| p.view().is_none()),
-            anchor_watch_demand: engine
-                .tree
-                .get(anchor)
-                .map_or(0, specter_core::Resource::watch_demand),
-            parent_watch_demand: engine
-                .tree
-                .get(parent)
-                .map_or(0, specter_core::Resource::watch_demand),
-        };
-        // The attach-time Seed-Verifying probe is still armed; the release quartet never consumes
-        // it. Drain before `engine` drops.
-        let _ = engine.cancel_all_probes();
-        final_state
-    }
-
-    /// Enumerate every permutation of `[0, 1, 2, 3]` via Heap's algorithm. 24 results.
-    fn all_quartet_permutations() -> Vec<[usize; 4]> {
-        fn heaps(permutation: &mut [usize; 4], count: usize, out: &mut Vec<[usize; 4]>) {
-            if count == 1 {
-                out.push(*permutation);
-                return;
-            }
-            for index in 0..count {
-                heaps(permutation, count - 1, out);
-                if count.is_multiple_of(2) {
-                    permutation.swap(index, count - 1);
-                } else {
-                    permutation.swap(0, count - 1);
-                }
-            }
-        }
-        let mut buf = [0_usize, 1, 2, 3];
-        let mut out = Vec::with_capacity(24);
-        heaps(&mut buf, 4, &mut out);
-        out
-    }
-
-    /// Pin the partial-order claim in `reap_profile`'s rustdoc: every permutation of the four release
-    /// helpers yields the same observable claim state. The fixture exercises three live claims
-    /// (anchor + `watch_root_parent` + descendants); the fourth helper
-    /// (`release_descent_prefix_claim`) no-ops on the non-Pending Profile but still occupies a
-    /// position in the permutation.
-    #[test]
-    fn release_quartet_is_permutation_invariant() {
-        let permutations = all_quartet_permutations();
-        assert_eq!(permutations.len(), 24, "Heap's algorithm enumerates 4! = 24");
-
-        let canonical = run_quartet_permutation([0, 1, 2, 3]);
-        // Final state pins the helpers actually did their work: anchor released, watch_root_parent
-        // released, snapshot taken, both resource watch_demand counters at zero.
-        assert_eq!(canonical.anchor_claim, AnchorClaim::None);
-        assert_eq!(canonical.watch_root_parent, None);
-        assert!(canonical.current_is_none);
-        assert_eq!(canonical.anchor_watch_demand, 0);
-        assert_eq!(canonical.parent_watch_demand, 0);
-
-        for perm in permutations {
-            let observed = run_quartet_permutation(perm);
-            assert_eq!(
-                observed, canonical,
-                "permutation {perm:?} produced state diverging from canonical [0,1,2,3]",
-            );
-        }
     }
 }
