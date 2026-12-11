@@ -1,174 +1,76 @@
-//! Watch-root-parent infrastructure. Each User Profile contributes a `+1` `watch_demand` to its
-//! parent Resource so the engine can detect rename/delete of the anchor itself; the contribution is
-//! released on `detach_sub` reap.
+//! An anchor's parent: watched for its listing from its watch's attach to its detach, so that the
+//! anchor's own removal or rename is heard, whatever the watch's mask; one watch for every watch
+//! under it.
 
-use specter_core::testkit::dir_snapshot;
-use specter_core::{ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubtreeScan};
-use specter_engine::testkit::{MAX_SETTLE, NO_EVENTS, anchor_request, attach, seed_to_idle};
-use specter_engine::{Engine, Input, WatchOp};
-use std::num::NonZeroU32;
-use std::time::Instant;
+use specter_core::{ClassSet, SubAttachAnchor, SubAttachRequest};
+use specter_engine::Input;
+use specter_engine::testkit::{Harness, NO_EVENTS, anchor_request};
+use std::path::PathBuf;
 
-#[test]
-fn attach_sub_creates_watch_root_parent_contribution() {
-    // Tree has /root and /root/src. attach_sub at /root/src; /root's watch_demand bumps; /root/src
-    // watch_demand bumps; Profile records /root as its watch_root_parent.
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("root", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
-    let src =
-        engine.tree_mut().ensure_child(root, "src", ResourceRole::User).expect("test live parent");
-    engine.tree_mut().set_kind(src, ResourceKind::Dir);
-
-    let (_, profile) = attach(
-        &mut engine,
-        "watch",
-        SubAttachAnchor::Resource(src),
-        SubtreeScan::builder().build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        Instant::now(),
-    );
-
-    assert_eq!(engine.tree().get(src).unwrap().watch_demand(), 1, "anchor watched");
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 1, "watch_root_parent contributes");
-    assert_eq!(
-        engine.profiles().get(profile).unwrap().watch_root_parent(),
-        Some(root),
-        "Profile caches its watch_root_parent",
-    );
-    let _ = engine.cancel_all_probes();
+/// The fixtures' watch `name` on `anchor`.
+fn request(name: &str, anchor: &str) -> SubAttachRequest {
+    anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
 }
 
+/// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
+/// nothing, and lets both go when it detaches.
 #[test]
-fn root_anchor_has_no_watch_root_parent() {
-    // attach_sub at /src directly (no parent in Tree). watch_root_parent stays None — root rename
-    // detection is unavailable.
-    let mut engine = Engine::new();
-    let src = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(src, ResourceKind::Dir);
-    let (_, profile) = attach(
-        &mut engine,
-        "watch",
-        SubAttachAnchor::Resource(src),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        Instant::now(),
-    );
-    assert!(engine.profiles().get(profile).unwrap().watch_root_parent().is_none());
-    let _ = engine.cancel_all_probes();
+fn a_watch_watches_its_anchors_parent_until_it_detaches() {
+    let mut harness = Harness::new(["/p/src/"]);
+    harness.attach(request("watch", "/p/src"));
+    harness.read("watch");
+    let watcher = harness.watcher();
+    assert_eq!(watcher.held(), ["/p", "/p/src"]);
+    assert_eq!(watcher.watched("/p"), Some(ClassSet::STRUCTURE), "the parent's listing");
+
+    harness.step(Input::DetachSub(harness.watch("watch").id()));
+
+    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
+/// A watch on `/` watches no parent: its own anchor is all it asks for, at its own mask, and the
+/// root's removal or rename goes unheard.
 #[test]
-fn detach_sub_releases_watch_root_parent_contribution() {
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("root", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
-    let src =
-        engine.tree_mut().ensure_child(root, "src", ResourceRole::User).expect("test live parent");
-    engine.tree_mut().set_kind(src, ResourceKind::Dir);
+fn a_watch_on_the_root_watches_no_parent() {
+    let mut harness = Harness::new([]);
+    harness.attach(request("watch", "/"));
+    harness.read("watch");
 
-    let now = Instant::now();
-    let (sub, profile) = attach(
-        &mut engine,
-        "watch",
-        SubAttachAnchor::Resource(src),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-
-    // Drive Seed → Idle.
-    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 1);
-
-    // Detach. The detach releases the anchor's contribution and the watch-root parent's contribution;
-    // `Tree::try_reap` cascades up from the now-orphaned anchor and reaps `/root` in the same step
-    // (no other claims). Both slots emit `Unwatch` on the way out.
-    let out = engine.step(Input::DetachSub(sub), Instant::now());
-    assert!(
-        engine.tree().get(root).is_none_or(|r| r.watch_demand() == 0),
-        "/root's watch_demand back to 0 (or slot reaped by the cascade)",
-    );
-    let unwatch_count =
-        out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Unwatch { .. })).count();
-    // One Unwatch each for anchor and watch_root_parent (sorted by id).
-    assert!(unwatch_count >= 2, "anchor + parent both unwatched");
+    assert_eq!(harness.watcher().held(), ["/"]);
+    assert_eq!(harness.watcher().watched("/"), Some(NO_EVENTS), "no parent's claim joins it");
 }
 
+/// Two watches whose anchors share a parent share its watch: the first to detach leaves it held,
+/// and the last lets it go.
 #[test]
-fn multiple_profiles_share_one_watch_root_parent() {
-    // Sub A at /root/srcA, Sub B at /root/srcB. Both register /root as watch_root_parent. /root's
-    // watch_demand = 2.
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("root", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
-    let src_a =
-        engine.tree_mut().ensure_child(root, "srcA", ResourceRole::User).expect("test live parent");
-    engine.tree_mut().set_kind(src_a, ResourceKind::Dir);
-    let src_b =
-        engine.tree_mut().ensure_child(root, "srcB", ResourceRole::User).expect("test live parent");
-    engine.tree_mut().set_kind(src_b, ResourceKind::Dir);
+fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
+    let mut harness = Harness::new(["/p/a/", "/p/b/"]);
+    for name in ["a", "b"] {
+        harness.attach(request(name, &format!("/p/{name}")));
+        harness.read(name);
+    }
+    let asked = harness.watcher().asks().len();
 
-    let now = Instant::now();
-    let _ = engine.step(
-        Input::AttachSub(SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("A", SubAttachAnchor::Resource(src_a))
-        }),
-        now,
-    );
-    let _ = engine.step(
-        Input::AttachSub(SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("B", SubAttachAnchor::Resource(src_b))
-        }),
-        now,
-    );
-    assert_eq!(
-        engine.tree().get(root).unwrap().watch_demand(),
-        2,
-        "both Profiles contribute to /root's watch_demand",
-    );
-    let _ = engine.cancel_all_probes();
+    harness.step(Input::DetachSub(harness.watch("a").id()));
+    assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE), "b's parent still");
+    assert_eq!(harness.watcher().asks().len(), asked, "and asked nothing again");
+
+    harness.step(Input::DetachSub(harness.watch("b").id()));
+    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
+/// A parent another watch is anchored at watches its listing for the watch under it beside its own
+/// mask, and narrows back to its own mask once the watch under it detaches.
 #[test]
-fn watch_root_parent_role_stays_user_when_already_user() {
-    // /root is User-anchored by another Profile. Adding a Sub at /root/src registers /root as
-    // watch_root_parent but does NOT demote its role.
-    let mut engine = Engine::new();
-    let root = engine.tree_mut().ensure_root("root", ResourceRole::User);
-    engine.tree_mut().set_kind(root, ResourceKind::Dir);
-    let src =
-        engine.tree_mut().ensure_child(root, "src", ResourceRole::User).expect("test live parent");
-    engine.tree_mut().set_kind(src, ResourceKind::Dir);
+fn a_parents_own_watch_narrows_back_when_the_watch_under_it_detaches() {
+    let mut harness = Harness::new(["/p/src/"]);
+    for (name, anchor) in [("outer", "/p"), ("inner", "/p/src")] {
+        harness.attach(request(name, anchor));
+        harness.read(name);
+    }
+    assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE));
 
-    let now = Instant::now();
-    // Sub at /root.
-    let _ = engine.step(
-        Input::AttachSub(SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("outer", SubAttachAnchor::Resource(root))
-        }),
-        now,
-    );
-    assert!(matches!(engine.tree().get(root).unwrap().role, ResourceRole::User));
+    harness.step(Input::DetachSub(harness.watch("inner").id()));
 
-    // Sub at /root/src — /root becomes its watch_root_parent.
-    let _ = engine.step(
-        Input::AttachSub(SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("inner", SubAttachAnchor::Resource(src))
-        }),
-        now,
-    );
-
-    // /root's role stays User (never demote User).
-    assert!(matches!(engine.tree().get(root).unwrap().role, ResourceRole::User));
-    // watch_demand has both contributions (root's own + inner's parent).
-    assert_eq!(engine.tree().get(root).unwrap().watch_demand(), 2);
-    let _ = engine.cancel_all_probes();
+    assert_eq!(harness.watcher().watched("/p"), Some(NO_EVENTS), "the outer watch's own mask");
 }

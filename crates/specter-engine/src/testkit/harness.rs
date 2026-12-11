@@ -57,6 +57,12 @@ impl Harness {
         &mut self.watcher.disk
     }
 
+    /// The watcher each step's asks are put to: what the kernel was asked, and what it holds.
+    #[must_use]
+    pub const fn watcher(&self) -> &DiskWatcher {
+        &self.watcher
+    }
+
     /// The instant every act steps the engine at.
     #[must_use]
     pub const fn now(&self) -> Instant {
