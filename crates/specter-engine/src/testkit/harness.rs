@@ -1,19 +1,19 @@
-//! The engine over one stated disk, driven through its edge ([`Harness`]), and the watcher it lends
-//! a step's round ([`DiskWatcher`]), which answers each watch ask as a kernel answers a bind.
+//! The engine over a disk a test edits, driven through its edge ([`Harness`], [`Disk`]), and the
+//! watcher it lends a step's round ([`DiskWatcher`]), which answers a watch ask as a kernel binds.
 
 use crate::{Engine, Input, ProbeOp, StepOutput, Watch};
+use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven, segment_observed};
 use specter_core::{
-    ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, EntryStat, FsEvent, FsIdentity,
-    LeafEntry, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId, ScanConfig,
-    ScanPath, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome, Watcher, listing_at,
+    ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
+    FsIdentity, LeafEntry, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
+    ScanConfig, ScanPath, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The engine over one stated disk, driven through its edge and read through its door.
 ///
@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 /// sensor's and the prober's doubles over one disk. A bind is answered inside the step's round, as
 /// the sensor's is; a read is answered, and a command ends, only where a test says so. It holds no
 /// scheduler: a test steps what it means to step.
+///
+/// An edit of the disk is no event: a test says a change as the disk takes it ([`Self::disk_mut`])
+/// and as a kernel reports it ([`Self::inject`]), and an event with no change as the second alone.
 #[derive(Debug)]
 pub struct Harness {
     engine: Engine,
@@ -32,23 +35,26 @@ pub struct Harness {
 }
 
 impl Harness {
-    /// The engine over `disk`, refused as [`DiskWatcher::new`] says, its clock at the instant it is
-    /// made.
+    /// The engine over a disk holding `paths` ([`Disk`]), its clock at the instant it is made.
     #[must_use]
-    pub fn new(disk: Arc<DirSnapshot>) -> Self {
+    pub fn new<const N: usize>(paths: [&str; N]) -> Self {
         Self {
             engine: Engine::new(),
-            watcher: DiskWatcher::new(disk),
+            watcher: DiskWatcher::new(paths),
             reads: BTreeMap::new(),
             now: Instant::now(),
         }
     }
 
-    /// Every later answer read from `disk`, refused as [`DiskWatcher::new`] says. The identity at a
-    /// name is the statement: the same identity is the same object, changed, and another object under
-    /// the name takes another identity.
-    pub fn set_disk(&mut self, disk: Arc<DirSnapshot>) {
-        self.watcher.disk = Disk::new(disk);
+    /// The disk every answer is read from.
+    #[must_use]
+    pub const fn disk(&self) -> &Disk {
+        &self.watcher.disk
+    }
+
+    /// The disk, to edit.
+    pub const fn disk_mut(&mut self) -> &mut Disk {
+        &mut self.watcher.disk
     }
 
     /// The instant every act steps the engine at.
@@ -116,21 +122,17 @@ impl Harness {
         self.step(Input::FsEvent { resource, event })
     }
 
-    /// The watch's read in flight, answered from the disk as the walker answers it: a descent's
-    /// segment by its kind, `Vanished` where the prefix is no directory; a subtree by the target's
-    /// listing under the request's scan, each entry's place counted from the anchor, `Vanished` where
-    /// the target is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
-    ///
-    /// Every directory in scope is read afresh, as a walk under no obligation and over no prior reads
-    /// it: the walker's skip of a directory whose stamp has not moved is the sensor's to test. A
-    /// disk holds no directory a walk cannot read, so the read is authoritative. Panics where the
-    /// watch has no read in flight.
-    pub fn read(&mut self, watch: &str) -> StepOutput {
+    /// The watch's read in flight. Panics where none is.
+    #[must_use]
+    pub fn request(&self, watch: &str) -> &ProbeRequest {
         let owner = self.watch(watch).profile();
-        let Some(read) = self.reads.get(&owner) else {
-            panic!("{watch} has no read in flight");
-        };
-        let outcome = self.watcher.disk.run_probe(read);
+        self.reads.get(&owner).unwrap_or_else(|| panic!("{watch} has no read in flight"))
+    }
+
+    /// The watch's read in flight, answered from the disk ([`Disk::probe`]). Panics where the watch
+    /// has no read in flight.
+    pub fn read(&mut self, watch: &str) -> StepOutput {
+        let outcome = self.watcher.disk.probe(self.request(watch));
         self.answer(watch, outcome)
     }
 
@@ -138,12 +140,11 @@ impl Harness {
     /// from the first: the engine's answer to that is a line. Panics where the watch has no read in
     /// flight.
     pub fn answer(&mut self, watch: &str, outcome: ProbeOutcome) -> StepOutput {
-        let owner = self.watch(watch).profile();
-        let Some(read) = self.reads.remove(&owner) else {
-            panic!("{watch} has no read in flight");
-        };
-        let correlation = read.correlation();
-        self.step(Input::ProbeResponse(ProbeResponse { owner, correlation, outcome }))
+        let request = self.request(watch);
+        let response =
+            ProbeResponse { owner: request.owner(), correlation: request.correlation(), outcome };
+        self.reads.remove(&response.owner);
+        self.step(Input::ProbeResponse(response))
     }
 
     /// The watch's burst driven to its end over the disk: its read in flight answered from the disk,
@@ -208,15 +209,14 @@ impl Drop for Harness {
 /// A watcher that answers each ask from a stated disk, as a kernel answers a bind.
 ///
 /// An ask takes the answer set for its path, once ([`Self::answer_next`]). Else nothing at the path
-/// is [`WatchOutcome::Vanished`], and what is there is bound with its stat, a directory's listing's
-/// root metadata or a regular file's identity and stamp: kept where the slot's watch stands on that
-/// identity, placed where the slot holds none or one on another. A kept or placed watch holds the
-/// slot; a vanished or failed one leaves it as it was, and a let-go drops it.
+/// is [`WatchOutcome::Vanished`], and what is there is bound with its stat, a directory's or a
+/// regular file's: kept where the slot's watch stands on that identity, placed where the slot holds
+/// none or one on another. A kept or placed watch holds the slot; a vanished or failed one leaves
+/// it as it was, and a let-go drops it.
 ///
-/// A leaf that is no regular file, a pressure limit and a second link are not modelled: an ask there
-/// is answered by the test. No route of the engine asks a watch on a symlink or a special file — a
-/// descent that finds one waits without asking, and a listing's is never asked — and a disk holds
-/// no second link ([`Self::new`]).
+/// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
+/// by the test. No route of the engine asks a watch on a symlink or a special file — a descent that
+/// finds one waits without asking, and a listing's is never asked.
 #[derive(Debug)]
 pub struct DiskWatcher {
     disk: Disk,
@@ -235,20 +235,21 @@ struct WatchedObject {
 }
 
 impl DiskWatcher {
-    /// A watcher over `disk`, a tree rooted at `/`.
-    ///
-    /// Panics where a directory holds no listing, an entry is at inode 0 or two entries share an
-    /// identity. A walk's view holds the first, the builders give a listing whose identity no test
-    /// stated the second, and the third is a second link: none states an object, which the watcher
-    /// tells from another by its identity alone.
+    /// A watcher over a disk holding `paths` ([`Disk`]).
     #[must_use]
-    pub fn new(disk: Arc<DirSnapshot>) -> Self {
+    pub fn new<const N: usize>(paths: [&str; N]) -> Self {
         Self {
-            disk: Disk::new(disk),
+            disk: Disk::new(paths),
             held: BTreeMap::new(),
             answers: BTreeMap::new(),
             asks: Vec::new(),
         }
+    }
+
+    /// The disk it answers from.
+    #[must_use]
+    pub const fn disk(&self) -> &Disk {
+        &self.disk
     }
 
     /// The next ask at `path` answers `outcome`, whatever the disk holds there.
@@ -300,8 +301,8 @@ impl DiskWatcher {
     fn bind(&self, resource: ResourceId, path: &Path) -> WatchOutcome {
         let stat = match self.disk.find(path) {
             None => return WatchOutcome::Vanished,
-            Some(DiskEntry::Dir(listing)) => EntryStat::Dir(listing.root_metadata()),
-            Some(DiskEntry::Leaf(leaf)) => match (leaf.kind(), leaf.stamp()) {
+            Some(Object::Dir(dir)) => EntryStat::Dir(dir.metadata()),
+            Some(Object::Leaf(leaf)) => match (leaf.kind(), leaf.stamp()) {
                 (EntryKind::File, Some(stamp)) => EntryStat::File { fs_id: leaf.fs_id(), stamp },
                 (kind, _) => panic!(
                     "a watch asked at {}, a {kind:?}: the disk binds no watch there, so the test \
@@ -341,187 +342,245 @@ impl Drop for DiskWatcher {
     }
 }
 
-/// What a test states the world is: a tree rooted at `/`, each directory listed and each entry at
-/// an identity of its own.
+/// What a test states the world is: every path it holds, each naming an object of its own.
+///
+/// A name keeps its object until an edit says another took it, and an edit moves the stamps a kernel
+/// moves: an entry made or gone its directory's mtime, a write its file's. Every object is on one
+/// device.
+///
+/// Its harness or its watcher makes it from paths ([`Harness::new`], [`DiskWatcher::new`]): `"/w/"`
+/// a directory, `"/w/a"` a regular file of no bytes, and a path's ancestors directories, each made
+/// in turn ([`Self::create`]). A path that is not absolute, or one under a file, states no disk and
+/// panics. An edit that states nothing panics, naming its path, and an edit makes no parent: each
+/// directory made is an edit of its own, as each is a kernel's report of its own.
+///
+/// A directory a walk cannot read, a second link and a mount are not modelled. An answer there is
+/// the test's, made from the disk's own ([`Self::probe`]) so that it agrees with the disk on every
+/// identity it does not mean to move.
 #[derive(Debug)]
-struct Disk(Arc<DirSnapshot>);
+pub struct Disk {
+    /// `/`, a directory, and through it every object the disk holds.
+    root: Object,
+    /// The inode the last object made took.
+    inode: u64,
+    /// The mtime the last edit gave what it moved.
+    clock: SystemTime,
+}
 
-/// What a path names on a disk: a directory, by its listing, or a leaf.
-enum DiskEntry<'d> {
-    Dir(&'d Arc<DirSnapshot>),
-    Leaf(&'d LeafEntry),
+/// What a name on a disk names.
+#[derive(Debug)]
+enum Object {
+    Dir(Dir),
+    /// A regular file or a symbolic link.
+    Leaf(LeafEntry),
+}
+
+/// A directory on a disk: its identity, its mtime, and each object it holds by name.
+#[derive(Debug)]
+struct Dir {
+    fs_id: FsIdentity,
+    mtime: SystemTime,
+    entries: BTreeMap<CompactString, Object>,
 }
 
 impl Disk {
-    /// `tree` as a disk, refused where it is none ([`DiskWatcher::new`]).
-    fn new(tree: Arc<DirSnapshot>) -> Self {
-        admit_listing(&tree, &mut PathBuf::from("/"), &mut BTreeMap::new());
-        Self(tree)
+    /// A disk holding `paths` and their ancestors ([`Disk`]).
+    fn new<const N: usize>(paths: [&str; N]) -> Self {
+        let root =
+            Dir { fs_id: FsIdentity::synthetic(1, 0), mtime: UNIX_EPOCH, entries: BTreeMap::new() };
+        let mut disk = Self { root: Object::Dir(root), inode: 1, clock: UNIX_EPOCH };
+        for path in paths {
+            // Each directory on the way, as its path to the `/` that ends it, then a file's own.
+            let dirs = path.match_indices('/').skip(1).map(|(end, _)| &path[..=end]);
+            for stated in dirs.chain((!path.ends_with('/')).then_some(path)) {
+                match disk.find(Path::new(stated)) {
+                    None => disk.create(stated),
+                    Some(object) => assert_eq!(
+                        matches!(object, Object::Dir(_)),
+                        stated.ends_with('/'),
+                        "{path} states {stated} as another kind than the disk holds there"
+                    ),
+                }
+            }
+        }
+        disk
     }
 
-    /// What `path` names; `None` where nothing is there, or the way to it crosses a leaf.
-    fn find(&self, path: &Path) -> Option<DiskEntry<'_>> {
-        let names: Vec<&str> =
-            path.strip_prefix("/").ok()?.iter().map(OsStr::to_str).collect::<Option<_>>()?;
-        let Some((name, above)) = names.split_last() else {
-            return Some(DiskEntry::Dir(&self.0));
+    /// A regular file of no bytes at `path`, or a directory where `path` ends in `/`.
+    pub fn create(&mut self, path: &str) {
+        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
+        let object = if path.ends_with('/') {
+            Object::Dir(Dir { fs_id, mtime, entries: BTreeMap::new() })
+        } else {
+            Object::Leaf(LeafEntry::synthetic(EntryKind::File, 0, mtime, fs_id))
         };
-        listing_at(&self.0, above)?.entries().get(*name).map(DiskEntry::from)
+        let (dir, name) = self.parent_mut(path);
+        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
+            panic!("{path} names an object already");
+        };
+        vacant.insert(object);
+        dir.mtime = mtime;
     }
 
-    /// What a walk of the disk answers `request` ([`Harness::read`]).
-    fn run_probe(&self, request: &ProbeRequest) -> ProbeOutcome {
+    /// The regular file at `path` written: its own object still, at `size` bytes, its mtime moved.
+    pub fn write(&mut self, path: &str, size: u64) {
+        let mtime = self.next_mtime();
+        let (dir, name) = self.parent_mut(path);
+        match dir.entries.get_mut(name) {
+            Some(Object::Leaf(file)) if file.kind() == EntryKind::File => {
+                *file = LeafEntry::synthetic(EntryKind::File, size, mtime, file.fs_id());
+            }
+            Some(_) | None => panic!("{path} names no regular file"),
+        }
+    }
+
+    /// A symbolic link at `path`, which nothing on the disk follows.
+    pub fn symlink(&mut self, path: &str) {
+        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
+        let (dir, name) = self.parent_mut(path);
+        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
+            panic!("{path} names an object already");
+        };
+        vacant.insert(Object::Leaf(LeafEntry::synthetic(EntryKind::Symlink, 0, mtime, fs_id)));
+        dir.mtime = mtime;
+    }
+
+    /// What a walk of the disk answers `request`, as the walker answers it: a descent's segment by
+    /// its kind, `Vanished` where the prefix is no directory; a subtree by the target's listing under
+    /// the request's scan, each entry's place counted from the anchor, `Vanished` where the target
+    /// is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
+    ///
+    /// Every directory in scope is read afresh, as a walk under no obligation and over no prior reads
+    /// it: the walker's skip of a directory whose stamp has not moved is the sensor's to test. A
+    /// disk holds no directory a walk cannot read, so the answer is authoritative.
+    #[must_use]
+    pub fn probe(&self, request: &ProbeRequest) -> ProbeOutcome {
         match request {
             ProbeRequest::Descent { target_path, segment, .. } => match self.find(target_path) {
-                Some(DiskEntry::Dir(prefix)) => {
-                    segment_observed(prefix.entries().get(segment.as_str()).map(ChildEntry::kind))
+                Some(Object::Dir(prefix)) => {
+                    segment_observed(prefix.entries.get(segment.as_str()).map(Object::kind))
                 }
-                Some(DiskEntry::Leaf(_)) | None => ProbeOutcome::Vanished,
+                Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
             },
             ProbeRequest::Subtree { target_path, anchor_path, scan_config, .. } => {
                 match self.find(target_path) {
-                    Some(DiskEntry::Dir(listing)) => {
+                    Some(Object::Dir(target)) => {
                         let mut relative = ScanPath::default();
                         let below = target_path.strip_prefix(anchor_path);
                         for name in below.expect("a walk roots at or under its anchor") {
                             relative.push(name.to_str().expect("a disk's names are UTF-8"));
                         }
-                        let device = listing.root_metadata().fs_id().device();
-                        proven(scoped(listing, scan_config, &mut relative, device))
+                        proven(target.snapshot(scan_config, &mut relative))
                     }
-                    Some(DiskEntry::Leaf(_)) | None => ProbeOutcome::Vanished,
+                    Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
                 }
             }
             ProbeRequest::AnchorFile { target_path, .. } => match self.find(target_path) {
-                Some(DiskEntry::Leaf(leaf)) if leaf.kind() == EntryKind::File => {
+                Some(Object::Leaf(leaf)) if leaf.kind() == EntryKind::File => {
                     anchor_ok(leaf.clone())
                 }
-                Some(DiskEntry::Leaf(_) | DiskEntry::Dir(_)) | None => ProbeOutcome::Vanished,
+                Some(Object::Leaf(_) | Object::Dir(_)) | None => ProbeOutcome::Vanished,
             },
         }
     }
+
+    /// What `path` names; `None` where nothing is there, or the way to it crosses a leaf.
+    fn find(&self, path: &Path) -> Option<&Object> {
+        names(path.to_str()?)?.try_fold(&self.root, |object, name| match object {
+            Object::Dir(dir) => dir.entries.get(name),
+            Object::Leaf(_) => None,
+        })
+    }
+
+    /// The directory that holds `path`'s name, and the name. Panics where none does: `path` is not
+    /// absolute or is `/`, or its parent is absent or a file.
+    fn parent_mut<'p>(&mut self, path: &'p str) -> (&mut Dir, &'p str) {
+        let names: Vec<&str> =
+            names(path).unwrap_or_else(|| panic!("{path} is not absolute")).collect();
+        let Some((name, above)) = names.split_last() else {
+            panic!("{path} is `/`, which no directory holds");
+        };
+        let parent = above.iter().try_fold(&mut self.root, |object, name| match object {
+            Object::Dir(dir) => dir.entries.get_mut(*name),
+            Object::Leaf(_) => None,
+        });
+        let Some(Object::Dir(dir)) = parent else {
+            panic!("{path}: its parent is no directory of the disk");
+        };
+        (dir, name)
+    }
+
+    /// An identity no object of the disk has held.
+    const fn next_fs_id(&mut self) -> FsIdentity {
+        self.inode += 1;
+        FsIdentity::synthetic(self.inode, 0)
+    }
+
+    /// The mtime an edit gives what it moves: a second past the last edit's.
+    fn next_mtime(&mut self) -> SystemTime {
+        self.clock += Duration::from_secs(1);
+        self.clock
+    }
 }
 
-/// An entry of a disk's listing: every directory is listed ([`Disk::new`]).
-impl<'d> From<&'d ChildEntry> for DiskEntry<'d> {
-    fn from(entry: &'d ChildEntry) -> Self {
-        match entry {
-            ChildEntry::Dir(DirChild::Covered(listing)) => Self::Dir(listing),
-            ChildEntry::Leaf(leaf) => Self::Leaf(leaf),
-            ChildEntry::Dir(DirChild::Uncovered(_) | DirChild::Denied(_)) => {
-                unreachable!("a stated disk lists each directory it holds")
-            }
+impl Object {
+    /// What a walk's `lstat` says the object is.
+    const fn kind(&self) -> EntryKind {
+        match self {
+            Self::Dir(_) => EntryKind::Dir,
+            Self::Leaf(leaf) => leaf.kind(),
         }
     }
 }
 
-/// `listing`, the directory at `path`, and every entry under it, admitted to a disk ([`Disk::new`]):
-/// `admitted` holds each identity stated so far, beside its path.
-fn admit_listing(
-    listing: &DirSnapshot, path: &mut PathBuf, admitted: &mut BTreeMap<FsIdentity, PathBuf>,
-) {
-    admit_identity(listing.root_metadata().fs_id(), path, admitted);
-    for (name, entry) in listing.entries() {
-        path.push(name.as_str());
-        match entry {
-            ChildEntry::Dir(DirChild::Covered(child)) => admit_listing(child, path, admitted),
-            ChildEntry::Dir(DirChild::Uncovered(_) | DirChild::Denied(_)) => {
-                panic!(
-                    "a stated disk lists each directory it holds: {} has no listing",
-                    path.display()
-                )
+impl Dir {
+    /// What one `lstat` of the directory reads.
+    const fn metadata(&self) -> DirMetadata {
+        DirMetadata::synthetic(self.mtime, self.fs_id)
+    }
+
+    /// What a walk of the directory answers under `scan`, `relative` its place below the anchor: an
+    /// entry the scan leaves out is not listed, and a directory the walk does not descend below is
+    /// held by its identity alone. A disk is one device, so no mount stops a walk.
+    fn snapshot(&self, scan: &ScanConfig, relative: &mut ScanPath) -> Arc<DirSnapshot> {
+        let mut entries = BTreeMap::new();
+        for (name, object) in &self.entries {
+            relative.push(name);
+            if scan.accepts_structural(relative)
+                && scan.accepts_kinded(relative, matches!(object, Object::Dir(_)))
+            {
+                let entry = match object {
+                    Object::Leaf(leaf) => ChildEntry::Leaf(leaf.clone()),
+                    Object::Dir(child) if scan.descends_into(relative.depth(), true) => {
+                        ChildEntry::Dir(DirChild::Covered(child.snapshot(scan, relative)))
+                    }
+                    Object::Dir(child) => ChildEntry::Dir(DirChild::Uncovered(child.fs_id)),
+                };
+                entries.insert(name.clone(), entry);
             }
-            ChildEntry::Leaf(leaf) => admit_identity(leaf.fs_id(), path, admitted),
+            relative.pop();
         }
-        path.pop();
+        Arc::new(DirSnapshot::new(self.metadata(), entries))
     }
 }
 
-/// `fs_id`, stated at `path`, admitted to a disk beside the identities in `admitted`.
-fn admit_identity(fs_id: FsIdentity, path: &Path, admitted: &mut BTreeMap<FsIdentity, PathBuf>) {
-    assert_ne!(
-        fs_id.inode(),
-        0,
-        "a stated disk states each identity: {} is at inode 0",
-        path.display()
-    );
-    if let Some(first) = admitted.insert(fs_id, path.to_path_buf()) {
-        panic!(
-            "a stated disk holds an identity once: {} and {} are both at {fs_id:?}",
-            first.display(),
-            path.display()
-        );
-    }
-}
-
-/// What a walk lists of `listing` under `scan`, `relative` its place below the anchor and `device`
-/// the device of the walk's root: an entry the scan leaves out is not listed, and a directory the
-/// walk does not descend below is held by its identity alone.
-fn scoped(
-    listing: &DirSnapshot, scan: &ScanConfig, relative: &mut ScanPath, device: u64,
-) -> Arc<DirSnapshot> {
-    let mut entries = BTreeMap::new();
-    for (name, entry) in listing.entries() {
-        relative.push(name);
-        if scan.accepts_structural(relative) {
-            let listed = match DiskEntry::from(entry) {
-                DiskEntry::Leaf(_) => scan.accepts_kinded(relative, false).then(|| entry.clone()),
-                DiskEntry::Dir(child) => scan.accepts_kinded(relative, true).then(|| {
-                    let fs_id = child.root_metadata().fs_id();
-                    ChildEntry::Dir(
-                        if scan.descends_into(relative.depth(), fs_id.device() == device) {
-                            DirChild::Covered(scoped(child, scan, relative, device))
-                        } else {
-                            DirChild::Uncovered(fs_id)
-                        },
-                    )
-                }),
-            };
-            if let Some(listed) = listed {
-                entries.insert(name.clone(), listed);
-            }
-        }
-        relative.pop();
-    }
-    Arc::new(DirSnapshot::new(listing.root_metadata(), entries))
+/// The names that lead from `/` to `path`; `None` where `path` is not absolute.
+fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
+    Some(path.strip_prefix('/')?.split('/').filter(|name| !name.is_empty()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{DiskWatcher, Harness};
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
-    use specter_core::testkit::{
-        covered, covered_at, dir_snapshot, dir_snapshot_nested_at, file, leaf,
-    };
-    use specter_core::{
-        ClassSet, EntryKind, FsEvent, SubAttachAnchor, SubAttachRequest, WatchOutcome,
-    };
+    use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest, WatchOutcome};
     use std::path::PathBuf;
-
-    /// A listing the builders give the zero identity states none: a directory replaced under its
-    /// name by another such would be kept, where the daemon places it.
-    #[test]
-    #[should_panic(expected = "/w is at inode 0")]
-    fn a_disk_that_states_no_identity_is_refused() {
-        let _ = DiskWatcher::new(dir_snapshot_nested_at(1, &[("w", covered(dir_snapshot(&[])))]));
-    }
-
-    /// Two names at one identity are a second link, which the two kernels answer apart.
-    #[test]
-    #[should_panic(expected = "/a and /b are both at")]
-    fn a_disk_that_states_one_identity_twice_is_refused() {
-        let disk = dir_snapshot_nested_at(
-            1,
-            &[("a", leaf(EntryKind::File, 2)), ("b", leaf(EntryKind::File, 2))],
-        );
-        let _ = DiskWatcher::new(disk);
-    }
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
     #[test]
     #[should_panic(expected = "an answer waits at /w already")]
     fn an_answer_set_where_one_waits_trips() {
-        let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
+        let mut watcher = DiskWatcher::new([]);
         watcher.answer_next("/w", WatchOutcome::Vanished);
         watcher.answer_next("/w", WatchOutcome::Vanished);
     }
@@ -531,14 +590,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "an answer no ask took")]
     fn an_answer_no_ask_took_trips() {
-        let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
+        let mut watcher = DiskWatcher::new([]);
         watcher.answer_next("/w", WatchOutcome::Vanished);
     }
 
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
-        let mut harness =
-            Harness::new(dir_snapshot_nested_at(1, &[("w", covered_at(2, &[("a", file(3, 0))]))]));
+        let mut harness = Harness::new(["/w/a"]);
         let anchor = SubAttachAnchor::Path(PathBuf::from("/w"));
         harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
         harness.read("w");

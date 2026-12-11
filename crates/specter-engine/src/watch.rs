@@ -1012,11 +1012,9 @@ mod tests {
         use super::*;
         use crate::ProbeOp;
         use crate::testkit::{
-            DiskWatcher, anchor_request, attach, probe_requests, probes, seed_to_idle,
+            DiskWatcher, anchor_request, probe_requests, probes, seed_to_idle_with,
         };
-        use specter_core::testkit::{covered, dir_snapshot_nested_at, leaf, proven};
         use specter_core::{ProbeRequest, SubRegistryDiff};
-        use std::sync::Arc;
 
         /// No watch finds anything at its name: the disk holds nothing under `/`, and `/` itself is
         /// answered empty. A descent rewinds a segment toward `/` at each answer, and at `/`, which
@@ -1036,7 +1034,7 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
+            let mut watcher = DiskWatcher::new([]);
             watcher.answer_next("/", WatchOutcome::Vanished);
 
             engine.answer_watches(&mut watcher, now, &mut out);
@@ -1063,9 +1061,7 @@ mod tests {
                 Input::ConfigDiff(SubRegistryDiff { added, ..SubRegistryDiff::default() }),
                 now,
             );
-            let disk =
-                dir_snapshot_nested_at(1, &[("q", covered_at(2, &[])), ("r", covered_at(3, &[]))]);
-            let mut watcher = DiskWatcher::new(disk);
+            let mut watcher = DiskWatcher::new(["/q/", "/r/"]);
 
             engine.answer_watches(&mut watcher, now, &mut out);
 
@@ -1094,9 +1090,7 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let disk =
-                dir_snapshot_nested_at(1, &[("w", covered_at(2, &[("a", covered_at(3, &[]))]))]);
-            let mut watcher = DiskWatcher::new(disk);
+            let mut watcher = DiskWatcher::new(["/w/a/"]);
             engine.answer_watches(&mut watcher, now, &mut attach);
             let mut found =
                 answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), now);
@@ -1142,7 +1136,7 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
+            let mut watcher = DiskWatcher::new([]);
 
             engine.answer_watches(&mut watcher, now, &mut attach);
 
@@ -1169,20 +1163,22 @@ mod tests {
             let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
             let mut engine = Engine::new();
             let now = Instant::now();
+            let mut watcher = DiskWatcher::new(["/p/w/f"]);
             let w = pre_place_dir(&mut engine, &["p", "w"]);
             let p = engine.tree().parent(w).expect("w's parent");
-            let (_, inner, _) = attach_seeded(
+            let (_, inner, attach) = attach_returning(
                 &mut engine,
                 "inner",
                 SubAttachAnchor::Resource(w),
                 SubtreeScan::builder().build(),
                 DEFAULT_EVENTS,
                 MAX_SETTLE,
-                &dir_snapshot(&[("f", EntryKind::File, 7)]),
                 now,
             );
+            let seed = watcher.disk().probe(probe_requests(&attach).next().expect("its Seed"));
+            let _ = seed_to_idle_with(&mut engine, inner, seed, now);
             let f = engine.tree().find(Some(w), "f").expect("the inner watch's read holds f");
-            let (_, outer) = attach(
+            let (_, outer, attach) = attach_returning(
                 &mut engine,
                 "outer",
                 SubAttachAnchor::Resource(p),
@@ -1191,15 +1187,11 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let read = dir_snapshot_nested_at(
-                3,
-                &[("w", covered_at(2, &[("f", leaf(EntryKind::File, 7))]))],
-            );
-            let mut first_read = answer_probe(&mut engine, outer, proven(Arc::clone(&read)), now);
+            let read = watcher.disk().probe(probe_requests(&attach).next().expect("its Seed"));
+            let mut first_read = answer_probe(&mut engine, outer, read, now);
             let asked: Vec<ResourceId> =
                 first_read.watch_ops.iter().map(WatchOp::resource).collect();
             assert_eq!(asked, [w, f], "the round widens the inner anchor, then its file");
-            let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[("p", covered(read))]));
             watcher.answer_next("/p/w", WatchOutcome::Failed(PRESSURE));
 
             engine.answer_watches(&mut watcher, now, &mut first_read);
@@ -1230,11 +1222,10 @@ mod tests {
                 MAX_SETTLE,
                 now,
             );
-            let listing = dir_snapshot_nested_at(2, &[]);
-            let disk = dir_snapshot_nested_at(1, &[("w", covered(Arc::clone(&listing)))]);
-            let mut watcher = DiskWatcher::new(disk);
+            let mut watcher = DiskWatcher::new(["/w/"]);
             engine.answer_watches(&mut watcher, now, &mut attach);
-            let at = seed_to_idle(&mut engine, profile, &listing, now);
+            let seed = watcher.disk().probe(probe_requests(&attach).next().expect("its Seed"));
+            let at = seed_to_idle_with(&mut engine, profile, seed, now);
             assert!(watcher.watched("/w").is_some(), "the anchor holds its watch");
             let mut detach = engine.step(Input::DetachSub(sub), at);
 

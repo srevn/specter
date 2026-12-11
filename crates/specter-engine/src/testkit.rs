@@ -12,7 +12,7 @@
 
 pub mod harness;
 
-pub use harness::{DiskWatcher, Harness};
+pub use harness::{Disk, DiskWatcher, Harness};
 
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::{proven, target_path};

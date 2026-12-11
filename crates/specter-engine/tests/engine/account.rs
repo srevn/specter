@@ -1,12 +1,11 @@
 //! What a watch says of itself, read through the door, over a stated disk.
 
 use compact_str::CompactString;
-use specter_core::testkit::{covered_at, dir_snapshot_nested_at, file, leaf};
 use specter_core::{
-    AbsorbMode, BurstAccount, ClassSet, DirSnapshot, EffectCompletion, EffectOutcome, EntryKind,
-    FsEvent, Holder, LossyPath, ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount,
-    SubAttachAnchor, SubAttachRequest, SubParameters, SubRegistryDiff, UnwatchableKind,
-    UnwatchedAccount, WatchState, WindowAccount, WindowTrigger,
+    AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
+    LossyPath, ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachAnchor,
+    SubAttachRequest, SubParameters, SubRegistryDiff, UnwatchableKind, UnwatchedAccount,
+    WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, discovery_request,
@@ -30,11 +29,6 @@ fn request(settle: Duration) -> SubAttachRequest {
     }
 }
 
-/// A disk holding `/w`, whose one entry is the file `a`, of `size` bytes.
-fn disk(size: u64) -> Arc<DirSnapshot> {
-    dir_snapshot_nested_at(1, &[("w", covered_at(2, &[("a", file(3, size))]))])
-}
-
 fn path(path: &str) -> LossyPath {
     LossyPath::from(Path::new(path))
 }
@@ -46,7 +40,7 @@ fn path(path: &str) -> LossyPath {
 #[test]
 fn a_watch_says_what_each_state_of_a_run_waits_for() {
     let ms = Duration::from_millis;
-    let mut harness = Harness::new(disk(0));
+    let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(ms(200)));
     harness.read("w");
     let state = |harness: &Harness| harness.watch("w").state(harness.now());
@@ -70,7 +64,7 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     harness.advance(ms(180));
     assert_eq!(state(&harness), WatchState::Verifying { burst: window(230), read_ms: 30 });
 
-    harness.set_disk(disk(5));
+    harness.disk_mut().write("/w/a", 5);
     let fired = harness.read("w");
     let effect = fired.effects().first().expect("the grown file runs the watch");
     assert_eq!(state(&harness), WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 });
@@ -81,14 +75,13 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     harness.advance(ms(7));
     assert_eq!(state(&harness), WatchState::Rebasing { read_ms: 7 });
 
+    let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(harness.request("w"))
+    else {
+        panic!("a rebase reads its subtree")
+    };
     let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
-    harness.answer(
-        "w",
-        ProbeOutcome::SubtreeProven {
-            snapshot: dir_snapshot_nested_at(2, &[("a", file(3, 5))]),
-            authority: ProofAuthority::certify(BTreeSet::from([locked])),
-        },
-    );
+    let authority = ProofAuthority::certify(BTreeSet::from([locked]));
+    harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
     assert_eq!(
         state(&harness),
         WatchState::Idle {
@@ -100,7 +93,7 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
 
 /// `w`, settling at 100 ms, at rest over its file `a` until a write to `a` wakes it.
 fn woken() -> Harness {
-    let mut harness = Harness::new(disk(0));
+    let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(100)));
     harness.read("w");
     harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
@@ -151,8 +144,8 @@ fn a_resting_burst_says_when_its_read_is_sent() {
 /// and says what holds the name where a look found what no watch is put on.
 #[test]
 fn a_pending_watch_says_what_it_waits_for() {
-    let mut harness =
-        Harness::new(dir_snapshot_nested_at(1, &[("w", leaf(EntryKind::Symlink, 2))]));
+    let mut harness = Harness::new([]);
+    harness.disk_mut().symlink("/w");
     harness.step(Input::AttachSub(request(Duration::from_millis(200))));
     let pending = |unwatchable| WatchState::Pending {
         awaits: CompactString::const_new("w"),
@@ -167,7 +160,7 @@ fn a_pending_watch_says_what_it_waits_for() {
 /// A watch whose anchor refused its read rests parked until a change in the anchor's parent.
 #[test]
 fn a_parked_watch_says_where_it_resumes() {
-    let mut harness = Harness::new(disk(0));
+    let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(200)));
     harness.read("w");
     harness.advance(Duration::from_millis(10));
@@ -184,10 +177,7 @@ fn a_parked_watch_says_where_it_resumes() {
 /// nested watch is removed while its command runs, by its name still, said removed.
 #[test]
 fn a_draining_watch_says_which_nested_watch_holds_it() {
-    let mut harness = Harness::new(dir_snapshot_nested_at(
-        1,
-        &[("src", covered_at(2, &[("in", covered_at(3, &[("a", file(4, 0))]))]))],
-    ));
+    let mut harness = Harness::new(["/src/in/a"]);
     // The outer hears its files' metadata alone and the inner their content, so each change below
     // wakes one of them.
     for (name, anchor, events) in
@@ -197,19 +187,8 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
         harness.attach(SubAttachRequest { events, ..anchor_request(name, anchor) });
         harness.read(name);
     }
-    harness.set_disk(dir_snapshot_nested_at(
-        1,
-        &[(
-            "src",
-            covered_at(
-                2,
-                &[
-                    ("b", file(5, 0)),
-                    ("in", covered_at(3, &[("a", file(4, 0)), ("c", file(6, 0))])),
-                ],
-            ),
-        )],
-    ));
+    harness.disk_mut().create("/src/b");
+    harness.disk_mut().create("/src/in/c");
     harness.advance(Duration::from_millis(10));
     harness.inject("/src/in/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.inject("/src/in/a", FsEvent::Changed(ClassSet::METADATA));
@@ -243,13 +222,7 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
 /// no event announces at any entry, and still each directory whose watch was refused.
 #[test]
 fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
-    let mut harness = Harness::new(dir_snapshot_nested_at(
-        1,
-        &[
-            ("both", covered_at(2, &[("a", file(3, 0))])),
-            ("dirs", covered_at(4, &[("d", covered_at(5, &[]))])),
-        ],
-    ));
+    let mut harness = Harness::new(["/both/a", "/dirs/d/"]);
     for (name, events, entry) in
         [("both", ClassSet::SUBTREE_CHANGES, "/both/a"), ("dirs", ClassSet::STRUCTURE, "/dirs/d")]
     {
@@ -287,10 +260,7 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
 /// as a watch says its tree's.
 #[test]
 fn a_dynamic_watch_says_which_directories_of_its_walk_hold_no_kernel_watch() {
-    let mut harness = Harness::new(dir_snapshot_nested_at(
-        1,
-        &[("srv", covered_at(2, &[("a", covered_at(3, &[]))]))],
-    ));
+    let mut harness = Harness::new(["/srv/a/"]);
     harness.attach(discovery_request("disc", "/srv/*/log"));
     // The walk lists `/srv/a`, which holds no `log`: nothing is minted.
     harness.refuse_next("/srv/a", PRESSURE);
@@ -311,7 +281,7 @@ fn a_dynamic_watch_says_which_directories_of_its_walk_hold_no_kernel_watch() {
 /// count, and runs nothing.
 #[test]
 fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
-    let mut harness = Harness::new(disk(0));
+    let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(200)));
     harness.read("w");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -328,7 +298,7 @@ fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
 /// until then; arming it folds nothing.
 #[test]
 fn an_absorb_window_is_lent_while_it_is_live() {
-    let mut harness = Harness::new(disk(0));
+    let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(200)));
     let window = Duration::from_mins(1);
     harness.step(Input::ArmAbsorb { sub: harness.watch("w").id(), duration: Some(window) });
@@ -348,10 +318,7 @@ fn an_absorb_window_is_lent_while_it_is_live() {
 /// A dynamic watch counts the watches it minted, one a match its walk found.
 #[test]
 fn a_dynamic_watch_counts_the_watches_it_minted() {
-    let mut harness = Harness::new(dir_snapshot_nested_at(
-        1,
-        &[("srv", covered_at(2, &[("a", covered_at(3, &[]))]))],
-    ));
+    let mut harness = Harness::new(["/srv/a/"]);
     harness.attach(discovery_request("disc", "/srv/*"));
     harness.read("disc");
 
