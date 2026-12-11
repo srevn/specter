@@ -517,6 +517,15 @@ mod tests {
         let _ = DiskWatcher::new(disk);
     }
 
+    /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
+    #[test]
+    #[should_panic(expected = "an answer waits at /w already")]
+    fn an_answer_set_where_one_waits_trips() {
+        let mut watcher = DiskWatcher::new(dir_snapshot_nested_at(1, &[]));
+        watcher.answer_next("/w", WatchOutcome::Vanished);
+        watcher.answer_next("/w", WatchOutcome::Vanished);
+    }
+
     /// An answer set for an ask that never comes trips: the setup a test's claim rests on never
     /// happened.
     #[test]
