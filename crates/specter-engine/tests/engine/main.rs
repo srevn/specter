@@ -1,6 +1,6 @@
 //! The engine end to end, through its public surface: each module drives an `Engine` over the flow
-//! it is named for, with `Engine::step` or over a stated disk through the testkit's `Harness`, and
-//! reads what each step hands back.
+//! it is named for, over a stated disk through the testkit's `Harness`, and reads what each step
+//! hands back.
 
 mod account;
 mod anchor;
@@ -19,20 +19,16 @@ mod refusal;
 mod reload;
 mod seed;
 
-use specter_core::testkit::{anchor_ok, file_leaf, target_path};
+use specter_core::testkit::target_path;
 use specter_core::{
-    ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirSnapshot, EntryKind, FsEvent,
-    LossyPath, ProbeOutcome, ProbeRequest, ProfileState, ProofAuthority, ProofObligation,
-    ResourceId, SubId, SubRef, WatchState,
+    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, LossyPath, ProbeOutcome,
+    ProbeRequest, ProofAuthority, ProofObligation, SubRef, WatchState,
 };
-use specter_engine::testkit::{
-    Harness, SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
-};
-use specter_engine::{Engine, Input, StepOutput};
+use specter_engine::StepOutput;
+use specter_engine::testkit::Harness;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 fn path(path: &str) -> LossyPath {
     LossyPath::from(Path::new(path))
@@ -66,40 +62,6 @@ fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason)> {
             _ => None,
         })
         .collect()
-}
-
-/// Drive one full Standard fire cycle on a File anchor.
-///
-/// A `content` change at `anchor` → the window's close → a read (`AnchorOk`, `inode`) → the read a
-/// `settle` on fires exactly one Effect → `EffectComplete(Ok)` → the rebase (same `inode`) commits
-/// → Idle. Returns the instant the cycle rests at.
-///
-/// `inode` should differ from the baseline's, so the view differs from it and the read fires. Another
-/// object under the anchor's name is a change its own event did not announce, so the first read
-/// reopens the window and the second, finding nothing new, fires.
-#[must_use]
-fn fire_standard_once(
-    engine: &mut Engine, sub: SubId, anchor: ResourceId, inode: u64, now: Instant,
-) -> Instant {
-    let profile = profile_of(engine, sub);
-    let _ = engine
-        .step(Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::CONTENT) }, now);
-    let at = now + SETTLE * 2;
-    drain_due(engine, at);
-    let out = answer_probe(engine, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
-    assert!(out.effects().is_empty(), "another object at the anchor reopens the window");
-    let at = at + SETTLE * 2;
-    drain_due(engine, at);
-    let out = answer_probe(engine, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
-    assert_eq!(out.effects().len(), 1, "standard burst fires one effect");
-    let _ = complete_effect_to_rebasing(engine, &out.effects()[0], at);
-    let out = answer_probe(engine, profile, anchor_ok(file_leaf(EntryKind::File, inode)), at);
-    assert!(out.effects().is_empty(), "rebase commits without re-firing");
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "fire cycle rests at Idle for {profile:?}",
-    );
-    at
 }
 
 /// What a walk of `harness`'s disk answers `request` where it cannot read `dirs`, directories of

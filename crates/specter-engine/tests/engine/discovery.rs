@@ -3,29 +3,22 @@
 //! appearance where the match came under watch, and reaps each one a listing says is gone. A match's
 //! watch runs as any watch does; it outlives its match's loss, which its own descent recovers.
 
-use super::{detached, fire_standard_once, path, undischarged};
-use specter_core::testkit::{
-    anchor_ok, covered, dir_snapshot, dir_snapshot_nested, empty_program, file_leaf, proven,
-    segment_observed, uncovered,
-};
+use super::{detached, path, undischarged};
+use specter_core::testkit::{empty_program, target_path};
 use specter_core::{
-    ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, DirSnapshot,
-    EffectCompletion, EffectOutcome, EffectScope, EntryKind, FsEvent, Holder, LossyPath, MintEntry,
-    ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    ReapTrigger, ResourceId, ResourceKind, Sample, SpawnSpec, StateLabel, Sub, SubAttachAnchor,
-    SubAttachRequest, SubId, SubRef, SubtreeScan, TreeSnapshot, UnwatchableKind, WatchState,
+    ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
+    EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
+    ProfileId, ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateLabel,
+    SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, TreeSnapshot, UnwatchableKind,
+    WatchState,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach,
-    attach_discovery, attach_request, complete_effect_to_rebasing, conclude_with,
-    discovery_request, drain_due, last_probe_path, minted_subs_of, pre_place_dir, profile_of,
-    seed_to_idle_with,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, anchor_request, discovery_request,
 };
-use specter_engine::{Engine, Input, StepOutput, Watch, WatchOp, WatchReaction};
+use specter_engine::{Input, StepOutput, Watch, WatchReaction};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The names of the watches `template` minted, in name order.
 fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
@@ -109,6 +102,23 @@ fn looking_at_the_deadline<const N: usize>(made: [&str; N]) -> Harness {
     harness.advance(Duration::from_millis(burst.deadline_in_ms));
     assert!(harness.watch("disc").is_probing(), "fixture: the look is in flight at the deadline");
     harness
+}
+
+/// `name`, a match's watch, run to rest over the disk: the descent its anchor's loss sent read until
+/// it finds the anchor, its burst concluded, each command its run starts ended well, and the read
+/// after the run answered.
+fn run_to_rest(harness: &mut Harness, name: &str) {
+    while harness.watch(name).label() == StateLabel::Pending {
+        harness.read(name);
+    }
+    let concluded = harness.conclude(name);
+    for effect in concluded.effects() {
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    }
+    if harness.watch(name).is_probing() {
+        harness.read(name);
+    }
+    assert_eq!(harness.watch(name).label(), StateLabel::Idle, "{name} at rest");
 }
 
 /// A dynamic watch's first walk reads its pattern's chain under the chain's scan, and its pass mints
@@ -1034,908 +1044,424 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     assert_eq!(held_by, Sample { count: 1, first: vec![holder] }, "held by the match's watch");
 }
 
-/// Open a Standard burst with a `structure` change at `resource` and answer each read of the pass
-/// with `snapshot` until it concludes: a read that shows a match or a chain directory for the first
-/// time reopens the pass, and the read a `DISCOVERY_SETTLE` on, finding nothing new, reconciles.
-/// Returns the concluding read's output and its instant.
-fn burst_and_respond(
-    engine: &mut Engine, profile: ProfileId, resource: ResourceId, snapshot: &Arc<DirSnapshot>,
-    now: Instant,
-) -> (StepOutput, Instant) {
-    let _ =
-        engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let Verify { out, at } = conclude_with(engine, profile, || proven(Arc::clone(snapshot)), now);
-    (out, at)
-}
-
-/// Drive one minted Profile to Idle from whatever entry state it holds. A parked recovery descent
-/// advances first (answer the in-flight descent probe with the awaited segment's `kind` — required
-/// for that entry alone); the convergence loop then answers whatever probe the burst surfaces (cold
-/// walk, verify, re-sample, rebase) with a byte-identical kind-appropriate sample (File anchors
-/// `AnchorOk`, Dir anchors an empty subtree), completes any fired effect, and advances the clock a
-/// settle window when the burst waits on a timer. Under the EMPTY mask `discovery_request` mints
-/// under, a read is sorted against what no event announced, so a burst concludes on two equal reads.
-/// Every mint's Seed reads at its birth: an enumeration's, cold, pins on its single sample without
-/// a clock advance; an appearance's opens its window, so the loop drains the window's close, then
-/// fires and rebases. Returns the instant the Profile rests at Idle.
-fn settle_minted(
-    engine: &mut Engine, minted: SubId, kind: Option<EntryKind>, mut at: Instant,
-) -> Instant {
-    let profile = profile_of(engine, minted);
-    // A descent whose prefix departed has rewound: every segment above the terminus is a directory.
-    while let ProfileState::Pending(descent) =
-        engine.profiles().get(profile).expect("minted Profile live").state()
-    {
-        let kind = if descent.remaining_segments().is_terminal() {
-            kind.expect("a parked descent advances on the awaited segment's kind")
-        } else {
-            EntryKind::Dir
-        };
-        let _ = answer_probe(engine, profile, segment_observed(Some(kind)), at);
-    }
-    for _ in 0..10 {
-        if matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle) {
-            return at;
-        }
-        if let Some(correlation) = engine.pending_probe_for(profile) {
-            let outcome = match engine.profiles().get(profile).expect("minted Profile live").kind()
-            {
-                Some(ResourceKind::File) => anchor_ok(file_leaf(EntryKind::File, 1)),
-                _ => proven(dir_snapshot(&[])),
-            };
-            let out = engine.step(
-                Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }),
-                at,
-            );
-            for effect in out.effects() {
-                let _ = engine.step(
-                    Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
-                    at,
-                );
-            }
-        } else {
-            at += SETTLE * 2;
-            drain_due(engine, at);
-        }
-    }
-    panic!("minted Profile did not converge to Idle");
-}
-
-/// Drive every freshly-minted Profile's first-enumeration cold Seed to Idle so later timeline drains
-/// never collide with minted-burst timers. The pass never advances the clock — an enumeration mint's
-/// cold Seed pins on its single in-flight sample. Appearance mints, whose Seed opened its window,
-/// are deliberately *not* converged here: a test that needs one settled drives it through
-/// `settle_minted` at its own timeline position.
-fn settle_minted_seeds(engine: &mut Engine, template: SubId, at: Instant) {
-    let minted: Vec<SubId> = minted_subs_of(engine, template).into_values().collect();
-    for sub in minted {
-        if engine
-            .profiles()
-            .get(profile_of(engine, sub))
-            .and_then(Profile::pre_fire_burst)
-            .is_some_and(|burst| burst.opened.is_none())
-        {
-            let _ = settle_minted(engine, sub, None, at);
-        }
-    }
-}
-
-/// The `DiscoveryMinted` narration in emission order, projected to `(template, path)`.
-fn minted_paths(out: &StepOutput) -> Vec<(SubId, String)> {
-    out.diagnostics
-        .iter()
-        .filter_map(|d| match d {
-            Diagnostic::DiscoveryMinted { template, path, .. } => {
-                Some((*template, path.display().to_string()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// A terminus **delete** is an identity event at the chain's boundary slot — exempt from the
-/// proof-relevance drop (it folds to STRUCTURE at a Dir slot and *is* a membership change), so it
-/// must drive the discovery reconcile. The pre-fire target clamps to the mid-chain parent (the
-/// deepest directory the snapshot lists — probing the vanished terminus itself could not graft),
-/// the graft at that parent is clean, and the reconcile reaps the minted Sub whose terminus left
-/// the certified set.
+/// The match's own departure, at the bound of the dynamic watch's tree, is a change of the set: the
+/// match's watch looks for it, and the dynamic watch's burst reads the deepest directory its view
+/// lists on the way, the match's parent, whose listing answers for the match's absence: its watch
+/// is reaped, and the burst ends.
 #[test]
 fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
-    let mut engine = Engine::new();
-    let srv = pre_place_dir(&mut engine, &["srv"]);
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
-    let chain =
-        dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&chain)), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let a = engine.tree().find(Some(srv), "a").expect("chain dir slot");
-    let log = engine.tree().find(Some(a), "log").expect("terminus slot");
-    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("one mint");
-    let minted_profile = profile_of(&engine, minted_sub);
+    let mut harness = Harness::new(["/srv/a/log/"]);
+    harness.attach(discovery_request("disc", "/srv/*/log"));
+    harness.read("disc");
+    harness.read("disc@/srv/a/log");
+    let template = harness.watch("disc").id();
+    let log = SubRef {
+        id: harness.watch("disc@/srv/a/log").id(),
+        name: "disc@/srv/a/log".into(),
+        minted_by: Some(template),
+    };
+    let log_tree = harness.watch("disc@/srv/a/log").profile();
 
-    // `rmdir` of the Dir terminus: `Removed` on the minted Profile's anchor FD. Anchor-terminal for
-    // the minted Profile (loss-step descent); identity-at-boundary for the discovery Profile (drives
-    // the reconcile — removal authority stays with the reconcile, not the terminal).
-    let t1 = now + Duration::from_millis(10);
-    let _ =
-        engine.step(Input::FsEvent { resource: log, event: FsEvent::Gone(Departure::Removed) }, t1);
-    assert!(
-        matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
-        "the minted Profile re-enters descent in the loss step",
-    );
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Active(_, _)),
-        "the identity exemption lets the terminus delete drive the discovery Profile",
-    );
+    harness.disk_mut().remove("/srv/a/log");
+    harness.inject("/srv/a/log", FsEvent::Gone(Departure::Removed));
+    let looking =
+        WatchState::Pending { awaits: "log".into(), under: path("/srv/a"), unwatchable: None };
+    assert_eq!(harness.watch("disc@/srv/a/log").state(harness.now()), looking);
+    harness.advance(Duration::ZERO);
+    let read = harness.request("disc");
+    assert_eq!(target_path(read), Path::new("/srv/a"), "the departure's look reads its parent");
+    harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    let out = harness.conclude("disc");
 
-    // The departure's look is the first walk; its target is the mid-chain parent, not the vanished
-    // terminus — the descent stops above the boundary the listing holds.
-    let t2 = t1 + SETTLE * 2;
-    let mut probe_path = None;
-    while let Some(entry) = engine.pop_expired(t2) {
-        let out = engine.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            t2,
-        );
-        if let Some(path) = last_probe_path(&out) {
-            probe_path = Some(path);
-        }
-    }
-    let path_a = engine.tree().path_of(a).expect("chain dir live");
-    assert_eq!(
-        probe_path.as_deref(),
-        Some(&*path_a),
-        "verify probe targets the deepest directory the snapshot lists",
-    );
-
-    // The honest payload at the parent: `log` is gone from its enumeration, its own departure
-    // announcing it. The closing read a settle on finds nothing new: clean graft — membership, not
-    // content, is the proof — and the reconcile reaps the minted Sub.
-    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t2);
-    let t3 = t2 + SETTLE * 2;
-    drain_due(&mut engine, t3);
-    let out = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t3);
+    let reaped = Diagnostic::DiscoverySubReaped { template, sub: log.id, path: path("/srv/a/log") };
+    assert!(out.diagnostics.contains(&reaped), "{:?}", out.diagnostics);
+    assert_eq!(detached(&out), [(log, DetachReason::MatchVanished)]);
     assert!(
-        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::SpliceCrossedUncovered { .. })),
-        "the clamped target grafts cleanly; got {:?}",
+        !out.diagnostics
+            .iter()
+            .any(|line| matches!(line, Diagnostic::SpliceCrossedUncovered { .. })),
+        "{:?}",
         out.diagnostics,
     );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::DiscoverySubReaped { template, sub: s, .. }
-                if *template == sub && *s == minted_sub
-        )),
-        "reap narration rides the reconcile",
-    );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached {
-                sub: SubRef { id, minted_by: Some(template), .. },
-                reason: DetachReason::MatchVanished,
-                ..
-            } if *id == minted_sub && *template == sub
-        )),
-        "the minted Sub's lifecycle signal carries MatchVanished and its template",
-    );
-    assert!(engine.subs().get(minted_sub).is_none(), "minted Sub removed");
-    assert!(
-        engine.profiles().get(minted_profile).is_none(),
-        "the Pending minted Profile reaped from the removal pass",
-    );
-    assert!(minted_subs_of(&engine, sub).is_empty());
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "discovery Profile seals back to Idle",
-    );
-    let _ = engine.cancel_all_probes();
+    let gone = Diagnostic::ProfileReaped { profile: log_tree, via: ReapTrigger::Immediate };
+    assert!(out.diagnostics.contains(&gone), "its looking tree reaped: {:?}", out.diagnostics);
+    assert!(harness.engine().watch("disc@/srv/a/log").is_none());
+    assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
 }
 
-/// A vanished terminus reaps its minted Sub through the reconcile's removal pass
-/// (`DiscoverySubReaped` + `SubDetached(MatchVanished)`), not through its own anchor terminal — the
-/// loss step parks the minted Profile in a recovery descent (`Pending`), and the certified empty
-/// listing then reaps it from there in one step: the graft deletes the leaf entry and its try-reap
-/// is refused on the minted back-ref, the removal pass detaches the Sub, and the Profile's reap
-/// cascades the slot. The path's reappearance re-mints under a fresh `SubId` — and **fires**: a new
-/// drop at the old path is a latched miss (appeared), and continuity across a true vanish is
-/// deliberately not preserved, so the fresh Sub owes its own first reaction.
+/// A match removed is reaped by the pass its parent's listing wakes, never at its own watch's loss,
+/// which sends that watch looking for its anchor; the match made again is minted afresh, under the
+/// same name, another watch, and runs: a new drop owes a run.
 #[test]
 fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
-    let _ = answer_probe(
-        &mut engine,
-        profile,
-        proven(dir_snapshot(&[("x.log", EntryKind::File, 5)])),
-        now,
-    );
-    settle_minted_seeds(&mut engine, sub, now);
-    let minted = minted_subs_of(&engine, sub);
-    let (&terminus, &old_sub) = minted.iter().next().expect("one mint");
-    let minted_profile = profile_of(&engine, old_sub);
+    let mut harness = Harness::new(["/data/x.log"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    harness.read("disc@/data/x.log");
+    let template = harness.watch("disc").id();
+    let old = SubRef {
+        id: harness.watch("disc@/data/x.log").id(),
+        name: "disc@/data/x.log".into(),
+        minted_by: Some(template),
+    };
+    let old_tree = harness.watch("disc@/data/x.log").profile();
 
-    // Kernel-faithful vanish pair: `Removed` on the terminus FD (anchor-terminal for the minted
-    // Profile; class CONTENT for a File, so the discovery mask drops it as a descendant event) + a
-    // `structure` change on the parent (drives the discovery reconcile).
-    let t1 = now + Duration::from_millis(10);
-    let rm = engine
-        .step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t1);
+    harness.disk_mut().remove("/data/x.log");
+    let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
+    assert_eq!(harness.watch("disc@/data/x.log").label(), StateLabel::Pending, "it looks");
     assert!(
-        matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
-        "the loss step re-enters descent — removal authority is the reconcile, not the terminal",
+        !loss.diagnostics.iter().any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
+        "no reap at the loss: {:?}",
+        loss.diagnostics,
     );
-    assert!(engine.subs().get(old_sub).is_some(), "the minted Sub survives its anchor terminal");
-    assert!(
-        !rm.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
-        "no reap narration in the loss step; got {:?}",
-        rm.diagnostics,
-    );
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    let gone = harness.conclude("disc");
 
-    let (gone, t2) = burst_and_respond(&mut engine, profile, data, &dir_snapshot(&[]), t1);
-    assert!(
-        gone.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::DiscoverySubReaped { template, sub: s, .. }
-                if *template == sub && *s == old_sub
-        )),
-        "the template's reap narration rides the reconcile; got {:?}",
-        gone.diagnostics,
-    );
-    assert!(
-        gone.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached { sub: s, reason: DetachReason::MatchVanished, .. }
-                if s.id == old_sub
-        )),
-        "the minted Sub's lifecycle signal carries MatchVanished",
-    );
-    assert!(minted_paths(&gone).is_empty(), "vanished match mints nothing");
-    assert!(engine.subs().get(old_sub).is_none(), "minted Sub removed");
-    assert!(
-        engine.profiles().get(minted_profile).is_none(),
-        "the Pending minted Profile reaped from the removal pass",
-    );
-    assert!(
-        engine.tree().find(Some(data), "x.log").is_none(),
-        "the graft's refused try-reap resolves in the same step once the removal pass \
-         drops the minted back-ref — no orphan slot",
-    );
-    assert!(minted_subs_of(&engine, sub).is_empty());
+    let reaped =
+        Diagnostic::DiscoverySubReaped { template, sub: old.id, path: path("/data/x.log") };
+    assert!(gone.diagnostics.contains(&reaped), "{:?}", gone.diagnostics);
+    assert_eq!(detached(&gone), [(old.clone(), DetachReason::MatchVanished)]);
+    assert!(mints(&gone).is_empty(), "a match gone mints nothing: {:?}", mints(&gone));
+    let tree = Diagnostic::ProfileReaped { profile: old_tree, via: ReapTrigger::Immediate };
+    assert!(gone.diagnostics.contains(&tree), "{:?}", gone.diagnostics);
+    assert_eq!(harness.watcher().watched("/data/x.log"), None, "no watch is left on the name");
 
-    let (back, t3) = burst_and_respond(
-        &mut engine,
-        profile,
-        data,
-        &dir_snapshot(&[("x.log", EntryKind::File, 6)]),
-        t2 + Duration::from_millis(10),
-    );
-    assert_eq!(minted_paths(&back).len(), 1, "reappearance re-mints");
-    let new_sub = *minted_subs_of(&engine, sub).values().next().expect("re-minted");
-    assert_ne!(new_sub, old_sub, "a re-mint is a fresh Sub, not a revival");
-    assert_eq!(
-        engine.subs().get(new_sub).unwrap().name,
-        "disc@/data/x.log",
-        "same path ⇒ same synthesised name (the old entry freed it)",
-    );
+    harness.disk_mut().create("/data/x.log");
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    let back = harness.conclude("disc");
 
-    // The re-mint is an appearance — the template's enumeration predates the vanish — so the fresh
-    // Sub converges through a triggered Seed and fires its own first reaction.
-    let _ = settle_minted(&mut engine, new_sub, None, t3);
-    assert!(
-        engine.subs().get(new_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
-        "vanish → reap → reappear fires: a new drop owes a reaction",
-    );
-    let _ = engine.cancel_all_probes();
+    assert_eq!(mints(&back), [(template, path("/data/x.log"), MintEntry::Appeared)]);
+    assert_ne!(harness.watch("disc@/data/x.log").id(), old.id, "another watch, under the name");
+    let fired = harness.conclude("disc@/data/x.log");
+    assert_eq!(fired.effects().len(), 1, "a new drop owes a run");
 }
 
-/// An ancestor directory rename produces **no terminal at the minted anchor** (the terminus inode
-/// is untouched; watch FDs are inode-bound), so only the reconcile can observe the move.
-/// Still-matching direction (`a/log → b/log`): one pass reaps the old minted Sub from Idle
-/// (`MatchVanished`, narrated with the *old* path — path identity changed, so fresh history is
-/// correct) and mints the new path. Non-matching direction (the renamed dir leaves the pattern):
-/// reap only. Without the removal pass this shape leaked the old Sub as a permanent anchorless zombie
-/// alongside the double mint.
+/// An atomic save over a match is the match's own loss and return: its watch looks for it at once,
+/// finds the replacement, and runs it, the replacement differing from the baseline the loss kept;
+/// the pass the parent's listing wakes finds the match standing and its watch the same, reaping
+/// nothing and minting nothing. Each read is answered where it is sent: the match's Seed closes a
+/// settle on, before the dynamic watch's walk closes, a discovery settle on.
+#[test]
+fn terminus_replace_keeps_minted_watch_and_re_fires() {
+    let mut harness = Harness::new(["/data/x.log"]);
+    // The matches hear their files' content, so a write wakes one.
+    harness.attach(SubAttachRequest {
+        events: DEFAULT_EVENTS,
+        ..discovery_request("disc", "/data/*")
+    });
+    harness.read("disc");
+    harness.read("disc@/data/x.log");
+    harness.disk_mut().write("/data/x.log", 1);
+    harness.inject("/data/x.log", FsEvent::Changed(ClassSet::CONTENT));
+    let fired = harness.conclude("disc@/data/x.log");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let match_watch = harness.watch("disc@/data/x.log").id();
+
+    harness.disk_mut().replace("/data/x.log");
+    let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
+    assert!(loss.effects().is_empty());
+    assert!(
+        !loss.diagnostics.iter().any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
+        "the pass, not the loss, reaps: {:?}",
+        loss.diagnostics,
+    );
+    let looking =
+        WatchState::Pending { awaits: "x.log".into(), under: path("/data"), unwatchable: None };
+    assert_eq!(harness.watch("disc@/data/x.log").state(harness.now()), looking);
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    let found = harness.read("disc@/data/x.log");
+    assert!(found.effects().is_empty(), "finding its anchor runs nothing");
+    harness.read("disc@/data/x.log");
+    harness.advance(Duration::ZERO);
+    harness.read("disc");
+    let fired = harness.conclude("disc@/data/x.log");
+    let pass = harness.conclude("disc");
+
+    assert_eq!(fired.effects().len(), 1, "the replacement runs through the watch that stood");
+    assert!(
+        !pass.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::DiscoverySubReaped { .. } | Diagnostic::DiscoveryMinted { .. }
+        )),
+        "the replaced match stands: {:?}",
+        pass.diagnostics,
+    );
+    assert_eq!(harness.watch("disc@/data/x.log").id(), match_watch, "the same watch");
+}
+
+/// A rename of a directory above a match moves the match with no note at its own watch, which is on
+/// the same object still, so the pass alone sees the move: it reaps the watch at the old path, said
+/// with that path, and mints the new one, an appearance. A rename that takes the match out of the
+/// pattern reaps alone.
 #[test]
 fn ancestor_rename_reaps_old_minted_and_mints_new() {
-    let mut engine = Engine::new();
-    let srv = pre_place_dir(&mut engine, &["srv"]);
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
-    let chain_a =
-        dir_snapshot_nested(&[("a", covered(dir_snapshot_nested(&[("log", uncovered(10))])))]);
-    let _ = answer_probe(&mut engine, profile, proven(chain_a), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let old_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
+    let mut harness = Harness::new(["/srv/a/log/", "/attic/"]);
+    harness.attach(discovery_request("disc", "/srv/*/log"));
+    harness.read("disc");
+    harness.read("disc@/srv/a/log");
+    let template = harness.watch("disc").id();
+    let old = SubRef {
+        id: harness.watch("disc@/srv/a/log").id(),
+        name: "disc@/srv/a/log".into(),
+        minted_by: Some(template),
+    };
 
-    // mv /srv/a /srv/b — kernel-faithful for the minted FD: nothing at all (the minted Profile stays
-    // Idle throughout; this is the no-terminal leak shape). Only the discovery anchor's STRUCTURE
-    // notification fires, and the certified listing then shows the move.
-    let chain_b =
-        dir_snapshot_nested(&[("b", covered(dir_snapshot_nested(&[("log", uncovered(11))])))]);
-    let t1 = now + Duration::from_millis(10);
-    let (moved, t2) = burst_and_respond(&mut engine, profile, srv, &chain_b, t1);
-    assert!(
-        moved.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::DiscoverySubReaped { template, sub: s, path }
-                if *template == sub && *s == old_sub
-                    && path.display().to_string() == "/srv/a/log"
-        )),
-        "the old path reaps, narrated with the OLD path; got {:?}",
-        moved.diagnostics,
-    );
-    assert!(
-        moved.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached { sub: s, reason: DetachReason::MatchVanished, .. }
-                if s.id == old_sub
-        )),
-        "the reap carries MatchVanished",
-    );
-    assert_eq!(
-        minted_paths(&moved),
-        vec![(sub, "/srv/b/log".to_string())],
-        "the new path mints in the same pass",
-    );
-    assert!(engine.subs().get(old_sub).is_none(), "no zombie Sub at the old path");
-    let new_sub = *minted_subs_of(&engine, sub).values().next().expect("re-minted");
-    assert_ne!(new_sub, old_sub, "path identity changed — fresh history is correct");
-    // The rename's re-mint is an appearance (fresh path against an established enumeration) —
-    // converge its triggered Seed so the second-half reconcile reaps from Idle.
-    let _ = settle_minted(&mut engine, new_sub, None, t2);
+    harness.disk_mut().rename("/srv/a", "/srv/b");
+    harness.inject("/srv/a", FsEvent::Gone(Departure::Renamed));
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    let moved = harness.conclude("disc");
 
-    // mv /srv/b out of the pattern: reap only, nothing mints.
-    let (gone, _) = burst_and_respond(
-        &mut engine,
-        profile,
-        srv,
-        &dir_snapshot(&[]),
-        t2 + Duration::from_millis(10),
-    );
+    let reaped = Diagnostic::DiscoverySubReaped { template, sub: old.id, path: path("/srv/a/log") };
+    assert!(moved.diagnostics.contains(&reaped), "said with the old path: {:?}", moved.diagnostics);
+    assert_eq!(detached(&moved), [(old.clone(), DetachReason::MatchVanished)]);
+    assert_eq!(mints(&moved), [(template, path("/srv/b/log"), MintEntry::Appeared)]);
     assert!(
-        gone.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached { sub: s, reason: DetachReason::MatchVanished, .. }
-                if s.id == new_sub
-        )),
-        "non-matching rename reaps without minting",
+        harness.engine().watch("disc@/srv/a/log").is_none(),
+        "no watch is left on the old path"
     );
-    assert_eq!(minted_paths(&gone), [] as [(SubId, String); 0]);
-    assert!(minted_subs_of(&engine, sub).is_empty());
-    let _ = engine.cancel_all_probes();
+    let new = SubRef {
+        id: harness.watch("disc@/srv/b/log").id(),
+        name: "disc@/srv/b/log".into(),
+        minted_by: Some(template),
+    };
+    assert_ne!(new.id, old.id, "the path moved: another watch");
+    run_to_rest(&mut harness, "disc@/srv/b/log");
+
+    harness.disk_mut().rename("/srv/b", "/attic/b");
+    harness.inject("/srv/b", FsEvent::Gone(Departure::Renamed));
+    harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
+    let gone = harness.conclude("disc");
+
+    assert_eq!(detached(&gone), [(new, DetachReason::MatchVanished)], "out of the pattern: reaped");
+    assert!(mints(&gone).is_empty(), "and nothing minted");
+    assert!(minted(&harness, "disc").is_empty(), "{:?}", minted(&harness, "disc"));
 }
 
-/// An atomic replace of a matched terminus is identical to static: the terminal re-enters descent
-/// in the loss step (Sub and Profile survive with identity intact), the descent finds the
-/// replacement, the triggered Seed runs again (the replacement differs from the baseline the loss
-/// kept), and the same-step reconcile neither reaps nor double-mints the still-live terminus
-/// (anchor-slot membership keeps it in `M ∩ T` while the minted Profile is mid-recovery). The
-/// template carries a content mask (the user's file-watch shape) — single-sample verdicts, unlike
-/// the EMPTY-mask fixture template.
+/// An operator's watch on a match, of the identity its dynamic watch mints under, joins the match's
+/// tree, a mixed one; the match's loss sends the tree looking for its anchor, its watches standing,
+/// and when the match is made again the pass finds the match's watch still there and mints nothing.
 #[test]
-fn terminus_replace_keeps_minted_sub_and_re_fires() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
+fn a_mixed_tree_at_a_match_survives_its_loss_without_remint() {
+    let mut harness = Harness::new(["/data/x/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    harness.read("disc@/data/x");
+    let match_watch = harness.watch("disc@/data/x").id();
+    // The identity `discovery_request` mints under.
+    let anchor = SubAttachAnchor::Path(PathBuf::from("/data/x"));
+    harness.attach(anchor_request("co-resident", anchor));
+    let tree = harness.watch("disc@/data/x").profile();
+    assert_eq!(harness.watch("co-resident").profile(), tree, "premise: it joins the match's tree");
 
-    let mut template = discovery_request("disc", "/data/*");
-    template.events = DEFAULT_EVENTS;
-    let (sub, profile, _) = attach_request(&mut engine, template, now);
-    // Discovery cold Seed: enumerate one terminus -> mint.
-    let out = answer_probe(
-        &mut engine,
-        profile,
-        proven(dir_snapshot(&[("x.log", EntryKind::File, 5)])),
-        now,
-    );
-    assert!(out.effects().is_empty(), "discovery never fires");
-    let minted = minted_subs_of(&engine, sub);
-    assert_eq!(minted.len(), 1);
-    let (&terminus, &minted_sub) = minted.iter().next().unwrap();
-    let minted_profile = profile_of(&engine, minted_sub);
+    harness.disk_mut().remove("/data/x");
+    let loss = harness.inject("/data/x", FsEvent::Gone(Departure::Removed));
+    assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Pending, "the tree looks");
     assert!(
-        engine.profiles().get(minted_profile).unwrap().watch_root_parent().is_some(),
-        "minted Profile holds the watch_root_parent recovery channel from attach",
-    );
-    // Minted cold Seed pins silently.
-    let t0 = seed_to_idle_with(
-        &mut engine,
-        minted_profile,
-        anchor_ok(file_leaf(EntryKind::File, 5)),
-        now,
+        !loss.diagnostics.iter().any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
+        "{:?}",
+        loss.diagnostics,
     );
 
-    // The minted Sub fires once (in-place content change).
-    let t1 = fire_standard_once(&mut engine, minted_sub, terminus, 6, t0 + SETTLE);
-    assert!(
-        engine.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0)
-    );
+    harness.disk_mut().create("/data/x/");
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    let out = harness.conclude("disc");
 
-    // Atomic replace: the terminal re-enters descent in the loss step — Sub and Profile survive.
-    let t2 = t1 + Duration::from_millis(10);
-    let out = engine
-        .step(Input::FsEvent { resource: terminus, event: FsEvent::Gone(Departure::Removed) }, t2);
-    assert!(out.effects().is_empty());
-    assert!(
-        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
-        "no reap on the terminal — reconcile is the removal authority",
-    );
-    assert!(engine.subs().get(minted_sub).is_some(), "minted Sub survives");
-    assert!(
-        matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Pending(_)),
-        "the loss step re-enters descent",
-    );
-
-    // The rename's parent STRUCTURE event drives the discovery burst; the minted Profile's live
-    // descent absorbs the same event (its probe is already in flight).
-    let t3 = t2 + Duration::from_millis(1);
-    let _ = engine
-        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t3);
-    // The minted descent finds the replacement (a fire-worthy change) and materializes into a Seed
-    // told the appearance, its read in flight from its birth.
-    let out =
-        answer_probe(&mut engine, minted_profile, segment_observed(Some(EntryKind::File)), t3);
-    assert!(out.effects().is_empty(), "descent itself never fires");
-
-    // The discovery burst's window closes, and it reads.
-    let t4 = t3 + SETTLE * 2;
-    drain_due(&mut engine, t4);
-    let out = answer_probe(
-        &mut engine,
-        profile,
-        proven(dir_snapshot(&[("x.log", EntryKind::File, 7)])),
-        t4,
-    );
-    assert!(out.effects().is_empty(), "reconcile never fires");
-    assert!(
-        !out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                Diagnostic::DiscoverySubReaped { .. } | Diagnostic::DiscoveryMinted { .. }
-            )
-        }),
-        "the replaced terminus kept its slot — no reap, no double-mint; got {:?}",
-        out.diagnostics,
-    );
-    assert_eq!(
-        minted_subs_of(&engine, sub).into_values().collect::<Vec<_>>(),
-        vec![minted_sub],
-        "same SubId across the replace",
-    );
-
-    // The minted Seed's first read is over no view, which reopens its window; the read a `settle`
-    // on runs: the replacement differs from the baseline the loss kept. Full parity with the static
-    // replace.
-    let out =
-        answer_probe(&mut engine, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
-    assert!(out.effects().is_empty(), "a read over no view reopens the window");
-    let t4 = t4 + SETTLE * 2;
-    drain_due(&mut engine, t4);
-    let out =
-        answer_probe(&mut engine, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
-    assert_eq!(out.effects().len(), 1, "the replace re-fires through the surviving Sub");
-    assert!(
-        engine.subs().get(minted_sub).and_then(Sub::fire_history).is_some_and(|h| h.fire_count > 0),
-        "the surviving Sub ran"
-    );
-    // Drain the fire cycle: effect Ok -> rebase -> Idle.
-    let effect = &out.effects()[0];
-    let _ = complete_effect_to_rebasing(&mut engine, effect, t4);
-    let _ = answer_probe(&mut engine, minted_profile, anchor_ok(file_leaf(EntryKind::File, 7)), t4);
-    assert!(matches!(engine.profiles().get(minted_profile).unwrap().state(), ProfileState::Idle));
-    let _ = engine.cancel_all_probes();
+    assert!(mints(&out).is_empty(), "no mint past a watch that stands");
+    assert_eq!(harness.watch("disc@/data/x").id(), match_watch, "the same watch");
 }
 
-/// Prefix `rm -rf` recovery: every Profile re-enters its own recovery descent (anchor loss is uniform
-/// — the minted Sub *survives*, parked `Pending`), the discovery Profile recovers through
-/// `watch_root_parent` descent, and the recovery Seed's reconcile finds the reappeared terminus live
-/// (slot identity) — no reap, no re-mint.
+/// `rm -rf` of a dynamic watch's prefix: each watch it held looks for its anchor, the dynamic watch
+/// for its prefix under `/` and the match's under `/` too, its watch standing; made again, the
+/// dynamic watch's recovery finds the match standing, and its pass reaps and mints nothing.
 #[test]
-fn prefix_rm_rf_recovery_preserves_minted_sub() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let root = engine.tree().parent(data).expect("FS root");
-    let now = Instant::now();
-    let mut per_file = discovery_request("disc", "/data/*");
-    per_file.parameters.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
-    let (sub, profile, _) = attach_request(&mut engine, per_file, now);
-    let _ =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let old_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
-    let x = engine.tree().find(Some(data), "x").expect("terminus slot");
+fn prefix_rm_rf_recovery_preserves_minted_watch() {
+    let mut harness = Harness::new(["/data/x/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    harness.read("disc@/data/x");
+    let match_watch = harness.watch("disc@/data/x").id();
 
-    // rm -rf bottom-up: terminus first (the minted Profile re-enters descent at its
-    // watch_root_parent), then the anchor (same uniform loss path for the discovery Profile;
-    // watch_root_parent is preserved either way).
-    let t1 = now + Duration::from_millis(10);
-    let _ =
-        engine.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let _ = engine
-        .step(Input::FsEvent { resource: data, event: FsEvent::Gone(Departure::Removed) }, t1);
-    assert!(
-        engine.subs().get(old_sub).is_some(),
-        "minted Sub survives the loss window — reconcile is the removal authority",
-    );
-    assert!(engine.subs().get(sub).is_some(), "template survives anchor loss");
+    harness.disk_mut().remove("/data");
+    for gone in ["/data/x", "/data"] {
+        harness.inject(gone, FsEvent::Gone(Departure::Removed));
+    }
+    let looking =
+        WatchState::Pending { awaits: "data".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("disc").state(harness.now()), looking);
+    assert_eq!(harness.watch("disc@/data/x").label(), StateLabel::Pending);
+    assert_eq!(harness.watch("disc@/data/x").id(), match_watch, "its watch stands");
 
-    // Reappearance: the parent's structure change re-enters descent; one hop materialises the anchor
-    // and opens the recovery Seed.
-    let t2 = t1 + Duration::from_millis(10);
-    let _ = engine
-        .step(Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
-    let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t2);
-    // The witnessed loss re-entry materializes into a Seed told the appearance, its read in flight
-    // from its birth.
-    let t3 = t2 + SETTLE * 2;
-    let recovered =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 9)])), t3);
+    for entry in ["/data/", "/data/x/"] {
+        harness.disk_mut().create(entry);
+    }
+    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.read("disc");
+    let recovered = harness.conclude("disc");
+
+    assert!(mints(&recovered).is_empty(), "the match's watch stands: nothing minted");
     assert!(
-        minted_paths(&recovered).is_empty(),
-        "the reappeared terminus kept its slot — the still-attached Sub dedups the mint",
+        !recovered
+            .diagnostics
+            .iter()
+            .any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
+        "a standing match is reaped by no pass: {:?}",
+        recovered.diagnostics,
     );
-    assert!(
-        !recovered.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
-        "a live terminus is never a removal victim",
-    );
-    let survivor = *minted_subs_of(&engine, sub).values().next().expect("minted");
-    assert_eq!(survivor, old_sub, "same Sub across the rm -rf window — identity preserved");
-    let _ = engine.cancel_all_probes();
+    assert_eq!(harness.watch("disc@/data/x").id(), match_watch, "the same watch");
 }
 
-/// Overflow force-reseeds the discovery Profile (Idle and mid-burst arms); the reseed's reconcile
-/// recovers mints missed inside the unreliable window — and those mints **fire**: the reseed burst
-/// is cold, but mints enter by the template's miss, never by how the reconciling burst was born, so
-/// the certified-set delta is the appearance witness. The reseed's read is sorted against the view
-/// it kept, so a match no event announced reopens the window, and the pass runs on the closing read
-/// a discovery settle on.
+/// `rm -rf` above the anchor: the descent the loss sends climbs each level gone, one its look finds
+/// gone and one whose watch its climb asks for and the kernel finds nothing at, said a level a line,
+/// to `/`, which a look can always read; the tree made again, it walks back down a level a look,
+/// and the recovery's pass finds the match's watch standing. What each look reads is the witness.
 #[test]
-fn overflow_reseed_recovers_missed_mints() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
-    let _ =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut engine, sub, now);
+fn recovery_cascade_rewinds_through_parent_to_fs_root() {
+    let mut harness = Harness::new(["/a/b/c/x/"]);
+    harness.attach(discovery_request("disc", "/a/b/c/*"));
+    harness.read("disc");
+    harness.read("disc@/a/b/c/x");
+    let (walk, match_watch) =
+        (harness.watch("disc").profile(), harness.watch("disc@/a/b/c/x").id());
+    let looks_at = |harness: &Harness| target_path(harness.request("disc")).to_path_buf();
 
-    // Idle arm: overflow reseeds; the Seed's read at its birth surfaces a match the lost events hid.
-    let t1 = now + Duration::from_millis(10);
-    let _ = engine.step(Input::SensorOverflow, t1);
-    assert!(
-        engine.pending_probe_for(profile).is_some(),
-        "Idle overflow arm reseeds with a fresh cold probe",
-    );
-    let reseeded = dir_snapshot(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)]);
-    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&reseeded)), t1);
-    let Verify { out, at: t1 } =
-        conclude_with(&mut engine, profile, || proven(Arc::clone(&reseeded)), t1);
-    assert_eq!(
-        minted_paths(&out),
-        vec![(sub, "/data/y".to_string())],
-        "the missed match mints on the reseed reconcile",
-    );
+    harness.disk_mut().remove("/a");
+    for gone in ["/a/b/c/x", "/a/b/c"] {
+        harness.inject(gone, FsEvent::Gone(Departure::Removed));
+    }
+    assert_eq!(looks_at(&harness), Path::new("/a/b"), "the loss's look, at the anchor's parent");
+    let climbed = harness.read("disc");
+    let said = climbed.diagnostics.iter().filter(|line| {
+        matches!(line, Diagnostic::PendingPathProbeVanished { profile, .. } if *profile == walk)
+    });
+    assert_eq!(said.count(), 2, "`/a/b` gone by its look, `/a` by its watch's ask");
+    assert_eq!(looks_at(&harness), Path::new("/"));
+    harness.read("disc");
+    assert!(!harness.watch("disc").is_probing(), "`a` gone, it waits under `/`");
+
+    for entry in ["/a/", "/a/b/", "/a/b/c/", "/a/b/c/x/"] {
+        harness.disk_mut().create(entry);
+    }
+    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+    let mut down = Vec::new();
+    for _ in 0..3 {
+        down.push(looks_at(&harness));
+        harness.read("disc");
+    }
+    down.push(looks_at(&harness));
+
+    assert_eq!(down, ["/", "/a", "/a/b", "/a/b/c"].map(PathBuf::from), "a level a look");
+    let recovered = harness.conclude("disc");
+    assert!(mints(&recovered).is_empty(), "the match's watch stands: nothing minted");
+    assert_eq!(harness.watch("disc@/a/b/c/x").id(), match_watch, "the same watch");
+}
+
+/// Loss and recovery, three times over, leave the kernel holding what one leaves it holding, each
+/// watch registered as before: no recovery leaks a watch or lets one go twice. The match's watch
+/// recovers through its own descent each time.
+#[test]
+fn repeated_loss_recovery_cycles_hold_the_watches_one_holds() {
+    let mut harness = Harness::new(["/data/x/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    harness.read("disc@/data/x");
+    let match_watch = harness.watch("disc@/data/x").id();
+    let holds = |harness: &Harness| -> Vec<(PathBuf, Option<ClassSet>)> {
+        let held = harness.watcher().held();
+        held.iter().map(|path| (path.to_path_buf(), harness.watcher().watched(path))).collect()
+    };
+    let before = holds(&harness);
+
+    for cycle in 0..3 {
+        harness.disk_mut().remove("/data");
+        for gone in ["/data/x", "/data"] {
+            harness.inject(gone, FsEvent::Gone(Departure::Removed));
+        }
+        for entry in ["/data/", "/data/x/"] {
+            harness.disk_mut().create(entry);
+        }
+        harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
+        // The dynamic watch's look finds its prefix, and its Seed reads at once; the match's watch
+        // runs to rest, its Seed closing before the walk's.
+        harness.read("disc");
+        harness.read("disc");
+        run_to_rest(&mut harness, "disc@/data/x");
+        let recovered = harness.conclude("disc");
+        assert!(mints(&recovered).is_empty(), "cycle {cycle}: the match's watch stands");
+
+        assert_eq!(holds(&harness), before, "cycle {cycle}: the kernel holds what it held");
+        assert_eq!(
+            harness.watch("disc@/data/x").id(),
+            match_watch,
+            "cycle {cycle}: the same watch"
+        );
+    }
+}
+
+/// A descent that finds its prefix gone gives back its own claim on the prefix's watch alone: a
+/// dynamic watch anchored there keeps the watch, its walk at rest, while the descent climbs to `/`
+/// and looks again.
+#[test]
+fn descent_vanish_preserves_co_resident_discovery_watch() {
+    let mut harness = Harness::new(["/data/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    let anchor = SubAttachAnchor::Path(PathBuf::from("/data/missing/deep"));
+    harness.step(Input::AttachSub(anchor_request("deep", anchor)));
+    // Its descent starts at the dynamic watch's anchor, the deepest of its path the engine holds.
+    let looking =
+        WatchState::Pending { awaits: "missing".into(), under: path("/data"), unwatchable: None };
+    assert_eq!(harness.watch("deep").state(harness.now()), looking);
+    let watched = harness.watcher().watched("/data");
+
+    // `/data` removed while the look is in flight, before any note of it is read.
+    harness.disk_mut().remove("/data");
+    let out = harness.read("deep");
+
     assert!(
         out.diagnostics
             .iter()
-            .any(|d| matches!(d, Diagnostic::DiscoveryMinted { entry: MintEntry::Appeared, .. })),
-        "the reseed burst is cold, but the latched miss classifies as an appearance",
+            .any(|line| matches!(line, Diagnostic::PendingPathProbeVanished { .. })),
+        "the look finds its prefix gone: {:?}",
+        out.diagnostics,
     );
-
-    // Mid-burst arm: overflow lands while Batching — disarm, finish, reseed, same recovery.
-    let t2 = t1 + Duration::from_millis(10);
-    let _ = engine
-        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
-    assert!(engine.pending_probe_for(profile).is_none());
-    let _ = engine.step(Input::SensorOverflow, t2);
-    assert!(
-        engine.pending_probe_for(profile).is_some(),
-        "mid-burst overflow arm reseeds immediately"
-    );
-    let reseeded = dir_snapshot(&[
-        ("x", EntryKind::Dir, 1),
-        ("y", EntryKind::Dir, 2),
-        ("z", EntryKind::Dir, 3),
-    ]);
-    let _ = answer_probe(&mut engine, profile, proven(Arc::clone(&reseeded)), t2);
-    let Verify { out: out2, at: t2 } =
-        conclude_with(&mut engine, profile, || proven(Arc::clone(&reseeded)), t2);
-    assert_eq!(minted_paths(&out2), vec![(sub, "/data/z".to_string())]);
-    assert_eq!(minted_subs_of(&engine, sub).len(), 3);
-
-    // The blind-window appearance owes — and fires — its first reaction through the ordinary
-    // triggered-Seed convergence. `z` (no later overflow disrupts its Seed) is the witness; `y`'s
-    // identical classification is pinned above, but its in-flight triggered Seed was reseeded by
-    // the second Global overflow.
-    let minted_sub_z = engine.subs().find_by_name("disc@/data/z").expect("minted for z");
-    let _ = settle_minted(&mut engine, minted_sub_z, None, t2);
-    assert!(
-        engine
-            .subs()
-            .get(minted_sub_z)
-            .and_then(Sub::fire_history)
-            .is_some_and(|h| h.fire_count > 0),
-        "a terminus that appeared inside the blind window fires on the reseed",
-    );
-    let _ = engine.cancel_all_probes();
+    assert_eq!(harness.watcher().watched("/data"), watched, "the dynamic watch's claim keeps it");
+    assert_eq!(harness.watch("disc").label(), StateLabel::Idle, "its walk at rest");
+    let looking =
+        WatchState::Pending { awaits: "data".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("deep").state(harness.now()), looking, "the descent climbs to /");
+    assert!(harness.watch("deep").is_probing(), "and looks again");
 }
 
-/// A static Sub joining the minted identity makes the minted Profile mixed; anchor loss is the same
-/// uniform recovery descent regardless, and the pin is the registry seam: the projection keys minted
-/// Subs only (the static co-resident never confuses it), the recovering terminus is back in the
-/// certified set so the Sub is no removal victim, and the dedup finds it still attached — no
-/// double-mint after recovery.
+/// An overflow reseeds a dynamic watch's walk at rest at once, and one whose burst rests for its
+/// read: what its walk reads is set against the view it kept, so a match no lost note announced
+/// reopens the window, and the pass mints it on the closing read. The match is an appearance, though
+/// the reseed's burst is cold: a mint enters by its dynamic watch's set, never by how the burst was
+/// born, and its watch runs.
 #[test]
-fn mixed_profile_at_minted_anchor_survives_anchor_loss_without_remint() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
-    let _ =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
-    let x = engine.tree().find(Some(data), "x").expect("terminus slot");
+fn overflow_reseed_recovers_missed_mints() {
+    let mut harness = Harness::new(["/data/x/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    harness.read("disc@/data/x");
+    let template = harness.watch("disc").id();
 
-    // Join the minted Profile with a static Sub of the identical identity (what `discovery_request`
-    // mints under: recursive Subtree, EMPTY mask, MAX_SETTLE).
-    let (_, static_profile) = attach(
-        &mut engine,
-        "co-resident",
-        SubAttachAnchor::Resource(x),
-        SubtreeScan::builder().build(),
-        ClassSet::EMPTY,
-        MAX_SETTLE,
-        now,
-    );
-    assert_eq!(
-        static_profile,
-        profile_of(&engine, minted_sub),
-        "static Sub joins the minted Profile"
-    );
+    // At rest: `y` made in the overflow's window, its note lost.
+    harness.disk_mut().create("/data/y/");
+    harness.step(Input::SensorOverflow);
+    assert!(harness.watch("disc").is_probing(), "the overflow reseeds the walk at rest at once");
+    let out = harness.conclude("disc");
+    assert_eq!(mints(&out), [(template, path("/data/y"), MintEntry::Appeared)]);
 
-    let t1 = now + Duration::from_millis(10);
-    let rm =
-        engine.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
-    assert!(
-        engine.subs().get(minted_sub).is_some(),
-        "anchor loss re-enters descent — the minted Sub survives the terminal",
-    );
-    assert!(
-        !rm.diagnostics.iter().any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
-        "no reap narration in the loss step",
-    );
+    // Resting: `z` made and heard, and an overflow before the burst reads.
+    harness.disk_mut().create("/data/z/");
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::SensorOverflow);
+    assert!(harness.watch("disc").is_probing(), "the overflow reseeds the resting burst at once");
+    let out = harness.conclude("disc");
+    assert_eq!(mints(&out), [(template, path("/data/z"), MintEntry::Appeared)]);
+    assert_eq!(minted(&harness, "disc"), ["disc@/data/x", "disc@/data/y", "disc@/data/z"]);
 
-    // The terminus reappears: dedup finds the still-attached minted Sub — no second mint.
-    let (out, _) = burst_and_respond(
-        &mut engine,
-        profile,
-        data,
-        &dir_snapshot(&[("x", EntryKind::Dir, 2)]),
-        t1 + Duration::from_millis(10),
-    );
-    assert!(minted_paths(&out).is_empty(), "no re-mint past a live Sub");
-    assert_eq!(
-        *minted_subs_of(&engine, sub).values().next().unwrap(),
-        minted_sub,
-        "the surviving Sub is the same Sub",
-    );
-    let _ = engine.cancel_all_probes();
-}
-
-/// A `Vanished` descent response releases only the descender's prefix claim: a discovery Profile
-/// anchored at the shared prefix keeps its watch (no `Unwatch`, demand drops by exactly the descent's
-/// contribution) and its own lifecycle is untouched, while the descender rewinds to the FS root and
-/// re-probes.
-#[test]
-fn descent_vanish_preserves_co_resident_discovery_contribution() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    let (_, disc_profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
-    let _ = answer_probe(&mut engine, disc_profile, proven(dir_snapshot(&[])), now);
-    let demand_resident = engine.tree().get(data).unwrap().watch_demand();
-
-    // A static Sub pends below the discovery anchor; its descent contributes to the shared prefix.
-    let (_, static_profile) = attach(
-        &mut engine,
-        "deep",
-        SubAttachAnchor::Path("/data/missing/deep".into()),
-        SubtreeScan::builder().build(),
-        ClassSet::EMPTY,
-        MAX_SETTLE,
-        now,
-    );
-    assert!(matches!(
-        engine.profiles().get(static_profile).unwrap().state(),
-        ProfileState::Pending(_)
-    ));
-    assert_eq!(
-        engine.tree().get(data).unwrap().watch_demand(),
-        demand_resident + 1,
-        "descent claim joins the discovery anchor's",
-    );
-
-    let out = answer_probe(
-        &mut engine,
-        static_profile,
-        ProbeOutcome::Vanished,
-        now + Duration::from_millis(10),
-    );
-
-    assert!(
-        !out.watch_ops
-            .iter()
-            .any(|op| matches!(op, WatchOp::Unwatch { resource } if *resource == data)),
-        "the co-resident's watch holds the shared prefix — no Unwatch",
-    );
-    assert_eq!(
-        engine.tree().get(data).unwrap().watch_demand(),
-        demand_resident,
-        "only the descent's own contribution released",
-    );
-    assert!(
-        matches!(engine.profiles().get(disc_profile).unwrap().state(), ProfileState::Idle),
-        "discovery Profile untouched by the sibling's rewind",
-    );
-    assert_eq!(
-        last_probe_path(&out),
-        Some("/".into()),
-        "descender rewound to the FS root and re-probed",
-    );
-    assert!(matches!(
-        engine.profiles().get(static_profile).unwrap().state(),
-        ProfileState::Pending(_)
-    ));
-    let _ = engine.cancel_all_probes();
-}
-
-/// `rm -rf` above the anchor: recovery descent rewinds one level per `Vanished` response, the chain
-/// terminating at the FS root (where a probe is always answerable), then re-advances component by
-/// component and the recovery Seed's reconcile finds the reappeared terminus live — the minted Sub
-/// survives the whole cascade. The probe-target ladder `/a/b → /a → / → /a → /a/b → /a/b/c` is the
-/// witness.
-#[test]
-fn recovery_cascade_rewinds_through_parent_to_fs_root() {
-    let mut engine = Engine::new();
-    let c = pre_place_dir(&mut engine, &["a", "b", "c"]);
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/a/b/c/*", now);
-    let _ =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let old_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
-    let x = engine.tree().find(Some(c), "x").expect("terminus slot");
-
-    // rm -rf /a, bottom-up: both anchors go terminal and both Profiles re-enter their own recovery
-    // descents (the minted Sub stays attached throughout — reconcile is its removal authority, and
-    // the terminus reappears below).
-    let t1 = now + Duration::from_millis(10);
-    let _ =
-        engine.step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, t1);
-    let loss =
-        engine.step(Input::FsEvent { resource: c, event: FsEvent::Gone(Departure::Removed) }, t1);
-    assert!(engine.subs().get(old_sub).is_some(), "minted Sub survives the cascade's terminals");
-
-    // The loss step itself re-enters descent at the watch_root_parent — no entry event needed. /a/b
-    // and /a are gone too, so each probe answers Vanished and the descent rewinds one level,
-    // re-arming at the parent.
-    assert_eq!(last_probe_path(&loss), Some("/a/b".into()));
-    let vanish = |e: &mut Engine, at| answer_probe(e, profile, ProbeOutcome::Vanished, at);
-    let rewind1 = vanish(&mut engine, t1);
-    assert_eq!(last_probe_path(&rewind1), Some("/a".into()), "first rewind");
-    let rewind2 = vanish(&mut engine, t1);
-    assert_eq!(
-        last_probe_path(&rewind2),
-        Some("/".into()),
-        "second rewind terminates at the FS root"
-    );
-
-    // Forward again: the tree reappears one component per response, the anchor materialises, and
-    // the recovery Seed reconciles into a fresh mint.
-    let advance1 = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
-    assert_eq!(last_probe_path(&advance1), Some("/a".into()));
-    let advance2 = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
-    assert_eq!(last_probe_path(&advance2), Some("/a/b".into()));
-    let advance3 = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), t1);
-    assert_eq!(
-        last_probe_path(&advance3),
-        Some("/a/b/c".into()),
-        "anchor materialised — the recovery Seed probes the subtree at its birth",
-    );
-    let t2 = t1 + SETTLE * 2;
-    let recovered =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 5)])), t2);
-    assert!(
-        minted_paths(&recovered).is_empty(),
-        "the reappeared terminus kept its slot — no re-mint past the surviving Sub",
-    );
-    let survivor = *minted_subs_of(&engine, sub).values().next().expect("minted");
-    assert_eq!(survivor, old_sub, "same Sub across the rm -rf cascade");
-    let _ = engine.cancel_all_probes();
-}
-
-/// Three loss → recovery cycles leave every shared refcount where one cycle leaves it: the parent
-/// edge's demand, the anchor's demand, and the minted set are invariant across cycles — the minted
-/// Sub survives each cycle through its own recovery descent, and repeated recovery neither leaks
-/// nor double-releases parent-edge contributions.
-#[test]
-fn repeated_loss_recovery_cycles_keep_prefix_parent_refcount_invariant() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let root = engine.tree().parent(data).expect("FS root");
-    let now = Instant::now();
-    let (sub, profile) = attach_discovery(&mut engine, "disc", "/data/*", now);
-    let _ =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    settle_minted_seeds(&mut engine, sub, now);
-    let minted_sub = *minted_subs_of(&engine, sub).values().next().expect("minted");
-    let root_demand = engine.tree().get(root).unwrap().watch_demand();
-    let anchor_demand = engine.tree().get(data).unwrap().watch_demand();
-
-    let mut at = now;
-    for cycle in 0..3u64 {
-        at += Duration::from_millis(10);
-        let anchor = engine.tree().find(Some(root), "data").expect("anchor slot live this cycle");
-        let x = engine.tree().find(Some(anchor), "x").expect("terminus slot");
-        let _ = engine
-            .step(Input::FsEvent { resource: x, event: FsEvent::Gone(Departure::Removed) }, at);
-        let _ = engine.step(
-            Input::FsEvent { resource: anchor, event: FsEvent::Gone(Departure::Removed) },
-            at,
-        );
-        let _ = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            at,
-        );
-        let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), at);
-        // Witnessed loss re-entry ⇒ a Seed told the appearance, its read in flight from its birth.
-        at += SETTLE * 2;
-        let recovered = answer_probe(
-            &mut engine,
-            profile,
-            proven(dir_snapshot(&[("x", EntryKind::Dir, 20 + cycle)])),
-            at,
-        );
-        assert!(
-            minted_paths(&recovered).is_empty(),
-            "cycle {cycle}: the surviving Sub dedups the mint",
-        );
-        assert!(
-            !recovered
-                .diagnostics
-                .iter()
-                .any(|d| matches!(d, Diagnostic::DiscoverySubReaped { .. })),
-            "cycle {cycle}: a live terminus is never a removal victim",
-        );
-        // The minted Profile recovers through its own descent — same awaited terminus kind.
-        at = settle_minted(&mut engine, minted_sub, Some(EntryKind::Dir), at);
-
-        assert_eq!(
-            engine.tree().get(root).unwrap().watch_demand(),
-            root_demand,
-            "cycle {cycle}: parent-edge demand invariant",
-        );
-        let anchor = engine.tree().find(Some(root), "data").expect("anchor live");
-        assert_eq!(
-            engine.tree().get(anchor).unwrap().watch_demand(),
-            anchor_demand,
-            "cycle {cycle}: anchor demand invariant",
-        );
-        assert_eq!(
-            minted_subs_of(&engine, sub).into_values().collect::<Vec<_>>(),
-            vec![minted_sub],
-            "cycle {cycle}: same minted Sub across cycles",
-        );
-        assert_eq!(
-            engine.profiles().get(profile).unwrap().watch_root_parent(),
-            Some(root),
-            "cycle {cycle}: parent edge points at the FS root",
-        );
-    }
-    let _ = engine.cancel_all_probes();
+    let fired = harness.conclude("disc@/data/z");
+    assert_eq!(fired.effects().len(), 1, "a match made in the blind window runs on the reseed");
 }
