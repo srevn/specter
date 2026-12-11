@@ -258,11 +258,11 @@ pub struct ForcedWindow {
     pub path: Option<LossyPath>,
 }
 
-/// A path a line says. The operator is told its text, a U+FFFD where its bytes are not UTF-8, and a
-/// line read back holds the path of that text.
+/// A path a line or an answer says. The operator is told its text, a U+FFFD where its bytes are not
+/// UTF-8, and a value read back holds the path of that text.
 ///
 /// A field typed `PathBuf` compiles beside it and fails to serialize at a name that is not UTF-8: a
-/// path a line says is a `LossyPath`.
+/// path the operator is told is a `LossyPath`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LossyPath(Arc<Path>);
 

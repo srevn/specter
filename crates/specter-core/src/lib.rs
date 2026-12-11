@@ -9,6 +9,7 @@ pub mod effect;
 pub mod hash;
 pub mod program;
 
+mod account;
 mod burst;
 mod diagnostic;
 mod diff;
@@ -27,6 +28,10 @@ mod tree;
 mod watcher;
 mod words;
 
+pub use account::{
+    BurstAccount, Holder, Sample, ScopeAccount, StateLabel, UnwatchedAccount, WatchState,
+    WindowAccount, millis,
+};
 pub use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFireBurst,
     PostFirePhase, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
@@ -52,7 +57,7 @@ pub use prober::{
 };
 pub use profile::{
     AbsorbWindow, AnchorClaim, Baseline, BurstFinish, DescentRemaining, DescentState,
-    DetachLifecycle, Profile, ProfileMap, ProfileState, StateLabel,
+    DetachLifecycle, Profile, ProfileMap, ProfileState,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use resource::{ContribKey, Resource, ResourceRole};

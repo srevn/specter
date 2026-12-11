@@ -6,24 +6,23 @@
 //! ([`crate::driver::ipc`]).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use compact_str::CompactString;
 use specter_config::Config;
 use specter_core::{
-    AbsorbWindow, ActiveBurst, ClassSet, PathScope, PostFirePhase, PreFireBurst, PreFirePhase,
-    Profile, ProfileId, ProfileState, Reaction, Sub, SubId, SubParameters,
+    AbsorbWindow, ActiveBurst, BurstAccount, ClassSet, Holder, LossyPath, PathScope, PostFirePhase,
+    PreFireBurst, PreFirePhase, Profile, ProfileId, ProfileState, Reaction, Sample, ScopeAccount,
+    Sub, SubId, SubParameters, UnwatchedAccount, WatchState, WindowAccount, millis,
 };
 use specter_engine::{Engine, UnwatchedEntries};
 
 use crate::driver::DriverState;
-use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction, WireState};
-use crate::ipc::wire::{
-    WireAbsorbWindow, WireBurst, WireHolder, WireMintedAbsorbing, WirePath, WirePathScope,
-    WireSome, WireUnwatchedEntries, WireWindowOpening,
-};
+use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction};
+use crate::ipc::wire::{WireAbsorbWindow, WireMintedAbsorbing};
 
-use super::{millis, program, project_last_run, project_wall};
+use super::{program, project_last_run, project_wall};
 
 /// Resolve `name` and emit the matching [`ShowResponse`] arm.
 ///
@@ -69,8 +68,7 @@ fn project_details(
 ) -> SubDetails {
     let profile = engine.profiles().get(sub.profile());
     let state = profile.and_then(|p| project_state(engine, sub.profile(), p, now));
-    let anchor =
-        profile.and_then(|p| engine.tree().path_of(p.resource())).map(|path| WirePath::from(&path));
+    let anchor = profile.and_then(|p| engine.tree().path_of(p.resource())).map(LossyPath::from);
     let reaction = match sub.reaction() {
         Reaction::Spawn { parameters: SubParameters { spawn, .. }, history, .. } => {
             WireReaction::Spawn {
@@ -116,47 +114,47 @@ fn project_details(
 /// is.
 fn project_state(
     engine: &Engine, id: ProfileId, profile: &Profile, now: Instant,
-) -> Option<WireState> {
-    let path = |resource| engine.tree().path_of(resource).map(|path| WirePath::from(&path));
+) -> Option<WatchState> {
+    let path = |resource| engine.tree().path_of(resource).map(LossyPath::from);
     Some(match profile.state() {
         ProfileState::Idle => {
-            WireState::Idle { left_unread: left_unread(profile.standing_obligation()) }
+            WatchState::Idle { left_unread: left_unread(profile.standing_obligation()) }
         }
-        ProfileState::Parked => WireState::Parked {
+        ProfileState::Parked => WatchState::Parked {
             resumes_at: match profile.watch_root_parent() {
                 Some(parent) => Some(path(parent)?),
                 None => None,
             },
         },
-        ProfileState::Pending(descent) => WireState::Pending {
+        ProfileState::Pending(descent) => WatchState::Pending {
             awaits: descent.remaining_segments().head().clone(),
             under: path(descent.current_prefix())?,
             unwatchable: descent.unwatchable(),
         },
         ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
             let settle = engine.settle_floor(id)?;
-            let wire = wire_burst(engine, id, burst, settle, now);
+            let account = burst_account(engine, id, burst, settle, now);
             match &burst.phase {
-                PreFirePhase::Batching { .. } => WireState::Batching {
-                    burst: wire,
+                PreFirePhase::Batching { .. } => WatchState::Batching {
+                    burst: account,
                     reads_in_ms: millis(burst.rest(settle).1.saturating_duration_since(now)),
                 },
-                PreFirePhase::Verifying { sent, .. } => WireState::Verifying {
-                    burst: wire,
+                PreFirePhase::Verifying { sent, .. } => WatchState::Verifying {
+                    burst: account,
                     read_ms: millis(now.saturating_duration_since(*sent)),
                 },
                 PreFirePhase::Draining => {
-                    WireState::Draining { burst: wire, held_by: held_by(engine, id) }
+                    WatchState::Draining { burst: account, held_by: held_by(engine, id) }
                 }
             }
         }
         ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
-            PostFirePhase::Awaiting(run) => WireState::Awaiting {
+            PostFirePhase::Awaiting(run) => WatchState::Awaiting {
                 commands: run.len(),
                 ended: run.len().get().saturating_sub(run.outstanding()),
             },
             PostFirePhase::Rebasing { sent, .. } => {
-                WireState::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
+                WatchState::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
             }
         },
     })
@@ -164,37 +162,38 @@ fn project_state(
 
 /// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where
 /// nothing is owed.
-fn left_unread(owed: &PathScope) -> Option<WirePathScope> {
+fn left_unread(owed: &PathScope) -> Option<ScopeAccount> {
     match owed {
-        PathScope::Whole => Some(WirePathScope::Whole),
-        PathScope::Paths(paths) => (!paths.is_empty())
-            .then(|| WirePathScope::Paths { paths: WireSome::new(paths.iter(), WirePath::from) }),
+        PathScope::Whole => Some(ScopeAccount::Whole),
+        PathScope::Paths(paths) => (!paths.is_empty()).then(|| {
+            ScopeAccount::Paths(Sample::new(paths.iter(), |path| Arc::clone(path).into()))
+        }),
     }
 }
 
 /// What `burst`, `profile`'s burst before its run, holds at `now`: its window, the `settle` it opens
 /// for, its deadline and the directories it could not read.
-fn wire_burst(
+fn burst_account(
     engine: &Engine, profile: ProfileId, burst: &PreFireBurst, settle: Duration, now: Instant,
-) -> WireBurst {
-    WireBurst {
-        opened: burst.opened.as_ref().map(|opened| WireWindowOpening {
+) -> BurstAccount {
+    BurstAccount {
+        opened: burst.opened.as_ref().map(|opened| WindowAccount {
             quiet_ms: millis(now.saturating_duration_since(opened.at)),
             opened_by: opened.by,
-            opened_path: opened.path.as_ref().map(WirePath::from),
+            opened_path: opened.path.as_ref().map(|path| Arc::clone(path).into()),
         }),
         window_ms: millis(settle),
         deadline_in_ms: engine
             .burst_deadline(profile)
             .map_or(0, |deadline| millis(deadline.saturating_duration_since(now))),
-        unread: WireSome::new(burst.unread.iter(), WirePath::from),
+        unread: Sample::new(burst.unread.iter(), |path| Arc::clone(path).into()),
     }
 }
 
 /// The watches that hold `profile`'s run back ([`Engine::holders`]), by name: each holder's Subs,
 /// or, where its last Sub left while its run's commands still run, the run's, removed. One that left
 /// while it reads after its run is named by no one: it holds for that read alone.
-fn held_by(engine: &Engine, profile: ProfileId) -> WireSome<WireHolder> {
+fn held_by(engine: &Engine, profile: ProfileId) -> Sample<Holder> {
     let (subs, profiles) = (engine.subs(), engine.profiles());
     let names = engine.holders(profile).flat_map(|holder| {
         let held = subs.at(holder);
@@ -208,17 +207,17 @@ fn held_by(engine: &Engine, profile: ProfileId) -> WireSome<WireHolder> {
             });
         held.iter()
             .filter_map(|&sub| subs.get(sub))
-            .map(|sub| WireHolder::Watch(sub.name.clone()))
-            .chain(removed.into_iter().flatten().map(|sub| WireHolder::Removed(sub.name.clone())))
+            .map(|sub| Holder::Watch(sub.name.clone()))
+            .chain(removed.into_iter().flatten().map(|sub| Holder::Removed(sub.name.clone())))
     });
-    WireSome::new(names, std::convert::identity)
+    Sample::new(names, std::convert::identity)
 }
 
 /// What no kernel watch speaks for on `profile`'s tree ([`Engine::unwatched_entries`]): the classes
 /// no event announces, and the entries that hold no kernel watch, counted, the first few named.
-fn unwatched(engine: &Engine, profile: ProfileId) -> WireUnwatchedEntries {
+fn unwatched(engine: &Engine, profile: ProfileId) -> UnwatchedAccount {
     let UnwatchedEntries { unannounced, entries } = engine.unwatched_entries(profile);
-    WireUnwatchedEntries { unannounced, entries: WireSome::new(entries, WirePath::from) }
+    UnwatchedAccount { unannounced, entries: Sample::new(entries, |path| Arc::clone(path).into()) }
 }
 
 /// How many of `template`'s matches hold a live `absorb` window
@@ -244,11 +243,8 @@ fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbW
 #[cfg(test)]
 mod tests {
     use super::{project_wall, show};
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireReaction, WireState};
-    use crate::ipc::wire::{
-        WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WirePath, WirePathScope, WireSome,
-        WireUnwatchedEntries, WireWindowOpening,
-    };
+    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireReaction};
+    use crate::ipc::wire::{WireAbsorbWindow, WireLastRun};
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
         woken_over_its_baseline,
@@ -259,9 +255,10 @@ mod tests {
         covered_at, dir_snapshot, dir_snapshot_nested, proven, segment_observed,
     };
     use specter_core::{
-        AbsorbMode, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind, Failures, FsEvent,
-        FsIdentity, LeafEntry, ProbeFailure, ProbeOutcome, ProofAuthority, SubAttachAnchor,
-        SubtreeScan, Termination, UnwatchableKind, WatchOutcome, WindowTrigger,
+        AbsorbMode, BurstAccount, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind,
+        Failures, FsEvent, FsIdentity, Holder, LeafEntry, LossyPath, ProbeFailure, ProbeOutcome,
+        ProofAuthority, Sample, ScopeAccount, SubAttachAnchor, SubtreeScan, Termination,
+        UnwatchableKind, UnwatchedAccount, WatchOutcome, WatchState, WindowAccount, WindowTrigger,
     };
     use specter_engine::testkit::{
         MAX_SETTLE, PRESSURE, SETTLE, answer_probe, attach_seeded, complete_effect_to_rebasing,
@@ -277,7 +274,7 @@ mod tests {
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     /// What `show` says of `name`'s state at `now`.
-    fn state_of(engine: &Engine, config: &Config, name: &str, now: Instant) -> Option<WireState> {
+    fn state_of(engine: &Engine, config: &Config, name: &str, now: Instant) -> Option<WatchState> {
         match show(engine, &fresh_state(), &BTreeSet::new(), config, name, now) {
             ShowResponse::Active(details) => details.state,
             other => panic!("expected {name} active, got {other:?}"),
@@ -304,8 +301,8 @@ mod tests {
         at
     }
 
-    fn path(path: &str) -> WirePath {
-        WirePath::from(Path::new(path))
+    fn path(path: &str) -> LossyPath {
+        LossyPath::from(Path::new(path))
     }
 
     /// A watch walked from rest through a run says, at each state, the wait that governs it: a burst
@@ -319,7 +316,7 @@ mod tests {
         let rested = seeded(&mut engine, &config, &[&["w"]], Instant::now());
         assert_eq!(
             state_of(&engine, &config, "w", rested),
-            Some(WireState::Idle { left_unread: None }),
+            Some(WatchState::Idle { left_unread: None }),
         );
 
         let anchor =
@@ -330,26 +327,26 @@ mod tests {
         let t0 = rested + Duration::from_millis(10);
         let _ = engine
             .step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
-        let window = |quiet| WireBurst {
-            opened: Some(WireWindowOpening {
+        let window = |quiet| BurstAccount {
+            opened: Some(WindowAccount {
                 quiet_ms: quiet,
                 opened_by: WindowTrigger::Event,
                 opened_path: Some(path("/w/a")),
             }),
             window_ms: 200,
             deadline_in_ms: 3_600_000 - quiet,
-            unread: WireSome { count: 0, first: vec![] },
+            unread: Sample { count: 0, first: vec![] },
         };
         assert_eq!(
             state_of(&engine, &config, "w", t0 + Duration::from_millis(50)),
-            Some(WireState::Batching { burst: window(50), reads_in_ms: 150 }),
+            Some(WatchState::Batching { burst: window(50), reads_in_ms: 150 }),
         );
 
         let sent = t0 + Duration::from_millis(200);
         let _ = drain_due(&mut engine, sent);
         assert_eq!(
             state_of(&engine, &config, "w", sent + Duration::from_millis(30)),
-            Some(WireState::Verifying { burst: window(230), read_ms: 30 }),
+            Some(WatchState::Verifying { burst: window(230), read_ms: 30 }),
         );
 
         let grown =
@@ -363,14 +360,14 @@ mod tests {
         let effect = fired.effects().first().expect("the grown file runs the watch").clone();
         assert_eq!(
             state_of(&engine, &config, "w", sent),
-            Some(WireState::Awaiting { commands: NonZeroU32::MIN, ended: 0 }),
+            Some(WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 }),
         );
 
         let ended = sent + Duration::from_secs(1);
         let _ = complete_effect_to_rebasing(&mut engine, &effect, ended);
         assert_eq!(
             state_of(&engine, &config, "w", ended + Duration::from_millis(7)),
-            Some(WireState::Rebasing { read_ms: 7 }),
+            Some(WatchState::Rebasing { read_ms: 7 }),
         );
 
         let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
@@ -385,10 +382,11 @@ mod tests {
         );
         assert_eq!(
             state_of(&engine, &config, "w", ended),
-            Some(WireState::Idle {
-                left_unread: Some(WirePathScope::Paths {
-                    paths: WireSome { count: 1, first: vec![path("/w")] },
-                }),
+            Some(WatchState::Idle {
+                left_unread: Some(ScopeAccount::Paths(Sample {
+                    count: 1,
+                    first: vec![path("/w")]
+                })),
             }),
             "what the run absorbed, left unread by the read after it",
         );
@@ -403,7 +401,7 @@ mod tests {
         let profile = profile_of(&engine, engine.subs().find_by_name("w").expect("w"));
         let now = Instant::now();
         let pending = |unwatchable| {
-            Some(WireState::Pending {
+            Some(WatchState::Pending {
                 awaits: CompactString::const_new("w"),
                 under: path("/"),
                 unwatchable,
@@ -436,7 +434,7 @@ mod tests {
         );
         assert_eq!(
             state_of(&engine, &config, "w", t0),
-            Some(WireState::Parked { resumes_at: Some(path("/")) }),
+            Some(WatchState::Parked { resumes_at: Some(path("/")) }),
         );
     }
 
@@ -488,34 +486,25 @@ mod tests {
 
         let empty = Config::from_str("").expect("empty");
         let held_by = |engine: &Engine| match state_of(engine, &empty, "outer", settled) {
-            Some(WireState::Draining { held_by, .. }) => held_by,
+            Some(WatchState::Draining { held_by, .. }) => held_by,
             other => panic!("expected the outer draining, got {other:?}"),
         };
         assert_eq!(
             held_by(&engine),
-            WireSome {
-                count: 1,
-                first: vec![WireHolder::Watch(CompactString::const_new("inner"))]
-            },
+            Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
         );
 
         let changed = dir_snapshot(&[("a", EntryKind::File, 1), ("c", EntryKind::File, 3)]);
         let ran = conclude_with(&mut engine, inner_profile, || proven(Arc::clone(&changed)), t2).at;
         assert_eq!(
             held_by(&engine),
-            WireSome {
-                count: 1,
-                first: vec![WireHolder::Watch(CompactString::const_new("inner"))]
-            },
+            Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
             "a run the watch still holds names it once",
         );
         let _ = engine.step(Input::DetachSub(inner_sub), ran);
         assert_eq!(
             held_by(&engine),
-            WireSome {
-                count: 1,
-                first: vec![WireHolder::Removed(CompactString::const_new("inner"))],
-            },
+            Sample { count: 1, first: vec![Holder::Removed(CompactString::const_new("inner"))] },
             "its run holds the outer as it runs on",
         );
         let _ = engine.cancel_all_probes();
@@ -566,9 +555,9 @@ mod tests {
             other => panic!("expected {name} active, got {other:?}"),
         };
         let max_settle_millis = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
-        let holds_none = |unannounced, entry| WireUnwatchedEntries {
+        let holds_none = |unannounced, entry| UnwatchedAccount {
             unannounced,
-            entries: WireSome { count: 1, first: vec![path(entry)] },
+            entries: Sample { count: 1, first: vec![path(entry)] },
         };
         assert_eq!(
             mask("both"),
@@ -863,7 +852,7 @@ mod tests {
         };
         assert_eq!((details.sub, details.minted_by), (minted, Some(template)));
         assert!(
-            matches!(details.state, Some(WireState::Verifying { .. })),
+            matches!(details.state, Some(WatchState::Verifying { .. })),
             "its own Seed reads: {:?}",
             details.state,
         );

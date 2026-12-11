@@ -5,6 +5,7 @@
 //! one per `(resource, config_hash)`, the pair its anchor's slot records ([`Tree::find_profile`]):
 //! `ProfileMap::attach` and `ProfileMap::detach` are that record's only writers.
 
+use crate::account::StateLabel;
 use crate::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
     Residual, TimerKind,
@@ -146,9 +147,9 @@ impl ProfileState {
     /// Operator-display projection — one [`StateLabel`] per visible phase. Distinct from
     /// [`Self::discriminant`]: the discriminant names the *routing classes* the burst helpers branch
     /// on (collapsing `Batching | Verifying | Draining` to `ActivePreFire` and `Awaiting | Rebasing`
-    /// to `ActivePostFire`), whereas this projection names the eight *phases* an operator reading
-    /// `specter status` / `specter list` would expect to see — every leaf of the [`PreFirePhase`] /
-    /// [`PostFirePhase`] split, plus `Idle`, `Parked`, and `Pending`.
+    /// to `ActivePostFire`), whereas this projection names the eight *phases* an operator reads on
+    /// `list` and `show` — every leaf of the [`PreFirePhase`] / [`PostFirePhase`] split, plus `Idle`,
+    /// `Parked`, and `Pending`.
     ///
     /// [`BurstFinish`] is collapsed (a zombie burst displays the same label as a live one — the
     /// directive is operationally irrelevant to the phase name).
@@ -405,50 +406,6 @@ impl ProfileState {
         }
     }
 }
-
-/// Operator-display label for a [`ProfileState`] — the eight visible phases an operator reading
-/// `specter status` / `specter list` would expect to see.
-///
-/// Distinct from [`ProfileStateDiscriminant`]: the discriminant names the *routing classes* the
-/// engine's burst helpers branch on, whereas this enum names the *phases* the state can occupy. Two
-/// enums, two consumers — diagnostics keep their stable `ActivePreFire` / `ActivePostFire` tag,
-/// operator surfaces print the phase (`Batching` / `Verifying` / `Draining` / `Awaiting` /
-/// `Rebasing`).
-///
-/// Constructed via [`ProfileState::label`]; the projection is exhaustive over the type space, so a
-/// future phase addition is a compile error rather than a silently-collapsing display.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum StateLabel {
-    /// [`ProfileState::Idle`] — no burst in flight.
-    Idle,
-    /// [`ProfileState::Parked`] — anchorless; awaiting recovery (a parent / anchor-slot event, an
-    /// overflow, a re-attach) or operator action. The honest operator row for the state that used
-    /// to display as a healthy `Idle`.
-    Parked,
-    /// [`ProfileState::Pending`] — anchor path descent in flight.
-    Pending,
-    /// [`PreFirePhase::Batching`] — activity-gap settle wait.
-    Batching,
-    /// [`PreFirePhase::Verifying`] — pre-fire stability probe in flight.
-    Verifying,
-    /// [`PreFirePhase::Draining`] — self-stable, descendants still active.
-    Draining,
-    /// [`PostFirePhase::Awaiting`] — Effects emitted, their completions counted down.
-    Awaiting,
-    /// [`PostFirePhase::Rebasing`] — the run's one read.
-    Rebasing,
-}
-
-crate::words!(StateLabel {
-    Idle: "idle",
-    Parked: "parked",
-    Pending: "pending",
-    Batching: "batching",
-    Verifying: "verifying",
-    Draining: "draining",
-    Awaiting: "awaiting",
-    Rebasing: "rebasing"
-});
 
 /// State for a Profile undergoing pending-path descent.
 ///

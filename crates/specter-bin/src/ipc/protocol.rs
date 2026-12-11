@@ -27,14 +27,15 @@
 
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
-use specter_core::{ClassSet, EffectScope, ProfileId, StateLabel, SubId, UnwatchableKind};
+use specter_core::{
+    ClassSet, EffectScope, LossyPath, ProfileId, StateLabel, SubId, UnwatchedAccount, WatchState,
+};
 
 use super::framing::InfallibleSerialize;
 use super::wire::{
-    WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
-    WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTime, WireUnwatchedEntries,
+    WireAbsorbWindow, WireLastRun, WireMintedAbsorbing, WireReactionKind, WireReloadTrigger,
+    WireTime,
 };
-use std::num::NonZeroU32;
 
 /// Operator-facing wire request — the shape the daemon parses from the socket and the client
 /// constructs at write time.
@@ -250,11 +251,10 @@ pub(crate) struct StatusResponse {
     pub(crate) kernel_watch_held: usize,
     /// The most kernel watches the watcher keeps to; `None` where it keeps no share.
     pub(crate) kernel_watch_share: Option<usize>,
-    /// Currently-loaded config's source path. Every code path through `App::run` resolves one; a
-    /// future stdin-TOML / ephemeral-config mode would widen this to `Option<WirePath>` honestly.
-    pub(crate) config_path: WirePath,
+    /// Currently-loaded config's source path.
+    pub(crate) config_path: LossyPath,
     /// UNIX-socket path the IPC server is bound to.
-    pub(crate) socket_path: WirePath,
+    pub(crate) socket_path: LossyPath,
 }
 
 /// Most-recent successful reload as one wire observable — wall-clock at the reload-record call site
@@ -310,7 +310,7 @@ pub(crate) struct ListRow {
     /// Eight-phase operator-display state. `None` for non-attached rows.
     pub(crate) state: Option<StateLabel>,
     /// Anchor path. `None` for non-attached rows (no Profile, no resource).
-    pub(crate) anchor: Option<WirePath>,
+    pub(crate) anchor: Option<LossyPath>,
     /// Wall-clock projection of the Sub's last Effect emission. `None` for never-fired Subs, `mint`
     /// rows, and non-attached rows.
     pub(crate) last_fired_at: Option<WireTime>,
@@ -366,11 +366,11 @@ pub(crate) enum ShowResponse {
 /// for the `Vec<u8>`-returning wrapper without an `.expect`-at-a-distance.
 impl InfallibleSerialize for WireRequest {}
 
-/// An answer cannot fail to serialize: a string it carries — a time, a word, a name, a path's text
-/// — is a `serialize_str`, a number a `serialize_u64` or a derive's, and a mask a sequence of its
-/// words; a payload a tag goes beside, and a value flattened into another, is written as an object.
-/// Every shape an answer takes is a pinned row, which
-/// `an_answer_crosses_the_wire_and_back_as_its_row` writes through
+/// An answer cannot fail to serialize: a string it carries — a time, a word, a name — is a
+/// `serialize_str`, a path a `collect_str` of a `Display` that fails only where its writer does, a
+/// number a `serialize_u64` or a derive's, and a mask a sequence of its words; a payload a tag goes
+/// beside, and a value flattened into another, is written as an object. Every shape an answer takes
+/// is a pinned row, which `an_answer_crosses_the_wire_and_back_as_its_row` writes through
 /// [`crate::ipc::framing::encode_line`].
 impl InfallibleSerialize for ResponsePayload {}
 
@@ -388,18 +388,18 @@ pub(crate) struct SubDetails {
     pub(crate) sub: SubId,
     /// The Sub's hosting Profile.
     pub(crate) profile: ProfileId,
-    /// The state and what it waits for, flattened — see [`WireState`]. `None` signals an
+    /// The state and what it waits for, flattened — see [`WatchState`]. `None` signals an
     /// engine-invariant breach: the attached Sub's Profile is gone, as [`ListRow::state`] says it,
     /// or a path the state names resolves to none; the answer then holds no `state` key, where `list`
     /// says `null`. The IPC layer projects the breach rather than panicking the daemon out from under
     /// every concurrent operator session; its loudness lives engine-side (the `ProbeSlot` tripwire,
     /// the registries' `debug_assert!`).
     #[serde(flatten)]
-    pub(crate) state: Option<WireState>,
+    pub(crate) state: Option<WatchState>,
     /// Anchor path (`engine.tree().path_of(profile.resource)`), held by the Profile however its
     /// anchor stands: a pending watch's resolves, as a lost one's does. `None` signals the breach a
     /// missing `state` does, as [`ListRow::anchor`] says it on `list` (`null`).
-    pub(crate) anchor: Option<WirePath>,
+    pub(crate) anchor: Option<LossyPath>,
     /// `Sub::settle().as_millis()` — this Sub's own debounce. On a `mint` row this is the discovery
     /// walk's debounce, distinct from the template knob `minted_settle_ms` the minted Subs inherit.
     pub(crate) settle_ms: u64,
@@ -410,62 +410,6 @@ pub(crate) struct SubDetails {
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
     pub(crate) reaction: WireReaction,
-}
-
-/// A watch's state on `show`, and what it waits for — internally tagged `state` and flattened into
-/// [`SubDetails`], so the label is a flat key, a token of [`StateLabel`] as on `list` (the lockstep
-/// is pinned in this module's tests). A duration counts from the instant the answer was made; the
-/// run and its count are the Profile's, every watch sharing its tree together.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum WireState {
-    /// At rest: `left_unread` is what a read that could not be taken left, which the next change's
-    /// burst reads.
-    Idle { left_unread: Option<WirePathScope> },
-    /// No anchor to watch: a change in `resumes_at`, its parent, resumes it (none at the root).
-    Parked { resumes_at: Option<WirePath> },
-    /// The anchor's path is not there yet: its next name, `awaits`, is not under `under`, or holds
-    /// what no watch is put on (`unwatchable`).
-    Pending { awaits: CompactString, under: WirePath, unwatchable: Option<UnwatchableKind> },
-    /// Resting for its next read, due in `reads_in_ms`.
-    Batching {
-        #[serde(flatten)]
-        burst: WireBurst,
-        reads_in_ms: u64,
-    },
-    /// A read in flight for `read_ms`.
-    Verifying {
-        #[serde(flatten)]
-        burst: WireBurst,
-        read_ms: u64,
-    },
-    /// Settled, its run held back by the nested watches `held_by`.
-    Draining {
-        #[serde(flatten)]
-        burst: WireBurst,
-        held_by: WireSome<WireHolder>,
-    },
-    /// Its run's `commands`, `ended` of them answered.
-    Awaiting { commands: NonZeroU32, ended: u32 },
-    /// The read after its run, in flight for `read_ms`.
-    Rebasing { read_ms: u64 },
-}
-
-/// Discriminant projection — the `show -o human` renderer paints the state through it, and the tag
-/// tokens are [`StateLabel`]'s.
-impl From<&WireState> for StateLabel {
-    fn from(state: &WireState) -> Self {
-        match state {
-            WireState::Idle { .. } => Self::Idle,
-            WireState::Parked { .. } => Self::Parked,
-            WireState::Pending { .. } => Self::Pending,
-            WireState::Batching { .. } => Self::Batching,
-            WireState::Verifying { .. } => Self::Verifying,
-            WireState::Draining { .. } => Self::Draining,
-            WireState::Awaiting { .. } => Self::Awaiting,
-            WireState::Rebasing { .. } => Self::Rebasing,
-        }
-    }
 }
 
 /// Per-reaction `show` payload — the wire projection of `specter_core::Reaction`, honest per variant:
@@ -491,7 +435,7 @@ pub(crate) enum WireReaction {
         /// The Profile's mask: the classes of change that wake the watch.
         events: ClassSet,
         /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it.
-        unwatched: WireUnwatchedEntries,
+        unwatched: UnwatchedAccount,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
         /// (`crate::driver::ipc::project::program`); this field pins only the shape.
         program: Vec<String>,
@@ -546,21 +490,21 @@ impl From<&WireReaction> for WireReactionKind {
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        SubDetails, WireErrorCode, WireLastReload, WireReaction, WireRequest, WireState,
+        SubDetails, WireErrorCode, WireLastReload, WireReaction, WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::{
-        WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
-        WirePathScope, WireReactionKind, WireReloadTrigger, WireSome, WireTime,
-        WireUnwatchedEntries, WireWindowOpening,
+        WireAbsorbWindow, WireLastRun, WireMintedAbsorbing, WireReactionKind, WireReloadTrigger,
+        WireTime,
     };
     use crate::testkit::id;
     use compact_str::CompactString;
     use serde_json::{Value, json};
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbMode, ClassSet, EffectScope, Failures, StateLabel, Termination, UnwatchableKind,
-        WindowTrigger,
+        AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,
+        ScopeAccount, StateLabel, Termination, UnwatchableKind, UnwatchedAccount, WatchState,
+        WindowAccount, WindowTrigger,
     };
     use std::ffi::OsStr;
     use std::num::NonZeroU32;
@@ -709,7 +653,7 @@ mod tests {
         for (answer, json) in answers() {
             let ResponsePayload::Show(ShowResponse::Active(details)) = answer else { continue };
             if let Some(state) = &details.state {
-                let label = StateLabel::from(state);
+                let label = state.label();
                 assert_eq!(json["state"], label.as_str(), "{json}");
                 labels.push(label);
             }
@@ -789,8 +733,8 @@ mod tests {
     /// fields: each state, then none, its Profile gone; a match; a run; a dynamic watch. Every path
     /// ends in a byte that is not UTF-8, which the answer says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
-        let path = |bytes: &[u8]| WirePath::from(Path::new(OsStr::from_bytes(bytes)));
-        let paths = |count, first: &[&[u8]]| WireSome {
+        let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
+        let paths = |count, first: &[&[u8]]| Sample {
             count,
             first: first.iter().map(|bytes| path(bytes)).collect(),
         };
@@ -808,7 +752,7 @@ mod tests {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                unwatched: WireUnwatchedEntries {
+                unwatched: UnwatchedAccount {
                     unannounced: ClassSet::EMPTY,
                     entries: paths(0, &[]),
                 },
@@ -821,13 +765,12 @@ mod tests {
                 absorb_count: 0,
             },
         };
-        let idle = || WireState::Idle { left_unread: None };
+        let idle = || WatchState::Idle { left_unread: None };
         let answer = |details| ResponsePayload::Show(ShowResponse::Active(Box::new(details)));
-        let opening = |opened_by, opened_path| {
-            Some(WireWindowOpening { quiet_ms: 37, opened_by, opened_path })
-        };
+        let opening =
+            |opened_by, opened_path| Some(WindowAccount { quiet_ms: 37, opened_by, opened_path });
         let burst =
-            |opened, unread| WireBurst { opened, window_ms: 200, deadline_in_ms: 9_000, unread };
+            |opened, unread| BurstAccount { opened, window_ms: 200, deadline_in_ms: 9_000, unread };
         let status = |reload_count, last_reload, kernel_watch_share| {
             ResponsePayload::Status(StatusResponse {
                 uptime_secs: 90_061,
@@ -955,14 +898,15 @@ mod tests {
             ),
             (answer(details(idle())), block(json!({"state": "idle", "left_unread": null}))),
             (
-                answer(details(WireState::Idle { left_unread: Some(WirePathScope::Whole) })),
+                answer(details(WatchState::Idle { left_unread: Some(ScopeAccount::Whole) })),
                 block(json!({"state": "idle", "left_unread": {"of": "whole"}})),
             ),
             (
-                answer(details(WireState::Idle {
-                    left_unread: Some(WirePathScope::Paths {
-                        paths: paths(5, &[b"/w/a\xff", b"/w/b\xff", b"/w/c\xff"]),
-                    }),
+                answer(details(WatchState::Idle {
+                    left_unread: Some(ScopeAccount::Paths(paths(
+                        5,
+                        &[b"/w/a\xff", b"/w/b\xff", b"/w/c\xff"],
+                    ))),
                 })),
                 block(json!({
                     "state": "idle",
@@ -973,15 +917,15 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Parked { resumes_at: None })),
+                answer(details(WatchState::Parked { resumes_at: None })),
                 block(json!({"state": "parked", "resumes_at": null})),
             ),
             (
-                answer(details(WireState::Parked { resumes_at: Some(path(b"/srv\xff")) })),
+                answer(details(WatchState::Parked { resumes_at: Some(path(b"/srv\xff")) })),
                 block(json!({"state": "parked", "resumes_at": "/srv\u{fffd}"})),
             ),
             (
-                answer(details(WireState::Pending {
+                answer(details(WatchState::Pending {
                     awaits: "incoming".into(),
                     under: path(b"/srv/data\xff"),
                     unwatchable: None,
@@ -992,7 +936,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Pending {
+                answer(details(WatchState::Pending {
                     awaits: "incoming".into(),
                     under: path(b"/srv/data\xff"),
                     unwatchable: Some(UnwatchableKind::Symlink),
@@ -1003,7 +947,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Batching {
+                answer(details(WatchState::Batching {
                     burst: burst(
                         opening(WindowTrigger::Event, Some(path(b"/srv/media/new\xff"))),
                         paths(4, &[b"/w/p\xff"]),
@@ -1018,7 +962,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Batching {
+                answer(details(WatchState::Batching {
                     burst: burst(None, paths(0, &[])),
                     reads_in_ms: 0,
                 })),
@@ -1028,7 +972,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Verifying {
+                answer(details(WatchState::Verifying {
                     burst: burst(opening(WindowTrigger::Surprise, None), paths(0, &[])),
                     read_ms: 3_456,
                 })),
@@ -1039,14 +983,11 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Draining {
+                answer(details(WatchState::Draining {
                     burst: burst(None, paths(0, &[])),
-                    held_by: WireSome {
+                    held_by: Sample {
                         count: 1_000,
-                        first: vec![
-                            WireHolder::Watch("inner".into()),
-                            WireHolder::Removed("old".into()),
-                        ],
+                        first: vec![Holder::Watch("inner".into()), Holder::Removed("old".into())],
                     },
                 })),
                 block(json!({
@@ -1056,11 +997,11 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WireState::Awaiting { commands, ended: 2 })),
+                answer(details(WatchState::Awaiting { commands, ended: 2 })),
                 block(json!({"state": "awaiting", "commands": 4, "ended": 2})),
             ),
             (
-                answer(details(WireState::Rebasing { read_ms: 12 })),
+                answer(details(WatchState::Rebasing { read_ms: 12 })),
                 block(json!({"state": "rebasing", "read_ms": 12})),
             ),
             (
@@ -1084,7 +1025,7 @@ mod tests {
                         scope: EffectScope::SubtreeRoot,
                         max_settle_ms: 3_600_000,
                         events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                        unwatched: WireUnwatchedEntries {
+                        unwatched: UnwatchedAccount {
                             unannounced: ClassSet::CONTENT,
                             entries: paths(181, &[b"/w/d219\xff", b"/w/d220\xff", b"/w/d221\xff"]),
                         },

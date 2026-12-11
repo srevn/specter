@@ -219,9 +219,9 @@ mod tests {
     use super::render;
     use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{WireLastRun, WirePath, WireReactionKind, WireTime};
+    use crate::ipc::wire::{WireLastRun, WireReactionKind, WireTime};
     use specter_core::testkit::key;
-    use specter_core::{Failures, StateLabel, Termination};
+    use specter_core::{Failures, LossyPath, StateLabel, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::time::UNIX_EPOCH;
@@ -230,7 +230,7 @@ mod tests {
         ListRow {
             name: name.to_string(),
             state: Some(StateLabel::Idle),
-            anchor: Some(WirePath::from(Path::new("/tmp/anchor"))),
+            anchor: Some(LossyPath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
             last_run: None,
             fire_count: Some(0),
@@ -249,7 +249,7 @@ mod tests {
         ListRow {
             name: name.to_string(),
             state: Some(StateLabel::Idle),
-            anchor: Some(WirePath::from(Path::new("/tmp/anchor"))),
+            anchor: Some(LossyPath::from(Path::new("/tmp/anchor"))),
             last_fired_at: None,
             last_run: None,
             fire_count: None,

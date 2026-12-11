@@ -6,16 +6,13 @@
 //! Every export is `pub(crate)`. Operator clients ship inside the same binary, so the wire surface
 //! stays a bin-internal contract.
 
-use compact_str::CompactString;
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specter_core::{
-    AbsorbMode, ClassSet, DescentEntry, DescentWitness, Diagnostic, Failures, Reaction, SubRef,
-    WatchFailure, WindowTrigger,
+    AbsorbMode, DescentEntry, DescentWitness, Diagnostic, Failures, Reaction, SubRef, WatchFailure,
 };
 use std::borrow::Cow;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -115,60 +112,6 @@ fn render(timestamp: Timestamp) -> String {
 impl std::fmt::Display for WireTime {
     /// Renderers reproduce the RFC 3339 token verbatim through `Display`, so the token is a
     /// zero-alloc `&str` write — the only consumer outside the JSON wire path.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Wire-shape projection of a filesystem path.
-///
-/// The schema is JSON-safe: non-UTF-8 bytes ride as `U+FFFD REPLACEMENT CHARACTER` via
-/// [`Path::to_string_lossy`], matching `tracing`'s own lossy path projection. The lossy projection
-/// runs once at construct time (the [`From`] impls below); the wire serialization is then a
-/// structural copy of an already-validated UTF-8 string, so the daemon's `serde_json` path cannot
-/// panic on a non-UTF-8 [`PathBuf`] / [`Arc<Path>`] — the structural floor closes the daemon-panic
-/// surface a non-UTF-8 path would otherwise open at JSON-serialize time.
-///
-/// `#[serde(transparent)]` makes the JSON form a bare quoted string (`"/etc/specter.toml"`), not a
-/// wrapped object. The shape is symmetric across Serialize and Deserialize: server emits a
-/// lossy-projected UTF-8 token, client parses the same bytes back into the inner [`String`].
-///
-/// `Deserialize` accepts any UTF-8 string (the server-side projection is the gating shape; the client
-/// treats the inner bytes as opaque path-display text). The renderer reproduces the value verbatim
-/// through [`Display`](std::fmt::Display).
-///
-/// Construction is one-way: every [`From`] impl projects *into* `WirePath`. There is no
-/// `From<String>` — a `WirePath` is built from a path-typed source, not from an unconstrained string.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(transparent)]
-pub(crate) struct WirePath(String);
-
-impl From<&Path> for WirePath {
-    fn from(path: &Path) -> Self {
-        Self(path.to_string_lossy().into_owned())
-    }
-}
-
-impl From<&PathBuf> for WirePath {
-    /// Convenience for the common `WirePath::from(&driver_state.socket_path)` shape. Delegates to
-    /// the `&Path` projection.
-    fn from(path: &PathBuf) -> Self {
-        Self::from(path.as_path())
-    }
-}
-
-impl From<&Arc<Path>> for WirePath {
-    /// A path as the engine holds it, read off its Tree by the answers' projections. Delegates to
-    /// the `&Path` projection.
-    fn from(path: &Arc<Path>) -> Self {
-        Self::from(path.as_ref())
-    }
-}
-
-impl std::fmt::Display for WirePath {
-    /// Renderers reproduce the projected path verbatim through `Display`, so the token is a
-    /// zero-alloc `&str` write — used by `status -o human` / `list -o human` / `show -o human` /
-    /// `tail -o human` and the embedded `path={path}` fields on diagnostic lines.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
@@ -471,82 +414,6 @@ pub(crate) struct WireMintedAbsorbing {
     pub(crate) last: WireAbsorbWindow,
 }
 
-/// So many, the first few named: how many there are, and the first [`Self::FIRST`] of them.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireSome<T> {
-    pub(crate) count: usize,
-    pub(crate) first: Vec<T>,
-}
-
-impl<T> WireSome<T> {
-    /// How many are named.
-    const FIRST: usize = 3;
-
-    /// `items`, counted, the first [`Self::FIRST`] of them named by `name`: the rest are only
-    /// counted, so naming costs no more for a million than for three.
-    pub(crate) fn new<U>(items: impl IntoIterator<Item = U>, name: impl FnMut(U) -> T) -> Self {
-        let mut items = items.into_iter();
-        let first: Vec<T> = items.by_ref().take(Self::FIRST).map(name).collect();
-        Self { count: first.len() + items.count(), first }
-    }
-
-    /// How many it counts beyond those it names.
-    pub(crate) const fn unnamed(&self) -> usize {
-        self.count.saturating_sub(self.first.len())
-    }
-}
-
-/// Paths owed a read, or the whole tree ([`specter_core::PathScope`]).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "of", rename_all = "snake_case")]
-pub(crate) enum WirePathScope {
-    Whole,
-    Paths {
-        #[serde(flatten)]
-        paths: WireSome<WirePath>,
-    },
-}
-
-/// When a burst's window last opened, by what, and at which entry ([`specter_core::WindowOpening`]),
-/// counted back from the answer's instant.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireWindowOpening {
-    pub(crate) quiet_ms: u64,
-    pub(crate) opened_by: WindowTrigger,
-    pub(crate) opened_path: Option<WirePath>,
-}
-
-/// What a burst before its run holds, whatever its phase: its window, the settle the window opens
-/// for, its deadline, `0` once reached, and the directories it had cause to read and could not.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireBurst {
-    /// `None` where nothing has asked the burst for quiet.
-    #[serde(flatten)]
-    pub(crate) opened: Option<WireWindowOpening>,
-    pub(crate) window_ms: u64,
-    pub(crate) deadline_in_ms: u64,
-    pub(crate) unread: WireSome<WirePath>,
-}
-
-/// What no kernel watch speaks for on a watch's tree ([`specter_engine::UnwatchedEntries`]): the
-/// classes of change no event announces at any of its entries, and the entries that hold no kernel
-/// watch.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireUnwatchedEntries {
-    pub(crate) unannounced: ClassSet,
-    #[serde(flatten)]
-    pub(crate) entries: WireSome<WirePath>,
-}
-
-/// A watch that holds an outer one's run back, by name: one the daemon holds, or one removed while
-/// its commands run.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WireHolder {
-    Watch(CompactString),
-    Removed(CompactString),
-}
-
 /// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The `From` projection lives at
 /// the source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
 /// declaration site, keeping the wire layer a leaf (no `crate::driver` import here). Surfaces in
@@ -574,10 +441,7 @@ specter_core::words!(WireReloadTrigger {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        LineBody, WireLevel, WireLine, WirePath, WireReactionKind, WireReloadTrigger, WireSome,
-        WireTime,
-    };
+    use super::{LineBody, WireLevel, WireLine, WireReactionKind, WireReloadTrigger, WireTime};
     use crate::ipc::framing::encode_line;
     use crate::ipc::protocol::{DisabledSource, WireErrorCode};
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
@@ -587,7 +451,6 @@ mod tests {
         DetachReason, EffectScope, MintEntry, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
         StateLabel, UnwatchableKind, WindowTrigger,
     };
-    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// A `SystemTime` outside the renderable range clamps instead of failing. Pre-epoch serializes
@@ -641,40 +504,6 @@ mod tests {
         let parsed: WireTime = serde_json::from_str(bytes).expect("valid RFC 3339 deserialize");
         let again = serde_json::to_string(&parsed).expect("serialize");
         assert_eq!(again, bytes, "round-trip preserves wire bytes");
-    }
-
-    /// A non-UTF-8 path projects to U+FFFD-bearing UTF-8 at construct time and round-trips cleanly
-    /// through serde — `serde_json` never sees the offending bytes, so the daemon-panic surface a
-    /// non-UTF-8 path would open is structurally closed.
-    ///
-    /// The construct-time projection (`Path::to_string_lossy`) is the load-bearing barrier: a
-    /// `WirePath` whose inner [`String`] already holds valid UTF-8 cannot panic at JSON-serialize
-    /// time, regardless of how exotic the source `PathBuf` / `Arc<Path>` bytes are.
-    #[test]
-    fn wire_path_projects_non_utf8_to_replacement_and_round_trips() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        // 0xff 0xfe is an invalid UTF-8 prefix on every Unix.
-        let raw: &OsStr = OsStr::from_bytes(&[0xff, 0xfe]);
-        let path = Path::new(raw);
-        let wire = WirePath::from(path);
-
-        // U+FFFD is the lossy-projection sentinel. Path::to_string_lossy emits one per invalid byte
-        // sequence; both bytes here form one invalid sequence (0xff is not a valid lead byte), so
-        // each shows as its own replacement. Reach through Display to read the projected form back
-        // as a String witness.
-        let projected = wire.to_string();
-        assert!(
-            projected.chars().any(|c| c == '\u{FFFD}'),
-            "non-UTF-8 path projects through U+FFFD; got {projected:?}",
-        );
-
-        // Construct-time validity ⇒ JSON-serialize cannot panic; the bytes survive a full round-trip
-        // (structural equality on WirePath is via the inner String).
-        let json = serde_json::to_string(&wire).expect("WirePath serialization is infallible");
-        let back: WirePath = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, wire);
     }
 
     /// Each diagnostic crosses the wire as the line the table spells for it, each field under its
@@ -920,15 +749,6 @@ mod tests {
             [(DisabledSource::Runtime, "runtime"), (DisabledSource::Toml, "toml")],
             DisabledSource::ALL,
         );
-    }
-
-    /// So many are counted, and the first three named: the rest are counted unnamed.
-    #[test]
-    fn some_names_the_first_three_of_what_it_counts() {
-        let five = WireSome::new(1..=5, |n: u32| n * 10);
-        assert_eq!(five, WireSome { count: 5, first: vec![10, 20, 30] });
-        assert_eq!(five.unnamed(), 2);
-        assert_eq!(WireSome::new(1..=2, |n: u32| n).unnamed(), 0);
     }
 
     /// Each line of the stream says the tag its body's table spells, and the lines' tags, a variant's

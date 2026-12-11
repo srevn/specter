@@ -10,14 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
 use specter_config::Config;
-use specter_core::{Profile, Sub, SubId};
+use specter_core::{LossyPath, Profile, Sub, SubId, millis};
 use specter_engine::Engine;
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
-use crate::ipc::wire::{WirePath, WireReactionKind};
+use crate::ipc::wire::WireReactionKind;
 
-use super::{millis, project_last_run, project_wall};
+use super::{project_last_run, project_wall};
 
 /// Project the three populations into a [`ListResponse`].
 ///
@@ -66,8 +66,7 @@ pub(crate) fn list(
 fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &DriverState) -> ListRow {
     let profile = engine.profiles().get(sub.profile());
     let state = profile.map(|p| p.state().label());
-    let anchor =
-        profile.and_then(|p| engine.tree().path_of(p.resource())).map(|path| WirePath::from(&path));
+    let anchor = profile.and_then(|p| engine.tree().path_of(p.resource())).map(LossyPath::from);
     // Honest render across the reaction sum: a template has no fire history — its stat columns stay
     // `None`, attributed by the `reaction` discriminator.
     let history = sub.fire_history();

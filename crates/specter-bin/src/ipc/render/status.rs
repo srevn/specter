@@ -77,8 +77,6 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, _wide: bool, s
         let _ = write!(out, " of a share of {share}");
     }
     out.push('\n');
-    // `WirePath: Display` writes its inner UTF-8 / lossy-projected string verbatim — zero-alloc into
-    // `out`, no intermediate.
     let _ = writeln!(out, "{}{}", label_cell(styler, "config"), response.config_path);
     let _ = writeln!(out, "{}{}", label_cell(styler, "socket"), response.socket_path);
 }
@@ -112,7 +110,8 @@ mod tests {
     use super::{format_reloads, format_uptime, render};
     use crate::ipc::protocol::{StatusResponse, WireLastReload};
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{WirePath, WireReloadTrigger, WireTime};
+    use crate::ipc::wire::{WireReloadTrigger, WireTime};
+    use specter_core::LossyPath;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -129,8 +128,8 @@ mod tests {
             discovery_active: 0,
             kernel_watch_held: 0,
             kernel_watch_share: None,
-            config_path: WirePath::from(Path::new("/etc/specter.toml")),
-            socket_path: WirePath::from(Path::new("/tmp/specter-test.sock")),
+            config_path: LossyPath::from(Path::new("/etc/specter.toml")),
+            socket_path: LossyPath::from(Path::new("/tmp/specter-test.sock")),
         }
     }
 

@@ -11,20 +11,20 @@
 //! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`] and the `Unknown`
 //! arm is [`style::ERROR`]. Under `Styler::Plain` the output is byte-identical to the pre-color view.
 
-use specter_core::{AbsorbMode, ClassSet, EffectScope, StateLabel, UnwatchableKind, WindowTrigger};
+use specter_core::{
+    AbsorbMode, BurstAccount, ClassSet, EffectScope, Holder, LossyPath, Sample, ScopeAccount,
+    UnwatchableKind, WatchState, WindowTrigger,
+};
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
 
 use specter_config::DisplayDuration;
 use specter_core::{Failures, Termination};
 
-use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction, WireState};
+use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
-use crate::ipc::wire::{
-    WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WirePath, WirePathScope,
-    WireReactionKind, WireSome,
-};
+use crate::ipc::wire::{WireAbsorbWindow, WireLastRun, WireReactionKind};
 
 /// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
 /// styling on the resolved stdout stream.
@@ -248,29 +248,29 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
 /// before its run, what else bounds the wait: its deadline, what last opened its window, and the
 /// directories it cannot read. A missing state — the projection surfaces a gone Profile rather than
 /// panicking the daemon — is `-`, as `list`'s `STATE` has it.
-fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
+fn state_lines(out: &mut String, state: Option<&WatchState>, styler: Styler) {
     let Some(state) = state else {
         return missing_line(out, styler, "state");
     };
-    let label = StateLabel::from(state);
+    let label = state.label();
     let _ =
         write!(out, "{}{}", label_cell(styler, "state"), styler.paint(style::state(label), label));
     match state {
-        WireState::Idle { left_unread: None } | WireState::Parked { resumes_at: None } => {
+        WatchState::Idle { left_unread: None } | WatchState::Parked { resumes_at: None } => {
             out.push('\n');
         }
-        WireState::Idle { left_unread: Some(WirePathScope::Whole) } => {
+        WatchState::Idle { left_unread: Some(ScopeAccount::Whole) } => {
             reason(out, "the whole tree left unread: read at the next change");
         }
-        WireState::Idle { left_unread: Some(WirePathScope::Paths { paths }) } => {
+        WatchState::Idle { left_unread: Some(ScopeAccount::Paths(paths)) } => {
             let count = counted(paths.count, "path", "paths");
             reason(out, format_args!("{count} left unread: read at the next change"));
             path_lines(out, &paths.first, paths.unnamed());
         }
-        WireState::Parked { resumes_at: Some(parent) } => {
+        WatchState::Parked { resumes_at: Some(parent) } => {
             reason(out, format_args!("resumes at a change in {parent}"));
         }
-        WireState::Pending { awaits, under, unwatchable } => {
+        WatchState::Pending { awaits, under, unwatchable } => {
             reason(out, format_args!("waiting for {awaits} under {under}"));
             if let Some(kind) = unwatchable {
                 continued_line(out, format_args!("{} holds the name", unwatchable_kind(*kind)));
@@ -278,7 +278,7 @@ fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
         }
         // The window governs a read due by its close; a read held past it, or a burst no window
         // holds, waits on the read alone.
-        WireState::Batching { burst, reads_in_ms } => {
+        WatchState::Batching { burst, reads_in_ms } => {
             match &burst.opened {
                 Some(opened) if opened.quiet_ms.saturating_add(*reads_in_ms) <= burst.window_ms => {
                     let (quiet, window) = (measured(opened.quiet_ms), configured(burst.window_ms));
@@ -288,11 +288,11 @@ fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
             }
             burst_lines(out, styler, burst);
         }
-        WireState::Verifying { burst, read_ms } => {
+        WatchState::Verifying { burst, read_ms } => {
             reason(out, format_args!("reading for {}", measured(*read_ms)));
             burst_lines(out, styler, burst);
         }
-        WireState::Draining { burst, held_by } => {
+        WatchState::Draining { burst, held_by } => {
             if held_by.count == 0 {
                 reason(out, "waits for a nested watch to settle");
             } else {
@@ -300,11 +300,11 @@ fn state_lines(out: &mut String, state: Option<&WireState>, styler: Styler) {
             }
             burst_lines(out, styler, burst);
         }
-        WireState::Awaiting { commands, ended } => {
+        WatchState::Awaiting { commands, ended } => {
             let commands = counted(commands.get() as usize, "command", "commands");
             reason(out, format_args!("{ended} of {commands} ended"));
         }
-        WireState::Rebasing { read_ms } => {
+        WatchState::Rebasing { read_ms } => {
             reason(out, format_args!("reading for {}", measured(*read_ms)));
         }
     }
@@ -337,7 +337,7 @@ fn continued_line(out: &mut String, text: impl Display) {
 
 /// What a burst before its run waits on besides the state's own wait: its deadline, what last opened
 /// its window, and the directories it had cause to read and could not.
-fn burst_lines(out: &mut String, styler: Styler, burst: &WireBurst) {
+fn burst_lines(out: &mut String, styler: Styler, burst: &BurstAccount) {
     match burst.deadline_in_ms {
         0 => continued_line(out, "deadline reached"),
         millis => continued_line(out, format_args!("deadline in {}", measured(millis))),
@@ -361,7 +361,7 @@ fn burst_lines(out: &mut String, styler: Styler, burst: &WireBurst) {
 }
 
 /// Each of `paths` on a line of its own in the value column, then how many more there are.
-fn path_lines(out: &mut String, paths: &[WirePath], unnamed: usize) {
+fn path_lines(out: &mut String, paths: &[LossyPath], unnamed: usize) {
     for path in paths {
         continued_line(out, path);
     }
@@ -371,13 +371,13 @@ fn path_lines(out: &mut String, paths: &[WirePath], unnamed: usize) {
 }
 
 /// The watches `held_by` names, a removed one said so, then how many more it counts.
-fn holders(held_by: &WireSome<WireHolder>) -> impl Display + '_ {
+fn holders(held_by: &Sample<Holder>) -> impl Display + '_ {
     fmt::from_fn(move |formatter| {
         let mut joiner = "";
         for holder in &held_by.first {
             match holder {
-                WireHolder::Watch(name) => write!(formatter, "{joiner}{name}")?,
-                WireHolder::Removed(name) => {
+                Holder::Watch(name) => write!(formatter, "{joiner}{name}")?,
+                Holder::Removed(name) => {
                     write!(formatter, "{joiner}{name} (removed; its commands still run)")?;
                 }
             }
@@ -464,20 +464,19 @@ const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction, WireState};
+    use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction};
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{
-        WireAbsorbWindow, WireBurst, WireHolder, WireLastRun, WireMintedAbsorbing, WirePath,
-        WirePathScope, WireSome, WireTime, WireUnwatchedEntries, WireWindowOpening,
-    };
+    use crate::ipc::wire::{WireAbsorbWindow, WireLastRun, WireMintedAbsorbing, WireTime};
     use specter_core::testkit::key;
     use specter_core::{
-        AbsorbMode, ClassSet, EffectScope, Failures, Termination, UnwatchableKind, WindowTrigger,
+        AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,
+        ScopeAccount, Termination, UnwatchableKind, UnwatchedAccount, WatchState, WindowAccount,
+        WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
-    fn details(name: &str, anchor: Option<WirePath>, program: Vec<String>) -> SubDetails {
+    fn details(name: &str, anchor: Option<LossyPath>, program: Vec<String>) -> SubDetails {
         details_full(name, anchor, program, None, 0)
     }
 
@@ -486,14 +485,14 @@ mod tests {
     /// The reaction is a never-fired `Spawn`; mint-arm tests build their payload through
     /// [`mint_details`].
     fn details_full(
-        name: &str, anchor: Option<WirePath>, program: Vec<String>,
+        name: &str, anchor: Option<LossyPath>, program: Vec<String>,
         absorb: Option<WireAbsorbWindow>, absorb_count: u64,
     ) -> SubDetails {
         SubDetails {
             name: name.to_string(),
             sub: key(1),
             profile: key(2),
-            state: Some(WireState::Idle { left_unread: None }),
+            state: Some(WatchState::Idle { left_unread: None }),
             anchor,
             settle_ms: 500,
             minted_by: None,
@@ -501,9 +500,9 @@ mod tests {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                unwatched: WireUnwatchedEntries {
+                unwatched: UnwatchedAccount {
                     unannounced: ClassSet::EMPTY,
-                    entries: WireSome { count: 0, first: vec![] },
+                    entries: Sample { count: 0, first: vec![] },
                 },
                 program,
                 last_fired_at: None,
@@ -523,7 +522,7 @@ mod tests {
             name: name.to_string(),
             sub: key(1),
             profile: key(2),
-            state: Some(WireState::Idle { left_unread: None }),
+            state: Some(WatchState::Idle { left_unread: None }),
             anchor: None,
             settle_ms: 150,
             minted_by: None,
@@ -545,7 +544,7 @@ mod tests {
     fn show_human_active_renders_program_lines_indented() {
         let details = details(
             "foo",
-            Some(WirePath::from(std::path::Path::new("/etc/specter"))),
+            Some(LossyPath::from(std::path::Path::new("/etc/specter"))),
             vec![
                 "[0] exec /bin/build  ok→#1 fail→terminate".to_string(),
                 "[1] exec /bin/notify  ok→escape fail→terminate".to_string(),
@@ -684,19 +683,19 @@ mod tests {
     /// whole seconds from one.
     #[test]
     fn show_human_says_what_each_state_waits_for() {
-        let path = |p: &str| WirePath::from(std::path::Path::new(p));
-        let some = |count, first: &[&str]| WireSome {
+        let path = |p: &str| LossyPath::from(std::path::Path::new(p));
+        let sample = |count, first: &[&str]| Sample {
             count,
             first: first.iter().map(|p| path(p)).collect(),
         };
         let opened = |quiet_millis, opened_by, opened_path: Option<&str>| {
-            Some(WireWindowOpening {
+            Some(WindowAccount {
                 quiet_ms: quiet_millis,
                 opened_by,
                 opened_path: opened_path.map(path),
             })
         };
-        let burst = |opened, window_millis, deadline_in_millis, unread| WireBurst {
+        let burst = |opened, window_millis, deadline_in_millis, unread| BurstAccount {
             opened,
             window_ms: window_millis,
             deadline_in_ms: deadline_in_millis,
@@ -712,16 +711,14 @@ mod tests {
             block.join("\n")
         };
         let rows = [
-            (WireState::Idle { left_unread: None }, "state               idle"),
+            (WatchState::Idle { left_unread: None }, "state               idle"),
             (
-                WireState::Idle { left_unread: Some(WirePathScope::Whole) },
+                WatchState::Idle { left_unread: Some(ScopeAccount::Whole) },
                 "state               idle   the whole tree left unread: read at the next change",
             ),
             (
-                WireState::Idle {
-                    left_unread: Some(WirePathScope::Paths {
-                        paths: some(5, &["/w/a", "/w/b", "/w/c"]),
-                    }),
+                WatchState::Idle {
+                    left_unread: Some(ScopeAccount::Paths(sample(5, &["/w/a", "/w/b", "/w/c"]))),
                 },
                 "state               idle   5 paths left unread: read at the next change\n\
                  \x20                   /w/a\n\
@@ -729,13 +726,13 @@ mod tests {
                  \x20                   /w/c\n\
                  \x20                   and 2 more",
             ),
-            (WireState::Parked { resumes_at: None }, "state               parked"),
+            (WatchState::Parked { resumes_at: None }, "state               parked"),
             (
-                WireState::Parked { resumes_at: Some(path("/srv")) },
+                WatchState::Parked { resumes_at: Some(path("/srv")) },
                 "state               parked   resumes at a change in /srv",
             ),
             (
-                WireState::Pending {
+                WatchState::Pending {
                     awaits: "incoming".into(),
                     under: path("/srv/data"),
                     unwatchable: Some(UnwatchableKind::Symlink),
@@ -744,12 +741,12 @@ mod tests {
                  \x20                   a symlink holds the name",
             ),
             (
-                WireState::Batching {
+                WatchState::Batching {
                     burst: burst(
                         opened(37_123, WindowTrigger::Event, Some("/srv/media/new")),
                         120_000,
                         2_472_345,
-                        some(0, &[]),
+                        sample(0, &[]),
                     ),
                     reads_in_ms: 82_877,
                 },
@@ -759,12 +756,12 @@ mod tests {
                  \x20                   /srv/media/new",
             ),
             (
-                WireState::Batching {
+                WatchState::Batching {
                     burst: burst(
                         opened(150, WindowTrigger::Surprise, None),
                         200,
                         0,
-                        some(4, &["/w/p"]),
+                        sample(4, &["/w/p"]),
                     ),
                     reads_in_ms: 190,
                 },
@@ -775,20 +772,20 @@ mod tests {
                  \x20                   and 3 more",
             ),
             (
-                WireState::Batching {
-                    burst: burst(None, 200, 5_000, some(0, &[])),
+                WatchState::Batching {
+                    burst: burst(None, 200, 5_000, sample(0, &[])),
                     reads_in_ms: 0,
                 },
                 "state               batching   reads again in 0s\n\
                  \x20                   deadline in 5s",
             ),
             (
-                WireState::Verifying {
+                WatchState::Verifying {
                     burst: burst(
                         opened(300, WindowTrigger::Surprise, Some("/w/a")),
                         200,
                         9_000,
-                        some(0, &[]),
+                        sample(0, &[]),
                     ),
                     read_ms: 3_456,
                 },
@@ -798,14 +795,19 @@ mod tests {
                  \x20                   /w/a",
             ),
             (
-                WireState::Draining {
-                    burst: burst(opened(300, WindowTrigger::Event, None), 200, 9_000, some(0, &[])),
-                    held_by: WireSome {
+                WatchState::Draining {
+                    burst: burst(
+                        opened(300, WindowTrigger::Event, None),
+                        200,
+                        9_000,
+                        sample(0, &[]),
+                    ),
+                    held_by: Sample {
                         count: 1000,
                         first: vec![
-                            WireHolder::Watch("a".into()),
-                            WireHolder::Removed("old".into()),
-                            WireHolder::Watch("c".into()),
+                            Holder::Watch("a".into()),
+                            Holder::Removed("old".into()),
+                            Holder::Watch("c".into()),
                         ],
                     },
                 },
@@ -815,23 +817,23 @@ mod tests {
                  last                changes were announced",
             ),
             (
-                WireState::Draining {
-                    burst: burst(None, 200, 9_000, some(0, &[])),
-                    held_by: WireSome { count: 0, first: vec![] },
+                WatchState::Draining {
+                    burst: burst(None, 200, 9_000, sample(0, &[])),
+                    held_by: Sample { count: 0, first: vec![] },
                 },
                 "state               draining   waits for a nested watch to settle\n\
                  \x20                   deadline in 9s",
             ),
             (
-                WireState::Awaiting { commands: NonZeroU32::new(5).expect("five"), ended: 2 },
+                WatchState::Awaiting { commands: NonZeroU32::new(5).expect("five"), ended: 2 },
                 "state               awaiting   2 of 5 commands ended",
             ),
             (
-                WireState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
+                WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
                 "state               awaiting   0 of 1 command ended",
             ),
             (
-                WireState::Rebasing { read_ms: 12 },
+                WatchState::Rebasing { read_ms: 12 },
                 "state               rebasing   reading for 12ms",
             ),
         ];
@@ -844,16 +846,16 @@ mod tests {
     /// kernel watch, three named; `max_settle` as it is set. An empty mask is a gone Profile's: `-`.
     #[test]
     fn show_human_says_a_mask_and_what_holds_no_kernel_watch() {
-        let path = |p: &str| WirePath::from(std::path::Path::new(p));
+        let path = |p: &str| LossyPath::from(std::path::Path::new(p));
         let lines = |max_settle_millis, events, unannounced, count, first: &[&str]| {
             let mut details = details("foo", None, vec![]);
             details.reaction = WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: max_settle_millis,
                 events,
-                unwatched: WireUnwatchedEntries {
+                unwatched: UnwatchedAccount {
                     unannounced,
-                    entries: WireSome { count, first: first.iter().map(|p| path(p)).collect() },
+                    entries: Sample { count, first: first.iter().map(|p| path(p)).collect() },
                 },
                 program: vec![],
                 last_fired_at: None,
@@ -949,7 +951,7 @@ mod tests {
     }
 
     /// Anchor-vanish (`None`) renders as `-` rather than an empty-string sentinel — list and show
-    /// carry the same `Option<WirePath>` semantics on the wire.
+    /// carry the same `Option<LossyPath>` semantics on the wire.
     #[test]
     fn show_human_active_anchor_none_renders_dash() {
         let details = details("foo", None, vec![]);
@@ -1076,7 +1078,7 @@ mod tests {
 
         let active_arm = ShowResponse::Active(Box::new(details(
             "foo",
-            Some(WirePath::from(std::path::Path::new("/etc/specter"))),
+            Some(LossyPath::from(std::path::Path::new("/etc/specter"))),
             vec!["[0] exec /bin/build  ok→#1 fail→terminate".to_string()],
         )));
         let mint_arm = ShowResponse::Active(Box::new(mint_details(

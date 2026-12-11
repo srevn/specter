@@ -1,9 +1,8 @@
 //! Free-function projections of engine + driver state into
 //! [`ResponsePayload`](crate::ipc::protocol::ResponsePayload)-bound carriers.
 //!
-//! Pure functions: every parameter is `&_`. The carriers clone what they own (`PathBuf` for
-//! `socket_path` / `config_path` — they rotate out to a fresh client per request, so sharing
-//! references is not an option). No I/O, no `Arc<Mutex>`, no engine mutation.
+//! Pure functions: every parameter is `&_`, and each carrier owns what it holds, written to a client
+//! after the borrow ends. No I/O, no `Arc<Mutex>`, no engine mutation.
 //!
 //! Lives on the daemon side ([`crate::driver::ipc::project`]) because the source data
 //! ([`specter_engine::Engine`] + [`crate::driver::DriverState`]) is driver-owned. The "projection
@@ -34,18 +33,12 @@ pub(super) use list::list;
 pub(super) use show::show;
 pub(super) use status::status;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use specter_core::RunEnd;
 
 use crate::driver::DriverState;
 use crate::ipc::wire::{WireLastRun, WireTime};
-
-/// Project a duration onto the wire's milliseconds: a settle, or how long a state has waited or has
-/// left to wait. Saturates past `u64::MAX` milliseconds, longer than any daemon runs.
-pub(super) fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
 
 /// Project an engine-monotonic [`Instant`] onto the wire's wall clock through the driver's startup
 /// anchor pair.

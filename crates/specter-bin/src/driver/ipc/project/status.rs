@@ -3,9 +3,10 @@
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{StatusResponse, WireLastReload};
-use crate::ipc::wire::{WirePath, WireTime};
+use crate::ipc::wire::WireTime;
 use compact_str::CompactString;
 use specter_config::Config;
+use specter_core::LossyPath;
 use specter_engine::Engine;
 use specter_sensor::WatchCount;
 use std::collections::BTreeSet;
@@ -14,8 +15,8 @@ use std::path::Path;
 /// Project the engine + driver state into a [`StatusResponse`].
 ///
 /// The projection is **pure** — every read is a borrow off its source and every owned field on the
-/// response is a fresh allocation (mostly `WireTime` strings; `WirePath` lossy projections for the
-/// two filesystem paths).
+/// response is a fresh allocation (mostly `WireTime` strings, and a copy of each of the two
+/// filesystem paths).
 ///
 /// **`sub_total` semantics** — every Sub currently in the engine registry, *including* minted Subs.
 /// An operator wanting "only declared, only attached" derives it from `list`. The minimal `status`
@@ -39,8 +40,8 @@ pub(crate) fn status(
         discovery_active: engine.subs().iter().filter(|(_, s)| s.is_template()).count(),
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
-        config_path: WirePath::from(config_path),
-        socket_path: WirePath::from(&driver_state.socket_path),
+        config_path: LossyPath::from(config_path),
+        socket_path: LossyPath::from(driver_state.socket_path.as_path()),
     }
 }
 
@@ -48,10 +49,10 @@ pub(crate) fn status(
 mod tests {
     use super::status;
     use crate::driver::{DriverState, ReloadTrigger};
-    use crate::ipc::wire::WirePath;
     use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state};
     use compact_str::CompactString;
     use specter_config::Config;
+    use specter_core::LossyPath;
     use specter_engine::Engine;
     use specter_sensor::WatchCount;
     use std::collections::BTreeSet;
@@ -89,8 +90,8 @@ mod tests {
         assert_eq!(resource.sub_disabled_runtime, 0);
         assert_eq!(resource.profile_active, 0);
         assert_eq!(resource.discovery_active, 0);
-        assert_eq!(resource.config_path, WirePath::from(Path::new("/etc/specter.toml")));
-        assert_eq!(resource.socket_path, WirePath::from(Path::new("/tmp/specter-test.sock")));
+        assert_eq!(resource.config_path, LossyPath::from(Path::new("/etc/specter.toml")));
+        assert_eq!(resource.socket_path, LossyPath::from(Path::new("/tmp/specter-test.sock")));
     }
 
     /// The kernel watches the watcher holds are said as it counts them, of the share it keeps to.
@@ -256,6 +257,6 @@ mod tests {
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
         );
-        assert_eq!(resource.socket_path, WirePath::from(Path::new("/run/user/1000/custom.sock")));
+        assert_eq!(resource.socket_path, LossyPath::from(Path::new("/run/user/1000/custom.sock")));
     }
 }

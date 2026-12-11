@@ -468,7 +468,7 @@ mod tests {
     };
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
-        EntryStat, FsEvent, FsIdentity, ProbeCorrelation, ProbeOutcome, ProbeRequest,
+        EntryStat, FsEvent, FsIdentity, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest,
         ProbeResponse, ProfileId, ResourceId, SpawnSpec, Stamp, StateLabel, Sub, SubAttachAnchor,
         SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, WatchFailure, WatchOutcome,
     };
@@ -2582,7 +2582,7 @@ actions   = [{{ exec = ["true"] }}]
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Status);
         match reply {
             ResponsePayload::Status(status) => {
-                assert_eq!(status.socket_path, crate::ipc::wire::WirePath::from(&expected_socket));
+                assert_eq!(status.socket_path, LossyPath::from(expected_socket));
                 assert_eq!(status.sub_total, 0);
                 assert_eq!(
                     (status.kernel_watch_held, status.kernel_watch_share),
