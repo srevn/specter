@@ -1,8 +1,8 @@
 //! An anchor's parent: watched for its listing from its watch's attach to its detach, so that the
-//! anchor's own removal or rename is heard, whatever the watch's mask; one watch for every watch
-//! under it.
+//! anchor's own removal or rename is heard, whatever the watch's mask, and any other change there
+//! reaches no watch; one watch for every watch under it.
 
-use specter_core::{ClassSet, SubAttachAnchor, SubAttachRequest};
+use specter_core::{ClassSet, Diagnostic, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest};
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, NO_EVENTS, anchor_request};
 use std::path::PathBuf;
@@ -26,6 +26,33 @@ fn a_watch_watches_its_anchors_parent_until_it_detaches() {
     harness.step(Input::DetachSub(harness.watch("watch").id()));
 
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
+}
+
+/// A change at an anchor's parent that is not the anchor's, an entry made beside it, reaches no
+/// watch: said so, as a note at a watched slot no one consumes.
+#[test]
+fn an_entry_made_beside_the_anchor_reaches_no_watch() {
+    let mut harness = Harness::new(["/p/src/"]);
+    harness.attach(request("watch", "/p/src"));
+    harness.read("watch");
+    harness.disk_mut().create("/p/other/");
+
+    let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert!(
+        made.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventNoConsumer { .. })),
+        "no watch consumes it: {:?}",
+        made.diagnostics,
+    );
+    assert!(
+        !made
+            .diagnostics
+            .iter()
+            .any(|line| matches!(line, Diagnostic::EventOnUnwatchedResource { .. })),
+        "the parent is watched: {:?}",
+        made.diagnostics,
+    );
+    assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 }
 
 /// A watch on `/` watches no parent: its own anchor is all it asks for, at its own mask, and the

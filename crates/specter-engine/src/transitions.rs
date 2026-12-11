@@ -1531,8 +1531,8 @@ mod tests {
         EntryKind, ForcedWindow, FsEvent, FsIdentity, LeafEntry, PathScope, Placeholder,
         PostFirePhase, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
         ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind,
-        ResourceRole, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef,
-        SubtreeScan, Termination, TimerKind, TreeSnapshot, WindowOpening, WindowTrigger,
+        ResourceRole, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters,
+        SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WindowOpening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1769,7 +1769,12 @@ mod tests {
         let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
     }
 
-    // ---- ProbeResponse dispatch ----
+    // No test forges a probe armed in a phase that mints none: a probe's correlation lives on a
+    // state-resident `ProbeSlot`, armed only through its owning phase's typed transition, so the
+    // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
+    // tests are in `specter-core`'s `probe.rs`.
+
+    // ---- the root's loss parks it, with no parent to look for it under ----
 
     #[test]
     fn probe_response_seed_vanished_parks_and_diagnoses() {
@@ -1787,272 +1792,14 @@ mod tests {
         assert!(has_diagnostic);
     }
 
-    // No test forges a probe armed in a phase that mints none: a probe's correlation lives on a
-    // state-resident `ProbeSlot`, armed only through its owning phase's typed transition, so the
-    // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
-    // tests are in `specter-core`'s `probe.rs`.
-
-    // ---- Standard burst dispatch ----
-
-    /// No event cancels a walk: a change during the Seed's walk is noted — the window opens at it,
-    /// at its entry — and the walk stays in flight, its correlation and its phase as they were.
-    #[test]
-    fn an_event_during_a_walk_keeps_the_walk() {
-        let (mut engine, profile, _sub, root, _) = engine_with_attached_sub();
-        assert_seed_verifying(&engine);
-        let in_flight = engine.pending_probe_for(profile).expect("the Seed's walk is in flight");
-        let at = Instant::now();
-        let out = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-            at,
-        );
-        assert!(out.probe_ops().is_empty(), "no Cancel and no walk: {:?}", out.probe_ops());
-        assert_eq!(engine.pending_probe_for(profile), Some(in_flight), "the walk stays in flight");
-        let burst = match engine.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
-            other => panic!("expected Active(PreFire), got {other:?}"),
-        };
-        assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
-        assert_eq!(
-            burst.opened,
-            Some(WindowOpening { at, by: WindowTrigger::Event, path: engine.tree.path_of(root) })
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// Field-discipline pin for `lose_anchor`: an anchor terminal event during Verifying cancels
-    /// the in-flight probe and clears the channel.
-    #[test]
-    fn lose_anchor_during_verifying_clears_pending_probe() {
-        let (mut engine, profile, _sub, root, _) = engine_with_root_sub();
-        // The Seed's read at its birth is the in-flight probe an anchor-terminal event cancels.
-        assert_seed_verifying(&engine);
-        assert!(
-            engine.pending_probe_for(profile).is_some(),
-            "a Seed's read in flight from its birth"
-        );
-
-        let out = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-            Instant::now(),
-        );
-
-        assert!(
-            engine.pending_probe_for(profile).is_none(),
-            "anchor terminal during Verifying disarms the slot",
-        );
-        let cancels = out
-            .probe_ops()
-            .iter()
-            .filter(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile))
-            .count();
-        assert_eq!(cancels, 1, "exactly one Cancel emitted; got {:?}", out.probe_ops());
-    }
-
-    /// A change at the anchor is read against the Profile's mask like any other. A content-only watch
-    /// of a directory registers no listing of its own: where another claim on the slot registered
-    /// `structure`, the anchor's listing reaches the Profile and drops with `EventClassDropped`,
-    /// driving nothing. Its departure alone passes unread, for it is the anchor's loss.
-    #[test]
-    fn fs_event_at_the_anchor_is_read_against_its_mask() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let (_, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            ClassSet::CONTENT,
-            MAX_SETTLE,
-            Instant::now(),
-        );
-        complete_seed_burst(&mut engine, profile);
-
-        let out = engine.step(
-            Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            Instant::now(),
-        );
-        assert!(
-            out.diagnostics.iter().any(
-                |d| matches!(d, Diagnostic::EventClassDropped { profile: p, .. } if *p == profile)
-            ),
-            "a listing at the anchor drops for a mask without structure: {:?}",
-            out.diagnostics,
-        );
-        assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
-            "and drives nothing"
-        );
-
-        let out = engine.step(
-            Input::FsEvent { resource, event: FsEvent::Gone(Departure::Removed) },
-            Instant::now(),
-        );
-        assert!(
-            !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventClassDropped { .. })),
-            "the anchor's departure passes the filter",
-        );
-        assert!(
-            engine.profiles.get(profile).unwrap().view().is_none(),
-            "the departure is the anchor's loss, whatever the mask",
-        );
-    }
-
-    /// Descendant events whose class is not in the covering Profile's `events_union` drop with
-    /// `EventClassDropped` BEFORE driving the burst. The fixture's mask holds `structure` and
-    /// `content`, so a `metadata` change on a covered descendant drops cleanly without state
-    /// mutation.
-    #[test]
-    fn fs_event_metadatachanged_at_descendant_drops_with_event_class_dropped() {
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-
-        // Materialize a covered descendant. Claim its watch so the event passes the
-        // `EventOnUnwatchedResource` head guard; the Profile's unbounded scan covers it.
-        let child = engine
-            .tree
-            .ensure_child(root, "child.txt", ResourceRole::User)
-            .expect("test live parent");
-        engine.tree.set_kind(child, ResourceKind::File);
-        let _ = engine.tree.claim(
-            child,
-            specter_core::ContribKey::Descendant(profile),
-            ClassSet::CONTENT,
-        );
-
-        let out = engine.step(
-            Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::METADATA) },
-            Instant::now(),
-        );
-        let has_class_drop = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                Diagnostic::EventClassDropped {
-                    resource,
-                    event: FsEvent::Changed(ClassSet::METADATA),
-                    profile: p,
-                } if *resource == child && *p == profile,
-            )
-        });
-        assert!(
-            has_class_drop,
-            "descendant metadata change drops with EventClassDropped on EMPTY mask",
-        );
-        // No `MetadataChangedIgnored` lingers — the variant was deleted. No state mutation: the
-        // filter `continue`s before drive_burst.
-        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
-    }
-
-    /// Identity events on a *descendant File* fold into the CONTENT class. A Profile excluding
-    /// CONTENT (here: STRUCTURE-only on a Dir anchor) drops the descendant File `Removed` with
-    /// `EventClassDropped`. The dropped event is not routed through `depart_anchor` — that routing
-    /// is anchor-only.
-    #[test]
-    fn fs_event_terminal_on_descendant_file_folds_to_content_and_drops() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let now = Instant::now();
-        let (sub, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            ClassSet::STRUCTURE,
-            MAX_SETTLE,
-            now,
-        );
-        complete_seed_burst(&mut engine, profile);
-
-        let child = engine
-            .tree
-            .ensure_child(resource, "f.txt", ResourceRole::User)
-            .expect("test live parent");
-        engine.tree.set_kind(child, ResourceKind::File);
-        let _ = engine.tree.claim(
-            child,
-            specter_core::ContribKey::Descendant(profile),
-            ClassSet::STRUCTURE,
-        );
-
-        let out = engine.step(
-            Input::FsEvent { resource: child, event: FsEvent::Gone(Departure::Removed) },
-            Instant::now(),
-        );
-        let has_class_drop = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                Diagnostic::EventClassDropped { event: FsEvent::Gone(Departure::Removed), .. }
-            )
-        });
-        assert!(
-            has_class_drop,
-            "Removed on a descendant File folds to CONTENT and drops on STRUCTURE-only mask",
-        );
-        // Profile remains Idle: a dropped event tells no burst anything.
-        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
-        // Sanity: anchor's contribution is intact (we did NOT terminate).
-        assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
-        let _ = sub;
-    }
-
-    #[test]
-    fn fs_event_for_unwatched_resource_emits_diagnostic() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("ghost", ResourceRole::User);
-        let out = engine.step(
-            Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) },
-            Instant::now(),
-        );
-        let has_diagnostic = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::EventOnUnwatchedResource { .. }));
-        assert!(has_diagnostic);
-    }
-
-    #[test]
-    fn fs_event_at_watched_resource_with_no_consumer_emits_event_no_consumer_not_unwatched() {
-        // A WatchRootParent fires a `structure` change (e.g., a sibling directory was created /
-        // renamed) and no Profile in the engine cares. The event must NOT be diagnosed as "unwatched
-        // resource" — the Resource IS Watched. The new `EventNoConsumer` variant signals this benign
-        // case so the bin can log it at TRACE rather than WARN.
-        let mut engine = Engine::new();
-        // Materialize an unrelated Watched resource (e.g., a parent that someone else holds open).
-        // watch_demand > 0 ensures the event isn't routed through the `EventOnUnwatchedResource`
-        // path.
-        let resource = engine.tree.ensure_root("lonely", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let _ = engine.tree.claim(
-            resource,
-            specter_core::ContribKey::Anchor(specter_core::ProfileId::default()),
-            ClassSet::STRUCTURE,
-        );
-
-        let out = engine.step(
-            Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            Instant::now(),
-        );
-
-        let no_consumer =
-            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventNoConsumer { .. }));
-        let unwatched = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::EventOnUnwatchedResource { .. }));
-        assert!(no_consumer, "should emit EventNoConsumer");
-        assert!(!unwatched, "should NOT emit EventOnUnwatchedResource — the resource IS Watched");
-    }
-
     #[test]
     fn fs_event_removed_at_anchor_active_terminates() {
         let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
         complete_seed_burst(&mut engine, profile);
-        // Drive a Standard burst.
+        // Drive a Standard burst: a listing's change, all a directory raises.
         let now = Instant::now();
         engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
+            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
         assert!(matches!(
@@ -2166,6 +1913,27 @@ mod tests {
             !empty(&engine, root),
             "the parked Profile is a recovery carrier at its own anchor slot"
         );
+    }
+
+    // ---- a note at a slot no watch holds ----
+
+    /// A note at a slot no watch holds — one the kernel queued before the slot's watch was let go —
+    /// is said unwatched and moves nothing: here at a parked anchor, which a note there would
+    /// otherwise send looking for itself.
+    #[test]
+    fn fs_event_for_unwatched_resource_emits_diagnostic() {
+        let mut harness = Harness::new(["/p/w/"]);
+        harness.attach(anchor_request("w", SubAttachAnchor::Path(PathBuf::from("/p/w"))));
+        harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+        let profile = harness.watch("w").profile();
+        let anchor = harness.engine().profiles.get(profile).expect("parked").resource();
+
+        let note = FsEvent::Changed(ClassSet::STRUCTURE);
+        let out = harness.step(Input::FsEvent { resource: anchor, event: note });
+
+        let line = Diagnostic::EventOnUnwatchedResource { resource: anchor };
+        assert!(out.diagnostics.contains(&line), "{:?}", out.diagnostics);
+        assert_eq!(harness.watch("w").label(), StateLabel::Parked, "and moves nothing");
     }
 
     // ---- TimerExpired dispatch ----

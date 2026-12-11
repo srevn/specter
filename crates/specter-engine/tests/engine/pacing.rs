@@ -1,10 +1,14 @@
-//! The settle's pace: an event moves the window's close to a `settle` after it, and an answer the
-//! walker could not read rests the next read a `settle` on — neither backs off — so a storm's burst
-//! converges a `settle` after the storm stops, unforced.
+//! The settle's pace: an event moves the window's close to a `settle` after it, a read in flight
+//! standing and the window it meets open however late it answers, and an answer the walker could
+//! not read rests the next read a `settle` on — neither backs off — so a storm's burst converges a
+//! `settle` after the storm stops, unforced.
 
-use super::{read_ms, undischarged};
-use specter_core::{ClassSet, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest};
-use specter_engine::testkit::{Harness, SETTLE, anchor_request};
+use super::{path, read_ms, undischarged};
+use specter_core::{
+    ClassSet, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest, WatchState, WindowAccount,
+    WindowTrigger,
+};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -37,6 +41,34 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     let fired = harness.read("build");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert!(!effect.forced, "unforced: the window closed short of the deadline");
+}
+
+/// No event cancels a read: an entry made while the Seed reads, heard at its anchor's listing, is
+/// noted, the window opening at it, and the read stays in flight as it was sent.
+#[test]
+fn an_event_during_a_walk_keeps_the_walk() {
+    let mut harness = Harness::new(["/src/a.rs"]);
+    let request = anchor_request("build", SubAttachAnchor::Path(PathBuf::from("/src")));
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+    let seed = harness.request("build").correlation();
+    harness.disk_mut().create("/src/b.rs");
+
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(
+        harness.request("build").correlation(),
+        seed,
+        "the Seed's read stands, the one sent"
+    );
+    let WatchState::Verifying { burst, .. } = harness.watch("build").state(harness.now()) else {
+        panic!("it reads: {:?}", harness.watch("build").state(harness.now()))
+    };
+    let opened = WindowAccount {
+        quiet_ms: 0,
+        opened_by: WindowTrigger::Event,
+        opened_path: Some(path("/src")),
+    };
+    assert_eq!(burst.opened, Some(opened), "the window opens at the entry's listing");
 }
 
 /// An answer is judged by the window its read met between its send and its answer: a write heard

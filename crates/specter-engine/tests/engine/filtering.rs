@@ -183,6 +183,34 @@ fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
     assert_eq!(heard(FsEvent::Changed(ClassSet::CONTENT)), [true, false]);
 }
 
+/// A file's departure is its content's: a watch whose mask hears listings alone drops a departure
+/// heard at a file in its tree — here through a watch anchored at the file — and rests as it was.
+#[test]
+fn a_files_departure_drops_where_its_mask_hears_no_content() {
+    let mut harness = Harness::new(["/src/f.txt"]);
+    for (name, anchor, events) in
+        [("ls", "/src", ClassSet::STRUCTURE), ("file", "/src/f.txt", ClassSet::CONTENT)]
+    {
+        harness.attach(request(name, anchor, events));
+        harness.read(name);
+    }
+    let ls = harness.watch("ls").profile();
+    harness.disk_mut().remove("/src/f.txt");
+
+    let gone = harness.inject("/src/f.txt", FsEvent::Gone(Departure::Removed));
+
+    assert!(
+        gone.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::EventClassDropped { profile, event: FsEvent::Gone(Departure::Removed), .. }
+                if *profile == ls
+        )),
+        "the listing watch drops the file's departure: {:?}",
+        gone.diagnostics,
+    );
+    assert_eq!(harness.watch("ls").label(), StateLabel::Idle);
+}
+
 /// A directory a watch's scan lists but does not descend into is held by its identity alone, so a
 /// change in its listing moves nothing that watch proves: where another watch, anchored there, hears
 /// the change, it opens that watch's burst, and the first drops it.
