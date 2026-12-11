@@ -1513,9 +1513,9 @@ mod tests {
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request, answer_probe,
-        attach, attach_request, attach_returning, first_probe_correlation, pre_place_dir,
-        probe_requests, probes, refused, watch_response,
+        DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
+        answer_probe, attach, attach_request, attach_returning, first_probe_correlation,
+        pre_place_dir, probe_requests, probes, refused, watch_response,
     };
     use crate::watch::WatchOp;
     use compact_str::CompactString;
@@ -1537,6 +1537,7 @@ mod tests {
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1550,22 +1551,34 @@ mod tests {
         )
     }
 
-    /// Engine + Sub attached at `/anchor` (Dir, recursive). Returns the engine, `ProfileId`, `SubId`.
+    /// `test-sub` on `/anchor`, hearing both classes of its tree's proof, its Seed's read in flight:
+    /// the engine handed over for the pure step, the watch's Profile and number, its anchor's slot,
+    /// and the instant it attached at.
     fn engine_with_attached_sub()
     -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let now = Instant::now();
-        let (sub, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
+        let mut harness = Harness::new(["/anchor/"]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
+        let request = anchor_request("test-sub", anchor);
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        let watch = harness.watch("test-sub");
+        let (profile, sub, now) = (watch.profile(), watch.id(), harness.now());
+        let engine = harness.into_engine();
+        let resource = engine.profiles.get(profile).expect("attached").resource();
+        (engine, profile, sub, resource, now)
+    }
+
+    /// [`engine_with_attached_sub`] on `/`: an anchor no directory holds, so its loss parks it with
+    /// no parent to look for it under, and whose slot no read has kinded yet.
+    fn engine_with_root_sub()
+    -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
+        let mut harness = Harness::new([]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/"));
+        let request = anchor_request("test-sub", anchor);
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        let watch = harness.watch("test-sub");
+        let (profile, sub, now) = (watch.profile(), watch.id(), harness.now());
+        let engine = harness.into_engine();
+        let resource = engine.profiles.get(profile).expect("attached").resource();
         (engine, profile, sub, resource, now)
     }
 
@@ -1965,7 +1978,7 @@ mod tests {
 
     #[test]
     fn probe_response_seed_vanished_parks_and_diagnoses() {
-        let (mut engine, profile, _sub, _resource, now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, _resource, now) = engine_with_root_sub();
         // Answer the Seed's read at its birth Vanished — a terminal outcome regardless of verdict.
         assert_seed_verifying(&engine);
         let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, now + SETTLE);
@@ -2130,7 +2143,7 @@ mod tests {
         // structural witness is `effect.diff()`:
         assert!(effect.diff().is_none(), "engine doesn't include diff for non-needs_diff Sub");
         // cwd derives from (anchor_path, anchor_kind) at spawn time. Pin both:
-        assert_eq!(effect.anchor_path.as_os_str(), "anchor");
+        assert_eq!(effect.anchor_path.as_os_str(), "/anchor");
         assert_eq!(effect.anchor_kind, specter_core::ResourceKind::Dir);
     }
 
@@ -2513,7 +2526,7 @@ mod tests {
     /// the in-flight probe and clears the channel.
     #[test]
     fn lose_anchor_during_verifying_clears_pending_probe() {
-        let (mut engine, profile, _sub, root, _) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _) = engine_with_root_sub();
         // The Seed's read at its birth is the in-flight probe an anchor-terminal event cancels.
         assert_seed_verifying(&engine);
         assert!(
@@ -2780,7 +2793,7 @@ mod tests {
 
     #[test]
     fn fs_event_removed_at_anchor_active_terminates() {
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
         complete_seed_burst(&mut engine, profile);
         // Drive a Standard burst.
         let now = Instant::now();
@@ -2819,7 +2832,7 @@ mod tests {
         // — while the baseline stays, for the anchor's return to be measured against. This root
         // anchor has no recovery parent, so the loss wrapper's fallback parks the Profile; the
         // `Parked` state is what the event-scan recovery arm selects on later activity at the slot.
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
         complete_seed_burst(&mut engine, profile);
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
         assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
@@ -2854,7 +2867,7 @@ mod tests {
         // `classify_event_carriers` runs on every covering scan here (and across the whole suite),
         // so a desync panics in debug regardless of the explicit asserts below — this test pins the
         // *implication* and the loss balance the tripwire alone does not state.
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
+        let (mut engine, profile, _sub, root, _now) = engine_with_root_sub();
         complete_seed_burst(&mut engine, profile);
 
         let empty =
@@ -4724,6 +4737,7 @@ mod tests {
             engine.profiles.get(profile).unwrap().kind().is_none(),
             "Seed-Vanished must clear the cached anchor kind",
         );
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -4764,6 +4778,7 @@ mod tests {
             engine.profiles.get(profile).unwrap().kind().is_none(),
             "Standard-Vanished must clear the cached anchor kind",
         );
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -4805,6 +4820,7 @@ mod tests {
             engine.profiles.get(profile).unwrap().kind().is_none(),
             "Rebase-Vanished must clear the cached anchor kind",
         );
+        let _ = engine.cancel_all_probes();
     }
 
     #[test]
@@ -5011,6 +5027,7 @@ mod tests {
             engine.profiles.get(profile).unwrap().kind().is_none(),
             "anchor terminal event must clear the cached anchor kind",
         );
+        let _ = engine.cancel_all_probes();
     }
 
     /// Pin `lose_anchor`'s ordering invariant: `was_active` is captured BEFORE `discard_anchor_state`
