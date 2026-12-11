@@ -13,7 +13,7 @@
 
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectScope, Holder, LossyPath, Sample, ScopeAccount,
-    UnwatchableKind, WatchState, WindowTrigger,
+    UnwatchableKind, UnwatchedAccount, WatchState, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
@@ -87,6 +87,8 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// anchor              /srv/logs
 /// reaction            mint
 /// settle              150ms
+/// unwatched           1 entry holds no kernel watch
+///                     /srv/logs/archive
 /// minted live         3
 /// minted settle       500ms
 /// minted max_settle   1h
@@ -115,7 +117,6 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
             scope,
             max_settle_ms,
             events,
-            unwatched,
             program,
             last_fired_at,
             last_run,
@@ -130,12 +131,7 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
             let _ =
                 writeln!(out, "{}{}", label_cell(styler, "max_settle"), configured(*max_settle_ms));
             events_line(out, styler, "events", *events);
-            let entries = &unwatched.entries;
-            if entries.count > 0 {
-                let count = counted(entries.count, "entry holds", "entries hold");
-                let _ = writeln!(out, "{}{count} no kernel watch", label_cell(styler, "unwatched"));
-                path_lines(out, &entries.first, entries.unnamed());
-            }
+            unwatched_lines(out, styler, &details.unwatched);
             let _ = writeln!(
                 out,
                 "{}{} (suppressed: {}, absorbed: {})",
@@ -182,6 +178,7 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
         } => {
             let _ =
                 writeln!(out, "{}{}", label_cell(styler, "settle"), configured(details.settle_ms));
+            unwatched_lines(out, styler, &details.unwatched);
             let _ = writeln!(out, "{}{}", label_cell(styler, "minted live"), minted_live);
             let _ = writeln!(
                 out,
@@ -304,6 +301,17 @@ fn events_line(out: &mut String, styler: Styler, label: &str, events: ClassSet) 
         joiner = ", ";
     }
     out.push('\n');
+}
+
+/// Write the `unwatched` line where any entry holds no kernel watch: how many do, then the first
+/// few, each on a line of its own.
+fn unwatched_lines(out: &mut String, styler: Styler, unwatched: &UnwatchedAccount) {
+    let entries = &unwatched.entries;
+    if entries.count > 0 {
+        let count = counted(entries.count, "entry holds", "entries hold");
+        let _ = writeln!(out, "{}{count} no kernel watch", label_cell(styler, "unwatched"));
+        path_lines(out, &entries.first, entries.unnamed());
+    }
 }
 
 /// End the `state` line with what the state waits for.
@@ -476,16 +484,16 @@ mod tests {
             profile: key(2),
             state: WatchState::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/etc/specter")),
+            unwatched: UnwatchedAccount {
+                unannounced: ClassSet::EMPTY,
+                entries: Sample { count: 0, first: vec![] },
+            },
             settle_ms: 500,
             minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                unwatched: UnwatchedAccount {
-                    unannounced: ClassSet::EMPTY,
-                    entries: Sample { count: 0, first: vec![] },
-                },
                 program,
                 last_fired_at: None,
                 last_run: None,
@@ -506,6 +514,10 @@ mod tests {
             profile: key(2),
             state: WatchState::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/srv/logs")),
+            unwatched: UnwatchedAccount {
+                unannounced: ClassSet::EMPTY,
+                entries: Sample { count: 0, first: vec![] },
+            },
             settle_ms: 150,
             minted_by: None,
             reaction: WireReaction::Mint {
@@ -824,20 +836,32 @@ mod tests {
     }
 
     /// A watch's block says its mask in the words a `[[watch]]` takes, and the entries that hold no
-    /// kernel watch, three named; `max_settle` as it is set.
+    /// kernel watch, three named; `max_settle` as it is set. A dynamic watch's says those of its
+    /// walk after its own `settle`.
     #[test]
     fn show_human_says_a_mask_and_what_holds_no_kernel_watch() {
         let path = |p: &str| LossyPath::from(std::path::Path::new(p));
-        let lines = |max_settle_millis, events, unannounced, count, first: &[&str]| {
+        let unwatched = |unannounced, count, first: &[&str]| UnwatchedAccount {
+            unannounced,
+            entries: Sample { count, first: first.iter().map(|p| path(p)).collect() },
+        };
+        let lines = |details, from: &str, to: &str| {
+            let mut out = String::new();
+            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
+            let block: Vec<&str> = out
+                .lines()
+                .skip_while(|line| !line.starts_with(from))
+                .take_while(|line| !line.starts_with(to))
+                .collect();
+            block.join("\n")
+        };
+        let spawn = |max_settle_millis, events, unannounced, count, first: &[&str]| {
             let mut details = details("foo", vec![]);
+            details.unwatched = unwatched(unannounced, count, first);
             details.reaction = WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: max_settle_millis,
                 events,
-                unwatched: UnwatchedAccount {
-                    unannounced,
-                    entries: Sample { count, first: first.iter().map(|p| path(p)).collect() },
-                },
                 program: vec![],
                 last_fired_at: None,
                 last_run: None,
@@ -846,22 +870,15 @@ mod tests {
                 absorb: None,
                 absorb_count: 0,
             };
-            let mut out = String::new();
-            render(&mut out, &ShowResponse::Active(Box::new(details)), Styler::Plain);
-            let block: Vec<&str> = out
-                .lines()
-                .skip_while(|line| !line.starts_with("max_settle"))
-                .take_while(|line| !line.starts_with("fires"))
-                .collect();
-            block.join("\n")
+            lines(details, "max_settle", "fires")
         };
         assert_eq!(
-            lines(3_600_000, ClassSet::SUBTREE_CHANGES, ClassSet::EMPTY, 0, &[]),
+            spawn(3_600_000, ClassSet::SUBTREE_CHANGES, ClassSet::EMPTY, 0, &[]),
             "max_settle          1h\n\
              events              structure, content",
         );
         assert_eq!(
-            lines(
+            spawn(
                 7_200_000,
                 ClassSet::STRUCTURE,
                 ClassSet::CONTENT,
@@ -877,11 +894,19 @@ mod tests {
              \x20                   and 178 more",
         );
         assert_eq!(
-            lines(1_500, ClassSet::DEFAULT_PER_FILE, ClassSet::EMPTY, 1, &["/w/a"]),
+            spawn(1_500, ClassSet::DEFAULT_PER_FILE, ClassSet::EMPTY, 1, &["/w/a"]),
             "max_settle          1s 500ms\n\
              events              structure, content, metadata\n\
              unwatched           1 entry holds no kernel watch\n\
              \x20                   /w/a",
+        );
+        let mut mint = mint_details("disc", vec![]);
+        mint.unwatched = unwatched(ClassSet::EMPTY, 1, &["/srv/logs/archive"]);
+        assert_eq!(
+            lines(mint, "settle", "minted live"),
+            "settle              150ms\n\
+             unwatched           1 entry holds no kernel watch\n\
+             \x20                   /srv/logs/archive",
         );
     }
 

@@ -62,7 +62,6 @@ fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDet
             scope: parameters.spawn.scope(),
             max_settle_ms: millis(max_settle),
             events,
-            unwatched: watch.unwatched(),
             program: program::render(parameters.spawn.program()),
             last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
             last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
@@ -92,6 +91,7 @@ fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDet
         profile: watch.profile(),
         state: watch.state(now),
         anchor: watch.anchor().into(),
+        unwatched: watch.unwatched(),
         settle_ms: millis(watch.settle()),
         minted_by: watch.template().map(Watch::id),
         reaction,
@@ -136,9 +136,9 @@ mod tests {
         UnwatchableKind, UnwatchedAccount, WatchOutcome, WatchState, WindowAccount, WindowTrigger,
     };
     use specter_engine::testkit::{
-        MAX_SETTLE, PRESSURE, SETTLE, answer_probe, attach_seeded, complete_effect_to_rebasing,
-        conclude_with, drain_due, first_attached_sub, pre_place_dir, profile_of, seed_to_idle,
-        watch_response,
+        MAX_SETTLE, PRESSURE, SETTLE, answer_probe, attach_discovery, attach_seeded,
+        complete_effect_to_rebasing, conclude_with, drain_due, first_attached_sub, pre_place_dir,
+        profile_of, seed_to_idle, watch_response,
     };
     use specter_engine::{Engine, Input, WatchReaction};
     use std::collections::BTreeSet;
@@ -417,8 +417,8 @@ mod tests {
         let empty = Config::from_str("").expect("empty");
         let mask = |name| match show(&engine, &fresh_state(), &BTreeSet::new(), &empty, name, now) {
             ShowResponse::Active(d) => match d.reaction {
-                WireReaction::Spawn { max_settle_ms, events, unwatched, .. } => {
-                    (max_settle_ms, events, unwatched)
+                WireReaction::Spawn { max_settle_ms, events, .. } => {
+                    (max_settle_ms, events, d.unwatched)
                 }
                 other @ WireReaction::Mint { .. } => panic!("a watch projects Spawn: {other:?}"),
             },
@@ -437,6 +437,42 @@ mod tests {
             mask("dirs"),
             (max_settle_millis, ClassSet::STRUCTURE, holds_none(ClassSet::CONTENT, "/dirs/d")),
             "the class no event announces, and the directory a whole read reads anyway",
+        );
+    }
+
+    /// A dynamic watch says which directories of the walk that finds its matches hold no kernel
+    /// watch, as a watch says its tree's.
+    #[test]
+    fn show_says_which_directories_of_a_dynamic_watch_hold_no_kernel_watch() {
+        let mut engine = Engine::new();
+        let now = Instant::now();
+        let srv = pre_place_dir(&mut engine, &["srv"]);
+        let (_, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
+        // The walk lists `/srv/a`, which holds no `log`: nothing is minted.
+        let walked = dir_snapshot_nested(&[("a", covered_at(7, &[]))]);
+        let rested = seed_to_idle(&mut engine, profile, &walked, now);
+        let a = engine.tree().find(Some(srv), "a").expect("the walk's directory");
+        let _ = engine.step(
+            watch_response(
+                a,
+                Some(ContribKey::Descendant(profile)),
+                WatchOutcome::Failed(PRESSURE),
+            ),
+            rested,
+        );
+
+        let empty = Config::from_str("").expect("empty");
+        let response = show(&engine, &fresh_state(), &BTreeSet::new(), &empty, "disc", rested);
+        let ShowResponse::Active(details) = response else {
+            panic!("expected disc active, got {response:?}")
+        };
+        assert!(matches!(details.reaction, WireReaction::Mint { .. }), "{:?}", details.reaction);
+        assert_eq!(
+            details.unwatched,
+            UnwatchedAccount {
+                unannounced: ClassSet::EMPTY,
+                entries: Sample { count: 1, first: vec![path("/srv/a")] },
+            },
         );
     }
 

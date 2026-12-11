@@ -410,6 +410,9 @@ pub(crate) struct SubDetails {
     /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
     /// one's.
     pub(crate) anchor: LossyPath,
+    /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it. On a `mint`
+    /// row the tree is the discovery walk's; each match says its own.
+    pub(crate) unwatched: UnwatchedAccount,
     /// `Sub::settle().as_millis()` — this Sub's own debounce. On a `mint` row this is the discovery
     /// walk's debounce, distinct from the template knob `minted_settle_ms` the minted Subs inherit.
     pub(crate) settle_ms: u64,
@@ -443,8 +446,6 @@ pub(crate) enum WireReaction {
         max_settle_ms: u64,
         /// The Profile's mask: the classes of change that wake the watch.
         events: ClassSet,
-        /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it.
-        unwatched: UnwatchedAccount,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
         /// (`crate::driver::ipc::project::program`); this field pins only the shape.
         program: Vec<String>,
@@ -785,8 +786,8 @@ mod tests {
     /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
     /// the order its type declares its variants in. A block's rows are one watch's, which runs a
     /// program and never fired, but for what each row sets, in the order the block declares its
-    /// fields: each state; a match; a run; a dynamic watch. Every path ends in a byte that is not
-    /// UTF-8, which the answer says as U+FFFD.
+    /// fields: each state; what holds no kernel watch; a match; a run; a dynamic watch. Every path
+    /// ends in a byte that is not UTF-8, which the answer says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -801,16 +802,13 @@ mod tests {
             profile: key(2),
             state,
             anchor: path(b"/srv/app\xff"),
+            unwatched: UnwatchedAccount { unannounced: ClassSet::EMPTY, entries: paths(0, &[]) },
             settle_ms: 500,
             minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
                 max_settle_ms: 3_600_000,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                unwatched: UnwatchedAccount {
-                    unannounced: ClassSet::EMPTY,
-                    entries: paths(0, &[]),
-                },
                 program: vec![],
                 last_fired_at: None,
                 last_run: None,
@@ -1061,6 +1059,22 @@ mod tests {
             ),
             (
                 answer(SubDetails {
+                    unwatched: UnwatchedAccount {
+                        unannounced: ClassSet::CONTENT,
+                        entries: paths(181, &[b"/w/d219\xff", b"/w/d220\xff", b"/w/d221\xff"]),
+                    },
+                    ..details(idle())
+                }),
+                block(json!({
+                    "state": "idle", "left_unread": null,
+                    "unwatched": {
+                        "unannounced": ["content"], "count": 181,
+                        "first": ["/w/d219\u{fffd}", "/w/d220\u{fffd}", "/w/d221\u{fffd}"],
+                    },
+                })),
+            ),
+            (
+                answer(SubDetails {
                     name: "disc@/srv/a".to_string(),
                     minted_by: Some(key(9)),
                     ..details(idle())
@@ -1076,10 +1090,6 @@ mod tests {
                         scope: EffectScope::SubtreeRoot,
                         max_settle_ms: 3_600_000,
                         events: ClassSet::DEFAULT_SUBTREE_ROOT,
-                        unwatched: UnwatchedAccount {
-                            unannounced: ClassSet::CONTENT,
-                            entries: paths(181, &[b"/w/d219\xff", b"/w/d220\xff", b"/w/d221\xff"]),
-                        },
                         program: vec!["[0] exec /bin/true".to_string()],
                         last_fired_at: Some(at(60)),
                         last_run: Some(WireLastRun {
@@ -1102,10 +1112,6 @@ mod tests {
                 }),
                 block(json!({
                     "state": "idle", "left_unread": null,
-                    "unwatched": {
-                        "unannounced": ["content"], "count": 181,
-                        "first": ["/w/d219\u{fffd}", "/w/d220\u{fffd}", "/w/d221\u{fffd}"],
-                    },
                     "program": ["[0] exec /bin/true"], "last_fired_at": "1970-01-01T00:01:00Z",
                     "last_run": {
                         "at": "1970-01-01T00:01:05Z", "commands": 4,
@@ -1133,9 +1139,10 @@ mod tests {
                 json!({
                     "kind": "show", "status": "active", "name": "foo", "sub": id(1),
                     "profile": id(2), "state": "idle", "left_unread": null,
-                    "anchor": "/srv/app\u{fffd}", "settle_ms": 150, "minted_by": null,
-                    "reaction": "mint", "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
-                    "minted_scope": "per_stable_file",
+                    "anchor": "/srv/app\u{fffd}",
+                    "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 150,
+                    "minted_by": null, "reaction": "mint", "minted_settle_ms": 500,
+                    "minted_max_settle_ms": 7_200_000, "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
                     "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
                     "minted_absorbing": null,
@@ -1164,9 +1171,10 @@ mod tests {
                 json!({
                     "kind": "show", "status": "active", "name": "foo", "sub": id(1),
                     "profile": id(2), "state": "idle", "left_unread": null,
-                    "anchor": "/srv/app\u{fffd}", "settle_ms": 150, "minted_by": null,
-                    "reaction": "mint", "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
-                    "minted_scope": "per_stable_file",
+                    "anchor": "/srv/app\u{fffd}",
+                    "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 150,
+                    "minted_by": null, "reaction": "mint", "minted_settle_ms": 500,
+                    "minted_max_settle_ms": 7_200_000, "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
                     "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
                     "minted_absorbing": {
@@ -1209,10 +1217,10 @@ mod tests {
         let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
         let mut block = json!({
             "kind": "show", "status": "active", "name": "foo", "sub": id(1), "profile": id(2),
-            "anchor": "/srv/app\u{fffd}", "settle_ms": 500, "minted_by": null,
-            "reaction": "spawn", "scope": "subtree_root", "max_settle_ms": 3_600_000,
-            "events": ["structure", "content"],
-            "unwatched": {"unannounced": [], "count": 0, "first": []}, "program": [],
+            "anchor": "/srv/app\u{fffd}",
+            "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 500,
+            "minted_by": null, "reaction": "spawn", "scope": "subtree_root",
+            "max_settle_ms": 3_600_000, "events": ["structure", "content"], "program": [],
             "last_fired_at": null, "last_run": null, "fire_count": 0,
             "dedup_suppressed_count": 0, "absorb": null, "absorb_count": 0,
         });
