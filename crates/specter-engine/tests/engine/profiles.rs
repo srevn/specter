@@ -3,10 +3,10 @@
 //! whatever comes and goes between them, and its own deadline runs it past the hold. Two trees on
 //! one anchor share its watch, and each reads a change there itself.
 
-use super::{chains, read_ms};
+use super::{chains, read_ms, reads_whole};
 use specter_core::{
-    ClassSet, EffectCompletion, EffectOutcome, FsEvent, ProbeRequest, ProofObligation, StateLabel,
-    SubAttachAnchor, SubAttachRequest, SubtreeScan,
+    ClassSet, EffectCompletion, EffectOutcome, FsEvent, StateLabel, SubAttachAnchor,
+    SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, anchor_request};
@@ -199,12 +199,6 @@ fn co_located_trees_each_read_a_change_at_their_anchor() {
 #[test]
 fn global_overflow_keeps_a_draining_ancestor_owing_its_reconfirm_the_whole_subtree() {
     let mut harness = draining();
-    let reads_whole = |harness: &Harness, name: &str| {
-        matches!(
-            harness.request(name),
-            ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. }
-        )
-    };
 
     harness.step(Input::SensorOverflow);
 

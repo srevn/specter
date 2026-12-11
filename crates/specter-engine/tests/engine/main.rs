@@ -9,6 +9,7 @@ mod filtering;
 mod fire;
 mod lifecycle;
 mod obligation;
+mod overflow;
 mod pacing;
 mod parent;
 mod park;
@@ -43,6 +44,14 @@ fn chains<'h>(harness: &'h Harness, name: &str) -> Vec<&'h Path> {
         }
         other => panic!("{name}'s read reads no chains: {other:?}"),
     }
+}
+
+/// Whether `name`'s read in flight reads its whole subtree. Panics where none is in flight.
+fn reads_whole(harness: &Harness, name: &str) -> bool {
+    matches!(
+        harness.request(name),
+        ProbeRequest::Subtree { obligation: ProofObligation::WholeSubtree, .. }
+    )
 }
 
 /// How long `name`'s read before its run has been in flight. Panics where none is.

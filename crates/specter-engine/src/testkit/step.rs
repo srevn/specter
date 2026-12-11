@@ -218,28 +218,6 @@ pub(crate) fn seed_to_idle(
     seed_to_idle_with(engine, profile, proven(Arc::clone(snapshot)), start)
 }
 
-/// The pre-fire verify dispatch for `profile`, answering the single in-flight probe with
-/// `proven(snapshot)`: the response's step.
-///
-/// `profile` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer
-/// driving `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window
-/// past `start` to give later operations a clean instant — well within the burst's `MAX_SETTLE`
-/// ceiling. A look answered so has cost a `settle`, and rests its burst twenty: answer a look where
-/// it was sent ([`answer_probe`]).
-///
-/// The response is folded by [`specter_core::quiescence_verdict`]. An answer whose commit reopens
-/// nothing — or a Profile's first read, which is its baseline — meets its window closed, and the
-/// dispatch fires or pins inline. One that shows what the window reopens for (an entry for the first
-/// time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`], and the
-/// helper returns that step; the caller drains the window's close and calls [`verify`] again, or
-/// reaches for [`conclude_with`] where the read between is no part of the claim.
-#[must_use]
-pub(crate) fn verify(
-    engine: &mut Engine, profile: ProfileId, snapshot: &Arc<DirSnapshot>, start: Instant,
-) -> StepOutput {
-    answer_probe(engine, profile, proven(Arc::clone(snapshot)), start + SETTLE)
-}
-
 /// Answer `profile`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers
 /// or parks — and return the concluding read's step.
 ///

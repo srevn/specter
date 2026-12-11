@@ -2,7 +2,7 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::{chains, path, undischarged, unreadable};
+use super::{chains, path, reads_whole, undischarged, unreadable};
 use specter_core::testkit::{empty_program, single_exec_program};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion,
@@ -371,6 +371,39 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     // Its descent's read finds no `src` under `/` yet: it waits there.
     harness.read("test");
     assert_eq!(harness.watch("test").state(harness.now()), looking);
+}
+
+/// An overflow while the command runs is the run's: the run absorbs the whole subtree, so the read
+/// after it reads the whole subtree, and the burst ends on that read, owing nothing more.
+#[test]
+fn an_overflow_while_the_command_runs_is_the_runs() {
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let awaiting = harness.watch("test").state(harness.now());
+
+    harness.step(Input::SensorOverflow);
+
+    assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert!(reads_whole(&harness, "test"), "the read after the run: {:?}", harness.request("test"));
+    harness.read("test");
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "owing nothing more");
+}
+
+/// An overflow while the read after the run is in flight keeps that read, which may have read before
+/// the loss: the burst it restarts reads the whole subtree.
+#[test]
+fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
+    let mut harness = rebasing();
+    let rebase = harness.request("test").correlation();
+
+    harness.step(Input::SensorOverflow);
+
+    assert_eq!(harness.request("test").correlation(), rebase, "the read in flight kept");
+    harness.read("test");
+    assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
+    harness.advance_to_read("test");
+    assert!(reads_whole(&harness, "test"), "its closing read: {:?}", harness.request("test"));
 }
 
 /// Run 1's anchor watch is refused while its command runs, as an overflow asks for it again: the

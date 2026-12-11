@@ -18,8 +18,7 @@ pub(crate) use step::{
     anchor_dir, answer_probe, attach, attach_discovery, attach_request, attach_returning,
     attach_seeded, complete_effect_to_rebasing, conclude_with, deadline_timer, drain_due,
     first_attached_sub, first_probe_correlation, minted_subs_of, pre_place_dir, probe_requests,
-    probes, refused, seed_to_idle, seed_to_idle_with, settle_timer, verify, verify_walk,
-    watch_response,
+    probes, refused, seed_to_idle, seed_to_idle_with, settle_timer, verify_walk, watch_response,
 };
 
 use specter_core::{
