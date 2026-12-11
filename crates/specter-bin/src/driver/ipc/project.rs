@@ -6,8 +6,8 @@
 //!
 //! Lives on the daemon side ([`crate::driver::ipc::project`]) because the source data
 //! ([`specter_engine::Engine`] + [`crate::driver::DriverState`]) is driver-owned. The "projection
-//! lives at the source" rule the codebase encodes for [`crate::driver::state`]'s `From<ReloadTrigger>
-//! for WireReloadTrigger` applies here too — the wire-side vocabulary at [`crate::ipc`] stays a true
+//! lives at the source" rule the codebase encodes for [`crate::driver::state`]'s `From<LastReload>
+//! for WireLastReload` applies here too — the wire-side vocabulary at [`crate::ipc`] stays a true
 //! leaf with no `crate::driver` import.
 //!
 //! # Visibility

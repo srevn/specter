@@ -51,7 +51,8 @@
 //! driver's `tick` body is one drain pass over the partitioned ready set.
 
 use crate::actuator::ActuatorIO;
-use crate::driver::{EngineDriver, Hub, Reactor, ReloadTrigger, WakingSink};
+use crate::driver::{EngineDriver, Hub, Reactor, WakingSink};
+use crate::ipc::protocol::ReloadTrigger;
 use crate::ipc::{resolve, socket};
 use crate::loader::Loader;
 use crate::log;

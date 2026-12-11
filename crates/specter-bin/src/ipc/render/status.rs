@@ -108,7 +108,7 @@ fn format_reloads(count: u64, last: Option<&WireLastReload>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{format_reloads, format_uptime, render};
-    use crate::ipc::protocol::{StatusResponse, WireLastReload, WireReloadTrigger};
+    use crate::ipc::protocol::{ReloadTrigger, StatusResponse, WireLastReload};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
     use specter_core::LossyPath;
@@ -198,7 +198,7 @@ mod tests {
 
         let last_reload = WireLastReload {
             at: WireTime::from(UNIX_EPOCH + Duration::from_mins(2)),
-            via: WireReloadTrigger::Sighup,
+            via: ReloadTrigger::Sighup,
         };
         let line = format_reloads(3, Some(&last_reload));
         assert!(line.starts_with("3 (last ") && line.ends_with(" via sighup)"), "got: {line}");

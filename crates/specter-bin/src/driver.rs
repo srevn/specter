@@ -37,6 +37,7 @@ mod wake;
 
 use crate::actuator::ActuatorIO;
 use crate::app::CliLogOverrides;
+use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
 use compact_str::CompactString;
@@ -51,7 +52,7 @@ use std::time::Instant;
 
 pub(crate) use ipc::Hub;
 pub(crate) use reactor::Reactor;
-pub(crate) use state::{DriverState, ReloadTrigger};
+pub(crate) use state::DriverState;
 pub(crate) use wake::{WakeHandle, WakingSink};
 
 /// Outcome of a single [`EngineDriver::tick`] call; an explicit enum is friendlier than a bool.
@@ -323,7 +324,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 // A refused file is said by the log alone: a signal has no one to answer. The only
                 // way out of `Continue` here is the apply's `forward` meeting a shutdown — its
                 // `Break` returns through this method so the outer tick resolves to `Shutdown`.
-                self.reload(state::ReloadTrigger::Sighup, now).unwrap_or(ControlFlow::Continue(()))
+                self.reload(ReloadTrigger::Sighup, now).unwrap_or(ControlFlow::Continue(()))
             }
             SignalAction::HardExit => ControlFlow::Break(()),
         }
@@ -366,7 +367,7 @@ impl<W: FsWatcher> EngineDriver<W> {
 enum SignalAction {
     /// Unknown signal. The dispatch caller returns [`ControlFlow::Continue`].
     None,
-    /// SIGHUP. The dispatch caller runs `reload` with [`state::ReloadTrigger::Sighup`].
+    /// SIGHUP. The dispatch caller runs `reload` with [`ReloadTrigger::Sighup`].
     Reload,
     /// First SIGINT/SIGTERM observed (or first after the [`crate::signals::HARD_EXIT_WINDOW`]
     /// expired). The inner function has already armed `first_termination`, logged the observation,
@@ -450,11 +451,10 @@ mod tests {
     use super::WakingSink;
     use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
-    use super::state::ReloadTrigger;
     use super::{EngineDriver, Hub, Reactor, TickOutcome};
     use crate::actuator::ActuatorIO;
     use crate::app::CliLogOverrides;
-    use crate::ipc::protocol::{ResponsePayload, WireErrorCode, WireRequest};
+    use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
     use crate::ipc::wire::{WireLine, WireTime};
     use crate::loader::Loader;
     use crate::testkit::mint;
@@ -2040,9 +2040,9 @@ actions   = [{{ exec = ["true"] }}]
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Auto-reload settle expiry threads `AutoReload` into `reload`.
+    /// Auto-reload settle expiry threads `ReloadTrigger::Auto` into `reload`.
     #[test]
-    fn reload_via_auto_reload_bumps_counters_with_auto_reload_trigger() {
+    fn reload_via_auto_reload_bumps_counters_with_auto_trigger() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let text_v1 = format!(
@@ -2089,7 +2089,7 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.driver_state.reload_count, 1);
         let last_reload =
             rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, ReloadTrigger::AutoReload);
+        assert_eq!(last_reload.via, ReloadTrigger::Auto);
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3055,8 +3055,7 @@ actions   = [{{ exec = ["true"] }}]
     /// Seeds `loader.config_metadata` with the on-disk lstat so the per-tick
     /// `apply_config_settle_expiry` (driven by the test rig's zero-timeout arming) is a silent drop.
     /// Without this seed the settle-expiry's lstat filter would observe drift against the rig's
-    /// `dummy_metadata()` placeholder and fire an extra reload via `AutoReload`, inflating
-    /// `reload_count`.
+    /// `dummy_metadata()` placeholder and fire an extra auto-reload, inflating `reload_count`.
     #[test]
     fn ipc_reload_via_pipeline_records_ipc_trigger() {
         let temp_dir = tempfile::TempDir::new().unwrap();

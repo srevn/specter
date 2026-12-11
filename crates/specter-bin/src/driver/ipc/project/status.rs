@@ -48,7 +48,8 @@ pub(crate) fn status(
 #[cfg(test)]
 mod tests {
     use super::status;
-    use crate::driver::{DriverState, ReloadTrigger};
+    use crate::driver::DriverState;
+    use crate::ipc::protocol::ReloadTrigger;
     use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state};
     use compact_str::CompactString;
     use specter_config::Config;
@@ -153,11 +154,8 @@ mod tests {
         );
 
         assert_eq!(resource.reload_count, 1);
-        // `WireReloadTrigger::from(ReloadTrigger::Sighup) == Sighup` — the projection is the
-        // structural mapping, not a string. The single `last_reload` field carries both halves
-        // together; partial (Some(at), None) is unconstructable.
         let last_reload = resource.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, crate::ipc::protocol::WireReloadTrigger::Sighup);
+        assert_eq!(last_reload.via, ReloadTrigger::Sighup);
     }
 
     #[test]
@@ -177,7 +175,7 @@ mod tests {
             NONE_HELD,
         );
         let last_reload = resource.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, crate::ipc::protocol::WireReloadTrigger::Ipc);
+        assert_eq!(last_reload.via, ReloadTrigger::Ipc);
     }
 
     #[test]

@@ -32,7 +32,7 @@
 //! *driver* owns the only `&mut DriverState` (it is a field of [`super::EngineDriver`]); a
 //! `&DriverState` borrow handed out cross-module cannot mutate.
 
-use crate::ipc::protocol::{WireLastReload, WireReloadTrigger};
+use crate::ipc::protocol::{ReloadTrigger, WireLastReload};
 use crate::ipc::wire::WireTime;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
@@ -105,47 +105,6 @@ pub(crate) struct LastReload {
 /// struct's declaration site.
 impl From<LastReload> for WireLastReload {
     fn from(last_reload: LastReload) -> Self {
-        Self { at: WireTime::from(last_reload.at), via: WireReloadTrigger::from(last_reload.via) }
-    }
-}
-
-/// What drove a reload. Three sources converge on the same `EngineDriver::reload` body; this enum
-/// carries the per-caller attribution into [`DriverState::record_reload`].
-///
-/// `pub(crate)` so the IPC layer (`crate::driver::ipc::project`) can project the recorded trigger
-/// into the wire-side `status` response. The enum is constructed at the call site that knows the
-/// trigger (SIGHUP arm in `tick`, settle-expiry arm in
-/// [`super::EngineDriver::apply_config_settle_expiry`], or the IPC `Reload` arm in the driver IPC
-/// drain), keeping attribution exact rather than inferred.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReloadTrigger {
-    /// SIGHUP from the signal thread reached the reload-pulse drain in `EngineDriver::tick`.
-    Sighup,
-    /// Auto-reload settle expiry observed `FileMetadata` drift against `loader.config_metadata`
-    /// (config-watcher pulse → settle window → lstat diff → `reload`).
-    AutoReload,
-    /// IPC `Reload` request arrived through the driver's IPC drain (per-conn `WireRequest::Reload`
-    /// line → driver). Single-source attribution: constructed at the IPC drain's `Reload` arm, not
-    /// inferred from a peer pulse — operators reading `status.last_reload_via` after a `specter
-    /// reload` round-trip see the exact trigger that drove the reload they observed.
-    Ipc,
-    /// Startup-TOCTOU drift detected by `App::run`: the on-disk `FileMetadata` changed between the
-    /// initial config read and the config-watcher's registration window. The driver runs the same
-    /// reload pipeline as SIGHUP, with `Startup` attribution so operators can distinguish "boot-time
-    /// drift caught and applied" from a subsequent operator-driven reload.
-    Startup,
-}
-
-/// Projection lives at the source so the wire layer stays a leaf (no `crate::driver` import in
-/// [`crate::ipc::protocol`]) and a new [`ReloadTrigger`] variant fails compilation here, at the
-/// variant's declaration site.
-impl From<ReloadTrigger> for WireReloadTrigger {
-    fn from(trigger: ReloadTrigger) -> Self {
-        match trigger {
-            ReloadTrigger::Sighup => Self::Sighup,
-            ReloadTrigger::AutoReload => Self::Auto,
-            ReloadTrigger::Ipc => Self::Ipc,
-            ReloadTrigger::Startup => Self::Startup,
-        }
+        Self { at: WireTime::from(last_reload.at), via: last_reload.via }
     }
 }

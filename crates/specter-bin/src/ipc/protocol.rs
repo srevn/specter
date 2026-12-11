@@ -271,33 +271,27 @@ pub(crate) struct WireLastReload {
     /// so the JSON form lines up with the flattened [`StatusResponse`] keys on the `Some` side.
     #[serde(rename = "last_reload_at")]
     pub(crate) at: WireTime,
-    /// Trigger of the most recent successful reload. Serializes as `last_reload_via` on the wire so
-    /// the JSON form lines up with the flattened [`StatusResponse`] keys on the `Some` side. Typed
-    /// enum (not `&'static str`) so a future variant on [`WireReloadTrigger`] is a compile error at
-    /// the declaration site, in the same shape as the rest of the wire projection layer.
+    /// What drove the most recent successful reload. Serializes as `last_reload_via` on the wire so
+    /// the JSON form lines up with the flattened [`StatusResponse`] keys on the `Some` side.
     #[serde(rename = "last_reload_via")]
-    pub(crate) via: WireReloadTrigger,
+    pub(crate) via: ReloadTrigger,
 }
 
-/// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The `From` projection lives at
-/// the source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
-/// declaration site, keeping the wire layer a leaf (no `crate::driver` import here). Surfaces in
-/// `StatusResponse.last_reload_via`.
-///
-/// `AutoReload` projects to operator-facing `auto` — the driver-internal `AutoReload` name carries
-/// the "settle-expiry observed drift" mechanism that doesn't belong in the operator vocabulary.
-/// `Startup` projects verbatim and surfaces when boot-time TOCTOU drift drove the reload (the
-/// daemon's first config-handling action was an apply on freshly-detected drift, not a steady-state
-/// operator pulse).
+/// What drove a reload, in the word `status` says it: each caller that asks for a reload names its
+/// own, and the driver records it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WireReloadTrigger {
+pub(crate) enum ReloadTrigger {
+    /// A SIGHUP.
     Sighup,
+    /// The config file changed, seen by the daemon's own watch of it.
     Auto,
+    /// `specter reload`.
     Ipc,
+    /// The config file changed between its first read at boot and the placing of its watch.
     Startup,
 }
 
-specter_core::words!(WireReloadTrigger {
+specter_core::words!(ReloadTrigger {
     Sighup: "sighup",
     Auto: "auto",
     Ipc: "ipc",
@@ -561,9 +555,9 @@ pub(crate) struct WireMintedAbsorbing {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        SubDetails, WireAbsorbWindow, WireErrorCode, WireLastReload, WireLastRun,
-        WireMintedAbsorbing, WireReaction, WireReactionKind, WireReloadTrigger, WireRequest,
+        DisabledSource, ListResponse, ListRow, ReloadTrigger, ResponsePayload, ShowResponse,
+        StatusResponse, SubDetails, WireAbsorbWindow, WireErrorCode, WireLastReload, WireLastRun,
+        WireMintedAbsorbing, WireReaction, WireReactionKind, WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
@@ -889,7 +883,7 @@ mod tests {
             (
                 status(
                     3,
-                    Some(WireLastReload { at: at(120), via: WireReloadTrigger::Sighup }),
+                    Some(WireLastReload { at: at(120), via: ReloadTrigger::Sighup }),
                     Some(8_192),
                 ),
                 json!({

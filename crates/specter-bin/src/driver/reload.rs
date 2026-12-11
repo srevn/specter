@@ -3,7 +3,7 @@
 //! that the file did not move while the daemon came up.
 
 use super::EngineDriver;
-use super::state::ReloadTrigger;
+use crate::ipc::protocol::ReloadTrigger;
 use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_engine::Input;
 use specter_sensor::FsWatcher;
@@ -28,7 +28,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
         self.config_settle_until = None;
         if self.config_metadata_differs() {
-            self.reload(ReloadTrigger::AutoReload, now).unwrap_or(ControlFlow::Continue(()))
+            self.reload(ReloadTrigger::Auto, now).unwrap_or(ControlFlow::Continue(()))
         } else {
             ControlFlow::Continue(())
         }
