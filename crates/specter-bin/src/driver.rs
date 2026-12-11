@@ -462,20 +462,14 @@ mod tests {
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMetadata, LogConfig};
-    use specter_core::testkit::{
-        covered_at, dir_snapshot, dir_snapshot_nested, empty_program, key, leaf, proven,
-        segment_observed,
-    };
+    use specter_core::testkit::{empty_program, key, segment_observed};
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
-        EntryStat, FsEvent, FsIdentity, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest,
-        ProbeResponse, ProfileId, ResourceId, SpawnSpec, Stamp, StateLabel, SubAttachAnchor,
-        SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, WatchFailure, WatchOutcome,
+        EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
+        ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubId,
+        SubParameters, SubRef, TreeSnapshot, WatchFailure, WatchOutcome,
     };
-    use specter_engine::testkit::{
-        DEFAULT_EVENTS, MAX_SETTLE, SETTLE, Verify, anchor_request, answer_probe, attach_request,
-        attach_seeded, conclude_with, drain_due, pre_place_dir, seed_to_idle, verify,
-    };
+    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, StepOutput, Watch, WatchReaction};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
@@ -485,7 +479,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use std::sync::Arc;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime};
 
     // ============================================================
     // Fixtures + rig
@@ -633,8 +627,7 @@ settle    = "50ms"
     }
 
     /// Dynamic single-watch config. Brace expansion makes `is_dynamic` auto-detect; the lowering
-    /// anchors at the literal prefix verbatim (dynamic paths are parse-only, never canonicalised),
-    /// so the tempdir is just a unique absolute prefix.
+    /// anchors at the literal prefix, `path`, canonicalised leniently as a static path is.
     fn config_with_one_discovery(path: &std::path::Path) -> Config {
         let toml = format!(
             r#"
@@ -650,6 +643,12 @@ settle    = "50ms"
             path.display(),
         );
         Config::from_str(&toml).expect("test config parses")
+    }
+
+    /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
+    fn request(name: &str, anchor: &str) -> SubAttachRequest {
+        let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
+        SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
     }
 
     /// Connect a [`UnixStream`] client to the rig's bound socket. The stream is left in blocking
@@ -1488,35 +1487,31 @@ actions   = [{{ exec = ["true"] }}]
     #[test]
     fn reload_modified_dynamic_watch_rebinds_in_place() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let root = std::fs::canonicalize(temp_dir.path()).unwrap();
         let block = |exec: &str| {
             format!(
                 r#"
 [[watch]]
 name      = "logs"
-path      = "{}/{{a,b}}/access.log"
+path      = "/srv/{{a,b}}/access.log"
 actions   = [{{ exec = ["{exec}"] }}]
-"#,
-                root.display(),
+"#
             )
         };
         let (initial_text, new_text) = (block("true"), block("echo"));
         let config_path = temp_dir.path().join("specter.toml");
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
+        // What the config's first attach leaves: the template's walk found both matches and minted
+        // a watch each.
+        let mut harness = Harness::new(["/srv/a/access.log", "/srv/b/access.log"]);
+        for spec in initial.active_watches() {
+            harness.attach(spec.to_attach_request());
+        }
+        harness.read("logs");
 
         let mut rig = rig_for(initial, config_path.clone());
-        // The pattern's prefix stands in the Tree, so the template attaches at once and its cold
-        // Seed walks both matches.
-        let segments: Vec<&str> = root.iter().skip(1).filter_map(|s| s.to_str()).collect();
-        pre_place_dir(&mut rig.driver.engine, &segments);
-        let _ = rig.driver.run_initial_attach();
-        let logs = rig.driver.engine.watch("logs").expect("template attached");
-        let (template, discovery) = (logs.id(), logs.profile());
-        let match_dir =
-            |inode| covered_at(inode, &[("access.log", leaf(EntryKind::File, inode + 1))]);
-        let walk = dir_snapshot_nested(&[("a", match_dir(1)), ("b", match_dir(3))]);
-        let _ = seed_to_idle(&mut rig.driver.engine, discovery, &walk, Instant::now());
+        rig.driver.engine = harness.into_engine();
+        let template = rig.driver.engine.watch("logs").expect("template attached").id();
         // The template's matches, in id order.
         let matches = |engine: &Engine| -> Vec<SubId> {
             engine
@@ -2196,49 +2191,6 @@ actions   = [{{ exec = ["true"] }}]
     // forward: the effects channel
     // ============================================================
 
-    /// What a bind stats of a file the fixtures read as `inode`: no bytes, stamped at the epoch.
-    fn read_file(inode: u64) -> EntryStat {
-        EntryStat::File {
-            fs_id: FsIdentity::synthetic(inode, 0),
-            stamp: Stamp::synthetic(0, UNIX_EPOCH),
-        }
-    }
-
-    /// A watch at a pre-placed `/w`, seeded, then fired by an event: its Profile, the fire's output
-    /// not yet forwarded, and the fire's instant. The event's look shows `a` replaced, an entry seen
-    /// for the first time, so its window reopens and the closing read a `settle` on fires; the look's
-    /// commit binds `a`'s watch, which finds `a` as the look did.
-    fn fired(rig: &mut TestRig) -> (ProfileId, StepOutput, Instant) {
-        rig.driver.reactor.watcher_mut().serve("/w/a", read_file(2));
-        let engine = &mut rig.driver.engine;
-        let anchor = pre_place_dir(engine, &["w"]);
-        let (_, profile, seeded) = attach_seeded(
-            engine,
-            "w",
-            SubAttachAnchor::Resource(anchor),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot(&[("a", EntryKind::File, 1)]),
-            Instant::now(),
-        );
-        let _ = engine.step(
-            Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            seeded,
-        );
-        let replaced = dir_snapshot(&[("a", EntryKind::File, 2)]);
-        let _ = drain_due(engine, seeded);
-        let mut look = answer_probe(engine, profile, proven(Arc::clone(&replaced)), seeded);
-        assert!(look.effects().is_empty(), "a first-seen entry reopens the window");
-        rig.driver.engine.answer_watches(rig.driver.reactor.watcher_mut(), seeded, &mut look);
-        assert_eq!(rig.driver.forward(look), ControlFlow::Continue(()));
-        let engine = &mut rig.driver.engine;
-        let _ = drain_due(engine, seeded + SETTLE * 2);
-        let Verify { out, at } = verify(engine, profile, &replaced, seeded + SETTLE * 2);
-        assert_eq!(out.effects().len(), 1, "the watch fires");
-        (profile, out, at)
-    }
-
     /// Every Effect on the wire, taken off it.
     fn take_effects(rig: &TestRig) -> Vec<Effect> {
         rig.actuator_side.effects_rx.try_iter().collect()
@@ -2253,32 +2205,23 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
-        let names: Vec<String> = (0..3000).map(|file| format!("f{file:04}")).collect();
-        let files: Vec<(&str, EntryKind, u64)> = (1..)
-            .zip(&names)
-            .map(|(inode, name)| (name.as_str(), EntryKind::File, inode))
-            .collect();
-        let checkout = dir_snapshot(&files);
-        let engine = &mut rig.driver.engine;
-        let anchor = pre_place_dir(engine, &["w"]);
-        // No file holds a watch under a mask without `content`, so the fire asks the watcher nothing.
-        let request = SubAttachRequest {
+        let request = request("w", "/w");
+        let spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
+        // Under a mask that hears listings alone no file holds a watch: the checkout's files ask
+        // the watcher nothing.
+        let per_file = SubAttachRequest {
             events: ClassSet::STRUCTURE,
-            parameters: SubParameters {
-                settle: SETTLE,
-                spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
-            },
-            ..anchor_request("w", SubAttachAnchor::Resource(anchor))
+            parameters: SubParameters { spawn, ..request.parameters },
+            ..request
         };
-        let now = Instant::now();
-        let (_, profile, _) = attach_request(engine, request, now);
-        let seeded = seed_to_idle(engine, profile, &dir_snapshot(&[]), now);
-        let _ = engine.step(
-            Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            seeded,
-        );
-        let Verify { out, .. } =
-            conclude_with(engine, profile, || proven(Arc::clone(&checkout)), seeded);
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(per_file);
+        harness.read("w");
+        for file in 0..3000 {
+            harness.disk_mut().create(&format!("/w/f{file:04}"));
+        }
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        let out = harness.conclude("w");
         let emitted: Vec<u64> =
             out.effects().iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
@@ -2336,10 +2279,8 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
-        let _ = pre_place_dir(&mut rig.driver.engine, &["w"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/w/a"));
-        let request = SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", anchor) };
-        assert_eq!(rig.driver.step(Input::AttachSub(request), now), ControlFlow::Continue(()));
+        let attach = Input::AttachSub(request("a", "/a"));
+        assert_eq!(rig.driver.step(attach, now), ControlFlow::Continue(()));
         let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
         let correlation = match rig.prober.take_submitted().as_slice() {
             [ProbeRequest::Descent { correlation, .. }] => *correlation,
@@ -3674,20 +3615,16 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let engine = &mut rig.driver.engine;
-        let anchor = pre_place_dir(engine, &["w"]);
-        // Seeded in the past, so the tick steps the overflow after the Seed's answer.
-        let start = Instant::now().checked_sub(SETTLE * 2).expect("the clock reads two settles");
-        let (_, profile, _) = attach_seeded(
-            engine,
-            "w",
-            SubAttachAnchor::Resource(anchor),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            &dir_snapshot(&[]),
-            start,
-        );
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(request("w", "/w"));
+        harness.read("w");
+        let w = harness.watch("w");
+        let profile = w.profile();
+        let Some(TreeSnapshot::Dir(listing)) = w.view() else { panic!("w read its listing") };
+        // The overflow asks again for the watch the harness's watcher placed on `/w`, which the rig's
+        // never did: it finds there the object `w` read.
+        rig.driver.reactor.watcher_mut().serve("/w", EntryStat::Dir(listing.root_metadata()));
+        rig.driver.engine = harness.into_engine();
         rig.driver.reactor.watcher_mut().inject_overflow();
 
         arm_zero_timeout(&mut rig);
@@ -3730,8 +3667,16 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let (_, out, fired_at) = fired(&mut rig);
-        assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(request("w", "/w"));
+        harness.read("w");
+        harness.disk_mut().create("/w/a");
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        let fired = harness.conclude("w");
+        assert_eq!(fired.effects().len(), 1, "the watch fires");
+        let fired_at = harness.now();
+        rig.driver.engine = harness.into_engine();
+        assert_eq!(rig.driver.forward(fired), ControlFlow::Continue(()));
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 
