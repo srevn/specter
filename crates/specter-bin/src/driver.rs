@@ -2341,8 +2341,10 @@ actions   = [{{ exec = ["true"] }}]
         let request = SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", anchor) };
         assert_eq!(rig.driver.step(Input::AttachSub(request), now), ControlFlow::Continue(()));
         let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
-        let correlation = rig.driver.engine.pending_probe_for(profile).expect("the descent walks");
-        let _ = rig.prober.take_submitted();
+        let correlation = match rig.prober.take_submitted().as_slice() {
+            [ProbeRequest::Descent { correlation, .. }] => *correlation,
+            other => panic!("the descent walks: {other:?}"),
+        };
         rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
 
         let found = ProbeResponse {
