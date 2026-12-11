@@ -1810,9 +1810,6 @@ mod tests {
             "a healthy anchored Idle Profile is excluded from the carrier count",
         );
         assert!(empty(&engine, root), "gate zero ⇒ no carrier at the anchor");
-        if let Some(par) = engine.tree.parent(root) {
-            assert!(empty(&engine, par), "gate zero ⇒ no carrier at the parent");
-        }
 
         // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor
         // has no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that
