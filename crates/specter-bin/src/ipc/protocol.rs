@@ -237,13 +237,13 @@ pub(crate) struct StatusResponse {
     pub(crate) last_reload: Option<WireLastReload>,
     /// Every watch the engine holds, each match of a dynamic watch among them.
     pub(crate) sub_total: usize,
-    /// `config.disabled_names().0.len()` — TOML-disabled rows (`enabled = false`).
+    /// The watches the config declares with `enabled = false`.
     pub(crate) sub_disabled_toml: usize,
     /// Operator-runtime-disabled Subs (`disabled_runtime.len()`).
     pub(crate) sub_disabled_runtime: usize,
     /// Profiles at work: a burst in flight, or a pending descent.
     pub(crate) profile_active: usize,
-    /// Count of templates — the operator's "how many dynamic watches are live" view.
+    /// The dynamic watches the engine holds.
     pub(crate) discovery_active: usize,
     /// The kernel watches the watcher holds ([`specter_sensor::FsWatcher::count`]).
     pub(crate) kernel_watch_held: usize,
@@ -338,9 +338,8 @@ pub(crate) struct ListRow {
     /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the Profile's,
     /// shared by each Sub on it. `None` for `mint` rows and non-attached rows.
     pub(crate) dedup_suppressed_count: Option<u64>,
-    /// `Sub::settle().as_millis()` — the per-Sub debounce: the one the operator declared, or on a
-    /// `mint` row the discovery walk's. A Profile's windows open for the least over its Subs. `None`
-    /// for non-attached rows.
+    /// Its own settle in milliseconds ([`specter_engine::Watch::settle`]). `None` for non-attached
+    /// rows.
     pub(crate) settle_ms: Option<u64>,
     /// Which reaction kind this row's Sub carries — `spawn` (fires a program) or `mint` (a discovery
     /// template; its row's fire-stat `None`s are structural, not "never fired"). `None` for
@@ -352,8 +351,8 @@ pub(crate) struct ListRow {
     pub(crate) sub: Option<SubId>,
     /// The Sub's hosting Profile. `None` for non-attached rows.
     pub(crate) profile: Option<ProfileId>,
-    /// `Sub::minted_by()` — `Some(_)` iff a template minted the Sub, `None` for operator-declared
-    /// Subs (templates included) and for non-attached rows.
+    /// The dynamic watch a match was minted by, by its number ([`specter_engine::Watch::template`]);
+    /// `None` for a declared watch and for non-attached rows.
     pub(crate) minted_by: Option<SubId>,
 }
 
@@ -413,12 +412,12 @@ pub(crate) struct SubDetails {
     /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it. On a `mint`
     /// row the tree is the discovery walk's; each match says its own.
     pub(crate) unwatched: UnwatchedAccount,
-    /// `Sub::settle().as_millis()` — this Sub's own debounce. On a `mint` row this is the discovery
-    /// walk's debounce, distinct from the template knob `minted_settle_ms` the minted Subs inherit.
+    /// Its own settle in milliseconds ([`specter_engine::Watch::settle`]); on a `mint` row, distinct
+    /// from `minted_settle_ms`, which its matches take.
     pub(crate) settle_ms: u64,
-    /// `Sub::minted_by()` — `Some(_)` iff a template minted the Sub, naming it apart from a declared
-    /// Sub on the same anchor. Top-level rather than `spawn` payload: it is Sub identity, not
-    /// reaction state.
+    /// The dynamic watch a match was minted by, by its number ([`specter_engine::Watch::template`]);
+    /// `None` for a declared watch. Top-level rather than in the `spawn` payload: it is the watch's
+    /// identity, not its reaction.
     pub(crate) minted_by: Option<SubId>,
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
@@ -479,7 +478,7 @@ pub(crate) enum WireReaction {
         minted_events: ClassSet,
         /// Minted Subs' program, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,
-        /// The length of the template's minted set (`SubRegistry::minted`) at projection time.
+        /// How many matches it holds ([`specter_engine::WatchReaction::Mint`]'s `minted_count`).
         minted_live: usize,
         /// The live `absorb` windows across the matches; `None` while none is.
         minted_absorbing: Option<WireMintedAbsorbing>,
