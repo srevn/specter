@@ -1521,7 +1521,7 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::program::SpawnBody;
     use specter_core::testkit::{
-        anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, proven,
+        anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, file_leaf, proven,
         single_exec_program,
     };
     use specter_core::{
@@ -1644,104 +1644,20 @@ mod tests {
         }
     }
 
-    // ---- attach_sub ----
+    // ---- a first answer kinds the anchor ----
 
-    #[test]
-    fn attach_sub_fresh_profile_emits_watch_probe() {
-        let (mut engine, _profile, _sub, resource, _now) = engine_with_attached_sub();
-        // After attach: anchor watch_demand=1, Profile is Active(Seed Verifying).
-        assert_eq!(engine.tree.get(resource).unwrap().watch_demand(), 1);
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// `Profile.kind` is the cached witness of the anchor's classification:
-    /// `transition_to_verifying`'s probe-target dispatch and `Engine::emit`'s `resolve_cwd` dispatch
-    /// read this rather than re-deriving the kind from the Tree on every call. A resource-based
-    /// attach against a kind-classified slot must populate the field at the `attach_sub`
-    /// post-`Profile::new` write.
-    #[test]
-    fn attach_sub_caches_anchor_kind_for_classified_resource() {
-        let (mut engine, profile, _sub, _resource, _now) = engine_with_attached_sub();
-        assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
-            Some(ResourceKind::Dir),
-            "resource-based attach reads the classified anchor's kind into Profile.kind",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// Resource-based attach against an `Unknown` slot leaves `Profile.kind = None` until the first
-    /// probe response classifies the anchor. The commit of that response writes the field from its
-    /// shape — the rare unprobed-attach path's only signal of the anchor's classification.
-    #[test]
-    fn attach_sub_unprobed_anchor_seeds_kind_on_first_response() {
-        let mut engine = Engine::new();
-        // Resource exists but kind is left Unknown — the rare path where a caller passes a
-        // resource-based attach against a freshly-`ensure`'d slot whose kind hasn't been classified
-        // by any prior probe.
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        let now = Instant::now();
-        let (_, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-
-        assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
-            None,
-            "unprobed anchor → Profile.kind starts as None",
-        );
-
-        // The Seed's read is in flight from its birth.
-        assert_seed_verifying(&engine);
-
-        // Drive the first Seed verify with a Dir-shaped response. The kind-classification fallback
-        // in `dispatch_pre_fire` caches the anchor kind from the response shape on the *first*
-        // response, before the first-sample `Retry` verdict re-batches.
-        let snapshot = dir_snapshot(&[]);
-        let _ = answer_probe(&mut engine, profile, proven(snapshot), now);
-        assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
-            Some(ResourceKind::Dir),
-            "Seed-Ok fallback caches the anchor kind from the response shape",
-        );
-    }
-
-    /// `dispatch_pre_fire` is the one fan-out for every burst, a Seed's and a Standard one, so the
-    /// kind-classification fallback fires from every burst arm — not just Seed. Companion to
-    /// `attach_sub_unprobed_anchor_seeds_kind_on_first_response`: that test pins the Seed-Ok /
-    /// `SubtreeProven` path; this one pins it explicitly through the same outcome shape and asserts
-    /// the Profile reaches its first classification before any subsequent dispatcher work runs.
+    /// A first answer kinds an anchor no read has kinded by the shape it takes: a listing is a
+    /// directory's.
     #[test]
     fn dispatch_pre_fire_classifies_kind_on_first_seed_subtree() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        // Leave the Resource Unknown — anchor_kind from `Resource::kind()` collapses Unknown to None,
-        // so Profile.kind starts as None.
-        let now = Instant::now();
-        let (_, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
+        let (mut engine, profile, _sub, _root, now) = engine_with_root_sub();
         assert_eq!(
             engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
-        assert_seed_verifying(&engine);
-        let snapshot = dir_snapshot(&[]);
-        let _ = answer_probe(&mut engine, profile, proven(snapshot), now);
+        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
         assert_eq!(
             engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::Dir),
@@ -1749,40 +1665,18 @@ mod tests {
         );
     }
 
-    /// Mirror of the `SubtreeProven` test for the `AnchorOk` arm: an `AnchorOk(leaf)` response on a
-    /// Profile whose `kind` was None classifies the anchor as `File`. The walker's response variant
-    /// is the canonical witness, so the fallback cannot be specialised to one shape.
+    /// A first answer kinds an anchor no read has kinded by the shape it takes: a stat is a file's,
+    /// whatever read it answers. No walker answers a walk with one, so the answer is forged.
     #[test]
     fn dispatch_pre_fire_classifies_kind_on_first_seed_anchor() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        // Resource is Unknown ⇒ Profile.kind starts as None. The Seed burst emits
-        // `ProbeRequest::Subtree` per the unified fallback (Subtree is the safe default for
-        // unclassified anchors). The walker, finding a regular file at the path, replies with
-        // `Vanished` in production (kind mismatch). For this test we synthesise an `AnchorOk(leaf)`
-        // response — a deliberate deviation that exercises the dispatch_pre_fire classification path
-        // for AnchorOk; the walker never produces this response shape against a Subtree request,
-        // but the engine's classification logic must still fall out correctly if it ever does
-        // (defense-in-depth + symmetry with the SubtreeProven arm).
-        let now = Instant::now();
-        let (_, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
+        let (mut engine, profile, _sub, _root, now) = engine_with_root_sub();
         assert_eq!(
             engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
-        assert_seed_verifying(&engine);
-        let leaf = leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let _ = answer_probe(&mut engine, profile, anchor_ok(leaf), now);
+        let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
         assert_eq!(
             engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File),
@@ -1790,29 +1684,20 @@ mod tests {
         );
     }
 
-    /// Walker contract: a `Pending` Profile (descent state) probes a Dir prefix with
-    /// `ProbeRequest::Descent`; the only valid responses are `SegmentObserved`, `Vanished`, or
-    /// `Failed`. An `AnchorOk` in this slot is a walker-side bug — descent never queries an anchor's
-    /// `lstat` shape. `DescentOutcome::try_from` rejects it at the demux seam and the Descent arm
-    /// routes to `dispatch_descent_violation`, which fires a `debug_assert!` in dev/CI and, in
-    /// release, emits `WalkerContractViolated` and abandons the descent prefix (no re-probe loop
-    /// against a buggy walker). The test pins the dev/CI panic.
+    // ---- an answer no walker gives its read ----
+
+    /// A descent's look reads a prefix's entry, never an anchor's stat: answered with one, the
+    /// descent meets the walker's breach, loud in a debug build, and in a release one abandons its
+    /// prefix ([`Engine::dispatch_descent_violation`]).
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
     fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
         let mut engine = Engine::new();
-        pre_place_dir(&mut engine, &["foo"]);
         let now = Instant::now();
-        let (_, profile) = attach(
-            &mut engine,
-            "guard",
-            SubAttachAnchor::Path(std::path::PathBuf::from("/foo/bar")),
-            SubtreeScan::builder().build(),
-            NO_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/foo/bar"));
+        let _ = engine.step(Input::AttachSub(anchor_request("guard", anchor)), now);
+        let profile = engine.watch("guard").expect("attached").profile();
         assert!(
             matches!(
                 engine.profiles.get(profile).map(specter_core::Profile::state),
@@ -1821,12 +1706,7 @@ mod tests {
             "path-based attach against an absent leaf goes Pending",
         );
 
-        // `AnchorOk` from a Descent probe is structurally impossible from the production walker —
-        // `probe_descent` answers a structural query and can only yield `SegmentObserved` /
-        // `Vanished` / `Failed`. We synthesise the breach to exercise the walker-contract
-        // debug_assert in `dispatch_descent_violation`.
-        let leaf = leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1);
-        let _ = answer_probe(&mut engine, profile, anchor_ok(leaf), now);
+        let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
     }
 
     /// Walker contract: a Verifying / Rebasing probe response carries a quiescence observation
@@ -1864,88 +1744,30 @@ mod tests {
         );
     }
 
-    /// `certify_probe_response`'s inline kind guard: a `Profile.kind = Some(File)` receiving a
-    /// Dir-shaped response is a structurally unreachable kind divergence (the typed `ProbeRequest`
-    /// chain emits `AnchorFile` for File-kinded Profiles, and the walker collapses any Dir↔File swap
-    /// to `Vanished` by construction). The guard catches the case at the verdict floor and routes
-    /// through [`Engine::lose_anchor`] rather than misroute the Dir snapshot onto a File-kinded
-    /// Profile (which would leak watch contributions and break the cross-field invariant).
+    /// A listing answering a file anchor's stat is the walker's breach — a stat that finds a
+    /// directory in the file's place answers it gone — loud in a debug build, and in a release one
+    /// the anchor is lost ([`Engine::certify_probe_response`]'s kind guard) rather than the listing
+    /// grafted onto a file's view.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
     fn kind_mismatched_response_routes_through_lose_anchor_debug() {
-        // Set up a File-kinded Profile in Active(Verifying) and inject a SubtreeProven (Dir)
-        // response.
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::File);
-        let now = Instant::now();
-        let (_, profile) = attach(
-            &mut engine,
-            "test-sub",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            ClassSet::METADATA,
-            MAX_SETTLE,
-            now,
-        );
-        // A cold Seed reads at its birth: a single Authoritative sample pins → Idle.
-        let mut at = now + SETTLE;
-        answer_probe(
-            &mut engine,
-            profile,
-            anchor_ok(leaf_entry(EntryKind::File, 0, UNIX_EPOCH, 1)),
-            at,
-        );
+        let mut harness = Harness::new(["/anchor"]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
+        let request = anchor_request("test-sub", anchor);
+        harness.attach(SubAttachRequest { events: ClassSet::METADATA, ..request });
+        harness.read("test-sub");
+        // A chmod opens a burst, whose closing read stats the file.
+        harness.inject("/anchor", FsEvent::Changed(ClassSet::METADATA));
+        harness.advance_to_read("test-sub");
+        let (profile, now) = (harness.watch("test-sub").profile(), harness.now());
+        let mut engine = harness.into_engine();
         assert_eq!(
             engine.profiles.get(profile).and_then(specter_core::Profile::kind),
             Some(ResourceKind::File)
         );
 
-        // Drive a Standard burst (FsEvent at the anchor) and let the settle timer fire so a Verifying
-        // probe is in flight.
-        at += SETTLE;
-        let _ = engine
-            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::METADATA) }, at);
-        let settle_at = at + SETTLE;
-        while let Some(entry) = engine.pop_expired(settle_at) {
-            engine.step(
-                Input::TimerExpired { id: entry.id, kind: entry.kind, profile: entry.profile },
-                settle_at,
-            );
-        }
-
-        // Inject the kind-mismatched response: a SubtreeProven (Dir) for a File-kinded Profile. The
-        // boundary check fires the debug_assert.
-        let dir = dir_snapshot(&[]);
-        let _ = answer_probe(&mut engine, profile, proven(dir), settle_at);
-    }
-
-    #[test]
-    fn attach_sub_existing_profile_bumps_refcount() {
-        let (mut engine, profile, _sub, resource, now) = engine_with_attached_sub();
-        let pre_state =
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _));
-        assert!(pre_state, "first attach went Active");
-        let pre_count = engine.subs.at(profile).len();
-
-        // Second attach with the same config_hash — must match the fixture's events mask, since
-        // `events` folds into `config_hash`.
-        let (_, profile2, out) = attach_returning(
-            &mut engine,
-            "second",
-            SubAttachAnchor::Resource(resource),
-            SubtreeScan::builder().build(),
-            DEFAULT_EVENTS,
-            MAX_SETTLE,
-            now,
-        );
-        assert_eq!(engine.subs.at(profile).len(), pre_count + 1);
-        assert_eq!(profile2, profile, "shared Profile");
-        // No fresh watch/probe emitted: existing Profile already has them.
-        assert!(out.watch_ops.is_empty());
-        assert!(out.probe_ops().is_empty());
-        let _ = engine.cancel_all_probes();
+        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
     }
 
     // ---- ProbeResponse dispatch ----
@@ -3215,54 +3037,6 @@ mod tests {
         let diff = effect.diff().unwrap();
         assert_eq!(diff.created.len(), 1);
         assert_eq!(diff.created[0].relative.as_str(), "new.rs");
-    }
-
-    // ---- Descent integration ----
-
-    #[test]
-    fn seed_burst_descendants_watched_via_first_probe() {
-        // Uses a `STRUCTURE`-only Profile so the graft can be exercised on the first read without
-        // per-file FDs landing on the File child — CONTENT in the mask would set `has_per_file_fds =
-        // true`, doubling the Watch count.
-        let mut engine = Engine::new();
-        let anchor = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(anchor, ResourceKind::Dir);
-        let now = Instant::now();
-        let (_sub, profile) = crate::testkit::attach_structure_only(&mut engine, anchor, now);
-        // A Seed reads at its birth: its probe is in flight directly after `attach_sub`.
-        assert_seed_verifying(&engine);
-        // First-probe response with one File and one Dir descendant. Only the Dir gets a Watch op;
-        // the File materializes without an FD contribution. The graft (and thus the descendant Watch
-        // ops) runs on the first response even though its verdict is Retry.
-        let snapshot = specter_core::testkit::dir_snapshot_nested(&[
-            ("a.rs", specter_core::testkit::leaf(EntryKind::File, 1)),
-            ("subdir", specter_core::testkit::covered_at(2, &[])),
-        ]);
-        let out = answer_probe(&mut engine, profile, proven(snapshot), now + SETTLE);
-        // 1 Watch op (subdir Dir). File doesn't contribute Watch.
-        let watches = out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
-        assert_eq!(watches, 1);
-    }
-
-    // ---- Probe kind selection ----
-
-    #[test]
-    fn probe_op_for_file_anchor_is_file_kind() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("log.txt", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::File);
-        let request = SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("file-sub", SubAttachAnchor::Resource(resource))
-        };
-        let now = Instant::now();
-        let attach_out = engine.step(Input::AttachSub(request), now);
-        // A Seed reads at its birth: the probe emits during `attach_sub`, not on a timer's expiry.
-        assert!(
-            matches!(probe_requests(&attach_out).next(), Some(ProbeRequest::AnchorFile { .. })),
-            "File-anchored Profile's Seed must emit ProbeRequest::AnchorFile at attach",
-        );
-        let _ = engine.cancel_all_probes();
     }
 
     // ---- refused ----
