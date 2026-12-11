@@ -1513,22 +1513,18 @@ mod tests {
     use crate::probe::ProbeOp;
     use crate::testkit::{
         DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, answer_probe,
-        attach_request, attach_returning, first_probe_correlation, probe_requests, probes,
+        attach_returning, first_probe_correlation, probe_requests, probes,
     };
     use crate::watch::WatchOp;
-    use compact_str::CompactString;
-    use specter_core::testkit::{
-        anchor_ok, dir_snapshot, dir_snapshot_nested, empty_program, file_leaf, proven,
-    };
+    use specter_core::testkit::{anchor_ok, dir_snapshot, dir_snapshot_nested, file_leaf, proven};
     use specter_core::{
         ActiveBurst, AnchorClaim, Baseline, BurstFinish, ChildEntry, ClassSet, CorrelationId,
         Departure, Diagnostic, DirSnapshot, Effect, EffectCompletion, EffectKey, EffectOutcome,
-        EffectScope, EntryKind, FsEvent, FsIdentity, LeafEntry, PathScope, PreFirePhase,
-        ProbeFailure, ProbeOutcome, ProbeResponse, ProfileState, ProofAuthority, ResourceId,
-        ResourceKind, ResourceRole, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
-        SubParameters, SubtreeScan, TimerKind, TreeSnapshot,
+        EntryKind, FsEvent, FsIdentity, LeafEntry, PathScope, PreFirePhase, ProbeFailure,
+        ProbeOutcome, ProbeResponse, ProfileState, ProofAuthority, ResourceId, ResourceKind,
+        ResourceRole, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubtreeScan,
+        TimerKind, TreeSnapshot,
     };
-    use std::num::NonZeroU32;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1971,157 +1967,23 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    // ---- anchor_claim drives reap correctness ----
+    // ---- a burst outlives its last watch ----
 
-    #[test]
-    fn seed_vanished_then_reap_releases_anchor_via_claim() {
-        let (mut engine, profile, sub, resource, _) = engine_with_attached_sub();
-        // Anchor watch_demand is 1, anchor_claim is Held.
-        assert_eq!(engine.tree.get(resource).unwrap().watch_demand(), 1);
-        assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
-
-        // A Seed reads at its birth: its verify probe is in flight to drive the Vanished response
-        // below.
-        assert_seed_verifying(&engine);
-
-        // Detach the Sub mid-burst → reap_pending = true.
-        let _ = engine.step(Input::DetachSub(sub), Instant::now());
-        assert!(matches!(
-            engine.profiles.get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. })
-        ));
-
-        // Drive Seed Vanished to fire the reap.
-        let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, Instant::now());
-
-        // Profile reaped; anchor's contribution released → Unwatch emitted.
-        assert!(engine.profiles.get(profile).is_none(), "Profile reaped");
-        let saw_unwatch = out
-            .watch_ops
-            .iter()
-            .any(|op| matches!(op, WatchOp::Unwatch { resource: r } if *r == resource));
-        assert!(
-            saw_unwatch,
-            "Unwatch for the anchor emitted on reap (anchor_claim drove the release)"
-        );
-    }
-
-    // ---- detach_sub ----
-
-    #[test]
-    fn detach_sub_idle_profile_reaps_immediately() {
-        let (mut engine, profile, sub, resource, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-        // Profile is now Idle.
-        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
-        let out = engine.step(Input::DetachSub(sub), Instant::now());
-        // Profile reaped; anchor unwatched.
-        assert!(engine.profiles.get(profile).is_none());
-        assert!(
-            out.watch_ops
-                .iter()
-                .any(|op| matches!(op, WatchOp::Unwatch { resource: r } if *r == resource))
-        );
-        assert!(out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::ProfileReaped { via: specter_core::ReapTrigger::Immediate, .. }
-        )));
-    }
-
-    #[test]
-    fn detach_sub_active_profile_marks_reap_pending() {
-        let (mut engine, profile, sub, _resource, _now) = engine_with_attached_sub();
-        // Profile is Active(Seed Verifying) — Seed-burst still in flight.
-        let _ = engine.step(Input::DetachSub(sub), Instant::now());
-        let live = engine.profiles.get(profile).expect("profile alive until burst ends");
-        assert!(matches!(live.state().burst_finish(), Some(BurstFinish::Reap { .. })));
-        assert!(engine.subs.at(profile).is_empty(), "no Subs remain after detaching the sole Sub");
-        let _ = engine.cancel_all_probes();
-    }
-
-    #[test]
-    fn reap_pending_burst_completion_skips_effects_and_reaps() {
-        // Sub on Active(Standard, stable) Profile; detach mid-burst; finish burst — no Effect
-        // emitted; Profile reaped.
-        let (mut engine, profile, sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-
-        // Drive Standard burst.
-        let t1 = Instant::now();
-        engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-            t1,
-        );
-
-        // Detach the Sub mid-burst.
-        let _ = engine.step(Input::DetachSub(sub), Instant::now());
-        assert!(matches!(
-            engine.profiles.get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. })
-        ));
-
-        // Drain the settle timer to advance to Verifying.
-        let t2 = t1 + SETTLE * 2;
-        while let Some(entry) = engine.pop_expired(t2) {
-            engine.step(
-                Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-                t2,
-            );
-        }
-
-        // The verify response folds to `Stable(StableReason::Natural)` on the first sample — single
-        // dispatch. A reap-pending burst suppresses the Effect and finishes by reaping. No Effect
-        // is emitted.
-        let out = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t2);
-        assert!(out.effects().is_empty(), "reap_pending suppresses Effect");
-        assert!(engine.profiles.get(profile).is_none(), "Profile reaped at burst end");
-    }
-
-    /// A Profile under two Subs, `fast` (50 ms) then `slow` (200 ms), its cold Seed's walk in flight.
-    fn engine_with_fast_and_slow_subs()
-    -> (Engine, specter_core::ProfileId, specter_core::SubId, specter_core::SubId, ResourceId) {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let now = Instant::now();
-        let request = |name: &str, settle: Duration| SubAttachRequest {
-            events: DEFAULT_EVENTS,
-            parameters: SubParameters {
-                settle,
-                spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
-            },
-            ..anchor_request(name, SubAttachAnchor::Resource(resource))
-        };
-        let (fast, profile, _) =
-            attach_request(&mut engine, request("fast", Duration::from_millis(50)), now);
-        let (slow, _, _) =
-            attach_request(&mut engine, request("slow", Duration::from_millis(200)), now);
-        (engine, profile, fast, slow, resource)
-    }
-
-    #[test]
-    fn detach_sub_leaves_the_next_window_to_the_subs_that_remain() {
-        // Detach the faster of two Subs: the next window the Profile opens is the slower one's. It
-        // opens at the event; the walk in flight's answer rests the burst for the listing's look,
-        // and the look's for the window's close.
-        let (mut engine, profile, fast, _, resource) = engine_with_fast_and_slow_subs();
-        let _ = engine.step(Input::DetachSub(fast), Instant::now());
-
-        let now = Instant::now();
-        let _ = engine
-            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-        crate::testkit::drain_due(&mut engine, now);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-        assert_eq!(engine.next_deadline(), Some(now + Duration::from_millis(200)));
-        let _ = engine.cancel_all_probes();
-    }
-
+    /// The last Sub to leave a running burst sets the floor it winds down at: here `fast`'s, the
+    /// slower Sub having left first. No Sub remains for the registry to fold one from.
     #[test]
     fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
-        // The last Sub to leave a running burst sets the floor it winds down at: here `fast`, the
-        // slower Sub having left first. No Sub remains for the registry to fold one from.
-        let (mut engine, profile, fast, slow, resource) = engine_with_fast_and_slow_subs();
+        let mut harness = Harness::new(["/anchor/"]);
+        for (name, millis) in [("fast", 50), ("slow", 200)] {
+            let request = anchor_request(name, SubAttachAnchor::Path(PathBuf::from("/anchor")));
+            let settle = Duration::from_millis(millis);
+            let parameters = SubParameters { settle, ..request.parameters };
+            harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
+        }
+        let profile = harness.watch("fast").profile();
+        let (fast, slow) = (harness.watch("fast").id(), harness.watch("slow").id());
+        let mut engine = harness.into_engine();
+        let resource = engine.profiles.get(profile).expect("attached").resource();
         let _ = engine.step(Input::DetachSub(slow), Instant::now());
         let _ = engine.step(Input::DetachSub(fast), Instant::now());
         assert_eq!(
@@ -2129,135 +1991,15 @@ mod tests {
             Some(BurstFinish::Reap { settle: Duration::from_millis(50) }),
         );
 
+        // The listing's change meets the Seed's walk, whose answer rests the burst for the look it
+        // owes, and the look's for the window's close.
         let now = Instant::now();
         let _ = engine
             .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
         crate::testkit::drain_due(&mut engine, now);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
         assert_eq!(engine.next_deadline(), Some(now + Duration::from_millis(50)));
-        let _ = engine.cancel_all_probes();
-    }
-
-    // ---- on_config_diff ----
-
-    #[test]
-    fn config_diff_added_only_attaches_subs() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-
-        let request = SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("added", SubAttachAnchor::Resource(resource))
-        };
-        let mut diff = specter_core::SubRegistryDiff::default();
-        diff.added.push(request);
-
-        let out = engine.step(Input::ConfigDiff(diff), Instant::now());
-        assert!(out.watch_ops.iter().any(|op| matches!(op, WatchOp::Watch { .. })));
-        // A Seed reads at its birth: the attach starts the burst AND emits its probe.
-        assert!(
-            probe_requests(&out).next().is_some(),
-            "a Seed reads at its birth: the attach emits its probe",
-        );
-        let (_profile, profile) = engine.profiles.iter().next().expect("one Profile attached");
-        assert!(
-            matches!(
-                profile.state(),
-                ProfileState::Active(ActiveBurst::PreFire(burst), _)
-                    if matches!(burst.phase, PreFirePhase::Verifying { .. })
-                        && matches!(burst.owed, PathScope::Whole)
-            ),
-            "ConfigDiff.added attaches the Sub and starts its Seed burst, reading at its birth",
-        );
-        assert_eq!(engine.subs().len(), 1);
-        let _ = engine.cancel_all_probes();
-    }
-
-    #[test]
-    fn config_diff_removed_then_added_atomic() {
-        // Engine has Sub A at /anchor; ConfigDiff removes A and adds B (path-based, anchored at
-        // /anchor — re-creates the slot if A's detach reaped it).
-        let (mut engine, profile_a, sub_a, _resource, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile_a);
-
-        // Path-based add — the engine re-materializes if needed.
-        let request_b = SubAttachRequest {
-            // different config_hash (non-recursive)
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request("B", SubAttachAnchor::Path(std::path::PathBuf::from("/anchor")))
-        };
-        let mut diff = specter_core::SubRegistryDiff::default();
-        diff.removed.push(CompactString::from("test-sub"));
-        diff.added.push(request_b);
-
-        let out = engine.step(Input::ConfigDiff(diff), Instant::now());
-        // A reaped (sub registry no longer has it); B added.
-        assert!(engine.subs().get(sub_a).is_none());
-        assert_eq!(engine.subs().len(), 1);
-        // Single sorted StepOutput; multiple watch_ops merged.
-        assert!(!out.watch_ops.is_empty());
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// The name-keyed shim resolves `removed` / `modified_*` against the engine's own registry:
-    ///
-    /// - a `removed` name the engine never attached emits `Diagnostic::ConfigDiffUnknownSub` — not
-    ///   a silent skip, and not a stale-id `DetachUnknownSub`;
-    /// - a `modified_parameters` name the engine never attached degrades to an attach-only retry,
-    ///   narrated by `ConfigDiffRebindFallbackAttach`. A watch whose earlier attach failed
-    ///   (`AttachPathInvalid`) can recover on a later reload through this path rather than being
-    ///   skipped forever.
-    ///
-    #[test]
-    fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
-        let mut engine = Engine::new();
-
-        let revenant = SubAttachRequest {
-            scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            ..anchor_request(
-                "revenant",
-                SubAttachAnchor::Path(std::path::PathBuf::from("/revenant-anchor")),
-            )
-        };
-        let mut subs = specter_core::SubRegistryDiff::default();
-        subs.removed.push(CompactString::from("ghost")); // never attached
-        subs.modified_parameters.push(revenant); // never attached ⇒ attach-only fallback
-
-        let out = engine.step(Input::ConfigDiff(subs), Instant::now());
-
-        assert!(
-            out.diagnostics.iter().any(|d| matches!(
-                d,
-                Diagnostic::ConfigDiffUnknownSub { name } if name == "ghost"
-            )),
-            "unresolved `removed` name must emit ConfigDiffUnknownSub; got {:?}",
-            out.diagnostics,
-        );
-        assert!(
-            out.diagnostics.iter().any(|d| matches!(
-                d,
-                Diagnostic::ConfigDiffRebindFallbackAttach { name } if name == "revenant"
-            )),
-            "modified_parameters name with no live Sub must narrate \
-             ConfigDiffRebindFallbackAttach; got {:?}",
-            out.diagnostics,
-        );
-        assert!(
-            !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::DetachUnknownSub { .. })),
-            "the shim must not route an unknown removed name through the \
-             stale-id detach path",
-        );
-        assert!(
-            engine.subs().find_by_name("revenant").is_some(),
-            "a `modified_parameters` name the engine never attached retries as \
-             a fresh attach (registered, not skipped forever)",
-        );
-        assert!(
-            engine.subs().find_by_name("ghost").is_none(),
-            "the unknown `removed` name attached nothing",
-        );
         let _ = engine.cancel_all_probes();
     }
 

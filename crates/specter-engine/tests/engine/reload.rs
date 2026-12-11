@@ -149,6 +149,24 @@ fn config_diff_modified_identity_validate_failure_leaves_old_watch_in_place() {
     assert_eq!(harness.watcher().held(), ["/", "/src"], "and none let go");
 }
 
+/// A reload resolves each name it carries against the watches it holds. A removal of a name no watch
+/// holds is said unknown and detaches nothing, by no number; an edit of the parameters of a name no
+/// watch holds attaches it, said so, so a watch whose earlier attach was refused is attached by a
+/// later reload rather than skipped for good.
+#[test]
+fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
+    let mut harness = Harness::new([]);
+
+    let removed = harness.step(removal("ghost"));
+    let edited = harness.step(parameters_edit(request("revenant", "/revenant")));
+
+    let unknown = Diagnostic::ConfigDiffUnknownSub { name: "ghost".into() };
+    assert_eq!(removed.diagnostics[..], [unknown], "its line alone");
+    let attached = Diagnostic::ConfigDiffRebindFallbackAttach { name: "revenant".into() };
+    assert!(edited.diagnostics.contains(&attached), "{:?}", edited.diagnostics);
+    assert!(harness.engine().watch("revenant").is_some(), "attached");
+}
+
 /// A run's completion that arrives after its watch's tree is gone is said by the watch's number,
 /// with its Effect and how its command ended, and wakes nothing: here the watch parked while its
 /// command ran, refused at an overflow's re-ask, and a reload's removal reaped the park at once.
