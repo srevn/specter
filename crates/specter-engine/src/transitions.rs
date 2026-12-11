@@ -1504,9 +1504,8 @@ const fn departure_class(kind: ResourceKind) -> ClassSet {
 
 #[cfg(test)]
 mod tests {
-    //! Per-input dispatch tests. Each `(state, input)` cell of the transition table gets a focused
-    //! test. Goes hand-in-hand with the integration suite at `tests/engine/lifecycle.rs` which covers
-    //! full-lifecycle flows.
+    //! Per-input dispatch tests: each `(state, input)` cell of the transition table gets a focused
+    //! test. The engine's flows through its edge are its test binary's (`tests/engine`).
 
     use crate::Engine;
     use crate::input::Input;
@@ -1532,7 +1531,7 @@ mod tests {
         PostFirePhase, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
         ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId, ResourceKind,
         ResourceRole, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters,
-        SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WindowOpening, WindowTrigger,
+        SubRef, SubtreeScan, Termination, TimerKind, TreeSnapshot, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -1937,156 +1936,6 @@ mod tests {
     }
 
     // ---- TimerExpired dispatch ----
-
-    #[test]
-    fn timer_expired_settle_in_batching_transitions_to_probing() {
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-        let now = Instant::now();
-        engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-            now,
-        );
-        // Pop the settle timer.
-        let entry = engine.pop_expired(now + SETTLE).expect("settle timer ready");
-        let out = engine.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            now + SETTLE,
-        );
-        let live = engine.profiles.get(profile).unwrap();
-        assert!(matches!(
-            live.state(),
-            ProfileState::Active(_, _) // Verifying
-        ));
-        let probe_count = probe_requests(&out).count();
-        assert_eq!(probe_count, 1);
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// An external `FsEvent` on the burst's own anchor, arriving mid-Batching, is processed (not
-    /// silently dropped): the burst is told it and its window opens anew, so the next settle expiry
-    /// **reschedules** the settle timer (debounce) instead of verifying. The two anchor events plus
-    /// the reschedule collapse into a single fire — no double-fire. Deterministic via explicit clock
-    /// control; no soak.
-    #[test]
-    fn pre_fire_anchor_event_rearms_settle_and_fires_once() {
-        let (mut engine, profile, _sub, root, _now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-        let t0 = Instant::now();
-
-        // First anchor event opens the Standard burst (Idle → Batching), its window at the event.
-        let out_a = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-            t0,
-        );
-        let root_path = engine.tree.path_of(root).expect("anchor path resolves");
-        let at_root = |at| {
-            Some(WindowOpening { at, by: WindowTrigger::Event, path: Some(Arc::clone(&root_path)) })
-        };
-        assert!(
-            matches!(
-                engine.profiles.get(profile).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(burst), _)
-                    if matches!(burst.phase, PreFirePhase::Batching { .. })
-                        && burst.opened == at_root(t0)
-            ),
-            "first anchor event opens Batching, its window opened at the event",
-        );
-        assert!(out_a.effects().is_empty(), "no fire at burst open");
-
-        // Second anchor event, still inside the settle window. Assert it is recorded — it enters
-        // the burst accumulator and opens the window anew.
-        let t1 = t0 + SETTLE / 2;
-        let out_b = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::CONTENT) },
-            t1,
-        );
-        {
-            let burst = match engine.profiles.get(profile).unwrap().state() {
-                ProfileState::Active(ActiveBurst::PreFire(burst), _) => burst,
-                other => panic!("expected Active(PreFire) mid-burst, got {other:?}"),
-            };
-            assert!(
-                matches!(burst.phase, PreFirePhase::Batching { .. }),
-                "second anchor event keeps Batching (timer reused, not re-minted)",
-            );
-            assert!(
-                burst.named.chains().contains(&root_path),
-                "the burst is told the anchor event's path, a chain its closing read reads — not \
-                 silently dropped",
-            );
-            assert_eq!(burst.opened, at_root(t1), "the anchor event opened the window anew");
-        }
-        assert!(out_b.effects().is_empty(), "no fire on the second event");
-
-        // The original timer expires at t0 + SETTLE, but the window opened at t1 (< SETTLE ago): it
-        // rests again, at the window's close.
-        let first_expiry = t0 + SETTLE;
-        let entry = engine.pop_expired(first_expiry).expect("first settle timer ready");
-        let out_c = engine.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            first_expiry,
-        );
-        assert!(
-            matches!(
-                engine.profiles.get(profile).unwrap().state(),
-                ProfileState::Active(ActiveBurst::PreFire(burst), _)
-                    if matches!(burst.phase, PreFirePhase::Batching { .. })
-            ),
-            "debounce: still Batching after the first settle expiry",
-        );
-        assert!(
-            engine.pending_probe_for(profile).is_none(),
-            "debounce did not verify — no probe in flight"
-        );
-        assert!(
-            out_c.probe_ops().is_empty() && out_c.effects().is_empty(),
-            "debounce emitted neither probe nor effect",
-        );
-
-        // Quiet for ≥ SETTLE past the last event: the rescheduled timer expires and transitions to
-        // Verifying with exactly one probe.
-        let second_expiry = t0 + SETTLE * 2;
-        let entry = engine
-            .pop_expired(second_expiry)
-            .expect("rescheduled settle timer ready — proves the re-arm");
-        let out_d = engine.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            second_expiry,
-        );
-        assert!(
-            engine.pop_expired(second_expiry).is_none(),
-            "exactly one settle timer pending after the re-arm"
-        );
-        let probe_count = probe_requests(&out_d).count();
-        assert_eq!(probe_count, 1, "rescheduled settle transitions to one verify");
-        assert!(out_d.effects().is_empty(), "no fire before the verify responds");
-
-        // The verify shows `a.rs` for the first time, which reopens the window; the read a `settle`
-        // on finds nothing new and folds to `Stable(StableReason::Natural)`, whose view differs from
-        // the baseline the Seed pinned: it fires the Effect.
-        let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-        let crate::testkit::Verify { out: out_e, .. } = crate::testkit::conclude_with(
-            &mut engine,
-            profile,
-            || proven(Arc::clone(&snapshot)),
-            second_expiry + Duration::from_millis(1),
-        );
-        assert_eq!(
-            out_e.effects().len(),
-            1,
-            "two anchor events + a debounce reschedule fire exactly once",
-        );
-        let ProfileState::Active(ActiveBurst::PostFire(burst), _) =
-            engine.profiles.get(profile).unwrap().state()
-        else {
-            panic!("single fire cycle — the burst fired");
-        };
-        assert!(
-            matches!(&burst.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
-            "single fire cycle — one outstanding Effect, no second burst",
-        );
-    }
 
     #[test]
     fn timer_expired_stale_id_emits_diagnostic() {
