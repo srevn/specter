@@ -661,10 +661,10 @@ mod tests {
     }
 
     /// An armed-and-live `absorb` window projects to the spawn payload's `absorb = Some(..)` with
-    /// the matching mode, and an inert (expired) window projects to `None` — the projection's
-    /// `expiry > now` live-gate. `absorb_count` projects independently (0 here — arming does not
-    /// fold). Arming with `Some(duration)` yields `PersistUntil`; the window's `expiry` is `arm_now +
-    /// duration`, so a `now` before it is live and a `now` past it is inert.
+    /// the matching mode, and an inert (expired) window projects to `None` — the door's live gate,
+    /// `expiry > now`. `absorb_count` projects independently (0 here — arming does not fold). Arming
+    /// with `Some(duration)` yields `PersistUntil`; the window's `expiry` is `arm_now + duration`,
+    /// so a `now` before it is live and a `now` past it is inert.
     #[test]
     fn show_absorb_window_live_gated_by_now() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -701,7 +701,7 @@ mod tests {
         );
         assert_eq!(absorb_count, 0, "arming folds nothing");
 
-        // Past expiry ⇒ None (the projection drops the inert window).
+        // Past expiry ⇒ None: the door lends no inert window.
         let (inert, _) = spawn_absorb(arm_now + window + Duration::from_secs(1));
         assert!(inert.is_none(), "inert window (expiry <= now) projects None: {inert:?}");
     }

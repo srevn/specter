@@ -9,7 +9,7 @@
 //! Labels align through the shared [`super::label_cell`] primitive, so operators reading `status`
 //! and `show` see the same vertical anchor for the value column. Labels paint [`style::LABEL`]; the
 //! `state` value carries its phase hue; the `Disabled` keyword is [`style::OFF`] and the `Unknown`
-//! arm is [`style::ERROR`]. Under `Styler::Plain` the output is byte-identical to the pre-color view.
+//! arm is [`style::ERROR`].
 
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectScope, Holder, LossyPath, Sample, ScopeAccount,
@@ -110,8 +110,6 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     // The reaction token shares `WireReactionKind`'s wire vocabulary, so the human view and `list`'s
     // REACTION column read identically.
     let _ = writeln!(out, "{}{}", label_cell(styler, "reaction"), details.reaction.kind());
-    // Per-variant block, then the shared tail; the program section renders last under a
-    // variant-attributed header.
     let (program, program_header) = match &details.reaction {
         WireReaction::Spawn {
             scope,

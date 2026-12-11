@@ -425,11 +425,12 @@ pub(crate) struct SubDetails {
     pub(crate) reaction: WireReaction,
 }
 
-/// Per-reaction `show` payload — the wire projection of `specter_core::Reaction`, honest per variant:
-/// a `spawn` row reports its own program, fire history and absorb window; a `mint` row (a template)
-/// reports the knobs its minted Subs inherit, how many it holds and the absorb windows across them,
-/// and carries no fire or fold stats of its own — a template fires attachments, never Effects, and
-/// its own Profile, which reconciles, is never armed.
+/// Per-reaction `show` payload — the wire projection of what a watch does
+/// ([`specter_engine::WatchReaction`]), honest per variant: a `spawn` row reports its own program,
+/// fire history and absorb window; a `mint` row (a template) reports the knobs its minted Subs
+/// inherit, how many it holds and the absorb windows across them, and carries no fire or fold stats
+/// of its own — a template fires attachments, never Effects, and its own Profile, which reconciles,
+/// is never armed.
 ///
 /// Internally tagged `reaction` and flattened into [`SubDetails`], so every payload key lands in
 /// the same flat JSON object as the rest of the detail block. The `spawn` keys are bare (they
@@ -522,10 +523,10 @@ pub(crate) struct WireLastRun {
 /// Constructed field-by-field in the `show` projection (`crate::driver::ipc::project`) rather than
 /// through a `From`: the window's expiry is an engine-monotonic [`std::time::Instant`] with no
 /// wall-clock of its own, so the projection threads it through the driver's startup-anchor pair
-/// (`project_wall`) to reach a [`WireTime`]. The projection is live-gated at the call site — an inert
-/// window (`expiry <= now`) projects to `None`, never a stale `Some`. Surfaces as a spawn row's
-/// `absorb` ([`WireReaction::Spawn`]) and, as the window that lapses last, in
-/// [`WireMintedAbsorbing`].
+/// (`project_wall`) to reach a [`WireTime`]. The door lends a live window alone
+/// ([`specter_engine::Watch::absorb_windows`]): an inert one (`expiry <= now`) is never projected.
+/// Surfaces as a spawn row's `absorb` ([`WireReaction::Spawn`]) and, as the window that lapses last,
+/// in [`WireMintedAbsorbing`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireAbsorbWindow {
     /// Wall-clock projection of the window's expiry instant.
