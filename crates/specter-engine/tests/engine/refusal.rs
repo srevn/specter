@@ -3,10 +3,10 @@
 
 use compact_str::CompactString;
 use specter_core::{
-    ClaimKind, ClassSet, Diagnostic, FsEvent, LossyPath, ProbeOutcome, ProbeResponse, ProfileId,
-    ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
+    ClaimKind, ClassSet, Diagnostic, FsEvent, LossyPath, ProbeOutcome, ProfileId, ReapTrigger,
+    StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
 };
-use specter_engine::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request};
+use specter_engine::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response};
 use specter_engine::{Input, StepOutput};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -141,12 +141,7 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     assert_eq!(watch.state(harness.now()), WatchState::Parked { resumes_at: None });
     assert!(!watch.is_probing(), "its read cancelled");
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
-    let response = ProbeResponse {
-        owner: late.owner(),
-        correlation: late.correlation(),
-        outcome: ProbeOutcome::Vanished,
-    };
-    let stale = harness.step(Input::ProbeResponse(response));
+    let stale = harness.step(probe_response(&late, ProbeOutcome::Vanished));
     let line =
         Diagnostic::StaleProbeResponse { owner: late.owner(), correlation: late.correlation() };
     assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);

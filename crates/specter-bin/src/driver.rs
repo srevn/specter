@@ -469,7 +469,7 @@ mod tests {
         ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubId,
         SubParameters, SubRef, TreeSnapshot, WatchFailure, WatchOutcome,
     };
-    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
+    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request, probe_response};
     use specter_engine::{Engine, Input, StepOutput, Watch, WatchReaction};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
@@ -2282,18 +2282,14 @@ actions   = [{{ exec = ["true"] }}]
         let attach = Input::AttachSub(request("a", "/a"));
         assert_eq!(rig.driver.step(attach, now), ControlFlow::Continue(()));
         let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
-        let correlation = match rig.prober.take_submitted().as_slice() {
-            [ProbeRequest::Descent { correlation, .. }] => *correlation,
-            other => panic!("the descent walks: {other:?}"),
+        let submitted = rig.prober.take_submitted();
+        let [look @ ProbeRequest::Descent { .. }] = submitted.as_slice() else {
+            panic!("the descent looks: {submitted:?}")
         };
         rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
 
-        let found = ProbeResponse {
-            owner: profile,
-            correlation,
-            outcome: segment_observed(Some(EntryKind::Dir)),
-        };
-        assert_eq!(rig.driver.step(Input::ProbeResponse(found), now), ControlFlow::Continue(()));
+        let found = probe_response(look, segment_observed(Some(EntryKind::Dir)));
+        assert_eq!(rig.driver.step(found, now), ControlFlow::Continue(()));
 
         assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
         assert_eq!(

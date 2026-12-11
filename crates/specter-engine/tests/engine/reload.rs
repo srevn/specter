@@ -8,12 +8,11 @@ use compact_str::CompactString;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, ProbeResponse, ReapTrigger, SpawnSpec, StateLabel,
-    SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, SubRegistryDiff, SubtreeScan,
-    Termination, WatchState,
+    EffectScope, FsEvent, MintEntry, ReapTrigger, SpawnSpec, StateLabel, SubAttachAnchor,
+    SubAttachRequest, SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchState,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request,
+    DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request, probe_response,
 };
 use specter_engine::{Input, Watch};
 use std::num::NonZeroU32;
@@ -75,12 +74,7 @@ fn config_diff_mid_burst_remove_defers_reap() {
     assert!(harness.engine().watch("A").is_none(), "removed");
     assert_eq!(harness.engine().active_profile_count(), 1, "its tree reads on");
 
-    let answer = ProbeResponse {
-        owner: read.owner(),
-        correlation: read.correlation(),
-        outcome: harness.disk().probe(&read),
-    };
-    let end = harness.step(Input::ProbeResponse(answer));
+    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
     assert!(end.effects().is_empty(), "no watch is left to run: {:?}", end.effects());
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
     assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);

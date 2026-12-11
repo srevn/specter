@@ -906,7 +906,8 @@ mod tests {
     use crate::input::Input;
     use crate::output::StepOutput;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, first_attached_sub, refused,
+        DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, first_attached_sub, probe_response,
+        refused,
     };
     use crate::watch::WatchOp;
     use specter_core::testkit::{dir_snapshot, proven, single_exec_program};
@@ -1043,9 +1044,7 @@ mod tests {
         let now = harness.now();
         let mut engine = harness.into_engine();
 
-        let response =
-            ProbeResponse { owner: seed.owner(), correlation: seed.correlation(), outcome };
-        let out = engine.step(Input::ProbeResponse(response), now);
+        let out = engine.step(probe_response(&seed, outcome), now);
 
         let asked: Vec<(ResourceId, Arc<Path>)> = out
             .watch_ops

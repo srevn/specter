@@ -12,7 +12,7 @@ pub mod harness;
 #[cfg(test)]
 mod step;
 
-pub use harness::{Disk, DiskWatcher, Harness};
+pub use harness::{Disk, DiskWatcher, Harness, probe_response};
 #[cfg(test)]
 pub(crate) use step::{
     Verify, anchor_dir, answer_probe, attach, attach_discovery, attach_request, attach_returning,

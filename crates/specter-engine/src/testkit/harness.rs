@@ -167,10 +167,8 @@ impl Harness {
     /// from the first: the engine's answer to that is a line. Panics where the watch has no read in
     /// flight.
     pub fn answer(&mut self, watch: &str, outcome: ProbeOutcome) -> StepOutput {
-        let request = self.request(watch);
-        let response =
-            ProbeResponse { owner: request.owner(), correlation: request.correlation(), outcome };
-        self.step(Input::ProbeResponse(response))
+        let response = probe_response(self.request(watch), outcome);
+        self.step(response)
     }
 
     /// The watch's burst driven to its end over the disk: its read in flight answered from the disk,
@@ -238,6 +236,14 @@ impl Drop for Harness {
     fn drop(&mut self) {
         let _ = self.engine.cancel_all_probes();
     }
+}
+
+/// The prober's answer to `read`, a request the test holds, where [`Harness::answer`] answers the
+/// read a watch's name finds in flight.
+#[must_use]
+pub const fn probe_response(read: &ProbeRequest, outcome: ProbeOutcome) -> Input {
+    let response = ProbeResponse { owner: read.owner(), correlation: read.correlation(), outcome };
+    Input::ProbeResponse(response)
 }
 
 /// A watcher that answers each ask from a stated disk, as a kernel answers a bind.

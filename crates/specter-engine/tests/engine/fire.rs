@@ -6,11 +6,13 @@ use super::{chains, path, undischarged};
 use specter_core::testkit::empty_program;
 use specter_core::{
     Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, Failures, FsEvent, ProbeResponse, ReapTrigger, RunEnd, SpawnSpec,
-    StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
-    TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
+    EffectScope, EffectTarget, Failures, FsEvent, ReapTrigger, RunEnd, SpawnSpec, StateLabel,
+    SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination, TreeSnapshot,
+    WatchState, WindowAccount, WindowTrigger,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
+};
 use specter_engine::{Input, StepOutput, WatchReaction};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -200,12 +202,7 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("test").state(harness.now()), looking);
 
-    let late = ProbeResponse {
-        owner: rebase.owner(),
-        correlation: rebase.correlation(),
-        outcome: harness.disk().probe(&rebase),
-    };
-    let stale = harness.step(Input::ProbeResponse(late));
+    let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
     let line =
         Diagnostic::StaleProbeResponse { owner: rebase.owner(), correlation: rebase.correlation() };
     assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
@@ -441,12 +438,8 @@ fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
 
-    let answer = ProbeResponse {
-        owner: rebase.owner(),
-        correlation: rebase.correlation(),
-        outcome: undischarged(&harness, &rebase, ["/src/locked"]),
-    };
-    let end = harness.step(Input::ProbeResponse(answer));
+    let outcome = undischarged(&harness, &rebase, ["/src/locked"]);
+    let end = harness.step(probe_response(&rebase, outcome));
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
     assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
     assert_eq!(harness.engine().active_profile_count(), 0);

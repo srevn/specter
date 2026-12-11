@@ -5,10 +5,9 @@
 use super::path;
 use specter_core::{
     Baseline, ClassSet, Departure, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, ProbeRequest,
-    ProbeResponse, StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WatchState,
+    StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WatchState,
 };
-use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, anchor_request, probe_response};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -207,12 +206,7 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
     let look = harness.request("mid-verify").correlation();
     assert_ne!(look, cancelled.correlation(), "the look is a read of its own");
 
-    let late = ProbeResponse {
-        owner: cancelled.owner(),
-        correlation: cancelled.correlation(),
-        outcome: harness.disk().probe(&cancelled),
-    };
-    let stale = harness.step(Input::ProbeResponse(late));
+    let stale = harness.step(probe_response(&cancelled, harness.disk().probe(&cancelled)));
     let line = Diagnostic::StaleProbeResponse {
         owner: cancelled.owner(),
         correlation: cancelled.correlation(),

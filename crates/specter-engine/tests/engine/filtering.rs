@@ -5,11 +5,13 @@
 use super::path;
 use specter_core::{
     ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, ProbeFailure,
-    ProbeOutcome, ProbeRequest, ProbeResponse, ReapTrigger, StateLabel, SubAttachAnchor,
-    SubAttachRequest, SubtreeScan, WatchState,
+    ProbeOutcome, ProbeRequest, ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest,
+    SubtreeScan, WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response,
+};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -274,12 +276,7 @@ fn standard_vanished_after_detach_reaps_and_lets_every_watch_go() {
     let (mut harness, read) = detached_mid_read();
     harness.disk_mut().remove("/src");
 
-    let answer = ProbeResponse {
-        owner: read.owner(),
-        correlation: read.correlation(),
-        outcome: harness.disk().probe(&read),
-    };
-    let end = harness.step(Input::ProbeResponse(answer));
+    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
 
     let reaped =
         Diagnostic::ProfileReaped { profile: read.owner(), via: ReapTrigger::DeferredFromBurst };
@@ -294,12 +291,8 @@ fn standard_vanished_after_detach_reaps_and_lets_every_watch_go() {
 fn standard_failed_after_detach_reaps_and_lets_every_watch_go() {
     let (mut harness, read) = detached_mid_read();
 
-    let answer = ProbeResponse {
-        owner: read.owner(),
-        correlation: read.correlation(),
-        outcome: ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-    };
-    let end = harness.step(Input::ProbeResponse(answer));
+    let outcome = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+    let end = harness.step(probe_response(&read, outcome));
 
     let reaped =
         Diagnostic::ProfileReaped { profile: read.owner(), via: ReapTrigger::DeferredFromBurst };
@@ -417,12 +410,7 @@ fn one_profiles_reap_leaves_the_other_its_watches() {
     harness.disk_mut().remove("/src");
     let asked = harness.watcher().asks().len();
 
-    let answer = ProbeResponse {
-        owner: read.owner(),
-        correlation: read.correlation(),
-        outcome: harness.disk().probe(&read),
-    };
-    let end = harness.step(Input::ProbeResponse(answer));
+    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
 
     let reaped =
         Diagnostic::ProfileReaped { profile: read.owner(), via: ReapTrigger::DeferredFromBurst };
