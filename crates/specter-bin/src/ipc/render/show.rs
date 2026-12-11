@@ -1014,15 +1014,15 @@ mod tests {
     /// `Disabled` arm renders a one-liner naming the source.
     #[test]
     fn show_human_disabled_renders_source() {
-        let resource =
+        let response =
             ShowResponse::Disabled { name: "paused".into(), source: DisabledSource::Runtime };
         let mut out = String::new();
-        render(&mut out, &resource, Styler::Plain);
+        render(&mut out, &response, Styler::Plain);
         assert_eq!(out, "paused: disabled (runtime)\n");
 
-        let resource2 = ShowResponse::Disabled { name: "off".into(), source: DisabledSource::Toml };
+        let response = ShowResponse::Disabled { name: "off".into(), source: DisabledSource::Toml };
         let mut buf = String::new();
-        render(&mut buf, &resource2, Styler::Plain);
+        render(&mut buf, &response, Styler::Plain);
         assert_eq!(buf, "off: disabled (toml)\n");
     }
 
@@ -1030,9 +1030,9 @@ mod tests {
     /// TOML) for the operator.
     #[test]
     fn show_human_unknown_renders_helpful_message() {
-        let resource = ShowResponse::Unknown { name: "ghost".into() };
+        let response = ShowResponse::Unknown { name: "ghost".into() };
         let mut out = String::new();
-        render(&mut out, &resource, Styler::Plain);
+        render(&mut out, &response, Styler::Plain);
         assert!(out.contains("ghost"));
         assert!(out.contains("unknown"), "Unknown arm carries the 'unknown' keyword: {out}");
         assert!(

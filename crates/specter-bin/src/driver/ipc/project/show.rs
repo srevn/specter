@@ -138,7 +138,7 @@ mod tests {
         let config = config_from_watches(&[("watched", temp_dir.path().to_str().unwrap(), true)]);
         let guard = EngineGuard::wrap(engine_with(&config));
 
-        let resource = show(
+        let response = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -146,7 +146,7 @@ mod tests {
             "watched",
             Instant::now(),
         );
-        match resource {
+        match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "watched");
                 assert!(details.minted_by.is_none(), "static Sub has no minted_by");
@@ -179,10 +179,10 @@ mod tests {
         let (engine, config, _, at) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
         let guard = EngineGuard::wrap(engine);
         let driver_state = fresh_state();
-        let resource =
+        let response =
             show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", Instant::now());
-        let ShowResponse::Active(details) = resource else {
-            panic!("expected Active, got {resource:?}")
+        let ShowResponse::Active(details) = response else {
+            panic!("expected Active, got {response:?}")
         };
         let WireReaction::Spawn { last_run, .. } = details.reaction else {
             panic!("a static watch projects Spawn")
@@ -203,9 +203,9 @@ mod tests {
         let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, ended);
         let guard = EngineGuard::wrap(engine);
         let driver_state = fresh_state();
-        let resource = show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", ended);
-        let ShowResponse::Active(details) = resource else {
-            panic!("expected Active, got {resource:?}")
+        let response = show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", ended);
+        let ShowResponse::Active(details) = response else {
+            panic!("expected Active, got {response:?}")
         };
         let WireReaction::Spawn { last_fired_at, absorb, .. } = details.reaction else {
             panic!("a static watch projects Spawn")
@@ -223,7 +223,7 @@ mod tests {
         let engine = Engine::new();
         let mut disabled = BTreeSet::new();
         disabled.insert(CompactString::const_new("paused"));
-        let resource = show(
+        let response = show(
             &engine,
             &fresh_state(),
             &disabled,
@@ -231,7 +231,7 @@ mod tests {
             "paused",
             Instant::now(),
         );
-        match resource {
+        match response {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "paused");
                 assert_eq!(source, DisabledSource::Runtime);
@@ -246,7 +246,7 @@ mod tests {
     fn show_toml_disabled() {
         let config = config_from_watches(&[("off_by_toml", "/tmp/foo", false)]);
         let guard = EngineGuard::wrap(engine_with(&config)); // disabled ⇒ not attached
-        let resource = show(
+        let response = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -254,7 +254,7 @@ mod tests {
             "off_by_toml",
             Instant::now(),
         );
-        match resource {
+        match response {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "off_by_toml");
                 assert_eq!(source, DisabledSource::Toml);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn show_unknown_for_typo() {
         let engine = Engine::new();
-        let resource = show(
+        let response = show(
             &engine,
             &fresh_state(),
             &BTreeSet::new(),
@@ -276,7 +276,7 @@ mod tests {
             "ghost",
             Instant::now(),
         );
-        match resource {
+        match response {
             ShowResponse::Unknown { name } => assert_eq!(name, "ghost"),
             other => panic!("expected Unknown, got {other:?}"),
         }
@@ -295,10 +295,10 @@ mod tests {
         // the engine's detach.
         disabled.insert(CompactString::const_new("engaged"));
 
-        let resource =
+        let response =
             show(guard.engine(), &fresh_state(), &disabled, &config, "engaged", Instant::now());
         assert!(
-            matches!(resource, ShowResponse::Active(_)),
+            matches!(response, ShowResponse::Active(_)),
             "engine row wins precedence over the runtime-disabled set",
         );
     }
@@ -361,7 +361,7 @@ mod tests {
         let template = engine.watch("disc").expect("the dynamic watch").id();
         let guard = EngineGuard::wrap(engine);
 
-        let resource = show(
+        let response = show(
             guard.engine(),
             &fresh_state(),
             &BTreeSet::new(),
@@ -369,8 +369,8 @@ mod tests {
             "disc@/srv/a",
             Instant::now(),
         );
-        let ShowResponse::Active(details) = resource else {
-            panic!("expected Active, got {resource:?}")
+        let ShowResponse::Active(details) = response else {
+            panic!("expected Active, got {response:?}")
         };
         assert_eq!((details.sub, details.minted_by), (minted, Some(template)));
         assert!(
@@ -399,9 +399,9 @@ mod tests {
             "fixture lowered to a template (load-bearing precondition)",
         );
 
-        let resource =
+        let response =
             show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "disc", Instant::now());
-        match resource {
+        match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "disc");
                 assert!(details.minted_by.is_none(), "a template is operator-declared, not minted");
