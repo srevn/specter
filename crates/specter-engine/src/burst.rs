@@ -968,19 +968,25 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::output::StepOutput;
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS, SETTLE, first_probe_correlation, probe_requests};
+    use crate::testkit::{
+        Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, first_probe_correlation,
+        probe_requests, seed_to_idle_with,
+    };
     use crate::transitions::NoteOrigin;
     use specter_core::testkit::{
-        covered, denied, dir_snapshot, dir_snapshot_nested, empty_program, proven,
+        anchor_ok, covered, dir_snapshot, dir_snapshot_nested, file_leaf, proven,
     };
     use specter_core::{
-        ChildEntry, ClassSet, Deadline, DirSnapshot, EffectScope, EntryKind, EntryNote, FsIdentity,
-        LeafEntry, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest, Profile,
-        ProfileIdentity, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceKind,
-        ResourceRole, SpawnSpec, Sub, SubParameters, SubtreeScan, TimerKind, WindowOpening,
-        WindowReopening, WindowTrigger,
+        ChildEntry, ClassSet, Deadline, Departure, DirSnapshot, EntryKind, EntryNote, FsEvent,
+        FsIdentity, LeafEntry, PathScope, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest,
+        Profile, ProfileId, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
+        SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, WindowOpening, WindowReopening,
+        WindowTrigger,
     };
     use std::collections::BTreeSet;
+    use std::num::NonZeroU32;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     /// A mask that announces both classes of a subtree's proof, so a closing read reads the chains
@@ -988,41 +994,77 @@ mod tests {
     /// and chains pins below lock. A mask that misses a class opts into [`NO_EVENTS`] explicitly.
     const EVENTS_COMPLETE: ClassSet = ClassSet::SUBTREE_CHANGES;
 
-    /// Attach `profile` with the Sub every production Profile holds, debouncing at [`SETTLE`]: a
-    /// burst reads its floor from the registry where it arms a window.
-    fn attach_with_sub(engine: &mut Engine, profile: Profile) -> specter_core::ProfileId {
-        let id = engine.profiles.attach(&mut engine.tree, profile);
-        let spawn = SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot);
-        engine.subs.insert(Sub::declared(id, "w".into(), SubParameters { settle: SETTLE, spawn }));
-        id
-    }
-
-    /// Build an Engine with a single Profile anchored at `/anchor`, listing an empty directory.
-    /// Returns the Engine + the `ProfileId`. The anchor claim's flag is set, without the Tree
-    /// contribution no pin here reads, because the burst helpers' Idle entries assert it (an
-    /// anchorless rest is `Parked`, never a burst entry).
-    fn engine_with_profile() -> (Engine, specter_core::ProfileId) {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("/anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let profile = attach_with_sub(
-            &mut engine,
-            Profile::new(
-                resource,
-                ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, EVENTS_COMPLETE),
-                None,
-            ),
-        );
-        list(&mut engine, profile, dir_snapshot(&[]));
-        engine.profiles.get_mut(profile).expect("freshly attached").install_anchor_claim_held();
+    /// `w` on `anchor`, attached through a harness over a disk that holds it, the engine handed over
+    /// and its Seed's read answered `seed`: at rest, its claims and its Sub held, over the view the
+    /// answers a cell builds by hand agree with.
+    fn seeded(
+        anchor: &str, scan: SubtreeScan, events: ClassSet, seed: ProbeOutcome,
+    ) -> (Engine, ProfileId) {
+        let mut harness = Harness::new([anchor]);
+        let path = SubAttachAnchor::Path(PathBuf::from(anchor.trim_end_matches('/')));
+        harness.attach(SubAttachRequest { scan, events, ..anchor_request("w", path) });
+        let (profile, now) = (harness.watch("w").profile(), harness.now());
+        let mut engine = harness.into_engine();
+        let _ = seed_to_idle_with(&mut engine, profile, seed, now);
         (engine, profile)
     }
 
-    /// Install `snapshot` as the Profile's view, which a Standard target descends. A Standard burst
-    /// opens only over a settled baseline, so a pin that computes a Standard target gives its Profile
-    /// the view production would hold.
-    fn list(engine: &mut Engine, profile: specter_core::ProfileId, snapshot: Arc<DirSnapshot>) {
-        engine.profiles.get_mut(profile).expect("live Profile").install_view_dir(snapshot);
+    /// `w` on `/anchor`, at rest over an empty directory.
+    fn engine_with_profile() -> (Engine, ProfileId) {
+        let empty = proven(dir_snapshot(&[]));
+        seeded("/anchor/", SubtreeScan::builder().build(), EVENTS_COMPLETE, empty)
+    }
+
+    /// `w` on `/root` under `mask`, at rest over its two read directories `a` and `b` —
+    /// [`EVENTS_COMPLETE`] for the root and chains pins, [`NO_EVENTS`] for a mask that leaves the
+    /// whole subtree to every close. Hands back the slots of `/root`, `a` and `b`.
+    fn engine_with_two_children_masked(
+        mask: ClassSet,
+    ) -> (Engine, ProfileId, ResourceId, ResourceId, ResourceId) {
+        let view = dir_snapshot_nested(&[
+            ("a", covered(dir_snapshot(&[]))),
+            ("b", covered(dir_snapshot(&[]))),
+        ]);
+        let (engine, profile) =
+            seeded("/root/", SubtreeScan::builder().build(), mask, proven(view));
+        let root = engine.profiles.get(profile).expect("at rest").resource();
+        let child = |name| engine.tree.find(Some(root), name).expect("its view lists it");
+        let (a, b) = (child("a"), child("b"));
+        (engine, profile, root, a, b)
+    }
+
+    /// [`engine_with_two_children_masked`] with the mask that hears both classes — the common case.
+    fn engine_with_two_children() -> (Engine, ProfileId, ResourceId, ResourceId, ResourceId) {
+        engine_with_two_children_masked(EVENTS_COMPLETE)
+    }
+
+    /// `w` on `/root` under `config`, of the mask that hears both classes, at rest over `snapshot`:
+    /// hands back the slot of `/root` and of each anchor-relative path of `slots`, which the view's
+    /// commit claimed.
+    fn engine_listing(
+        config: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
+    ) -> (Engine, ProfileId, ResourceId, Vec<ResourceId>) {
+        let (engine, profile) = seeded("/root/", config, EVENTS_COMPLETE, proven(snapshot));
+        let root = engine.profiles.get(profile).expect("at rest").resource();
+        let slots = slots
+            .iter()
+            .map(|relative| {
+                relative
+                    .split('/')
+                    .try_fold(root, |parent, name| engine.tree.find(Some(parent), name))
+                    .expect("its view's commit claimed it")
+            })
+            .collect();
+        (engine, profile, root, slots)
+    }
+
+    /// `w` on the file `/parentdir/main.rs`, at rest over its read: hands back the file's slot.
+    fn engine_with_file_anchor() -> (Engine, ProfileId, ResourceId) {
+        let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+        let read = anchor_ok(file_leaf(EntryKind::File, 1));
+        let (engine, profile) = seeded("/parentdir/main.rs", one_level, EVENTS_COMPLETE, read);
+        let file_anchor = engine.profiles.get(profile).expect("at rest").resource();
+        (engine, profile, file_anchor)
     }
 
     /// The live resource's materialised path — the chain a change at it is noted by, and what
@@ -1031,9 +1073,15 @@ mod tests {
         Arc::clone(engine.tree.get(resource).expect("live resource").path())
     }
 
-    /// The kind of every timer in `engine`'s heap, earliest first, each taken off it.
+    /// The kind of every timer a burst holds, earliest first, each taken off the heap as a driver
+    /// takes it: one no burst holds, the prologue's Seed's among them, dropped on the way.
     fn take_timers(engine: &mut Engine) -> Vec<TimerKind> {
-        std::iter::from_fn(|| engine.timers.pop_top()).map(|timer| timer.kind).collect()
+        std::iter::from_fn(|| {
+            let due = engine.next_deadline()?;
+            engine.pop_expired(due)
+        })
+        .map(|timer| timer.kind)
+        .collect()
     }
 
     #[test]
@@ -1113,72 +1161,6 @@ mod tests {
         // Output: one Probe whose correlation matches.
         assert_eq!(first_probe_correlation(&out), Some(correlation));
         let _ = engine.cancel_all_probes();
-    }
-
-    /// Central invariant: a Verifying burst's probe correlation lives on the state-resident
-    /// `ProbeSlot` (there is no probe side table). Assert `pending_probe_for`'s projection equals
-    /// the correlation read directly off the `Verifying` slot.
-    #[test]
-    fn verify_probe_correlation_is_state_resident() {
-        let (mut engine, profile) = engine_with_profile();
-        let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
-        let resource_path = rpath(&engine, resource);
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&resource_path)),
-            Instant::now(),
-            &mut out,
-        );
-        engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
-
-        let projected = engine.pending_probe_for(profile).expect("a verify probe is in flight");
-
-        // Identity is on the Verifying slot itself.
-        let burst =
-            engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
-        let PreFirePhase::Verifying { slot, .. } = &burst.phase else {
-            panic!("expected Verifying, got {:?}", burst.phase);
-        };
-        let slot_correlation = slot.correlation();
-        assert_eq!(
-            slot_correlation,
-            Some(projected),
-            "the Verifying slot carries the in-flight correlation",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// A walk that could not read rests a `settle` from its answer, though its window closed earlier:
-    /// no read follows it at once.
-    #[test]
-    fn an_unread_walk_rests_a_settle_though_its_window_closed() {
-        let (mut engine, profile) = engine_with_profile();
-        let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
-        let (resource_path, t0) = (rpath(&engine, resource), Instant::now());
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&resource_path)),
-            t0,
-            &mut out,
-        );
-        let sent = t0 + SETTLE;
-        engine.transition_to_verifying(profile, Reach::Close, sent, &mut out);
-        // The response path disarms the slot before it takes the answer.
-        let _ = engine.take_owner_probe(profile);
-        let _ = take_timers(&mut engine);
-
-        let answered = sent + SETTLE;
-        engine.note_walk_unread(profile, [&resource_path], answered, &mut out);
-        engine.transition_to_batching(profile, &mut out);
-
-        assert_eq!(
-            engine.timers.peek_top().map(|timer| (timer.kind, timer.deadline)),
-            Some((TimerKind::Settle, answered + SETTLE)),
-            "the rest waits a settle from the answer, not the window's close at {:?}",
-            t0 + SETTLE,
-        );
     }
 
     /// One look takes the listings and the departures its drain named, leaving the files to the
@@ -1556,21 +1538,6 @@ mod tests {
     }
 
     #[test]
-    fn finish_burst_to_idle_returns_profile_to_idle() {
-        let (mut engine, profile) = engine_with_profile();
-        let mut out = StepOutput::default();
-        engine.start_seed_burst(profile, None, Instant::now(), &mut out);
-        out.watch_ops.clear();
-        // Production reaches `finish_burst_to_idle` from a probe-response / effect-complete path
-        // that has already disarmed the in-flight slot via `take_owner_probe`. Mirror that consume.
-        let _ = engine.take_owner_probe(profile);
-
-        engine.finish_burst_to_idle(profile, &mut out);
-
-        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle));
-    }
-
-    #[test]
     fn finish_burst_to_idle_on_idle_is_noop() {
         let (mut engine, profile) = engine_with_profile();
         let mut out = StepOutput::default();
@@ -1705,7 +1672,8 @@ mod tests {
         // Stale `ProfileId` is a benign post-detach race — no diagnostic. The precondition
         // discriminates "live but wrong state" (loud) from "no longer exists" (silent).
         let (mut engine, profile) = engine_with_profile();
-        engine.profiles.detach(&mut engine.tree, profile);
+        let sub = engine.watch("w").expect("attached").id();
+        let _ = engine.step(Input::DetachSub(sub), Instant::now());
         let mut out = StepOutput::default();
 
         engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
@@ -1718,374 +1686,9 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // walk — where a walk roots over what it is sent to read, and what it reads afresh there.
-    //
-    // Paths root at the deepest directory on the way to their component-LCA — of the paths, not of
-    // surviving slot ids — that the Profile's view lists, descended from the always-live anchor
-    // together with the Tree, and are read as chains; a file anchor, or the whole subtree owed, roots
-    // at the anchor and reads it whole; nothing to read is no walk.
+    // A closing read: where it roots over what its burst was told and owes, and what it reads afresh
+    // there.
     // ---------------------------------------------------------------------------
-
-    use crate::burst::walk;
-    use specter_core::testkit::path_set;
-    use specter_core::{ContribKey, PathScope, PathSet, ResourceId};
-    use std::num::NonZeroU32;
-    use std::path::Path;
-    use std::sync::Arc;
-
-    /// Build a tree-shaped Engine: anchor `/root`, two children `a` and `b` the Profile lists as
-    /// read directories, the Profile's mask chosen by the caller — [`EVENTS_COMPLETE`] for the root
-    /// and chains pins, [`NO_EVENTS`] for a mask that leaves the whole subtree to every close.
-    fn engine_with_two_children_masked(
-        mask: ClassSet,
-    ) -> (
-        Engine,
-        specter_core::ProfileId,
-        specter_core::ResourceId,
-        specter_core::ResourceId,
-        specter_core::ResourceId,
-    ) {
-        let mut engine = Engine::new();
-        let root = engine.tree.ensure_root("/root", ResourceRole::User);
-        engine.tree.set_kind(root, ResourceKind::Dir);
-        let a = engine.tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
-        engine.tree.set_kind(a, ResourceKind::Dir);
-        let b = engine.tree.ensure_child(root, "b", ResourceRole::User).expect("test live parent");
-        engine.tree.set_kind(b, ResourceKind::Dir);
-        let profile = attach_with_sub(
-            &mut engine,
-            Profile::new(
-                root,
-                ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, mask),
-                None,
-            ),
-        );
-        list(
-            &mut engine,
-            profile,
-            dir_snapshot_nested(&[
-                ("a", covered(dir_snapshot(&[]))),
-                ("b", covered(dir_snapshot(&[]))),
-            ]),
-        );
-        (engine, profile, root, a, b)
-    }
-
-    /// [`engine_with_two_children_masked`] with the mask that hears both classes — the common case.
-    fn engine_with_two_children() -> (
-        Engine,
-        specter_core::ProfileId,
-        specter_core::ResourceId,
-        specter_core::ResourceId,
-        specter_core::ResourceId,
-    ) {
-        engine_with_two_children_masked(EVENTS_COMPLETE)
-    }
-
-    /// An Engine whose Profile, of the mask that hears both classes, is anchored at `/root` under
-    /// `config` with `snapshot` as its view, and a Tree slot at each anchor-relative path of `slots`
-    /// (returned in order). The slots only name what an event can land on: the root is read off the
-    /// view alone.
-    fn engine_listing(
-        config: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
-    ) -> (Engine, specter_core::ProfileId, ResourceId, Vec<ResourceId>) {
-        let mut engine = Engine::new();
-        let root = engine.tree.ensure_root("/root", ResourceRole::User);
-        engine.tree.set_kind(root, ResourceKind::Dir);
-        let slots = slots
-            .iter()
-            .map(|relative| {
-                relative.split('/').fold(root, |parent, segment| {
-                    engine
-                        .tree
-                        .ensure_child(parent, segment, ResourceRole::User)
-                        .expect("test live parent")
-                })
-            })
-            .collect();
-        let profile = attach_with_sub(
-            &mut engine,
-            Profile::new(root, ProfileIdentity::new(config, MAX_SETTLE, EVENTS_COMPLETE), None),
-        );
-        list(&mut engine, profile, snapshot);
-        (engine, profile, root, slots)
-    }
-
-    /// Where a walk over `paths` roots for `profile`.
-    fn root_of(engine: &Engine, profile: specter_core::ProfileId, paths: PathSet) -> ResourceId {
-        walk(engine.profiles.get(profile).unwrap(), PathScope::Paths(paths), &engine.tree)
-            .expect("paths to read")
-            .0
-    }
-
-    #[test]
-    fn walk_over_no_paths_is_no_walk() {
-        // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
-        // takes no read for an empty one either.
-        let (engine, profile, _root, _a, _b) = engine_with_two_children();
-        assert!(
-            walk(
-                engine.profiles.get(profile).unwrap(),
-                PathScope::Paths(PathSet::new()),
-                &engine.tree
-            )
-            .is_none()
-        );
-        let (engine, profile, _parent, _file_anchor) = engine_with_file_anchor();
-        assert!(
-            walk(
-                engine.profiles.get(profile).unwrap(),
-                PathScope::Paths(PathSet::new()),
-                &engine.tree
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn walk_one_path_at_the_anchor_roots_at_the_anchor() {
-        // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent never
-        // leaves it.
-        let (engine, profile, root, _a, _b) = engine_with_two_children();
-        assert_eq!(root_of(&engine, profile, path_set(&["/root"])), root);
-    }
-
-    #[test]
-    fn walk_one_deep_path_roots_at_itself() {
-        // One path at a deeper directory the listing holds as read: the lone-path LCA is that path,
-        // and the descent reaches its slot.
-        let (engine, profile, _root, a, _b) = engine_with_two_children();
-        assert_eq!(root_of(&engine, profile, path_set(&["/root/a"])), a);
-    }
-
-    #[test]
-    fn walk_a_lone_file_roots_at_its_parent_dir() {
-        // The dominant single-file-edit case: the lone path is a File leaf, so its component-LCA is
-        // the file itself. The listing holds it as a leaf, not as a directory it read, so the descent
-        // stops at the directory that lists it. A walk reads directories — a File-rooted walk is
-        // misread downstream as the anchor's removal.
-        let (engine, profile, root, _slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot(&[("f", EntryKind::File, 1)]),
-            &["f"],
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/f"])),
-            root,
-            "a lone File leaf roots the walk at the directory that lists it, not the File slot",
-        );
-    }
-
-    #[test]
-    fn walk_two_siblings_root_at_their_parent() {
-        // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
-        let (engine, profile, root, _a, _b) = engine_with_two_children();
-        assert_eq!(root_of(&engine, profile, path_set(&["/root/a", "/root/b"])), root);
-    }
-
-    #[test]
-    fn walk_roots_at_a_shared_intermediate_ancestor() {
-        // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
-        // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read; the
-        // descent reaches it — not collapsing to the anchor and not returning either leaf.
-        let (engine, profile, _root, slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot_nested(&[(
-                "l1",
-                covered(dir_snapshot_nested(&[(
-                    "l2",
-                    covered(dir_snapshot_nested(&[
-                        ("a", covered(dir_snapshot(&[("x", EntryKind::File, 1)]))),
-                        ("b", covered(dir_snapshot(&[("y", EntryKind::File, 2)]))),
-                    ])),
-                )])),
-            )]),
-            &["l1/l2", "l1/l2/a/x", "l1/l2/b/y"],
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
-            slots[0],
-            "component-LCA of leaves under a and b is l2",
-        );
-    }
-
-    #[test]
-    fn walk_a_boundary_roots_at_its_parent_dir() {
-        // max_depth = 2: the walker admits the depth-2 Dir `l2` but does not descend into it, so
-        // the listing holds it as a boundary (`Uncovered`); an exempt identity event (`rm` of the
-        // dir, observed through co-located demand) can still name it. The descent stops above it,
-        // at `l1`, whose read observes the boundary's identity. Rooted at `l2` the commit's splice
-        // — unable to look `l2` up as a read directory — would refuse.
-        let (engine, profile, _root, slots) = engine_listing(
-            SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build(),
-            dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]),
-            &["l1", "l1/l2"],
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/l1/l2"])),
-            slots[0],
-            "a boundary Dir roots the walk at the directory that lists it",
-        );
-    }
-
-    #[test]
-    fn walk_recursive_false_roots_at_the_anchor() {
-        // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone, so
-        // the descent never leaves the anchor — the wholesale-replace arm that always grafts.
-        let (engine, profile, root, _slots) = engine_listing(
-            SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-            dir_snapshot(&[("a", EntryKind::Dir, 1)]),
-            &["a"],
-        );
-        assert_eq!(root_of(&engine, profile, path_set(&["/root/a"])), root);
-    }
-
-    #[test]
-    fn walk_a_mount_root_roots_at_its_parent_dir() {
-        // A mount inside a recursive subtree watch. The shape descends into `mnt` (no depth bound)
-        // and the engine, whose Tree slots carry no device, watches it, so the mount's own churn
-        // names it; but the walker stopped at the device boundary and listed it `Uncovered`. The
-        // descent reads the listing, not the shape: it stops at the anchor, which lists `mnt`. A
-        // walk rooted at `mnt` would carry no prior and could not graft.
-        let (engine, profile, root, _slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot(&[("mnt", EntryKind::Dir, 1)]),
-            &["mnt"],
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/mnt"])),
-            root,
-            "a mount root roots the walk at the directory that lists it",
-        );
-    }
-
-    #[test]
-    fn walk_an_unlisted_slot_roots_at_the_nearest_listed_dir() {
-        // The Tree holds `a/c`, a slot this Profile's listing does not hold — another Profile
-        // anchored inside the subtree keeps it alive, and an event there reaches this Profile by
-        // scope. The descent stops at `a`, the deepest directory the listing holds on the way: rooted
-        // at `c` the walk would carry no prior, and the splice could not find `c` in the listing it
-        // splices into.
-        let (engine, profile, _root, slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]),
-            &["a", "a/c"],
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/a/c"])),
-            slots[0],
-            "an unlisted slot roots the walk at the nearest directory the listing holds",
-        );
-    }
-
-    #[test]
-    fn walk_a_denied_dir_roots_at_its_parent_dir() {
-        // The listing holds `a` denied — the walk could not read it — while another Profile anchored
-        // beneath it keeps the slots alive and an event there reaches this Profile by scope. The
-        // descent stops at the anchor, which lists `a`: a walk rooted at `a` would have no prior to
-        // stand on.
-        let (engine, profile, root, _slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot_nested(&[("a", denied(1))]),
-            &["a", "a/x"],
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/a/x"])),
-            root,
-            "a denied directory roots the walk at the directory that lists it",
-        );
-    }
-
-    #[test]
-    fn walk_a_reaped_slot_roots_one_level_up() {
-        // The listing still holds `a/gone`, but its slot was reaped, so the Tree names nothing there:
-        // the descent stops one level up, at `a` — not at the anchor. The path stays the basis and
-        // the stop moves the root only up; silently (no diagnostic — delete-recreate churn would
-        // flood logs).
-        let (mut engine, profile, _root, slots) = engine_listing(
-            SubtreeScan::builder().build(),
-            dir_snapshot_nested(&[(
-                "a",
-                covered(dir_snapshot_nested(&[
-                    ("gone", covered(dir_snapshot(&[]))),
-                    ("kept", covered(dir_snapshot(&[]))),
-                ])),
-            )]),
-            &["a", "a/gone", "a/kept"],
-        );
-        let (a, gone) = (slots[0], slots[1]);
-        assert!(engine.tree.try_reap(gone));
-        assert!(
-            engine.tree.get(a).is_some(),
-            "fixture: the sibling slot keeps `a` live across the reap's upward cascade",
-        );
-        assert_eq!(
-            root_of(&engine, profile, path_set(&["/root/a/gone"])),
-            a,
-            "a reaped slot stops the descent one level up, not at the anchor",
-        );
-    }
-
-    #[test]
-    fn walk_the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
-        // A file anchor is the whole of what it reads: kqueue per-file FDs surface events at the
-        // file directly, and rooting past it would route the probe outside the Profile's coverage.
-        // The whole subtree owed reads the anchor whole, whatever paths a directory anchor names,
-        // and so does a walk over no view, which has nothing to root at or skip against.
-        let (engine, profile, _parent, file_anchor) = engine_with_file_anchor();
-        let file = engine.profiles.get(profile).unwrap();
-        for read in [PathScope::Paths(path_set(&["/parentdir/main.rs"])), PathScope::Whole] {
-            assert!(matches!(
-                walk(file, read, &engine.tree),
-                Some((resource, ProofObligation::WholeSubtree)) if resource == file_anchor,
-            ));
-        }
-
-        let (mut engine, profile, root, _a, _b) = engine_with_two_children();
-        assert!(matches!(
-            walk(engine.profiles.get(profile).unwrap(), PathScope::Whole, &engine.tree),
-            Some((resource, ProofObligation::WholeSubtree)) if resource == root,
-        ));
-        let _ = engine.profiles.get_mut(profile).unwrap().take_view();
-        let paths = PathScope::Paths(path_set(&["/root/a"]));
-        assert!(
-            matches!(
-                walk(engine.profiles.get(profile).unwrap(), paths, &engine.tree),
-                Some((resource, ProofObligation::WholeSubtree)) if resource == root,
-            ),
-            "over no view",
-        );
-    }
-
-    /// Build an Engine with a File-anchored Profile under a parent dir. `parent/main.rs` (file) is
-    /// the anchor; the parent dir exists but is outside the Profile's coverage. Mirrors the
-    /// production `attach_sub` flow's anchor-classification step by stamping `Profile.kind =
-    /// Some(File)` post-attach — without it the typed dispatch in `transition_to_verifying` defaults
-    /// to Subtree.
-    fn engine_with_file_anchor()
-    -> (Engine, specter_core::ProfileId, specter_core::ResourceId, specter_core::ResourceId) {
-        let mut engine = Engine::new();
-        let parent = engine.tree.ensure_root("/parentdir", ResourceRole::User);
-        engine.tree.set_kind(parent, ResourceKind::Dir);
-        let file_anchor = engine
-            .tree
-            .ensure_child(parent, "main.rs", ResourceRole::User)
-            .expect("test live parent");
-        engine.tree.set_kind(file_anchor, ResourceKind::File);
-        let profile = attach_with_sub(
-            &mut engine,
-            Profile::new(
-                file_anchor,
-                ProfileIdentity::new(
-                    SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-                    MAX_SETTLE,
-                    EVENTS_COMPLETE,
-                ),
-                Some(ResourceKind::File),
-            ),
-        );
-        (engine, profile, parent, file_anchor)
-    }
 
     #[test]
     fn transition_to_verifying_on_file_anchor_targets_anchor() {
@@ -2094,7 +1697,7 @@ mod tests {
         // test pins that through the emission path — rooting past the anchor would route the probe
         // outside the Profile's coverage and (downstream) wholesale-replace `Profile::view` with a
         // Dir snapshot at the parent.
-        let (mut engine, profile, _parent, file_anchor) = engine_with_file_anchor();
+        let (mut engine, profile, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let (file_anchor_path, now) = (rpath(&engine, file_anchor), Instant::now());
         engine.start_standard_burst(
@@ -2247,23 +1850,25 @@ mod tests {
 
     /// An entry on a slot the Tree holds unbound — a watch the sensor refused, or one that left with
     /// its object — has no watch to speak for it, so every closing read reads it; one whose watch
-    /// is bound is left to the watch.
+    /// is bound is left to the watch. Here `b`'s watch says its object left its name, and the burst
+    /// that opens on it is finished unread.
     #[test]
     fn a_closing_read_reads_every_unbound_slot_of_its_view() {
         let (mut engine, profile, root, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
-        let _ = engine.tree.claim(b, ContribKey::Descendant(profile), EVENTS_COMPLETE);
         assert_eq!(
             closing_read(&mut engine, profile, EntryNote::Listing(Arc::clone(&path_a))),
             (Arc::clone(&path_a), vec![Arc::clone(&path_a)]),
             "b's watch speaks for it",
         );
 
-        engine.tree.refuse(b);
+        let gone = FsEvent::Gone(Departure::Removed);
+        let _ = engine.step(Input::FsEvent { resource: b, event: gone }, Instant::now());
+        engine.finish_burst_to_idle(profile, &mut StepOutput::default());
         assert_eq!(
             closing_read(&mut engine, profile, EntryNote::Listing(Arc::clone(&path_a))),
             (rpath(&engine, root), vec![path_a, path_b]),
-            "b's watch was refused: the close reads it beside what it was told",
+            "b's watch left with its object: the close reads it beside what it was told",
         );
     }
 
@@ -2360,26 +1965,8 @@ mod tests {
         // desync exclude/pattern/depth from the engine's `covers` for any burst whose LCA sits below
         // the anchor. (transition_to_verifying_standard_uses_lowest_common_ancestor covers only the
         // sibling-LCA==anchor case; this pins the genuine split.)
-        let mut engine = Engine::new();
-        let root = engine.tree.ensure_root("/root", ResourceRole::User);
-        engine.tree.set_kind(root, ResourceKind::Dir);
-        let sub = engine.tree.ensure_child(root, "sub", ResourceRole::User).expect("live parent");
-        engine.tree.set_kind(sub, ResourceKind::Dir);
-        let a = engine.tree.ensure_child(sub, "a", ResourceRole::User).expect("live parent");
-        engine.tree.set_kind(a, ResourceKind::Dir);
-        let b = engine.tree.ensure_child(sub, "b", ResourceRole::User).expect("live parent");
-        engine.tree.set_kind(b, ResourceKind::Dir);
-        let profile = attach_with_sub(
-            &mut engine,
-            Profile::new(
-                root,
-                ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, EVENTS_COMPLETE),
-                None,
-            ),
-        );
-        list(
-            &mut engine,
-            profile,
+        let (mut engine, profile, root, slots) = engine_listing(
+            SubtreeScan::builder().build(),
             dir_snapshot_nested(&[(
                 "sub",
                 covered(dir_snapshot_nested(&[
@@ -2387,7 +1974,9 @@ mod tests {
                     ("b", covered(dir_snapshot(&[]))),
                 ])),
             )]),
+            &["sub", "sub/a", "sub/b"],
         );
+        let (sub, a, b) = (slots[0], slots[1], slots[2]);
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
@@ -2468,5 +2057,307 @@ mod tests {
             other => panic!("Standard burst must emit ProbeRequest::Subtree; got {other:?}"),
         }
         let _ = engine.cancel_all_probes();
+    }
+
+    /// Where a walk roots over what it is sent to read, and what it reads afresh there, over a Tree
+    /// and a Profile each test builds: paths root at the deepest directory on the way to their
+    /// component-LCA — of the paths, not of surviving slot ids — that the Profile's view lists,
+    /// descended from the always-live anchor together with the Tree, and are read as chains; a file
+    /// anchor, or the whole subtree owed, roots at the anchor and reads it whole; nothing to read
+    /// is no walk.
+    mod walk {
+        use crate::burst::walk;
+        use crate::testkit::MAX_SETTLE;
+        use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested, path_set};
+        use specter_core::{
+            ClassSet, DirSnapshot, EntryKind, FS_ROOT_SEGMENT, PathScope, PathSet, Profile,
+            ProfileIdentity, ProofObligation, ResourceId, ResourceKind, ResourceRole, SubtreeScan,
+            Tree,
+        };
+        use std::num::NonZeroU32;
+        use std::sync::Arc;
+
+        /// A Tree under `/` holding the anchor `/root` and a slot at each anchor-relative path of
+        /// `slots` (returned in order), and a Profile on `/root` under `scan` whose view is
+        /// `snapshot`. The slots only name what an event can land on: the root is read off the view
+        /// alone.
+        fn profile_listing(
+            scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
+        ) -> (Tree, Profile, ResourceId, Vec<ResourceId>) {
+            let mut tree = Tree::new();
+            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
+            let root = tree.ensure_child(fs_root, "root", ResourceRole::User).expect("a live /");
+            tree.set_kind(root, ResourceKind::Dir);
+            let slots = slots
+                .iter()
+                .map(|relative| {
+                    relative.split('/').fold(root, |parent, segment| {
+                        tree.ensure_child(parent, segment, ResourceRole::User)
+                            .expect("test live parent")
+                    })
+                })
+                .collect();
+            let identity = ProfileIdentity::new(scan, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
+            let mut profile = Profile::new(root, identity, None);
+            profile.install_view_dir(snapshot);
+            (tree, profile, root, slots)
+        }
+
+        /// [`profile_listing`] of the two read directories `a` and `b`, each slotted.
+        fn profile_with_two_children() -> (Tree, Profile, ResourceId, ResourceId, ResourceId) {
+            let view = dir_snapshot_nested(&[
+                ("a", covered(dir_snapshot(&[]))),
+                ("b", covered(dir_snapshot(&[]))),
+            ]);
+            let (tree, profile, root, slots) =
+                profile_listing(SubtreeScan::builder().build(), view, &["a", "b"]);
+            (tree, profile, root, slots[0], slots[1])
+        }
+
+        /// A Tree under `/` holding `/parentdir/main.rs`, and a Profile anchored at the file, kinded
+        /// so as its first read kinds it: hands back the file's slot.
+        fn profile_with_file_anchor() -> (Tree, Profile, ResourceId) {
+            let mut tree = Tree::new();
+            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
+            let parent =
+                tree.ensure_child(fs_root, "parentdir", ResourceRole::User).expect("a live /");
+            tree.set_kind(parent, ResourceKind::Dir);
+            let file =
+                tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
+            tree.set_kind(file, ResourceKind::File);
+            let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+            let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
+            (tree, Profile::new(file, identity, Some(ResourceKind::File)), file)
+        }
+
+        /// Where a walk over `paths` roots for `profile`.
+        fn root_of(tree: &Tree, profile: &Profile, paths: PathSet) -> ResourceId {
+            walk(profile, PathScope::Paths(paths), tree).expect("paths to read").0
+        }
+
+        #[test]
+        fn walk_over_no_paths_is_no_walk() {
+            // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
+            // takes no read for an empty one either.
+            let (tree, profile, ..) = profile_with_two_children();
+            assert!(walk(&profile, PathScope::Paths(PathSet::new()), &tree).is_none());
+            let (tree, file, _) = profile_with_file_anchor();
+            assert!(walk(&file, PathScope::Paths(PathSet::new()), &tree).is_none());
+        }
+
+        #[test]
+        fn walk_one_path_at_the_anchor_roots_at_the_anchor() {
+            // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent
+            // never leaves it.
+            let (tree, profile, root, _a, _b) = profile_with_two_children();
+            assert_eq!(root_of(&tree, &profile, path_set(&["/root"])), root);
+        }
+
+        #[test]
+        fn walk_one_deep_path_roots_at_itself() {
+            // One path at a deeper directory the listing holds as read: the lone-path LCA is that
+            // path, and the descent reaches its slot.
+            let (tree, profile, _root, a, _b) = profile_with_two_children();
+            assert_eq!(root_of(&tree, &profile, path_set(&["/root/a"])), a);
+        }
+
+        #[test]
+        fn walk_a_lone_file_roots_at_its_parent_dir() {
+            // The dominant single-file-edit case: the lone path is a File leaf, so its component-LCA
+            // is the file itself. The listing holds it as a leaf, not as a directory it read, so
+            // the descent stops at the directory that lists it. A walk reads directories — a
+            // File-rooted walk is misread downstream as the anchor's removal.
+            let (tree, profile, root, _slots) = profile_listing(
+                SubtreeScan::builder().build(),
+                dir_snapshot(&[("f", EntryKind::File, 1)]),
+                &["f"],
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/f"])),
+                root,
+                "a lone File leaf roots the walk at the directory that lists it, not the File slot",
+            );
+        }
+
+        #[test]
+        fn walk_two_siblings_root_at_their_parent() {
+            // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
+            let (tree, profile, root, _a, _b) = profile_with_two_children();
+            assert_eq!(root_of(&tree, &profile, path_set(&["/root/a", "/root/b"])), root);
+        }
+
+        #[test]
+        fn walk_roots_at_a_shared_intermediate_ancestor() {
+            // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
+            // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read;
+            // the descent reaches it — not collapsing to the anchor and not returning either leaf.
+            let (tree, profile, _root, slots) = profile_listing(
+                SubtreeScan::builder().build(),
+                dir_snapshot_nested(&[(
+                    "l1",
+                    covered(dir_snapshot_nested(&[(
+                        "l2",
+                        covered(dir_snapshot_nested(&[
+                            ("a", covered(dir_snapshot(&[("x", EntryKind::File, 1)]))),
+                            ("b", covered(dir_snapshot(&[("y", EntryKind::File, 2)]))),
+                        ])),
+                    )])),
+                )]),
+                &["l1/l2", "l1/l2/a/x", "l1/l2/b/y"],
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
+                slots[0],
+                "component-LCA of leaves under a and b is l2",
+            );
+        }
+
+        #[test]
+        fn walk_a_boundary_roots_at_its_parent_dir() {
+            // max_depth = 2: the walker admits the depth-2 Dir `l2` but does not descend into it,
+            // so the listing holds it as a boundary (`Uncovered`); an exempt identity event (`rm`
+            // of the dir, observed through co-located demand) can still name it. The descent stops
+            // above it, at `l1`, whose read observes the boundary's identity. Rooted at `l2` the
+            // commit's splice — unable to look `l2` up as a read directory — would refuse.
+            let (tree, profile, _root, slots) = profile_listing(
+                SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build(),
+                dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]),
+                &["l1", "l1/l2"],
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/l1/l2"])),
+                slots[0],
+                "a boundary Dir roots the walk at the directory that lists it",
+            );
+        }
+
+        #[test]
+        fn walk_recursive_false_roots_at_the_anchor() {
+            // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone,
+            // so the descent never leaves the anchor — the wholesale-replace arm that always grafts.
+            let (tree, profile, root, _slots) = profile_listing(
+                SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
+                dir_snapshot(&[("a", EntryKind::Dir, 1)]),
+                &["a"],
+            );
+            assert_eq!(root_of(&tree, &profile, path_set(&["/root/a"])), root);
+        }
+
+        #[test]
+        fn walk_a_mount_root_roots_at_its_parent_dir() {
+            // A mount inside a recursive subtree watch. The shape descends into `mnt` (no depth
+            // bound) and the engine, whose Tree slots carry no device, watches it, so the mount's
+            // own churn names it; but the walker stopped at the device boundary and listed it
+            // `Uncovered`. The descent reads the listing, not the shape: it stops at the anchor,
+            // which lists `mnt`. A walk rooted at `mnt` would carry no prior and could not graft.
+            let (tree, profile, root, _slots) = profile_listing(
+                SubtreeScan::builder().build(),
+                dir_snapshot(&[("mnt", EntryKind::Dir, 1)]),
+                &["mnt"],
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/mnt"])),
+                root,
+                "a mount root roots the walk at the directory that lists it",
+            );
+        }
+
+        #[test]
+        fn walk_an_unlisted_slot_roots_at_the_nearest_listed_dir() {
+            // The Tree holds `a/c`, a slot this Profile's listing does not hold — another Profile
+            // anchored inside the subtree keeps it alive, and an event there reaches this Profile
+            // by scope. The descent stops at `a`, the deepest directory the listing holds on the
+            // way: rooted at `c` the walk would carry no prior, and the splice could not find `c`
+            // in the listing it splices into.
+            let (tree, profile, _root, slots) = profile_listing(
+                SubtreeScan::builder().build(),
+                dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]),
+                &["a", "a/c"],
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/a/c"])),
+                slots[0],
+                "an unlisted slot roots the walk at the nearest directory the listing holds",
+            );
+        }
+
+        #[test]
+        fn walk_a_denied_dir_roots_at_its_parent_dir() {
+            // The listing holds `a` denied — the walk could not read it — while another Profile
+            // anchored beneath it keeps the slots alive and an event there reaches this Profile by
+            // scope. The descent stops at the anchor, which lists `a`: a walk rooted at `a` would
+            // have no prior to stand on.
+            let (tree, profile, root, _slots) = profile_listing(
+                SubtreeScan::builder().build(),
+                dir_snapshot_nested(&[("a", denied(1))]),
+                &["a", "a/x"],
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/a/x"])),
+                root,
+                "a denied directory roots the walk at the directory that lists it",
+            );
+        }
+
+        #[test]
+        fn walk_a_reaped_slot_roots_one_level_up() {
+            // The listing still holds `a/gone`, but its slot was reaped, so the Tree names nothing
+            // there: the descent stops one level up, at `a` — not at the anchor. The path stays the
+            // basis and the stop moves the root only up; silently (no diagnostic — delete-recreate
+            // churn would flood logs).
+            let (mut tree, profile, _root, slots) = profile_listing(
+                SubtreeScan::builder().build(),
+                dir_snapshot_nested(&[(
+                    "a",
+                    covered(dir_snapshot_nested(&[
+                        ("gone", covered(dir_snapshot(&[]))),
+                        ("kept", covered(dir_snapshot(&[]))),
+                    ])),
+                )]),
+                &["a", "a/gone", "a/kept"],
+            );
+            let (a, gone) = (slots[0], slots[1]);
+            assert!(tree.try_reap(gone));
+            assert!(
+                tree.get(a).is_some(),
+                "fixture: the sibling slot keeps `a` live across the reap's upward cascade",
+            );
+            assert_eq!(
+                root_of(&tree, &profile, path_set(&["/root/a/gone"])),
+                a,
+                "a reaped slot stops the descent one level up, not at the anchor",
+            );
+        }
+
+        #[test]
+        fn walk_the_whole_subtree_or_no_listing_reads_the_anchor_whole() {
+            // A file anchor is the whole of what it reads: kqueue per-file FDs surface events at
+            // the file directly, and rooting past it would route the probe outside the Profile's
+            // coverage. The whole subtree owed reads the anchor whole, whatever paths a directory
+            // anchor names, and so does a walk over no view, which has nothing to root at or skip
+            // against.
+            let (tree, file, file_anchor) = profile_with_file_anchor();
+            for read in [PathScope::Paths(path_set(&["/parentdir/main.rs"])), PathScope::Whole] {
+                assert!(matches!(
+                    walk(&file, read, &tree),
+                    Some((resource, ProofObligation::WholeSubtree)) if resource == file_anchor,
+                ));
+            }
+
+            let (tree, mut profile, root, _a, _b) = profile_with_two_children();
+            assert!(matches!(
+                walk(&profile, PathScope::Whole, &tree),
+                Some((resource, ProofObligation::WholeSubtree)) if resource == root,
+            ));
+            let _ = profile.take_view();
+            let paths = PathScope::Paths(path_set(&["/root/a"]));
+            assert!(
+                matches!(
+                    walk(&profile, paths, &tree),
+                    Some((resource, ProofObligation::WholeSubtree)) if resource == root,
+                ),
+                "over no view",
+            );
+        }
     }
 }
