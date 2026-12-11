@@ -56,15 +56,15 @@ use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, PatternSpec, Placeholder, ProbeCorrelation,
-    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, Profile, ProfileId, ProofAuthority,
-    ProofObligation, ResourceId, SpawnSpec, StateLabel, Sub, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubId, SubParameters, SubRegistryDiff, Termination, TreeSnapshot,
-    WatchFailure, WatchOutcome,
+    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProofAuthority,
+    ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
+    SubAttachTarget, SubParameters, SubRegistryDiff, Termination, TreeSnapshot, WatchFailure,
+    WatchOutcome,
 };
 use specter_engine::{Engine, Input, ProbeOp};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WatcherEvent, WorkerProber};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::num::NonZeroUsize;
@@ -97,8 +97,6 @@ struct World {
     commands: BTreeMap<(CompactString, u32), Command>,
     marks: Marks,
     tracked: Vec<Tracked>,
-    /// Every Sub attached, by the name the answer shows it under.
-    subs: BTreeMap<CompactString, SubId>,
     events: Vec<(i64, Event)>,
     trace: Vec<String>,
     granule: Duration,
@@ -213,11 +211,33 @@ struct Marks {
     reads: BTreeMap<(Option<CompactString>, CompactString), u64>,
 }
 
-/// A Profile the scenario's Subs stand on, named for the first of them.
+/// A watch the scenario attached, one a `sub_attached` line: by the name the answer shows it under,
+/// and by the engine's, which the door finds it by.
 struct Tracked {
-    profile: ProfileId,
     name: CompactString,
-    gone: bool,
+    sub_name: CompactString,
+    hold: Hold,
+}
+
+impl Tracked {
+    /// Its state's label, while the daemon holds it.
+    fn label(&self, engine: &Engine) -> Option<StateLabel> {
+        match self.hold {
+            Hold::Held => Some(
+                engine.watch(&self.sub_name).expect("a held watch is found by its name").label(),
+            ),
+            Hold::Leaving(_) | Hold::Gone => None,
+        }
+    }
+}
+
+/// Where a tracked watch stands with the daemon.
+#[derive(PartialEq, Eq)]
+enum Hold {
+    Held,
+    /// Detached, its Profile neither reaped nor another watch's yet: a burst of its runs on.
+    Leaving(ProfileId),
+    Gone,
 }
 
 /// What the scenario has still to make, attach or detach, and the overflows still to come.
@@ -282,7 +302,6 @@ impl World {
             commands,
             marks: Marks { first, ..Marks::default() },
             tracked: Vec::new(),
-            subs: BTreeMap::new(),
             events: Vec::new(),
             trace: Vec::new(),
             granule: root.granule(),
@@ -532,7 +551,7 @@ impl World {
     /// driver's forward would.
     fn step(&mut self, what: &str, input: Input) {
         let before: Vec<Option<StateLabel>> =
-            self.tracked.iter().map(|tracked| self.label(tracked.profile)).collect();
+            self.tracked.iter().map(|tracked| tracked.label(&self.engine)).collect();
         let now = self.clock.at(self.clock.now);
         let mut out = self.engine.step(input, now);
         self.engine.answer_watches(
@@ -558,7 +577,7 @@ impl World {
         for diagnostic in &diagnostics {
             self.diagnostic(diagnostic, &mut notes);
         }
-        let mut said = self.observe(&before);
+        let mut said = self.observe(&before, &diagnostics);
         if !notes.is_empty() {
             said.push(format!("[{}]", notes.join("; ")));
         }
@@ -600,9 +619,9 @@ impl World {
         let held = answer::disk(&lead.anchor_path);
         let view = self
             .engine
-            .profiles()
-            .get(lead.profile)
-            .and_then(Profile::view)
+            .watch(&lead.sub_name)
+            .expect("a watch that fires is held")
+            .view()
             .map(|current| answer::tree(&current))
             .filter(|view| *view != held);
         let forced = run.iter().any(|effect| effect.forced);
@@ -636,12 +655,19 @@ impl World {
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
         match diagnostic {
-            Diagnostic::SubAttached { sub, profile } => {
-                let name = self.root.shorten(&sub.name);
-                self.subs.insert(name.clone(), sub.id);
-                if !self.tracked.iter().any(|tracked| tracked.profile == *profile) {
-                    self.tracked.push(Tracked { profile: *profile, name, gone: false });
-                }
+            Diagnostic::SubAttached { sub, .. } => self.tracked.push(Tracked {
+                name: self.root.shorten(&sub.name),
+                sub_name: sub.name.clone(),
+                hold: Hold::Held,
+            }),
+            Diagnostic::SubDetached { sub, profile, .. } => {
+                let tracked = self
+                    .tracked
+                    .iter_mut()
+                    .find(|tracked| tracked.hold == Hold::Held && tracked.sub_name == sub.name)
+                    .expect("the daemon lets go of a watch it holds");
+                tracked.hold = Hold::Leaving(*profile);
+                notes.push(variant(diagnostic));
             }
             Diagnostic::WatchOpRejected { resource, failure } => {
                 assert!(
@@ -661,25 +687,27 @@ impl World {
         }
     }
 
-    /// Each tracked Profile's move since `before`, and each arrival at rest once the origin is known.
-    fn observe(&mut self, before: &[Option<StateLabel>]) -> Vec<String> {
+    /// Each tracked watch's move since `before`, and each arrival at rest once the origin is known;
+    /// a watch leaving its Profile is gone once the step's `lines` reap that Profile or the door
+    /// holds another watch on it.
+    fn observe(&mut self, before: &[Option<StateLabel>], lines: &[Diagnostic]) -> Vec<String> {
         let since_origin = self.clock.since_origin();
         let mut moves = Vec::new();
         for (index, tracked) in self.tracked.iter_mut().enumerate() {
-            if tracked.gone {
-                continue;
-            }
-            let prior = before.get(index).copied().flatten();
-            let Some(label) =
-                self.engine.profiles().get(tracked.profile).map(|p| p.state().label())
-            else {
-                tracked.gone = true;
-                moves.push(format!("{} gone", tracked.name));
-                if let Some(elapsed) = since_origin {
-                    self.events.push((elapsed, Event::Gone { name: tracked.name.clone() }));
+            if let Hold::Leaving(profile) = tracked.hold {
+                let reaped = lines.iter().any(|line| {
+                    matches!(line, Diagnostic::ProfileReaped { profile: p, .. } if *p == profile)
+                });
+                if reaped || self.engine.watches().any(|watch| watch.profile() == profile) {
+                    tracked.hold = Hold::Gone;
+                    moves.push(format!("{} gone", tracked.name));
+                    if let Some(elapsed) = since_origin {
+                        self.events.push((elapsed, Event::Gone { name: tracked.name.clone() }));
+                    }
                 }
-                continue;
-            };
+            }
+            let Some(label) = tracked.label(&self.engine) else { continue };
+            let prior = before.get(index).copied().flatten();
             if Some(label) == prior {
                 continue;
             }
@@ -696,45 +724,54 @@ impl World {
 
     /// The pin: what came, then each watch's end against a fresh whole read.
     fn into_answer(mut self) -> Answer {
-        let walking: BTreeSet<ProfileId> = self
-            .tracked
-            .iter()
-            .map(|tracked| tracked.profile)
-            .filter(|&profile| self.engine.pending_probe_for(profile).is_some())
-            .collect();
-        let _ = self.engine.cancel_all_probes();
         let ends: Vec<End> = self
             .tracked
             .iter()
-            .filter(|tracked| !tracked.gone)
-            .map(|tracked| self.end(tracked, walking.contains(&tracked.profile)))
+            .filter_map(|tracked| match tracked.hold {
+                Hold::Held => Some(self.end(tracked)),
+                Hold::Leaving(_) => panic!(
+                    "{} ends leaving its Profile: a burst of its runs on, which the answer has no \
+                     word for",
+                    tracked.name,
+                ),
+                Hold::Gone => None,
+            })
             .collect();
-        let lines = answer::render(&self.events, &ends, self.subs.len() > 1);
+        // Once the ends are read: a cancel takes the walk an end says is still out.
+        let _ = self.engine.cancel_all_probes();
+        // The answer names its lines where the watches attached show more than one name, a watch
+        // gone among them.
+        let named = self
+            .tracked
+            .first()
+            .is_some_and(|first| self.tracked.iter().any(|tracked| tracked.name != first.name));
+        let lines = answer::render(&self.events, &ends, named);
         Answer { lines, trace: std::mem::take(&mut self.trace) }
     }
 
-    fn end(&self, tracked: &Tracked, walking: bool) -> End {
-        let profile = self.engine.profiles().get(tracked.profile).expect("a tracked Profile lives");
-        let view = profile.view();
-        let reference = match profile.baseline() {
+    fn end(&self, tracked: &Tracked) -> End {
+        let watch =
+            self.engine.watch(&tracked.sub_name).expect("a held watch is found by its name");
+        let view = watch.view();
+        let reference = match watch.baseline() {
             Baseline::Snapshot(tree) => Some(tree),
             Baseline::Absent | Baseline::Unset => None,
         };
         let disk = view.as_ref().or(reference).and_then(|read| {
-            let anchor = self.engine.tree().path_of(profile.resource())?;
+            let anchor = watch.anchor();
             let correlation = ProbeCorrelation::from(u64::MAX);
             let request = match read {
                 TreeSnapshot::Dir(_) => ProbeRequest::Subtree {
-                    owner: tracked.profile,
+                    owner: watch.profile(),
                     correlation,
                     target_path: Arc::clone(&anchor),
                     anchor_path: anchor,
-                    scan_config: Arc::clone(profile.config_shared()),
+                    scan_config: Arc::clone(watch.scan_config()),
                     prior: None,
                     obligation: ProofObligation::WholeSubtree,
                 },
                 TreeSnapshot::File(_) => ProbeRequest::AnchorFile {
-                    owner: tracked.profile,
+                    owner: watch.profile(),
                     correlation,
                     target_path: anchor,
                 },
@@ -748,10 +785,10 @@ impl World {
         });
         End {
             name: tracked.name.clone(),
-            label: profile.state().label(),
-            walking,
+            label: watch.label(),
+            walking: watch.is_probing(),
             view: Side::new(view.as_ref(), disk.as_ref()),
-            reference: match profile.baseline() {
+            reference: match watch.baseline() {
                 Baseline::Absent => Side::Absent,
                 Baseline::Snapshot(_) | Baseline::Unset => Side::new(reference, disk.as_ref()),
             },
@@ -789,13 +826,15 @@ impl World {
         }
     }
 
-    /// The Profile the Sub shown as `name` stands on.
+    /// The Profile the watch shown as `name` stands on, while the daemon holds it.
     fn profile_of(&self, name: &str) -> Option<ProfileId> {
-        self.engine.subs().get(*self.subs.get(name)?).map(Sub::profile)
-    }
-
-    fn label(&self, profile: ProfileId) -> Option<StateLabel> {
-        self.engine.profiles().get(profile).map(|p| p.state().label())
+        let tracked = self
+            .tracked
+            .iter()
+            .find(|tracked| tracked.hold == Hold::Held && tracked.name == name)?;
+        let watch =
+            self.engine.watch(&tracked.sub_name).expect("a held watch is found by its name");
+        Some(watch.profile())
     }
 
     fn slot(&self, resource: ResourceId) -> String {

@@ -892,6 +892,53 @@ fn a_per_file_target_whose_slot_another_watch_reaped() {
         );
 }
 
+/// `one` and `two`, of one mask, at `w`: `trig` made at 1000, and `two` detached at 2100, while the
+/// run both started runs; their Profile stands for `one`, which runs alone at `new`, made at 6000.
+#[test]
+fn one_of_two_watches_of_one_mask_detached_mid_run() {
+    on(Watch::at("w").named("one"))
+        .watch(Watch::at("w").named("two").detached(2100))
+        .at(1000, Op::write("w/trig", 1))
+        .at(6000, Op::write("w/new", 1))
+        .run()
+        .pins(
+            "
+            4 one idle
+            4 two idle
+            2004 one #1 held {trig=1} diff c:[trig]
+            2004 two #1 held {trig=1} diff c:[trig]
+            2100 two gone
+            2304 one idle
+            7004 one #2 held {new=1 trig=1} diff c:[new]
+            7304 one idle
+            end one: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `one` at `w`: `trig` made at 1000, and `one` detached at 2100, while its command runs; `two`, of
+/// its mask, attached at 2200, before the run ends, joins its Profile, and runs at `new`, made
+/// at 6000.
+#[test]
+fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
+    on(Watch::at("w").named("one").detached(2100))
+        .watch(Watch::at("w").named("two").attached(2200))
+        .at(1000, Op::write("w/trig", 1))
+        .at(6000, Op::write("w/new", 1))
+        .run()
+        .pins(
+            "
+            4 one idle
+            2004 one #1 held {trig=1} diff c:[trig]
+            2200 one gone
+            2304 two idle
+            7004 two #1 held {new=1 trig=1} diff c:[new]
+            7304 two idle
+            end two: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// `f1` … `f5` made at 1000 under `watch`, per file, `settle` 500 ms and `max_settle` 2 s; each
 /// file's command lasts two and a half seconds, so the run lasts longer than four `max_settle`.
 fn five_long_commands(watch: Watch) -> Scenario {

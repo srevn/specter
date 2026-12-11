@@ -88,11 +88,14 @@ fn a_match_minted_onto_a_standing_profile() {
             1114 m idle
             1154 w/* idle
             1256 m idle
+            1256 w/*@w/m idle
             3104 m #2 held {a=1} diff c:[a]
             3104 w/*@w/m #1 held {a=1} diff c:[a]
             3404 m idle
+            3404 w/*@w/m idle
             end m: idle; view = disk; reference = disk
             end w/*: idle; view = disk; reference = disk
+            end w/*@w/m: idle; view = disk; reference = disk
             ",
         );
 }

@@ -34,8 +34,11 @@ fn a_second_watch_named_at_an_unreadable_file_in_its_refusals_millisecond() {
             "
             2 p parked
             2 p pending
+            2 q pending
             4 p parked
+            4 q parked
             end p: parked; view unset; reference unset
+            end q: parked; view unset; reference unset
             ",
         );
 }

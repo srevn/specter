@@ -5,10 +5,10 @@ use crate::coverage::holding_descendants;
 use crate::engine::Engine;
 use crate::path::empty_path;
 use specter_core::{
-    AbsorbWindow, ActiveBurst, BurstAccount, ClassSet, Deadline, FireHistory, Holder, LossyPath,
-    PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileId, ProfileState,
-    Reaction, Sample, ScanPath, ScopeAccount, StateLabel, Sub, SubId, SubParameters,
-    UnwatchedAccount, WatchState, WindowAccount, millis,
+    AbsorbWindow, ActiveBurst, Baseline, BurstAccount, ClassSet, Deadline, FireHistory, Holder,
+    LossyPath, PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileId,
+    ProfileState, Reaction, Sample, ScanConfig, ScanPath, ScopeAccount, StateLabel, Sub, SubId,
+    SubParameters, TreeSnapshot, UnwatchedAccount, WatchState, WindowAccount, millis,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -197,6 +197,24 @@ impl<'e> Watch<'e> {
     #[must_use]
     pub const fn profile(self) -> ProfileId {
         self.sub.profile()
+    }
+
+    /// Its tree as last read, where the engine holds one.
+    #[must_use]
+    pub fn view(self) -> Option<TreeSnapshot> {
+        self.profile.view()
+    }
+
+    /// What its view is measured against.
+    #[must_use]
+    pub const fn baseline(self) -> &'e Baseline {
+        self.profile.baseline()
+    }
+
+    /// The scan its tree is read under.
+    #[must_use]
+    pub const fn scan_config(self) -> &'e Arc<ScanConfig> {
+        self.profile.config_shared()
     }
 
     /// Whether a read of its tree is in flight.

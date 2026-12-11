@@ -567,13 +567,17 @@ fn a_run_failing_for_one_of_two_watches_of_one_mask() {
         .pins(
             "
             4 one idle
+            4 two idle
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
             2304 one idle
+            2304 two idle
             7004 one #2 held {new=1 trig=1} diff c:[new,trig]
             7004 two #2 held {new=1 trig=1} diff c:[new,trig]
             7304 one idle
+            7304 two idle
             end one: idle; view = disk; reference = disk
+            end two: idle; view = disk; reference = disk
             ",
         );
 }

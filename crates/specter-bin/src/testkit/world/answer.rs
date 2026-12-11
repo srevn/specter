@@ -14,8 +14,9 @@ use std::path::Path;
 /// The daemon's answer to a scenario: its pin, and the trace that explains it.
 ///
 /// The pin holds, in the order they came, each run — what the tree held, the engine's view where it
-/// held otherwise, the diff — and each arrival at rest (`idle`, `pending`, `parked`) a forward ends
-/// in; then each watch's end: where it rests, `walking` where a walk of its is still out, and its
+/// held otherwise, the diff — each arrival of a watch at rest (`idle`, `pending`, `parked`) a forward
+/// ends in, and each detached watch `gone` once its Profile is reaped or another watch stands on
+/// it; then each watch's end: where it rests, `walking` where a walk of its is still out, and its
 /// view and its reference against a fresh whole read, `=` where they are that read, `~` where they
 /// hold its names and sizes and not its stamps or identities. The trace holds how the engine reaches
 /// it — a line a forward, the refusals its loop stepped folded in, every walk and diagnostic — and
@@ -115,7 +116,7 @@ impl Side {
     }
 }
 
-/// Render the answer: a name before each line only where the world held more than one watch.
+/// Render the answer: a name before each line where `named`.
 pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<String> {
     let who = |name: &str| if named { format!(" {name}") } else { String::new() };
     let mut lines: Vec<String> = events
