@@ -21,8 +21,8 @@ mod seed;
 
 use specter_core::testkit::{anchor_ok, file_leaf, target_path};
 use specter_core::{
-    ActiveBurst, ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, FsEvent, PreFirePhase,
-    ProbeOutcome, ProbeRequest, ProfileId, ProfileState, ProofAuthority, ResourceId, SubId,
+    ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, FsEvent, LossyPath, ProbeOutcome,
+    ProbeRequest, ProfileState, ProofAuthority, ResourceId, SubId,
 };
 use specter_engine::testkit::{
     Harness, SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
@@ -33,20 +33,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Assert `profile` is in `Active(PreFire(Verifying))`, its read in flight.
-///
-/// A Seed reads at its birth: its probe is in flight from the step that started it, with no Batching
-/// settle to drain on the way in.
-fn assert_seed_verifying(engine: &Engine, profile: ProfileId) {
-    match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(burst), _) => assert!(
-            matches!(burst.phase, PreFirePhase::Verifying { .. }),
-            "expected {profile:?} in Active(PreFire(Verifying)), got phase {:?}",
-            burst.phase,
-        ),
-        other => panic!("expected {profile:?} Active(PreFire(Verifying)), got {other:?}"),
-    }
-    assert!(engine.pending_probe_for(profile).is_some(), "a Seed's read in flight from its birth");
+fn path(path: &str) -> LossyPath {
+    LossyPath::from(Path::new(path))
 }
 
 /// Drive one full Standard fire cycle on a File anchor.

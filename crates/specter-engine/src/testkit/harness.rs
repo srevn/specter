@@ -7,7 +7,7 @@ use specter_core::testkit::{anchor_ok, proven, segment_observed};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
     FsIdentity, LeafEntry, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
-    ScanConfig, ScanPath, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome, Watcher,
+    ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -379,8 +379,8 @@ impl Drop for DiskWatcher {
 /// What a test states the world is: every path it holds, each naming an object of its own.
 ///
 /// A name keeps its object until an edit says another took it, and an edit moves the stamps a kernel
-/// moves: an entry made or gone its directory's mtime, a write its file's. Every object is on one
-/// device.
+/// moves: an entry made, replaced or gone its directory's mtime, a write its file's. Every object
+/// is on one device.
 ///
 /// Its harness or its watcher makes it from paths ([`Harness::new`], [`DiskWatcher::new`]): `"/w/"`
 /// a directory, `"/w/a"` a regular file of no bytes, and a path's ancestors directories, each made
@@ -473,6 +473,21 @@ impl Disk {
         let mtime = self.next_mtime();
         let (dir, name) = self.parent_mut(path);
         assert!(dir.entries.remove(name).is_some(), "{path} names nothing");
+        dir.mtime = mtime;
+    }
+
+    /// The regular file at `path` replaced, as an atomic save replaces it: another file of its size
+    /// under the name.
+    pub fn replace(&mut self, path: &str) {
+        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
+        let (dir, name) = self.parent_mut(path);
+        match dir.entries.get_mut(name) {
+            Some(Object::Leaf(file)) if file.kind() == EntryKind::File => {
+                let size = file.stamp().map_or(0, Stamp::size);
+                *file = LeafEntry::synthetic(EntryKind::File, size, mtime, fs_id);
+            }
+            Some(_) | None => panic!("{path} names no regular file"),
+        }
         dir.mtime = mtime;
     }
 

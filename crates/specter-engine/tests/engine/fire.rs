@@ -2,13 +2,13 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::undischarged;
+use super::{path, undischarged};
 use specter_core::testkit::empty_program;
 use specter_core::{
     Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, Failures, FsEvent, LossyPath, ProbeRequest, ProbeResponse,
-    ProofObligation, ReapTrigger, RunEnd, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
-    SubParameters, SubRef, Termination, TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
+    EffectScope, EffectTarget, Failures, FsEvent, ProbeRequest, ProbeResponse, ProofObligation,
+    ReapTrigger, RunEnd, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters,
+    SubRef, Termination, TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 use specter_engine::{Input, StepOutput, WatchReaction};
@@ -47,10 +47,6 @@ fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
         WatchReaction::Spawn { history, .. } => history.last_run,
         other @ WatchReaction::Mint { .. } => panic!("{name} runs its program: {other:?}"),
     }
-}
-
-fn path(path: &str) -> LossyPath {
-    LossyPath::from(Path::new(path))
 }
 
 /// The one command `fired` runs, where it runs on the file `relative` names under its anchor.

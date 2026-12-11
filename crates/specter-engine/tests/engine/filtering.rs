@@ -2,25 +2,22 @@
 //! departure no mask filters, and each watch let go with the last claim on it — at a detach, a loss
 //! or a read.
 
+use super::path;
 use specter_core::{
-    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ReapTrigger, StateLabel,
-    SubAttachAnchor, SubAttachRequest, SubtreeScan, WatchState,
+    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, ProbeFailure,
+    ProbeOutcome, ProbeRequest, ProbeResponse, ReapTrigger, StateLabel, SubAttachAnchor,
+    SubAttachRequest, SubtreeScan, WatchState,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing `events`.
 fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
     let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
     SubAttachRequest { events, ..anchor_request(name, anchor) }
-}
-
-fn path(path: &str) -> LossyPath {
-    LossyPath::from(Path::new(path))
 }
 
 /// `build` on `/src`, which holds `subdir` and `a`, hearing content alone: a write at `a` heard,
