@@ -1,751 +1,411 @@
-//! Hot-reload via `Input::ConfigDiff`. Atomic apply of `removed → modified → added`; reap-pending
-//! mid-burst handling; in-flight Effect race after detach.
+//! A reload's diff, stepped whole: each watch it names removed, edited or added in one step. An edit
+//! of a watch's parameters rebinds it in place, a dynamic watch with each watch it minted; an edit
+//! of its identity replaces it, and what it minted with it; a removal leaves its tree to be reaped,
+//! at once or where its burst ends.
 
+use super::path;
 use compact_str::CompactString;
-use specter_core::testkit::{dir_snapshot, empty_program, proven, single_exec_program};
+use specter_core::testkit::single_exec_program;
 use specter_core::{
-    ArgPart, ArgTemplate, BurstFinish, ClassSet, CorrelationId, DetachReason, Diagnostic,
-    EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind, FsEvent, MintEntry,
-    ProfileState, ResourceKind, ResourceRole, SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest,
-    SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination,
+    ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
+    EffectScope, FsEvent, MintEntry, ProbeResponse, ReapTrigger, SpawnSpec, StateLabel,
+    SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, SubRegistryDiff, SubtreeScan,
+    Termination, WatchState,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, NO_EVENTS, SETTLE, Verify, anchor_request, answer_probe, attach,
-    attach_request, conclude_with, discovery_request, drain_due, first_attached_sub,
-    minted_subs_of, pre_place_dir, probe_requests, probes, profile_of, seed_to_idle, verify,
+    DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request,
 };
-use specter_engine::{Engine, Input, WatchOp};
+use specter_engine::{Input, StepOutput, Watch};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-#[test]
-fn config_diff_add_sub_to_existing_profile() {
-    // Engine has Sub A; ConfigDiff adds Sub B at the same anchor with the same config — both share
-    // one Profile. The Profile's Sub count goes 1 → 2; no new Watch/Probe.
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    let scan = SubtreeScan::builder().build();
-    let now = Instant::now();
-    let (_, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        scan.clone(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    assert_eq!(engine.subs().at(profile).len(), 1);
-
-    // ConfigDiff with one added Sub at the same anchor + same scan.
-    let mut diff = SubRegistryDiff::default();
-    diff.added.push(SubAttachRequest {
-        scan,
-        ..anchor_request("B", SubAttachAnchor::Resource(resource))
-    });
-    let out = engine.step(Input::ConfigDiff(diff), now);
-
-    assert_eq!(engine.subs().at(profile).len(), 2);
-    let new_watches = out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Watch { .. })).count();
-    let new_probes = probe_requests(&out).count();
-    assert_eq!(new_watches, 0, "no fresh Watch on existing Profile");
-    assert_eq!(new_probes, 0, "no fresh Probe on existing Profile");
-    let _ = engine.cancel_all_probes();
+/// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
+fn request(name: &str, anchor: &str) -> SubAttachRequest {
+    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
+    SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 
-#[test]
-fn config_diff_remove_sole_sub_reaps_profile() {
-    // Engine has Sub A on its own Profile, post-Seed Idle. ConfigDiff removes A. Profile reaped
-    // immediately (no Subs remain, Idle); anchor unwatched.
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-
-    let now = Instant::now();
-    let (_, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let seed_done = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // Profile is Idle. Remove via ConfigDiff (by operator watch name).
-    let post_seed = seed_done + SETTLE;
-    let mut diff = SubRegistryDiff::default();
-    diff.removed.push(CompactString::from("A"));
-    let out = engine.step(Input::ConfigDiff(diff), post_seed);
-
-    assert!(engine.profiles().get(profile).is_none(), "Profile reaped");
-    assert!(out.diagnostics.iter().any(|d| matches!(
-        d,
-        Diagnostic::ProfileReaped { via: specter_core::ReapTrigger::Immediate, .. }
-    )));
-    let unwatches = out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Unwatch { .. })).count();
-    assert!(unwatches >= 1, "anchor unwatched");
+/// A reload whose one change is `request` added.
+fn addition(request: SubAttachRequest) -> Input {
+    Input::ConfigDiff(SubRegistryDiff { added: vec![request], ..SubRegistryDiff::default() })
 }
 
-#[test]
-fn config_diff_mid_burst_remove_defers_reap() {
-    // Engine has Sub A; Standard burst in flight; ConfigDiff removes A. reap_pending=true; on
-    // burst-end, no Effect; Profile reaped.
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    let now = Instant::now();
-    let (_, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        DEFAULT_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let seed_done = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // Drive a Standard burst (after the Seed's two settle windows).
-    let t1 = seed_done + SETTLE;
-    engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-
-    // Mid-burst ConfigDiff: remove A (by operator watch name).
-    let mut diff = SubRegistryDiff::default();
-    diff.removed.push(CompactString::from("A"));
-    let _ = engine.step(Input::ConfigDiff(diff), t1);
-    assert!(
-        matches!(
-            engine.profiles().get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. })
-        ),
-        "reap deferred to burst end",
-    );
-
-    // Drain settle to enter Probing.
-    let t2 = t1 + SETTLE * 2;
-    drain_due(&mut engine, t2);
-
-    // The single Authoritative verify response folds to `Stable`; reap-pending suppresses the Effect
-    // and finishes by reaping.
-    let verified = verify(&mut engine, profile, &dir_snapshot(&[]), t2);
-    let out = verified.out;
-    assert!(out.effects().is_empty(), "reap_pending suppresses Effect");
-    assert!(engine.profiles().get(profile).is_none(), "Profile reaped at burst end");
+/// A reload whose one change is the watch `name` removed.
+fn removal(name: &str) -> Input {
+    Input::ConfigDiff(SubRegistryDiff {
+        removed: vec![CompactString::from(name)],
+        ..SubRegistryDiff::default()
+    })
 }
 
-/// Same identity (anchor + scan + `max_settle` + events), different per-Sub fields ⇒
-/// `modified_parameters`. Mid-Standard-burst, the engine rebinds the live Sub in place: the burst
-/// stays on the same `ProfileId`, the anchor's `watch_demand` is unchanged (no Unwatch/re-Watch),
-/// no fresh probe is emitted (the existing settle timer still owns the burst lifecycle), and
-/// `SubRebound` narrates the edge. Under `modified_parameters` the path does not go through
-/// detach+attach via the zombie-revival branch, so `ReapPendingCancelled` must **not** appear.
-#[test]
-fn config_diff_modified_parameters_mid_burst_rebinds_in_place() {
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    let now = Instant::now();
-    let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    let (sub_a, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        scan.clone(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let seed_done = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // Drive a Standard burst (after the Seed's two settle windows).
-    let t1 = seed_done + SETTLE;
-    engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t1);
-    let watch_demand_before = engine.tree().get(resource).unwrap().watch_demand();
-
-    // Mid-burst ConfigDiff: rebind the watch "A" via `modified_parameters` (same identity; different
-    // per-Sub field — same `empty_program` here, but the path is exercised by the bucket choice).
-    let mut diff = SubRegistryDiff::default();
-    diff.modified_parameters.push(SubAttachRequest {
-        scan,
-        ..anchor_request("A", SubAttachAnchor::Resource(resource))
-    });
-    let out = engine.step(Input::ConfigDiff(diff), t1);
-
-    // Rebind preserves the SubId — `A` still resolves to `sub_a`.
-    let sub_b = engine.subs().find_by_name("A").expect("A still live");
-    assert_eq!(sub_b, sub_a, "modified_parameters rebind preserves SubId");
-    assert_eq!(
-        engine.subs().get(sub_a).unwrap().profile(),
-        profile,
-        "Sub stays on the same Profile"
-    );
-    assert_eq!(engine.subs().at(profile).len(), 1, "exactly one live Sub (A)");
-    assert_eq!(
-        engine.tree().get(resource).unwrap().watch_demand(),
-        watch_demand_before,
-        "anchor watch_demand unchanged (no Unwatch/re-Watch)",
-    );
-    assert!(
-        out.diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::SubRebound { sub } if sub.id == sub_a)),
-        "SubRebound emitted for the rebound SubId; got {:?}",
-        out.diagnostics,
-    );
-    assert!(
-        !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ReapPendingCancelled { .. })),
-        "modified_parameters does not go through detach+reap_pending+revival; \
-         ReapPendingCancelled must not appear",
-    );
-    let new_probes = probe_requests(&out).count();
-    assert_eq!(
-        new_probes, 0,
-        "rebind doesn't emit probes — existing Standard burst's settle timer owns the lifecycle",
-    );
+/// A reload whose one change is the identity of `request`'s watch edited.
+fn identity_edit(request: SubAttachRequest) -> Input {
+    Input::ConfigDiff(SubRegistryDiff {
+        modified_identity: vec![request],
+        ..SubRegistryDiff::default()
+    })
 }
 
-/// Settle-change rebind on a post-Seed Idle Profile: the `SubId`, the `ProfileId`, and the kernel
-/// watch all survive; the next window opens for the new settle; the `SubRebound` diagnostic narrates
-/// the edge; no fresh probe or Unwatch is emitted. (The orthogonal run-history preservation claim
-/// is pinned by [`specter_core::SubRegistry::rebind`]'s own unit test — driving a real fire here
-/// would over-couple the integration test to actuator-side mechanics.)
-#[test]
-fn config_diff_modified_parameters_settle_change_moves_the_next_window() {
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    let now = Instant::now();
-    let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    let (sub, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        scan.clone(),
-        ClassSet::DEFAULT_SUBTREE_ROOT,
-        MAX_SETTLE,
-        now,
-    );
-    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // Rebind to a longer settle. Everything else identical, including the program Arc.
-    let new_settle = SETTLE + SETTLE; // doubled
-    let mut diff = SubRegistryDiff::default();
-    diff.modified_parameters.push(SubAttachRequest {
-        scan,
-        events: ClassSet::DEFAULT_SUBTREE_ROOT,
-        parameters: SubParameters {
-            settle: new_settle,
-            spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
-        },
-        ..anchor_request("A", SubAttachAnchor::Resource(resource))
-    });
-    let watch_demand_before = engine.tree().get(resource).unwrap().watch_demand();
-
-    let post_seed = now + SETTLE + SETTLE + SETTLE; // safely past the seed window
-    let out = engine.step(Input::ConfigDiff(diff), post_seed);
-
-    let sub_after = engine.subs().get(sub).expect("Sub preserved across rebind");
-    assert_eq!(sub_after.profile(), profile, "rebind preserves the Sub's ProfileId");
-    assert_eq!(sub_after.settle(), new_settle, "Sub.settle is the new value");
-    assert_eq!(
-        engine.tree().get(resource).unwrap().watch_demand(),
-        watch_demand_before,
-        "rebind doesn't touch kernel watches",
-    );
-    let new_probes = probe_requests(&out).count();
-    assert_eq!(new_probes, 0, "rebind doesn't probe");
-    assert!(
-        !out.watch_ops.iter().any(|op| matches!(op, WatchOp::Unwatch { .. })),
-        "rebind doesn't Unwatch the anchor (silent biggest win over identity arm)",
-    );
-    assert!(
-        out.diagnostics
-            .iter()
-            .any(|d| matches!(d, Diagnostic::SubRebound { sub: s } if s.id == sub)),
-        "SubRebound emitted; got {:?}",
-        out.diagnostics,
-    );
-    let _ = engine
-        .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, post_seed);
-    // The listing's look goes at once, and its answer rests the burst for the window's close.
-    drain_due(&mut engine, post_seed);
-    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), post_seed);
-    assert_eq!(
-        engine.next_deadline(),
-        Some(post_seed + new_settle),
-        "the next window opens for the new settle",
-    );
-}
-
-/// A malformed `modified_identity` request leaves the old Sub in place. The validate-then-act
-/// composition pre-checks the new anchor's parse; on failure the engine emits `AttachPathInvalid`,
-/// the detach never runs, and the live attachment survives unchanged. Structural rollback at the
-/// composition layer.
-#[test]
-fn config_diff_modified_identity_validate_failure_leaves_old_sub_in_place() {
-    let mut engine = Engine::new();
-    pre_place_dir(&mut engine, &["src"]);
-    let now = Instant::now();
-    let (sub, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Path(PathBuf::from("/src")),
-        SubtreeScan::builder().build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let _ = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // modified_identity with a malformed path — `Tree::parse_attach_path` rejects relative paths,
-    // so this fails validation.
-    let mut diff = SubRegistryDiff::default();
-    diff.modified_identity.push(SubAttachRequest {
-        scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        ..anchor_request("A", SubAttachAnchor::Path(PathBuf::from("relative/path")))
-    });
-    let post_seed = now + SETTLE + SETTLE + SETTLE;
-    let out = engine.step(Input::ConfigDiff(diff), post_seed);
-
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(d, Diagnostic::AttachPathInvalid { .. })),
-        "validate emits AttachPathInvalid on failure; got {:?}",
-        out.diagnostics,
-    );
-    assert_eq!(
-        engine.subs().find_by_name("A"),
-        Some(sub),
-        "old SubId survives validate failure — structural rollback",
-    );
-    assert_eq!(engine.subs().get(sub).unwrap().profile(), profile, "old Profile unchanged");
-    assert!(
-        !out.watch_ops.iter().any(|op| matches!(op, WatchOp::Unwatch { .. })),
-        "no Unwatch emitted — the detach didn't run",
-    );
-    let _ = engine.cancel_all_probes();
-}
-
-#[test]
-fn effect_complete_after_detach_drops_silently() {
-    // Engine has Sub on Idle Profile, which emitted no Effect. Detach the Sub; then inject a made-up
-    // EffectComplete for the now-removed Sub. Engine drops with a Diagnostic — no panic, no reseed.
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    let now = Instant::now();
-    let (sub, profile) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let seed_done = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // Detach via ConfigDiff (by operator watch name).
-    let post_seed = seed_done + SETTLE;
-    let mut diff = SubRegistryDiff::default();
-    diff.removed.push(CompactString::from("A"));
-    engine.step(Input::ConfigDiff(diff), post_seed);
-
-    // Inject EffectComplete for the now-removed Sub: its line says its Effect and how it ended.
-    let (correlation, outcome) =
-        (CorrelationId::from(7), EffectOutcome::Failed(Termination::Exit { code: 2 }));
-    let out = engine.step(
-        Input::EffectComplete(EffectCompletion {
-            key: EffectKey::Subtree { sub, profile },
-            correlation,
-            outcome,
-        }),
-        post_seed,
-    );
-
-    assert!(out.diagnostics.contains(&Diagnostic::EffectCompleteForUnknownSub {
-        sub,
-        correlation,
-        outcome,
-    }));
-    // No Probe re-emitted (no reseed).
-    let new_probes = probe_requests(&out).count();
-    assert_eq!(new_probes, 0);
-}
-
-/// A same-path identity change through `modified_identity`: Sub "A" at `/src` with `recursive=true`;
-/// reload edits to `recursive=false` — same path, different `config_hash` ⇒ the Sub must move to a
-/// different Profile. The composition is validate → detach → attach: the old Profile is reaped (last
-/// Sub left) and the new Sub mints on a fresh Profile.
-///
-/// A prepare/commit split would see the detach release the old Profile's anchor claim and reap the
-/// slot mid-operation, its commit panicking `expect("resource has no live Tree slot")`.
-/// Validate-then-act captures no engine state, so the attach re-materializes the slot via
-/// `ensure_path` and no panic is possible.
-#[test]
-fn config_diff_modified_identity_same_path_rebinds_profile_safely() {
-    let mut engine = Engine::new();
-    let resource = pre_place_dir(&mut engine, &["src"]);
-    let now = Instant::now();
-    let (sub_a, profile_a) = attach(
-        &mut engine,
-        "A",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        NO_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let seed_done = seed_to_idle(&mut engine, profile_a, &dir_snapshot(&[]), now);
-
-    // Same path, different scan ⇒ `modified_identity`. Path-based anchor to exercise the
-    // re-materialise-after-reap path that the prepare/commit shape would have broken.
-    let post_seed = seed_done + SETTLE;
-    let mut diff = SubRegistryDiff::default();
-    diff.modified_identity.push(SubAttachRequest {
-        scan: SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-        ..anchor_request("A", SubAttachAnchor::Path(PathBuf::from("/src")))
-    });
-    let _out = engine.step(Input::ConfigDiff(diff), post_seed);
-
-    // Old Sub gone; new Sub at the same name resolves to a fresh id on a fresh Profile (different
-    // `config_hash`).
-    assert!(engine.subs().get(sub_a).is_none(), "old Sub detached");
-    let sub_b = engine.subs().find_by_name("A").expect("A re-attached");
-    assert_ne!(sub_b, sub_a, "fresh SubId minted on identity change");
-    assert_eq!(engine.subs().len(), 1, "exactly one Sub remains");
-    let _ = engine.cancel_all_probes();
-}
-
-/// A `ConfigDiff` added bucket carrying a discovery template attaches it like any Sub: the cold Seed
-/// probe rides the diff step and the first reconcile mints per terminus — the reload route and the
-/// direct-attach route converge on one lifecycle.
-#[test]
-fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
-    let mut engine = Engine::new();
-    pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-
-    let mut diff = SubRegistryDiff::default();
-    diff.added.push(discovery_request("disc", "/data/*"));
-    let out = engine.step(Input::ConfigDiff(diff), now);
-    let sub = first_attached_sub(&out).expect("diff added the template");
-    let profile = profile_of(&engine, sub);
-    assert!(probes(&out, profile), "cold Seed probe rides the ConfigDiff step");
-
-    let minted =
-        answer_probe(&mut engine, profile, proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])), now);
-    assert!(
-        minted.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::DiscoveryMinted { template, .. } if *template == sub
-        )),
-        "first reconcile mints; got {:?}",
-        minted.diagnostics,
-    );
-    assert_eq!(minted_subs_of(&engine, sub).len(), 1);
-    let _ = engine.cancel_all_probes();
-}
-
-/// The added bucket with an absent literal prefix lands `Pending` with the descent probe in the same
-/// diff step — a reload-added pattern waits for its prefix exactly like a direct attach.
-#[test]
-fn config_diff_add_dynamic_with_missing_prefix_goes_pending() {
-    let mut engine = Engine::new();
-    let now = Instant::now();
-
-    let mut diff = SubRegistryDiff::default();
-    diff.added.push(discovery_request("disc", "/data/x/*"));
-    let out = engine.step(Input::ConfigDiff(diff), now);
-    let sub = first_attached_sub(&out).expect("diff added the template");
-    let profile = profile_of(&engine, sub);
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Pending(_)),
-        "absent literal prefix ⇒ Pending descent",
-    );
-    assert!(probes(&out, profile), "descent probe rides the ConfigDiff step");
-    let _ = engine.cancel_all_probes();
-}
-
-/// `modified_identity` naming a template replaces it: the old template detaches under
-/// `ConfigDiffIdentityChanged`, its minted set cascades under `TemplateDetached` (a mid-cold-Seed
-/// minted probe is cancelled cleanly), and the replacement attaches in the same step. Its first
-/// reconcile re-mints fresh `SubId`s — a replace, never a rebind.
-#[test]
-fn config_diff_modify_template_cascades_and_remints() {
-    let mut engine = Engine::new();
-    pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    let attach = engine.step(Input::AttachSub(discovery_request("disc", "/data/*")), now);
-    let old_template = first_attached_sub(&attach).expect("template attached");
-    let old_profile = profile_of(&engine, old_template);
-    let _ = answer_probe(
-        &mut engine,
-        old_profile,
-        proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])),
-        now,
-    );
-    let old_minted = *minted_subs_of(&engine, old_template).values().next().expect("minted");
-
-    // The minted Profile's cold Seed probe is deliberately left in flight: the cascade owns its
-    // cancellation.
-    let t1 = now + SETTLE;
-    let mut diff = SubRegistryDiff::default();
-    diff.modified_identity.push(discovery_request("disc", "/data/*"));
-    let out = engine.step(Input::ConfigDiff(diff), t1);
-
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached { sub, reason: DetachReason::ConfigDiffIdentityChanged, .. }
-                if sub.id == old_template
-        )),
-        "old template detaches under the identity-change reason; got {:?}",
-        out.diagnostics,
-    );
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached { sub, reason: DetachReason::TemplateDetached, .. }
-                if sub.id == old_minted
-        )),
-        "minted set cascades with the old template",
-    );
-    assert!(engine.subs().get(old_minted).is_none(), "old minted Sub removed");
-    let new_template = first_attached_sub(&out).expect("replacement attached");
-    assert_ne!(new_template, old_template, "wholesale replace mints a fresh template");
-
-    let new_profile = profile_of(&engine, new_template);
-    let _ = answer_probe(
-        &mut engine,
-        new_profile,
-        proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])),
-        t1,
-    );
-    let new_minted = *minted_subs_of(&engine, new_template).values().next().expect("re-minted");
-    assert_ne!(new_minted, old_minted, "the re-mint is a fresh Sub, not a revival");
-    let _ = engine.cancel_all_probes();
-}
-
-/// A removed dynamic name reaps the template under `ConfigDiffRemoved` and cascades its minted set
-/// — one reload line removes the whole discovery family, Profiles included.
-#[test]
-fn config_diff_remove_dynamic_cascades() {
-    let mut engine = Engine::new();
-    pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    let attach = engine.step(Input::AttachSub(discovery_request("disc", "/data/*")), now);
-    let sub = first_attached_sub(&attach).expect("template attached");
-    let profile = profile_of(&engine, sub);
-    let _ = answer_probe(
-        &mut engine,
-        profile,
-        proven(dir_snapshot(&[("x", EntryKind::Dir, 1), ("y", EntryKind::Dir, 2)])),
-        now,
-    );
-    let minted = minted_subs_of(&engine, sub);
-    assert_eq!(minted.len(), 2, "fixture minted per terminus");
-    // Drive the minted cold Seeds to Idle so the cascade reaps synchronously — the mid-burst cascade
-    // (reap deferred to burst end) is pinned by the modify gate above.
-    for &minted_sub in minted.values() {
-        let minted_profile = profile_of(&engine, minted_sub);
-        let _ = answer_probe(&mut engine, minted_profile, proven(dir_snapshot(&[])), now);
-    }
-
-    let t1 = now + SETTLE;
-    let mut diff = SubRegistryDiff::default();
-    diff.removed.push(CompactString::from("disc"));
-    let out = engine.step(Input::ConfigDiff(diff), t1);
-
-    assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::SubDetached { sub: s, reason: DetachReason::ConfigDiffRemoved, .. }
-                if *s == SubRef { id: sub, name: "disc".into(), minted_by: None }
-        )),
-        "template detaches under the reload reason, naming itself; got {:?}",
-        out.diagnostics,
-    );
-    for &mid in minted.values() {
-        assert!(
-            out.diagnostics.iter().any(|d| matches!(
-                d,
-                Diagnostic::SubDetached { sub: s, reason: DetachReason::TemplateDetached, .. }
-                    if s.id == mid
-            )),
-            "minted Sub {mid:?} cascades under TemplateDetached",
-        );
-    }
-    assert_eq!(engine.subs().iter().count(), 0, "registry fully unwound");
-    assert!(engine.profiles().get(profile).is_none(), "discovery Profile reaped");
-    for &mid in minted.values() {
-        assert!(engine.subs().get(mid).is_none(), "minted Sub removed");
-    }
-    assert_eq!(engine.profiles().iter().count(), 0, "every minted Profile reaped with the family");
-}
-
-/// A diff whose one entry is `request`, in the parameters bucket.
-fn params_edit(request: SubAttachRequest) -> Input {
+/// A reload whose one change is the parameters of `request`'s watch edited.
+fn parameters_edit(request: SubAttachRequest) -> Input {
     Input::ConfigDiff(SubRegistryDiff {
         modified_parameters: vec![request],
         ..SubRegistryDiff::default()
     })
 }
 
-/// `modified_parameters` naming a template rebinds it and the set it minted in place: one
-/// `SubRebound` and no other line — nothing detached, reaped or attached — no watch op, and every
-/// minted Sub keeps its id. A match's next fire runs the new program, and a match that appears after
-/// the edit is an appearance: the template's enumeration stands closed.
+/// Each watch `out` says it detached, with why, in the order it says them.
+fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason)> {
+    out.diagnostics
+        .iter()
+        .filter_map(|line| match line {
+            Diagnostic::SubDetached { sub, reason, .. } => Some((sub.clone(), *reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A watch a reload removes while its burst reads leaves its tree to that burst, which ends at the
+/// read's answer as any burst does: the read finds the tree changed, and runs nothing, no watch being
+/// left to run, and the tree is reaped there. The read is kept before the removal: no name finds it
+/// after.
+#[test]
+fn config_diff_mid_burst_remove_defers_reap() {
+    let mut harness = Harness::new(["/src/a"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let profile = harness.watch("A").profile();
+    harness.disk_mut().write("/src/a", 1);
+    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("A");
+    let read = harness.request("A").clone();
+
+    harness.step(removal("A"));
+    assert!(harness.engine().watch("A").is_none(), "removed");
+    assert_eq!(harness.engine().active_profile_count(), 1, "its tree reads on");
+
+    let answer = ProbeResponse {
+        owner: read.owner(),
+        correlation: read.correlation(),
+        outcome: harness.disk().probe(&read),
+    };
+    let end = harness.step(Input::ProbeResponse(answer));
+    assert!(end.effects().is_empty(), "no watch is left to run: {:?}", end.effects());
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
+    assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
+}
+
+/// An edit of a watch's parameters while its burst rests rebinds it in place: one line, its number
+/// and its burst standing — nothing detached, revived or reaped — no watch asked for again or let
+/// go, and no read sent.
+#[test]
+fn config_diff_modified_parameters_mid_burst_rebinds_in_place() {
+    let mut harness = Harness::new(["/src/a"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let sub = harness.watch("A").id();
+    harness.disk_mut().write("/src/a", 1);
+    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    let asked = harness.watcher().asks().len();
+
+    let edit = harness.step(parameters_edit(request("A", "/src")));
+
+    let rebound =
+        Diagnostic::SubRebound { sub: SubRef { id: sub, name: "A".into(), minted_by: None } };
+    assert_eq!(edit.diagnostics[..], [rebound], "one line");
+    assert_eq!(harness.watch("A").label(), StateLabel::Batching, "its burst rests on");
+    assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
+    assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a"], "and none let go");
+}
+
+/// An edit of a watch's settle at rest moves the window its next burst opens for.
+#[test]
+fn config_diff_modified_parameters_settle_change_moves_the_next_window() {
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let watch = request("A", "/src");
+    let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
+    harness.step(parameters_edit(SubAttachRequest { parameters, ..watch }));
+
+    harness.disk_mut().create("/src/x");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance(Duration::ZERO);
+    harness.read("A");
+
+    let WatchState::Batching { reads_in_ms, .. } = harness.watch("A").state(harness.now()) else {
+        panic!("its look rests the burst: {:?}", harness.watch("A").state(harness.now()))
+    };
+    assert_eq!(reads_in_ms, 200, "the window closes the new settle after its look");
+}
+
+/// An edit of a watch's identity whose request the attach refuses leaves the watch as it was: the
+/// refusal's line alone, the watch's number and tree standing, no watch asked for or let go. The
+/// attach's gate is asked before the removal the edit would make; no config the loader takes builds
+/// such a request.
+#[test]
+fn config_diff_modified_identity_validate_failure_leaves_old_watch_in_place() {
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let sub = harness.watch("A").id();
+    let asked = harness.watcher().asks().len();
+
+    let edit = harness.step(identity_edit(request("A", "relative/path")));
+
+    assert!(
+        matches!(edit.diagnostics.as_slice(), [Diagnostic::AttachPathInvalid { .. }]),
+        "the refusal's line alone: {:?}",
+        edit.diagnostics,
+    );
+    assert_eq!(harness.watch("A").id(), sub, "the watch stands");
+    assert_eq!(harness.watch("A").label(), StateLabel::Idle);
+    assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for");
+    assert_eq!(harness.watcher().held(), ["/", "/src"], "and none let go");
+}
+
+/// A run's completion that arrives after its watch's tree is gone is said by the watch's number,
+/// with its Effect and how its command ended, and wakes nothing: here the watch parked while its
+/// command ran, refused at an overflow's re-ask, and a reload's removal reaped the park at once.
+#[test]
+fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
+    let mut harness = Harness::new(["/var/w/big.bin"]);
+    harness.attach(request("test", "/var/w"));
+    harness.read("test");
+    let sub = harness.watch("test").id();
+    harness.disk_mut().write("/var/w/big.bin", 2);
+    harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+    let fired = harness.conclude("test");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.refuse_next("/var/w", PRESSURE);
+    harness.step(Input::SensorOverflow);
+    assert_eq!(harness.watch("test").label(), StateLabel::Parked);
+    harness.step(removal("test"));
+    assert_eq!(harness.engine().active_profile_count(), 0, "the park reaped at once");
+
+    let outcome = EffectOutcome::Failed(Termination::Exit { code: 2 });
+    let late = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
+
+    let correlation = effect.correlation;
+    let unknown = Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome };
+    assert_eq!(late.diagnostics[..], [unknown], "its line alone");
+    assert_eq!(harness.engine().active_profile_count(), 0, "it wakes nothing");
+}
+
+/// An edit of a watch's identity at the same path replaces it in one step: the watch removed, its
+/// tree at rest reaped at once and its slots with it, and a watch of another number attached under
+/// its name on a tree of its own, which looks for its anchor under `/` again and reads it.
+#[test]
+fn config_diff_modified_identity_same_path_attaches_on_a_tree_anew() {
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let (sub, profile) = (harness.watch("A").id(), harness.watch("A").profile());
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+
+    let edit =
+        harness.step(identity_edit(SubAttachRequest { scan: one_level, ..request("A", "/src") }));
+
+    let a = SubRef { id: sub, name: "A".into(), minted_by: None };
+    assert_eq!(detached(&edit), [(a, DetachReason::ConfigDiffIdentityChanged)]);
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
+    assert_ne!(harness.watch("A").id(), sub, "another watch under the name");
+    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("A").state(harness.now()), looking);
+    harness.read("A");
+    assert_eq!(harness.watch("A").label(), StateLabel::Verifying, "its Seed reads its anchor");
+}
+
+/// A dynamic watch a reload adds attaches as an attached one does: it looks for its prefix in the
+/// diff's own step, and its first walk mints a watch a match.
+#[test]
+fn config_diff_add_dynamic_attaches_and_first_reconcile_mints() {
+    let mut harness = Harness::new(["/data/x/"]);
+
+    harness.step(addition(discovery_request("disc", "/data/*")));
+
+    let looking =
+        WatchState::Pending { awaits: "data".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("disc").state(harness.now()), looking);
+    assert!(harness.watch("disc").is_probing(), "its look leaves with the diff");
+    harness.read("disc");
+    let minted = harness.read("disc");
+    let template = harness.watch("disc").id();
+    assert!(
+        minted.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::DiscoveryMinted { template: t, entry: MintEntry::Enumerated, .. }
+                if *t == template
+        )),
+        "{:?}",
+        minted.diagnostics,
+    );
+    assert_eq!(harness.watch("disc@/data/x").template().map(Watch::id), Some(template));
+}
+
+/// An edit of a dynamic watch's identity replaces it and what it minted, in one step: the dynamic
+/// watch and its match detached, each under its reason, and the replacement attached, whose first
+/// walk mints the match again, of another number.
+#[test]
+fn config_diff_modify_template_cascades_and_remints() {
+    let mut harness = Harness::new(["/data/x/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    let (template, minted) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
+
+    let edit = harness.step(identity_edit(discovery_request("disc", "/data/*")));
+
+    let disc = SubRef { id: template, name: "disc".into(), minted_by: None };
+    let x = SubRef { id: minted, name: "disc@/data/x".into(), minted_by: Some(template) };
+    assert_eq!(
+        detached(&edit),
+        [(disc, DetachReason::ConfigDiffIdentityChanged), (x, DetachReason::TemplateDetached)]
+    );
+    assert!(harness.engine().watch("disc@/data/x").is_none(), "its match detached");
+    assert_ne!(harness.watch("disc").id(), template, "the replacement attached");
+    harness.read("disc");
+    assert_ne!(harness.watch("disc@/data/x").id(), minted, "the match minted again");
+}
+
+/// A dynamic watch a reload removes takes what it minted with it, in one step: it is detached, each
+/// match after it, every tree at rest reaped and every watch let go.
+#[test]
+fn config_diff_remove_dynamic_cascades() {
+    let mut harness = Harness::new(["/data/x/", "/data/y/"]);
+    harness.attach(discovery_request("disc", "/data/*"));
+    harness.read("disc");
+    let matches = ["disc@/data/x", "disc@/data/y"];
+    for name in matches {
+        harness.read(name);
+    }
+    let template = harness.watch("disc").id();
+    let disc = SubRef { id: template, name: "disc".into(), minted_by: None };
+    let minted = matches.map(|name| SubRef {
+        id: harness.watch(name).id(),
+        name: name.into(),
+        minted_by: Some(template),
+    });
+
+    let removed = harness.step(removal("disc"));
+
+    let [x, y] = minted;
+    assert_eq!(
+        detached(&removed),
+        [
+            (disc, DetachReason::ConfigDiffRemoved),
+            (x, DetachReason::TemplateDetached),
+            (y, DetachReason::TemplateDetached),
+        ],
+    );
+    let reaps = removed.diagnostics.iter().filter(|line| {
+        matches!(line, Diagnostic::ProfileReaped { via: ReapTrigger::Immediate, .. })
+    });
+    assert_eq!(reaps.count(), 3, "every tree reaped: {:?}", removed.diagnostics);
+    assert_eq!(harness.engine().watches().count(), 0);
+    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
+}
+
+/// An edit of a dynamic watch's parameters rebinds it and each watch it minted in place: one line,
+/// no watch asked for again or let go, each match keeping its number, and a match's next run runs
+/// the new program. Its enumeration stands closed: a match made after the edit is an appearance.
 #[test]
 fn config_diff_modified_parameters_rebinds_a_template_and_the_set_it_minted() {
-    let mut engine = Engine::new();
-    let data = pre_place_dir(&mut engine, &["data"]);
-    let now = Instant::now();
-    // A content mask, so one sample proves each minted Seed and burst.
-    let mut watch = discovery_request("disc", "/data/*");
-    watch.events = DEFAULT_EVENTS;
-    let (template, discovery, _) = attach_request(&mut engine, watch.clone(), now);
-    let listing = [("a", EntryKind::Dir, 1), ("b", EntryKind::Dir, 2)];
-    let _ = answer_probe(&mut engine, discovery, proven(dir_snapshot(&listing)), now);
-    let minted = minted_subs_of(&engine, template);
-    for &sub in minted.values() {
-        let profile = profile_of(&engine, sub);
-        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
+    let mut harness = Harness::new(["/data/a/", "/data/b/"]);
+    // The matches hear their tree's listings, so a change in one wakes it.
+    let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
+    harness.attach(watch.clone());
+    harness.read("disc");
+    let matches = ["disc@/data/a", "disc@/data/b"];
+    for name in matches {
+        harness.read(name);
     }
-
+    let template = harness.watch("disc").id();
+    let minted = matches.map(|name| harness.watch(name).id());
+    let asked = harness.watcher().asks().len();
     let program =
         single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX);
     let mut edit = watch;
     edit.parameters.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
-    let t1 = now + SETTLE;
-    let out = engine.step(params_edit(edit), t1);
-    assert_eq!(
-        out.diagnostics.as_slice(),
-        [Diagnostic::SubRebound {
-            sub: SubRef { id: template, name: "disc".into(), minted_by: None },
-        }],
-        "one line: nothing detached, reaped or attached",
-    );
-    assert!(out.watch_ops.is_empty(), "no watch op: {:?}", out.watch_ops);
-    assert_eq!(minted_subs_of(&engine, template), minted, "every minted Sub keeps its id");
 
-    let (&a, &minted_sub_a) = minted.iter().next().expect("two matches");
-    let _ = engine
-        .step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t1);
-    let t2 = t1 + SETTLE * 2;
-    drain_due(&mut engine, t2);
-    let minted_profile_a = profile_of(&engine, minted_sub_a);
-    // `f`, seen for the first time, reopens the match's window; the read a `settle` on fires.
-    let Verify { out: fired, at: t2 } = conclude_with(
-        &mut engine,
-        minted_profile_a,
-        || proven(dir_snapshot(&[("f", EntryKind::File, 3)])),
-        t2,
-    );
+    let out = harness.step(parameters_edit(edit));
+
+    let disc = SubRef { id: template, name: "disc".into(), minted_by: None };
+    assert_eq!(out.diagnostics[..], [Diagnostic::SubRebound { sub: disc }], "one line");
+    assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
+    assert_eq!(matches.map(|name| harness.watch(name).id()), minted, "each match keeps its number");
+
+    harness.disk_mut().create("/data/a/f");
+    harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("disc@/data/a");
     assert!(
         matches!(fired.effects(), [effect] if Arc::ptr_eq(&effect.program, &program)),
-        "the match's next fire runs the new program; got {:?}",
+        "the match's next run runs the new program: {:?}",
         fired.effects(),
     );
 
-    let _ = engine
-        .step(Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) }, t2);
-    let t3 = t2 + SETTLE * 2;
-    drain_due(&mut engine, t3);
-    let grown = [listing[0], listing[1], ("c", EntryKind::Dir, 4)];
-    let Verify { out, .. } =
-        conclude_with(&mut engine, discovery, || proven(dir_snapshot(&grown)), t3);
+    harness.disk_mut().create("/data/c/");
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    let out = harness.conclude("disc");
     assert!(
-        out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::DiscoveryMinted { template: owner, entry: MintEntry::Appeared, .. }
-                if *owner == template
+        out.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::DiscoveryMinted { template: t, entry: MintEntry::Appeared, .. }
+                if *t == template
         )),
-        "a match after the edit is an appearance; got {:?}",
+        "a match after the edit is an appearance: {:?}",
         out.diagnostics,
     );
-    let _ = engine.cancel_all_probes();
 }
 
-/// A template's rebind reaches each Profile it minted onto: a Sub it minted, rebound apart by its
-/// own name, comes back to the template's params on the template's next rebind, and the next window
-/// that Profile opens is the least over every Sub there — an operator's beside the minted one
-/// included — whatever the template's own settle did.
+/// A dynamic watch's rebind reaches each tree it minted onto: a match rebound apart by its own name
+/// takes the dynamic watch's parameters back at its next rebind, and the next window that tree opens
+/// is the least settle of the watches there — an operator's beside the match included.
 #[test]
 fn config_diff_modified_parameters_of_a_template_moves_each_minted_window() {
-    let mut engine = Engine::new();
-    let srv = pre_place_dir(&mut engine, &["srv"]);
-    let now = Instant::now();
-    let watch = SubAttachRequest {
-        events: ClassSet::DEFAULT_SUBTREE_ROOT,
-        ..discovery_request("disc", "/srv/*")
-    };
-    let (template, discovery, _) = attach_request(&mut engine, watch.clone(), now);
-    let _ = answer_probe(
-        &mut engine,
-        discovery,
-        proven(dir_snapshot(&[("x", EntryKind::Dir, 1)])),
-        now,
-    );
-    let minted = engine.subs().minted(template).next().expect("one match");
-    let profile = profile_of(&engine, minted);
-    let x = engine.tree().find(Some(srv), "x").expect("the match's slot");
-    let operator = SubAttachRequest {
-        events: ClassSet::DEFAULT_SUBTREE_ROOT,
-        parameters: SubParameters {
-            settle: SETTLE * 3,
-            spawn: SpawnSpec::new(empty_program(), EffectScope::SubtreeRoot),
-        },
-        ..anchor_request("op", SubAttachAnchor::Resource(x))
-    };
-    let (_, joined, _) = attach_request(&mut engine, operator, now);
-    assert_eq!(joined, profile, "premise: the operator's Sub shares the minted Profile");
+    let mut harness = Harness::new(["/srv/x/"]);
+    let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
+    harness.attach(watch.clone());
+    harness.read("disc");
+    harness.read("disc@/srv/x");
+    let operator = request("op", "/srv/x");
+    let parameters = SubParameters { settle: SETTLE * 3, ..operator.parameters.clone() };
+    harness.attach(SubAttachRequest { parameters, ..operator });
+    let shared = harness.watch("disc@/srv/x").profile();
+    assert_eq!(harness.watch("op").profile(), shared, "premise: op joins the match's tree");
     let mut slow = watch.clone();
     slow.parameters.settle = SETTLE * 5;
-    let _ = engine.step(params_edit(slow.clone()), now);
+    harness.step(parameters_edit(slow.clone()));
 
     let mut apart = watch;
-    apart.name = engine.subs().get(minted).expect("live").name.clone();
+    apart.name = "disc@/srv/x".into();
     apart.parameters.settle = SETTLE / 2;
-    let name = apart.name.clone();
-    let out = engine.step(params_edit(apart), now);
-    assert_eq!(
-        engine.subs().settle_floor(profile),
-        Some(SETTLE / 2),
-        "premise: the minted Sub runs apart, below the operator's",
-    );
-    assert_eq!(
-        out.diagnostics.as_slice(),
-        [Diagnostic::SubRebound { sub: SubRef { id: minted, name, minted_by: Some(template) } }],
-        "a match rebound by its own name names its template",
-    );
+    let out = harness.step(parameters_edit(apart));
+    let template = harness.watch("disc").id();
+    let x = SubRef {
+        id: harness.watch("disc@/srv/x").id(),
+        name: "disc@/srv/x".into(),
+        minted_by: Some(template),
+    };
+    assert_eq!(out.diagnostics[..], [Diagnostic::SubRebound { sub: x }], "named with its template");
+    assert_eq!(harness.watch("disc@/srv/x").settle(), SETTLE / 2, "premise: the match runs apart");
 
     let mut command = slow;
     command.parameters.spawn = SpawnSpec::new(
         single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/new")])], Duration::MAX),
         EffectScope::SubtreeRoot,
     );
-    let _ = engine.step(params_edit(command), now);
-    assert_eq!(
-        engine.subs().get(minted).map(Sub::settle),
-        Some(SETTLE * 5),
-        "the template's rebind restores the Sub it minted",
-    );
-    let _ = engine
-        .step(Input::FsEvent { resource: x, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
-    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-    // The listing heard while the first read ran is owed a look, which goes at once; its answer rests
-    // the burst for the window's close.
-    drain_due(&mut engine, now);
-    let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-    assert_eq!(
-        engine.next_deadline(),
-        Some(now + SETTLE * 3),
-        "the next window opens for the operator's Sub, the least once the minted Sub is restored",
-    );
-    let _ = engine.cancel_all_probes();
+    harness.step(parameters_edit(command));
+    assert_eq!(harness.watch("disc@/srv/x").settle(), SETTLE * 5, "the rebind restores the match");
+
+    harness.disk_mut().create("/srv/x/f");
+    harness.inject("/srv/x", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance(Duration::ZERO);
+    harness.read("op");
+    let WatchState::Batching { reads_in_ms, .. } = harness.watch("op").state(harness.now()) else {
+        panic!("its look rests the burst: {:?}", harness.watch("op").state(harness.now()))
+    };
+    assert_eq!(reads_in_ms, 300, "op's settle, the least once the match is restored");
 }
