@@ -94,6 +94,14 @@ pub fn leaf(kind: EntryKind, inode: u64) -> ChildEntry {
     ChildEntry::Leaf(file_leaf(kind, inode))
 }
 
+/// A regular file of `size` bytes identified by `inode` — [`leaf`]'s sibling for a listing whose
+/// read tells a file grown by its size.
+#[must_use]
+pub fn file(inode: u64, size: u64) -> ChildEntry {
+    let fs_id = FsIdentity::synthetic(inode, 0);
+    ChildEntry::Leaf(LeafEntry::synthetic(EntryKind::File, size, UNIX_EPOCH, fs_id))
+}
+
 /// Build a directory snapshot from pre-built children — the nested sibling of [`dir_snapshot`].
 ///
 /// For fixtures that need `Covered` Dir chains, which `dir_snapshot`'s flat `(name, kind, inode)`

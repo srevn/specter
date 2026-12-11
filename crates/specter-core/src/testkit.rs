@@ -11,7 +11,7 @@ pub mod program;
 
 pub use builders::{
     anchor_ok, covered, covered_at, denied, dir_snapshot, dir_snapshot_nested,
-    dir_snapshot_nested_at, empty_program, file_leaf, key, leaf, non_zero, path_set, proven,
+    dir_snapshot_nested_at, empty_program, file, file_leaf, key, leaf, non_zero, path_set, proven,
     segment_observed, uncovered,
 };
 pub use burst::{

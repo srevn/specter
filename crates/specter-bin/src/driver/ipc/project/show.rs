@@ -120,361 +120,15 @@ mod tests {
     use crate::ipc::protocol::{
         DisabledSource, ShowResponse, WireAbsorbWindow, WireLastRun, WireReaction,
     };
-    use crate::testkit::{
-        EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
-        woken_over_its_baseline,
-    };
+    use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran};
     use compact_str::CompactString;
     use specter_config::Config;
-    use specter_core::testkit::{
-        covered_at, dir_snapshot, dir_snapshot_nested, proven, segment_observed,
-    };
-    use specter_core::{
-        AbsorbMode, BurstAccount, ChildEntry, ClassSet, ContribKey, EffectOutcome, EntryKind,
-        Failures, FsEvent, FsIdentity, Holder, LeafEntry, LossyPath, ProbeFailure, ProbeOutcome,
-        ProofAuthority, Sample, ScopeAccount, SubAttachAnchor, SubtreeScan, Termination,
-        UnwatchableKind, UnwatchedAccount, WatchOutcome, WatchState, WindowAccount, WindowTrigger,
-    };
-    use specter_engine::testkit::{
-        MAX_SETTLE, PRESSURE, SETTLE, answer_probe, attach_discovery, attach_seeded,
-        complete_effect_to_rebasing, conclude_with, drain_due, first_attached_sub, pre_place_dir,
-        profile_of, seed_to_idle, watch_response,
-    };
+    use specter_core::{AbsorbMode, ClassSet, EffectOutcome, Failures, Termination, WatchState};
     use specter_engine::{Engine, Input, WatchReaction};
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
-    use std::path::Path;
     use std::str::FromStr;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
-
-    /// What `show` says of `name`'s state at `now`.
-    fn state_of(engine: &Engine, config: &Config, name: &str, now: Instant) -> WatchState {
-        match show(engine, &fresh_state(), &BTreeSet::new(), config, name, now) {
-            ShowResponse::Active(details) => details.state,
-            other => panic!("expected {name} active, got {other:?}"),
-        }
-    }
-
-    /// Attach each watch of `config` over its directory, pre-placed, and read it as `tree` holds
-    /// it: each rests idle, its baseline pinned. Returns the instant the reads answered.
-    fn seeded(engine: &mut Engine, config: &Config, tree: &[&[&str]], now: Instant) -> Instant {
-        for segments in tree {
-            pre_place_dir(engine, segments);
-        }
-        let mut at = now;
-        for spec in config.active_watches() {
-            let out = engine.step(Input::AttachSub(spec.to_attach_request()), now);
-            let sub = first_attached_sub(&out).expect("the watch attaches");
-            at = seed_to_idle(
-                engine,
-                profile_of(engine, sub),
-                &dir_snapshot(&[("a", EntryKind::File, 1)]),
-                now,
-            );
-        }
-        at
-    }
-
-    fn path(path: &str) -> LossyPath {
-        LossyPath::from(Path::new(path))
-    }
-
-    /// A watch walked from rest through a run says, at each state, the wait that governs it: a burst
-    /// before its run its window, its deadline and its next read; a read in flight how long; a run
-    /// how many of its commands ended; and, where the read after it could not be taken, what that
-    /// read left for the next change.
-    #[test]
-    fn show_says_what_each_state_of_a_run_waits_for() {
-        let config = config_from_watches(&[("w", "/w", true)]);
-        let mut engine = Engine::new();
-        let rested = seeded(&mut engine, &config, &[&["w"]], Instant::now());
-        assert_eq!(state_of(&engine, &config, "w", rested), WatchState::Idle { left_unread: None });
-
-        let anchor =
-            engine.tree().find(None, "/").and_then(|root| engine.tree().find(Some(root), "w"));
-        let anchor = anchor.expect("the anchor's slot");
-        let a = engine.tree().find(Some(anchor), "a").expect("the file's slot");
-        let profile = engine.watch("w").expect("w").profile();
-        let t0 = rested + Duration::from_millis(10);
-        let _ = engine
-            .step(Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) }, t0);
-        let window = |quiet| BurstAccount {
-            opened: Some(WindowAccount {
-                quiet_ms: quiet,
-                opened_by: WindowTrigger::Event,
-                opened_path: Some(path("/w/a")),
-            }),
-            window_ms: 200,
-            deadline_in_ms: 3_600_000 - quiet,
-            unread: Sample { count: 0, first: vec![] },
-        };
-        assert_eq!(
-            state_of(&engine, &config, "w", t0 + Duration::from_millis(50)),
-            WatchState::Batching { burst: window(50), reads_in_ms: 150 },
-        );
-
-        let sent = t0 + Duration::from_millis(200);
-        let _ = drain_due(&mut engine, sent);
-        assert_eq!(
-            state_of(&engine, &config, "w", sent + Duration::from_millis(30)),
-            WatchState::Verifying { burst: window(230), read_ms: 30 },
-        );
-
-        let grown =
-            LeafEntry::synthetic(EntryKind::File, 5, UNIX_EPOCH, FsIdentity::synthetic(1, 0));
-        let fired = answer_probe(
-            &mut engine,
-            profile,
-            proven(dir_snapshot_nested(&[("a", ChildEntry::Leaf(grown))])),
-            sent,
-        );
-        let effect = fired.effects().first().expect("the grown file runs the watch").clone();
-        assert_eq!(
-            state_of(&engine, &config, "w", sent),
-            WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
-        );
-
-        let ended = sent + Duration::from_secs(1);
-        let _ = complete_effect_to_rebasing(&mut engine, &effect, ended);
-        assert_eq!(
-            state_of(&engine, &config, "w", ended + Duration::from_millis(7)),
-            WatchState::Rebasing { read_ms: 7 },
-        );
-
-        let locked: Arc<Path> = Arc::from(Path::new("/w/locked"));
-        let _ = answer_probe(
-            &mut engine,
-            profile,
-            ProbeOutcome::SubtreeProven {
-                snapshot: dir_snapshot(&[("a", EntryKind::File, 1)]),
-                authority: ProofAuthority::certify(BTreeSet::from([locked])),
-            },
-            ended,
-        );
-        assert_eq!(
-            state_of(&engine, &config, "w", ended),
-            WatchState::Idle {
-                left_unread: Some(ScopeAccount::Paths(Sample {
-                    count: 1,
-                    first: vec![path("/w")]
-                })),
-            },
-            "what the run absorbed, left unread by the read after it",
-        );
-    }
-
-    /// A watch whose path is not there yet waits for its next name under the deepest directory that
-    /// is, and says what holds the name where a look found what no watch is put on.
-    #[test]
-    fn show_says_what_a_pending_watch_waits_for() {
-        let config = config_from_watches(&[("w", "/w", true)]);
-        let mut engine = engine_with(&config);
-        let profile = engine.watch("w").expect("w").profile();
-        let now = Instant::now();
-        let pending = |unwatchable| WatchState::Pending {
-            awaits: CompactString::const_new("w"),
-            under: path("/"),
-            unwatchable,
-        };
-        assert_eq!(state_of(&engine, &config, "w", now), pending(None));
-        let _ = answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Symlink)), now);
-        assert_eq!(state_of(&engine, &config, "w", now), pending(Some(UnwatchableKind::Symlink)));
-    }
-
-    /// A watch whose anchor refused its read rests parked until a change in the anchor's parent.
-    #[test]
-    fn show_says_where_a_parked_watch_resumes() {
-        let config = config_from_watches(&[("w", "/w", true)]);
-        let mut engine = Engine::new();
-        let rested = seeded(&mut engine, &config, &[&["w"]], Instant::now());
-        let profile = engine.watch("w").expect("w").profile();
-        let anchor = engine.profiles().get(profile).expect("w's Profile").resource();
-        let t0 = rested + Duration::from_millis(10);
-        let _ = engine.step(
-            Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            t0,
-        );
-        let _ = drain_due(&mut engine, t0);
-        let _ = answer_probe(
-            &mut engine,
-            profile,
-            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            t0,
-        );
-        assert_eq!(
-            state_of(&engine, &config, "w", t0),
-            WatchState::Parked { resumes_at: Some(path("/")) },
-        );
-    }
-
-    /// A watch settled while a nested watch's burst may run a command is held by it, named; once
-    /// the nested watch is removed while its command runs, by its name still, said removed.
-    #[test]
-    fn show_says_which_nested_watch_holds_a_draining_one() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let outer = pre_place_dir(&mut engine, &["src"]);
-        let inner = pre_place_dir(&mut engine, &["src", "in"]);
-        let scan = || SubtreeScan::builder().build();
-        // The outer hears its own anchor's metadata alone and the inner its content, so each event
-        // below drives one of them.
-        let (_, outer_profile, outer_done) = attach_seeded(
-            &mut engine,
-            "outer",
-            SubAttachAnchor::Resource(outer),
-            scan(),
-            ClassSet::METADATA,
-            MAX_SETTLE,
-            &dir_snapshot(&[]),
-            now,
-        );
-        let (inner_sub, inner_profile, inner_done) = attach_seeded(
-            &mut engine,
-            "inner",
-            SubAttachAnchor::Resource(inner),
-            scan(),
-            ClassSet::CONTENT,
-            MAX_SETTLE,
-            &dir_snapshot(&[("a", EntryKind::File, 1)]),
-            outer_done,
-        );
-        let t1 = inner_done + Duration::from_millis(10);
-        let _ = engine.step(
-            Input::FsEvent { resource: inner, event: FsEvent::Changed(ClassSet::CONTENT) },
-            t1,
-        );
-        let _ = engine.step(
-            Input::FsEvent { resource: outer, event: FsEvent::Changed(ClassSet::METADATA) },
-            t1,
-        );
-        let t2 = t1 + SETTLE * 2;
-        let _ = drain_due(&mut engine, t2);
-        let grown = dir_snapshot(&[("b", EntryKind::File, 2)]);
-        let settled =
-            conclude_with(&mut engine, outer_profile, || proven(Arc::clone(&grown)), t2).at;
-
-        let empty = Config::from_str("").expect("empty");
-        let held_by = |engine: &Engine| match state_of(engine, &empty, "outer", settled) {
-            WatchState::Draining { held_by, .. } => held_by,
-            other => panic!("expected the outer draining, got {other:?}"),
-        };
-        assert_eq!(
-            held_by(&engine),
-            Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
-        );
-
-        let changed = dir_snapshot(&[("a", EntryKind::File, 1), ("c", EntryKind::File, 3)]);
-        let ran = conclude_with(&mut engine, inner_profile, || proven(Arc::clone(&changed)), t2).at;
-        assert_eq!(
-            held_by(&engine),
-            Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
-            "a run the watch still holds names it once",
-        );
-        let _ = engine.step(Input::DetachSub(inner_sub), ran);
-        assert_eq!(
-            held_by(&engine),
-            Sample { count: 1, first: vec![Holder::Removed(CompactString::const_new("inner"))] },
-            "its run holds the outer as it runs on",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// A watch says what its mask wakes it for and what holds no kernel watch on its tree: on a mask
-    /// that hears both classes, each entry whose watch was refused; on one without `content`, the
-    /// class no event announces at any entry, and still each directory whose watch was refused.
-    #[test]
-    fn show_says_what_a_mask_wakes_for_and_what_holds_no_kernel_watch() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let scan = || SubtreeScan::builder().build();
-        for (name, events, seen, entry) in [
-            ("both", ClassSet::SUBTREE_CHANGES, dir_snapshot(&[("a", EntryKind::File, 1)]), "a"),
-            ("dirs", ClassSet::STRUCTURE, dir_snapshot_nested(&[("d", covered_at(7, &[]))]), "d"),
-        ] {
-            let anchor = pre_place_dir(&mut engine, &[name]);
-            let (_, profile, _) = attach_seeded(
-                &mut engine,
-                name,
-                SubAttachAnchor::Resource(anchor),
-                scan(),
-                events,
-                MAX_SETTLE,
-                &seen,
-                now,
-            );
-            let resource = engine.tree().find(Some(anchor), entry).expect("the seen entry");
-            let _ = engine.step(
-                watch_response(
-                    resource,
-                    Some(ContribKey::Descendant(profile)),
-                    WatchOutcome::Failed(PRESSURE),
-                ),
-                now,
-            );
-        }
-
-        let empty = Config::from_str("").expect("empty");
-        let mask = |name| match show(&engine, &fresh_state(), &BTreeSet::new(), &empty, name, now) {
-            ShowResponse::Active(d) => match d.reaction {
-                WireReaction::Spawn { max_settle_ms, events, .. } => {
-                    (max_settle_ms, events, d.unwatched)
-                }
-                other @ WireReaction::Mint { .. } => panic!("a watch projects Spawn: {other:?}"),
-            },
-            other => panic!("expected {name} active, got {other:?}"),
-        };
-        let max_settle_millis = u64::try_from(MAX_SETTLE.as_millis()).expect("fits");
-        let holds_none = |unannounced, entry| UnwatchedAccount {
-            unannounced,
-            entries: Sample { count: 1, first: vec![path(entry)] },
-        };
-        assert_eq!(
-            mask("both"),
-            (max_settle_millis, ClassSet::SUBTREE_CHANGES, holds_none(ClassSet::EMPTY, "/both/a"),),
-        );
-        assert_eq!(
-            mask("dirs"),
-            (max_settle_millis, ClassSet::STRUCTURE, holds_none(ClassSet::CONTENT, "/dirs/d")),
-            "the class no event announces, and the directory a whole read reads anyway",
-        );
-    }
-
-    /// A dynamic watch says which directories of the walk that finds its matches hold no kernel
-    /// watch, as a watch says its tree's.
-    #[test]
-    fn show_says_which_directories_of_a_dynamic_watch_hold_no_kernel_watch() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let srv = pre_place_dir(&mut engine, &["srv"]);
-        let (_, profile) = attach_discovery(&mut engine, "disc", "/srv/*/log", now);
-        // The walk lists `/srv/a`, which holds no `log`: nothing is minted.
-        let walked = dir_snapshot_nested(&[("a", covered_at(7, &[]))]);
-        let rested = seed_to_idle(&mut engine, profile, &walked, now);
-        let a = engine.tree().find(Some(srv), "a").expect("the walk's directory");
-        let _ = engine.step(
-            watch_response(
-                a,
-                Some(ContribKey::Descendant(profile)),
-                WatchOutcome::Failed(PRESSURE),
-            ),
-            rested,
-        );
-
-        let empty = Config::from_str("").expect("empty");
-        let response = show(&engine, &fresh_state(), &BTreeSet::new(), &empty, "disc", rested);
-        let ShowResponse::Active(details) = response else {
-            panic!("expected disc active, got {response:?}")
-        };
-        assert!(matches!(details.reaction, WireReaction::Mint { .. }), "{:?}", details.reaction);
-        assert_eq!(
-            details.unwatched,
-            UnwatchedAccount {
-                unannounced: ClassSet::EMPTY,
-                entries: Sample { count: 1, first: vec![path("/srv/a")] },
-            },
-        );
-    }
+    use std::time::{Duration, Instant};
 
     /// An engine-attached name returns `Active` with a populated `SubDetails`; `last_fired_at` is
     /// `None` until first fire.
@@ -497,7 +151,14 @@ mod tests {
                 assert_eq!(details.name, "watched");
                 assert!(details.minted_by.is_none(), "static Sub has no minted_by");
                 match details.reaction {
-                    WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
+                    WireReaction::Spawn {
+                        program,
+                        max_settle_ms,
+                        last_fired_at,
+                        fire_count,
+                        ..
+                    } => {
+                        assert_eq!(max_settle_ms, 3_600_000, "the ceiling a config leaves unsaid");
                         assert_eq!(fire_count, 0, "never fired");
                         assert!(last_fired_at.is_none(), "never fired ⇒ None");
                         assert!(!program.is_empty(), "program renders ≥1 line");
@@ -509,24 +170,6 @@ mod tests {
             }
             other => panic!("expected Active, got {other:?}"),
         }
-    }
-
-    /// A burst a change woke that settled on the baseline is counted suppressed on the Sub's line,
-    /// from its Profile's count.
-    #[test]
-    fn show_counts_a_woken_burst_that_ran_nothing_suppressed() {
-        let (engine, config) = woken_over_its_baseline();
-        let guard = EngineGuard::wrap(engine);
-        let resource =
-            show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "w", Instant::now());
-        let ShowResponse::Active(details) = resource else {
-            panic!("expected Active, got {resource:?}")
-        };
-        let WireReaction::Spawn { fire_count, dedup_suppressed_count, .. } = details.reaction
-        else {
-            panic!("a static watch projects Spawn")
-        };
-        assert_eq!((fire_count, dedup_suppressed_count), (0, 1));
     }
 
     /// A watch whose run ended shows when, and how: its commands, how many failed, and how the last
@@ -660,52 +303,6 @@ mod tests {
         );
     }
 
-    /// An armed-and-live `absorb` window projects to the spawn payload's `absorb = Some(..)` with
-    /// the matching mode, and an inert (expired) window projects to `None` — the door's live gate,
-    /// `expiry > now`. `absorb_count` projects independently (0 here — arming does not fold). Arming
-    /// with `Some(duration)` yields `PersistUntil`; the window's `expiry` is `arm_now + duration`,
-    /// so a `now` before it is live and a `now` past it is inert.
-    #[test]
-    fn show_absorb_window_live_gated_by_now() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config = config_from_watches(&[("watched", temp_dir.path().to_str().unwrap(), true)]);
-        let mut engine = engine_with(&config);
-        let sub = engine.watch("watched").expect("watched attached").id();
-
-        let arm_now = Instant::now();
-        let window = Duration::from_mins(1);
-        let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, arm_now);
-
-        let guard = EngineGuard::wrap(engine);
-        let spawn_absorb = |now| match show(
-            guard.engine(),
-            &fresh_state(),
-            &BTreeSet::new(),
-            &config,
-            "watched",
-            now,
-        ) {
-            ShowResponse::Active(d) => match d.reaction {
-                WireReaction::Spawn { absorb, absorb_count, .. } => (absorb, absorb_count),
-                other @ WireReaction::Mint { .. } => panic!("expected a spawn row, got {other:?}"),
-            },
-            other => panic!("expected Active, got {other:?}"),
-        };
-
-        // Before expiry ⇒ Some(PersistUntil).
-        let (absorb, absorb_count) = spawn_absorb(arm_now);
-        assert_eq!(
-            absorb.expect("live window projects Some").mode,
-            AbsorbMode::PersistUntil,
-            "Some(duration) ⇒ PersistUntil",
-        );
-        assert_eq!(absorb_count, 0, "arming folds nothing");
-
-        // Past expiry ⇒ None: the door lends no inert window.
-        let (inert, _) = spawn_absorb(arm_now + window + Duration::from_secs(1));
-        assert!(inert.is_none(), "inert window (expiry <= now) projects None: {inert:?}");
-    }
-
     /// A template's row sums up the live windows across its matches: of three windows, one past its
     /// expiry, two are counted and the one that lapses last is shown; past every expiry there is no
     /// summary.
@@ -832,34 +429,6 @@ mod tests {
                     }
                 }
             }
-            other => panic!("expected Active for a discovery template, got {other:?}"),
-        }
-    }
-
-    /// `minted_live` is the length of the template's minted set.
-    #[test]
-    fn show_template_minted_live_counts_its_minted_subs() {
-        let mut engine = Engine::new();
-        let _ = mint(&mut engine, ["a"]);
-        let guard = EngineGuard::wrap(engine);
-
-        let resource = show(
-            guard.engine(),
-            &fresh_state(),
-            &BTreeSet::new(),
-            &Config::from_str("").expect("empty"),
-            "disc",
-            Instant::now(),
-        );
-        match resource {
-            ShowResponse::Active(d) => match d.reaction {
-                WireReaction::Mint { minted_live, .. } => {
-                    assert_eq!(minted_live, 1, "one live minted Sub attributes to disc");
-                }
-                other @ WireReaction::Spawn { .. } => {
-                    panic!("template projects Mint, got {other:?}")
-                }
-            },
             other => panic!("expected Active for a discovery template, got {other:?}"),
         }
     }

@@ -1,6 +1,8 @@
-//! The engine end to end, through its public surface: each module drives an `Engine` with
-//! `Engine::step` over the flow it is named for, and reads the `StepOutput`s it returns.
+//! The engine end to end, through its public surface: each module drives an `Engine` over the flow
+//! it is named for, with `Engine::step` or over a stated disk through the testkit's `Harness`, and
+//! reads what each step hands back.
 
+mod account;
 mod anchor;
 mod discovery;
 mod filtering;

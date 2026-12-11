@@ -1,5 +1,5 @@
-//! The engine's test fixtures: the functions that drive an `Engine` a step at a time, and
-//! [`DiskWatcher`], the watcher over one stated disk a step's round is lent.
+//! The engine's test fixtures: [`Harness`], the engine over one stated disk, and the functions that
+//! drive an `Engine` a step at a time.
 //!
 //! Gated behind the `testkit` feature. Written against the **public** `Engine` surface only, so one
 //! body serves both the integration suite (`tests/engine/`) and the inline unit tests — touching no
@@ -12,7 +12,7 @@
 
 pub mod harness;
 
-pub use harness::DiskWatcher;
+pub use harness::{DiskWatcher, Harness};
 
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::{proven, target_path};
