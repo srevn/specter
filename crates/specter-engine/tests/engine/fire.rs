@@ -2,13 +2,14 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::{chains, path, undischarged};
+use super::{chains, path, undischarged, unreadable};
 use specter_core::testkit::{empty_program, single_exec_program};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeRequest,
-    ReapTrigger, ResourceKind, RunEnd, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
-    SubParameters, SubRef, Termination, TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
+    EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure,
+    ProbeOutcome, ProbeRequest, ReapTrigger, ResourceKind, RunEnd, Sample, ScopeAccount, SpawnSpec,
+    StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
+    TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -42,6 +43,17 @@ fn running() -> (Harness, StepOutput) {
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("test");
     (harness, fired)
+}
+
+/// [`running`]'s run, its command having made `locked`, which no walk may read: the read after the
+/// run in flight, reading the listing the command wrote.
+fn rebasing() -> Harness {
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.disk_mut().create("/src/locked/");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness
 }
 
 /// How `name`'s own last run ended, and when.
@@ -583,13 +595,8 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 /// wakes it.
 #[test]
 fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
-    let (mut harness, fired) = running();
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let mut harness = rebasing();
     let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
-    // The command makes `locked`, which the read after it cannot read.
-    harness.disk_mut().create("/src/locked/");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     let rebase = harness.request("test").clone();
 
     harness.step(Input::DetachSub(sub));
@@ -605,6 +612,64 @@ fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
 
     harness.advance(Duration::from_hours(1));
     assert_eq!(harness.engine().active_profile_count(), 0, "an hour on, nothing woke it");
+}
+
+/// A read after the run that could not read what it was sent for names the directory it could not,
+/// once, commits nothing and is not read again: the view stays the tree the run was decided on, the
+/// baseline where the run's end left it, and the watch rests, leaving what its run absorbed, the
+/// listing the command wrote, to the next change's burst, whose closing read reads it.
+#[test]
+fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_absorbed() {
+    let mut harness = rebasing();
+    let (view, baseline) = (harness.watch("test").view(), harness.watch("test").baseline().clone());
+
+    let unread =
+        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+
+    assert_eq!(unreadable(&unread), [path("/src/locked")], "named once");
+    let test = harness.watch("test");
+    assert_eq!(test.view(), view, "nothing committed");
+    assert_eq!(test.baseline(), &baseline, "the baseline where the run's end left it");
+    let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/src")] });
+    assert_eq!(test.state(harness.now()), WatchState::Idle { left_unread: Some(left) });
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("test");
+    assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);
+}
+
+/// A read after the run that could not read ends as one that read does where a change was said while
+/// it read: a burst restarts, told what was said, and owing what its run absorbed.
+#[test]
+fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed() {
+    let mut harness = rebasing();
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+
+    let unread =
+        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
+
+    assert_eq!(unreadable(&unread), [path("/src/locked")]);
+    assert_eq!(harness.watch("test").label(), StateLabel::Batching, "a burst restarts");
+    harness.advance_to_read("test");
+    assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);
+}
+
+/// A read after the run that lacked a resource is one that could not read: the want said once, and
+/// what its run absorbed owed by the burst it restarts.
+#[test]
+fn a_rebase_that_lacked_a_resource_leaves_what_its_run_absorbed() {
+    let mut harness = rebasing();
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let failure = ProbeFailure::Pressure { errno: 24 };
+
+    let failed = harness.answer("test", ProbeOutcome::Failed(failure));
+
+    let said = Diagnostic::ProbeFailed { profile: harness.watch("test").profile(), failure };
+    assert_eq!(failed.diagnostics.iter().filter(|line| **line == said).count(), 1, "said once");
+    harness.advance_to_read("test");
+    assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);
 }
 
 /// The deadline a burst armed before its run falls due while the run's command still runs: the run

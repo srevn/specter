@@ -1,13 +1,16 @@
 //! An anchor's loss and its return: a watch whose anchor leaves its name looks for it under its
 //! parent at once, the read it sends once it finds it again takes the shape it finds, and it runs
-//! where what returned differs from the baseline the loss kept.
+//! where what returned differs from the baseline the loss kept. A read rooted below the anchor that
+//! finds its root gone or denied loses nothing.
 
 use super::{path, unreadable};
 use specter_core::testkit::target_path;
 use specter_core::{
-    Baseline, ClassSet, Departure, Diagnostic, FsEvent, LossyPath, ProbeFailure, ProbeOutcome,
-    ProbeRequest, StateLabel, SubAttachAnchor, SubAttachRequest, TreeSnapshot, WatchState,
+    Baseline, ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, LossyPath,
+    ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateLabel, SubAttachAnchor,
+    SubAttachRequest, TreeSnapshot, WatchState,
 };
+use specter_engine::Input;
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, anchor_request, probe_response,
 };
@@ -339,4 +342,63 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
     };
     assert!(last.diagnostics.contains(&ceiling), "{:?}", last.diagnostics);
     assert_eq!(harness.watcher().held(), held, "set aside, not parked: nothing let go");
+}
+
+/// `w` on `/w`, whose view lists `d/f`: its run over a write at `f`, the command having written `f`
+/// again, and the read after the run in flight, rooted at `f`'s listing.
+fn rebasing_below_the_anchor() -> Harness {
+    let mut harness = Harness::new(["/w/d/f"]);
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.read("w");
+    harness.disk_mut().write("/w/d/f", 1);
+    harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
+    let fired = harness.conclude("w");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.disk_mut().write("/w/d/f", 2);
+    harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert_eq!(target_path(harness.request("w")), Path::new("/w/d"), "rooted at f's listing");
+    harness
+}
+
+/// A read after a run whose root below the anchor is gone, an `rm -rf` racing it, found a departure,
+/// not the anchor's loss: nothing is said, and the burst it restarts is told the root left its name,
+/// its first read a look at the listing that held it.
+#[test]
+fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
+    let mut harness = rebasing_below_the_anchor();
+    harness.disk_mut().remove("/w/d");
+
+    let gone = harness.read("w");
+
+    assert!(
+        !gone.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeVanished { .. })),
+        "a root below the anchor gone is no loss: {:?}",
+        gone.diagnostics,
+    );
+    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst restarts on it");
+    harness.advance_to_read("w");
+    assert_eq!(target_path(harness.request("w")), Path::new("/w"), "the listing that held it");
+}
+
+/// A read after a run whose root below the anchor refuses its own `lstat` could not read: the root
+/// is named, once, nothing is said of the anchor, which stands, and the watch rests, leaving what
+/// its run absorbed to the next change's burst.
+#[test]
+fn a_rebase_denied_its_root_below_the_anchor_leaves_what_its_run_absorbed() {
+    let mut harness = rebasing_below_the_anchor();
+
+    let denied = harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+
+    assert_eq!(unreadable(&denied), [path("/w/d")], "named once");
+    assert!(
+        !denied.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProbeFailed { .. })),
+        "it says nothing of the anchor: {:?}",
+        denied.diagnostics,
+    );
+    let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w/d/f")] });
+    assert_eq!(
+        harness.watch("w").state(harness.now()),
+        WatchState::Idle { left_unread: Some(left) }
+    );
 }

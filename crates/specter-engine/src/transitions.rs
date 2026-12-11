@@ -1519,7 +1519,7 @@ mod tests {
     use crate::watch::WatchOp;
     use compact_str::CompactString;
     use specter_core::testkit::{
-        anchor_ok, covered_at, dir_snapshot, dir_snapshot_nested, empty_program, file_leaf, proven,
+        anchor_ok, dir_snapshot, dir_snapshot_nested, empty_program, file_leaf, proven,
     };
     use specter_core::{
         ActiveBurst, AnchorClaim, Baseline, BurstFinish, ChildEntry, ClaimKind, ClassSet,
@@ -1530,7 +1530,6 @@ mod tests {
         ResourceId, ResourceKind, ResourceRole, SpawnSpec, StateLabel, SubAttachAnchor,
         SubAttachRequest, SubParameters, SubtreeScan, TimerKind, TreeSnapshot,
     };
-    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -1703,28 +1702,25 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "walker contract violated"))]
     fn a_walk_answered_out_of_contract_is_loud_in_debug_and_parks_what_its_burst_owes() {
-        let (engine, profile, said, out) =
-            rebase_told_something(ProbeOutcome::SegmentObserved { kind: None });
+        let mut harness = rebasing();
+        harness.disk_mut().write("/anchor/a", 3);
+        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
+        let profile = harness.watch("test-sub").profile();
+
+        let out = harness.answer("test-sub", ProbeOutcome::SegmentObserved { kind: None });
+
+        let violation = Diagnostic::WalkerContractViolated { owner: profile };
+        assert!(out.diagnostics.contains(&violation), "{:?}", out.diagnostics);
+        let live = harness.engine().profiles.get(profile).expect("its tree");
+        let burst = live.pre_fire_burst().expect("a burst restarts");
+        let a: Arc<std::path::Path> = Arc::from(std::path::Path::new("/anchor/a"));
         assert!(
-            out.diagnostics.iter().any(
-                |d| matches!(d, Diagnostic::WalkerContractViolated { owner } if *owner == profile)
-            ),
-            "the violation is named; got {:?}",
-            out.diagnostics,
-        );
-        let burst =
-            engine.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
-        let anchor = said.parent().expect("a.rs lies under the anchor");
-        assert!(
-            matches!(
-                &burst.owed,
-                PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
-            ),
+            matches!(&burst.owed, PathScope::Paths(owed) if owed.iter().eq([&a])),
             "it owes what its burst parked, what its run absorbed: {:?}",
             burst.owed,
         );
         assert!(
-            burst.named.files.contains(&said),
+            burst.named.files.contains(&a),
             "it is told what was said since the rebase was sent"
         );
     }
@@ -2486,7 +2482,7 @@ mod tests {
         let view = Some(specter_core::ContribKey::Descendant(profile));
         let mut at_its_commit = vec![(viewed, view), (departed, view)];
         at_its_commit.sort();
-        assert_eq!(asked(&reseed.out), at_its_commit);
+        assert_eq!(asked(&reseed), at_its_commit);
         let _ = engine.cancel_all_probes();
     }
 
@@ -3040,469 +3036,6 @@ mod tests {
         );
     }
 
-    // ---------- the rebase: one read ----------
-
-    /// Drive into `Active(_, Rebasing)`: a Standard burst's stable verdict fires its Effect, whose
-    /// command writes its tree ([`crate::testkit::complete_effect_to_rebasing`]), so its completion
-    /// sends the rebase. Returns the rebase probe correlation so the caller can drive the rebase
-    /// response.
-    fn drive_to_rebasing(
-        engine: &mut Engine, profile: specter_core::ProfileId, root: ResourceId, now: Instant,
-    ) -> specter_core::ProbeCorrelation {
-        let stable_out = drive_to_first_effect(engine, profile, root, now);
-        assert_eq!(
-            stable_out.effects().len(),
-            1,
-            "Standard stable verdict fires one Effect; got {:?}",
-            stable_out.effects(),
-        );
-        let effect = &stable_out.effects()[0];
-        let _ = crate::testkit::complete_effect_to_rebasing(engine, effect, now + SETTLE * 3);
-        match engine.profiles.get(profile).unwrap().state() {
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => assert!(
-                matches!(burst.phase, PostFirePhase::Rebasing { .. }),
-                "expected Active(PostFire(Rebasing)) after the run's last completion, got {:?}",
-                burst.phase,
-            ),
-            other => {
-                panic!("expected Active(PostFire) after the run's last completion, got {other:?}")
-            }
-        }
-        engine
-            .pending_probe_for(profile)
-            .expect("rebase probe in flight after the run's last completion")
-    }
-
-    fn baseline_hash(engine: &Engine, profile: specter_core::ProfileId) -> Option<u128> {
-        match engine.profiles.get(profile).unwrap().baseline() {
-            Baseline::Snapshot(tree) => Some(tree.hash()),
-            Baseline::Absent | Baseline::Unset => None,
-        }
-    }
-
-    fn view_hash(engine: &Engine, profile: specter_core::ProfileId) -> Option<u128> {
-        engine.profiles.get(profile).unwrap().view().map(|s| s.hash())
-    }
-
-    /// An answer the rebase's walk could not read: `anchor/opaque` denied it.
-    fn unread_rebase_answer() -> ProbeOutcome {
-        ProbeOutcome::SubtreeProven {
-            snapshot: dir_snapshot(&[("ghost", EntryKind::File, 9)]),
-            authority: ProofAuthority::certify(BTreeSet::from([Arc::from(std::path::Path::new(
-                "anchor/opaque",
-            ))])),
-        }
-    }
-
-    /// A rebase that read all it was sent for commits the snapshot, rebases the baseline, and
-    /// finishes.
-    #[test]
-    fn rebase_authoritative_commits_baseline_and_finishes() {
-        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
-        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
-
-        let observed = dir_snapshot(&[("a.rs", EntryKind::File, 1), ("b.rs", EntryKind::File, 2)]);
-        engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: rebase_correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: observed.clone(),
-                    authority: ProofAuthority::Authoritative,
-                },
-            }),
-            now + SETTLE * 4,
-        );
-
-        assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
-            "a rebase that read concludes — finish to Idle",
-        );
-        assert_eq!(
-            baseline_hash(&engine, profile),
-            Some(observed.dir_hash()),
-            "it commits the snapshot and rebases the baseline",
-        );
-    }
-
-    /// A rebase that could not read names the directory it could not, commits nothing and is not
-    /// read again: the view stays the tree the fire was decided on, the baseline where the run's
-    /// end left it, and, nothing said since it was sent, the watch rests. What its run absorbed is
-    /// parked — the anchor's listing, said while the command ran, and `a.rs`, which another claim's
-    /// bind found moved while the rebase read — and the next burst owes it, its closing read reading
-    /// those chains.
-    #[test]
-    fn an_unread_rebase_names_its_directory_commits_nothing_and_parks_what_its_run_absorbed() {
-        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
-        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
-        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
-        let moved = specter_core::EntryStat::File {
-            fs_id: FsIdentity::synthetic(1, 0),
-            stamp: specter_core::Stamp::synthetic(1, UNIX_EPOCH),
-        };
-        let _ = engine.step(
-            watch_response(a, None, specter_core::WatchOutcome::Placed(moved)),
-            now + SETTLE * 3,
-        );
-        let (baseline_before, current_before) =
-            (baseline_hash(&engine, profile), view_hash(&engine, profile));
-
-        let out = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: rebase_correlation,
-                outcome: unread_rebase_answer(),
-            }),
-            now + SETTLE * 4,
-        );
-        assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
-            "not read again: the watch rests",
-        );
-        assert_eq!(
-            view_hash(&engine, profile),
-            current_before,
-            "an unread answer is not committed"
-        );
-        assert_eq!(
-            baseline_hash(&engine, profile),
-            baseline_before,
-            "the baseline stays where the run left it"
-        );
-        let named: Vec<&std::path::Path> = out
-            .diagnostics
-            .iter()
-            .filter_map(|d| match d {
-                Diagnostic::QuiescenceUnreadable { profile: p, unread, .. } if *p == profile => {
-                    Some(&**unread)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(named, [std::path::Path::new("anchor/opaque")], "the directory is named once");
-
-        let (anchor, file) = (engine.tree.path_of(root).unwrap(), engine.tree.path_of(a).unwrap());
-        let said_at = now + SETTLE * 5;
-        let _ = engine.step(
-            Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
-            said_at,
-        );
-        let burst = engine
-            .profiles
-            .get(profile)
-            .unwrap()
-            .pre_fire_burst()
-            .expect("the change opens a burst");
-        assert!(
-            matches!(&burst.owed, PathScope::Paths(owed) if owed.iter().eq([&anchor, &file])),
-            "it owes what the rebase parked: {:?}",
-            burst.owed,
-        );
-        let close = engine.step(
-            Input::TimerExpired {
-                profile,
-                kind: TimerKind::Settle,
-                id: crate::testkit::settle_timer(&engine, profile),
-            },
-            said_at + SETTLE,
-        );
-        assert!(
-            probe_requests(&close).any(|request| matches!(
-                request,
-                ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. }
-                    if chains.iter().eq([&anchor, &file])
-            )),
-            "the next burst's closing read reads the parked chains; got {:?}",
-            close.probe_ops(),
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    /// Drive `a.rs`'s watch to a rebase, say a change at `a.rs` while it reads, and answer it with
-    /// `answer`: the step the answer took, and `a.rs`'s path.
-    fn rebase_told_something(
-        answer: ProbeOutcome,
-    ) -> (Engine, specter_core::ProfileId, std::sync::Arc<std::path::Path>, StepOutput) {
-        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
-        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
-        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
-        let said_at = now + SETTLE * 3 + Duration::from_millis(1);
-        let _ = engine.step(
-            Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
-            said_at,
-        );
-        let out = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: rebase_correlation,
-                outcome: answer,
-            }),
-            said_at + Duration::from_millis(1),
-        );
-        let path = engine.tree.path_of(a).expect("a.rs resolves");
-        (engine, profile, path, out)
-    }
-
-    /// A rebase that could not read ends as one that read does: what was said since it was sent
-    /// restarts a burst, told what was said and owing what the rebase parked, what its run absorbed
-    /// — here the anchor's listing, which the command wrote.
-    #[test]
-    fn an_unread_rebase_told_something_restarts_a_burst_owing_what_its_run_absorbed() {
-        let (engine, profile, said, out) = rebase_told_something(unread_rebase_answer());
-        assert!(
-            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceUnreadable { .. })),
-            "the directory is named; got {:?}",
-            out.diagnostics,
-        );
-        let burst =
-            engine.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
-        let anchor = said.parent().expect("a.rs lies under the anchor");
-        assert!(
-            matches!(
-                &burst.owed,
-                PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
-            ),
-            "it owes what the rebase parked: {:?}",
-            burst.owed,
-        );
-        assert!(
-            burst.named.files.contains(&said),
-            "it is told what was said since the rebase was sent"
-        );
-    }
-
-    /// A rebase that lacked a resource is one that could not read: named once, and what its run
-    /// absorbed parked for the burst it restarts.
-    #[test]
-    fn a_rebase_that_lacked_a_resource_parks_what_its_run_absorbed() {
-        let (engine, profile, said, out) =
-            rebase_told_something(ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 }));
-        assert_eq!(
-            out.diagnostics
-                .iter()
-                .filter(|d| matches!(
-                    d,
-                    Diagnostic::ProbeFailed { failure: ProbeFailure::Pressure { errno: 24 }, .. }
-                ))
-                .count(),
-            1,
-            "the want of a resource is named once; got {:?}",
-            out.diagnostics,
-        );
-        let burst =
-            engine.profiles.get(profile).unwrap().pre_fire_burst().expect("a burst restarts");
-        let anchor = said.parent().expect("a.rs lies under the anchor");
-        assert!(
-            matches!(
-                &burst.owed,
-                PathScope::Paths(owed) if owed.iter().map(AsRef::as_ref).eq([anchor])
-            ),
-            "it owes what the rebase parked: {:?}",
-            burst.owed,
-        );
-    }
-
-    /// Drive a watch whose view lists `d/f` to a run that wrote `d/f`, and to the rebase its last
-    /// completion sends: rooted at `d`, the deepest directory the view lists on the way to the chain,
-    /// reading `d/f` afresh. Returns the engine, the Profile, `d`'s and `d/f`'s paths, and the
-    /// instant the rebase was sent.
-    fn rebasing_below_the_anchor() -> (
-        Engine,
-        specter_core::ProfileId,
-        std::sync::Arc<std::path::Path>,
-        std::sync::Arc<std::path::Path>,
-        Instant,
-    ) {
-        let (mut engine, profile, _sub, root, now) = engine_with_attached_sub();
-        complete_seed_burst(&mut engine, profile);
-        let _ = engine.step(
-            Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            now,
-        );
-        let view = dir_snapshot_nested(&[(
-            "d",
-            covered_at(2, &[("f", specter_core::testkit::leaf(EntryKind::File, 3))]),
-        )]);
-        let read = |engine: &mut Engine, at: Instant| {
-            crate::testkit::drain_due(engine, at);
-            answer_probe(engine, profile, proven(Arc::clone(&view)), at)
-        };
-        let _ = read(&mut engine, now + SETTLE);
-        let fired = read(&mut engine, now + SETTLE * 2);
-        let d = engine.tree.find(Some(root), "d").expect("the fire's commit claims d");
-        let f = engine.tree.find(Some(d), "f").expect("the fire's commit claims d/f");
-        let _ = engine.step(
-            Input::FsEvent { resource: f, event: FsEvent::Changed(ClassSet::CONTENT) },
-            now + SETTLE * 2,
-        );
-        let sent = now + SETTLE * 3;
-        let out = engine.step(
-            Input::EffectComplete(EffectCompletion::new(&fired.effects()[0], EffectOutcome::Ok)),
-            sent,
-        );
-        let (d, f) = (engine.tree.path_of(d).unwrap(), engine.tree.path_of(f).unwrap());
-        assert!(
-            probe_requests(&out).any(|request| matches!(
-                request,
-                ProbeRequest::Subtree {
-                    target_path,
-                    obligation: ProofObligation::Chains(chains),
-                    ..
-                } if *target_path == d && chains.iter().eq([&f])
-            )),
-            "fixture: the rebase roots at d to read d/f; got {:?}",
-            out.probe_ops(),
-        );
-        (engine, profile, d, f, sent)
-    }
-
-    /// A rebase whose root below the anchor is gone when it reads found a departure, not the anchor's
-    /// loss: nothing is narrated or parked, the anchor stands, and the burst it restarts is told
-    /// the root's departure, its first read a look at the listing that held it.
-    #[test]
-    fn a_rebase_whose_root_below_the_anchor_is_gone_restarts_on_its_departure() {
-        let (mut engine, profile, d, _f, sent) = rebasing_below_the_anchor();
-        let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, sent);
-
-        assert!(
-            !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeVanished { .. })),
-            "a root below the anchor gone is no loss; got {:?}",
-            out.diagnostics,
-        );
-        let live = engine.profiles.get(profile).unwrap();
-        assert_eq!(live.kind(), Some(ResourceKind::Dir), "the anchor stands");
-        let burst = live.pre_fire_burst().expect("a burst restarts on the departure");
-        assert!(burst.named.gone.contains(&d), "it is told the root left its name");
-        assert!(burst.owed.is_empty(), "nothing is parked: {:?}", burst.owed);
-        assert!(
-            matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }),
-            "its first read looks at the listing that held the root; got {:?}",
-            burst.phase,
-        );
-    }
-
-    /// A rebase whose root below the anchor refuses its own `lstat` could not read: the root is named
-    /// unread, no probe failure, the anchor stands, and what its run absorbed is parked.
-    #[test]
-    fn a_rebase_denied_its_root_below_the_anchor_parks_what_its_run_absorbed() {
-        let (mut engine, profile, d, f, sent) = rebasing_below_the_anchor();
-        let out = answer_probe(
-            &mut engine,
-            profile,
-            ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }),
-            sent,
-        );
-
-        let named: Vec<&std::path::Path> = out
-            .diagnostics
-            .iter()
-            .filter_map(|d| match d {
-                Diagnostic::QuiescenceUnreadable { unread, .. } => Some(&**unread),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(named, [&*d], "the root is named unread, once");
-        assert!(
-            !out.diagnostics.iter().any(|d| matches!(d, Diagnostic::ProbeFailed { .. })),
-            "a root below the anchor says nothing of the anchor; got {:?}",
-            out.diagnostics,
-        );
-        let live = engine.profiles.get_mut(profile).unwrap();
-        assert_eq!(live.kind(), Some(ResourceKind::Dir), "the anchor stands");
-        assert!(matches!(live.state(), ProfileState::Idle), "nothing said since: the watch rests");
-        let parked = live.take_standing_obligation();
-        assert!(
-            matches!(&parked, PathScope::Paths(paths) if paths.iter().eq([&f])),
-            "what the run absorbed is parked: {parked:?}",
-        );
-    }
-
-    /// A zombie's rebase that could not read ends its burst in the reap, though something was said
-    /// while it read: no burst restarts on a Profile whose last Sub left.
-    #[test]
-    fn a_zombies_unread_rebase_ends_in_the_reap() {
-        let (mut engine, profile, sub, root, now) = engine_with_attached_sub();
-        let rebase_correlation = drive_to_rebasing(&mut engine, profile, root, now);
-        let a = engine.tree.find(Some(root), "a.rs").expect("the fire's commit claims a.rs");
-        let said_at = now + SETTLE * 3 + Duration::from_millis(1);
-        let _ = engine.step(
-            Input::FsEvent { resource: a, event: FsEvent::Changed(ClassSet::CONTENT) },
-            said_at,
-        );
-        let _ = engine.step(Input::DetachSub(sub), said_at);
-        assert!(
-            matches!(
-                engine.profiles.get(profile).unwrap().state().burst_finish(),
-                Some(BurstFinish::Reap { .. })
-            ),
-            "fixture: detaching the last Sub mid-rebase marks the burst for the reap",
-        );
-
-        let out = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: rebase_correlation,
-                outcome: unread_rebase_answer(),
-            }),
-            said_at + Duration::from_millis(1),
-        );
-
-        assert!(
-            out.diagnostics.iter().any(|d| matches!(d, Diagnostic::QuiescenceUnreadable { .. })),
-            "the directory is named; got {:?}",
-            out.diagnostics,
-        );
-        assert!(engine.profiles.get(profile).is_none(), "the zombie is reaped at its burst's end");
-    }
-
-    /// A rebase is a cut of the post-command tree and proves nothing: on a mask whose events cannot
-    /// witness quiescence it concludes on its first fully read answer as on any other — that answer
-    /// is the baseline, with no second read.
-    #[test]
-    fn rebase_concludes_on_its_first_fully_read_answer_on_every_mask() {
-        let mut engine = Engine::new();
-        let resource = engine.tree.ensure_root("anchor", ResourceRole::User);
-        engine.tree.set_kind(resource, ResourceKind::Dir);
-        let now = Instant::now();
-        let (_sub, profile) = crate::testkit::attach_structure_only(&mut engine, resource, now);
-        let seed_done = crate::testkit::seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-        let fire_snapshot = dir_snapshot(&[("draft", EntryKind::File, 1)]);
-        let fire_start = seed_done + Duration::from_millis(1);
-        engine.step(
-            Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            fire_start,
-        );
-        let fired = crate::testkit::conclude_with(
-            &mut engine,
-            profile,
-            || proven(Arc::clone(&fire_snapshot)),
-            fire_start,
-        );
-        let effect = &fired.out.effects()[0];
-        let after_fire = fired.at + Duration::from_millis(1);
-        engine.step(
-            Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
-            after_fire,
-        );
-
-        // The command left the tree other than the fire read it.
-        let written = dir_snapshot(&[("draft", EntryKind::File, 1), ("out", EntryKind::File, 2)]);
-        let out =
-            answer_probe(&mut engine, profile, proven(Arc::clone(&written)), after_fire + SETTLE);
-
-        assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
-            "the first fully read rebase concludes the burst",
-        );
-        assert_eq!(
-            baseline_hash(&engine, profile),
-            Some(written.dir_hash()),
-            "that answer is the baseline"
-        );
-        assert!(out.probe_ops().is_empty(), "no second read: {:?}", out.probe_ops());
-    }
-
     // ---------- absorb: runtime fold-without-fire ----------
 
     /// Drive an already-Idle Profile through one Standard burst to its quiescence verdict, pinning
@@ -3520,7 +3053,6 @@ mod tests {
             fs_event_at,
         );
         crate::testkit::conclude_with(engine, profile, || proven(Arc::clone(snapshot)), fs_event_at)
-            .out
     }
 
     /// `baseline().hash() == view().hash()` for a Dir-anchored Profile — the post-fold evidence that
@@ -3621,7 +3153,7 @@ mod tests {
             now + SETTLE,
         );
         let drift = dir_snapshot(&[("echo.rs", EntryKind::File, 7)]);
-        let crate::testkit::Verify { out, .. } = crate::testkit::conclude_with(
+        let out = crate::testkit::conclude_with(
             &mut engine,
             profile,
             || proven(Arc::clone(&drift)),
@@ -3994,7 +3526,6 @@ mod tests {
         assert_eq!(engine.subs.minted(sub).len(), 1, "the pass mints under the window");
         assert!(
             !verified
-                .out
                 .diagnostics
                 .iter()
                 .any(|d| matches!(d, Diagnostic::QuiescenceAbsorbed { .. })),

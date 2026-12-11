@@ -2,7 +2,7 @@
 //! alone: an [`Engine`] is stepped with no round, so a step's watch asks go unanswered, and its
 //! Profiles, Subs and slots are named by their numbers.
 
-use super::{MAX_SETTLE, SETTLE, anchor_request, discovery_request};
+use super::{SETTLE, anchor_request, discovery_request};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::{proven, target_path};
 use specter_core::{
@@ -182,36 +182,6 @@ pub(crate) fn attach_seeded(
     (sub, profile, done)
 }
 
-/// Attach a subtree-root Sub with `events: STRUCTURE`, returning `(SubId, ProfileId)`.
-///
-/// The resulting Profile leaves `content` unannounced ([`specter_core::Profile::unannounced`]): no
-/// file holds a watch, so no watch speaks for a leaf, and every closing read reads the whole subtree.
-///
-/// Fixture defaults: `MAX_SETTLE`, the default (unbounded) [`SubtreeScan`], name `"build"`. A test
-/// needing a bounded scan or a different `max_settle` reaches for [`attach`] directly. The helper
-/// exists because the `STRUCTURE`-only mask is the canonical regression scenario (the `scp`
-/// user-reported bug): a file written in place is announced by nothing, and found by a read.
-#[must_use]
-pub(crate) fn attach_structure_only(
-    engine: &mut Engine, anchor: ResourceId, at: Instant,
-) -> (SubId, ProfileId) {
-    let (sub, profile) = attach(
-        engine,
-        "build",
-        SubAttachAnchor::Resource(anchor),
-        SubtreeScan::builder().build(),
-        ClassSet::STRUCTURE,
-        MAX_SETTLE,
-        at,
-    );
-    debug_assert_eq!(
-        engine.profiles().get(profile).expect("attach_structure_only just attached").unannounced(),
-        ClassSet::CONTENT,
-        "attach_structure_only must produce a Profile that leaves content unannounced",
-    );
-    (sub, profile)
-}
-
 /// Drive a fresh cold Seed burst for `profile` through its quiescence verdict to pinned `Idle`,
 /// answering its read at its birth with `outcome`.
 ///
@@ -248,20 +218,8 @@ pub(crate) fn seed_to_idle(
     seed_to_idle_with(engine, profile, proven(Arc::clone(snapshot)), start)
 }
 
-/// The pre-fire verify dispatch outcome for `profile`: the response [`StepOutput`] and the
-/// [`Instant`] the response stepped at.
-///
-/// One read's outcome: a read whose window stays closed fires or pins in it; one whose commit reopens
-/// the window rests, and a test chains a second [`verify`] after draining the window's close, or
-/// reaches for [`conclude_with`] when the intermediate state is uninteresting.
-#[derive(Debug)]
-pub(crate) struct Verify {
-    pub(crate) out: StepOutput,
-    pub(crate) at: Instant,
-}
-
 /// The pre-fire verify dispatch for `profile`, answering the single in-flight probe with
-/// `proven(snapshot)`.
+/// `proven(snapshot)`: the response's step.
 ///
 /// `profile` is already in `Active(PreFire(Verifying))` (the caller has drained the settle timer
 /// driving `Batching → Verifying`). The probe response steps at `start + SETTLE` — one settle window
@@ -273,17 +231,17 @@ pub(crate) struct Verify {
 /// nothing — or a Profile's first read, which is its baseline — meets its window closed, and the
 /// dispatch fires or pins inline. One that shows what the window reopens for (an entry for the first
 /// time, a change no event announced) folds to [`specter_core::QuiescenceVerdict::Retry`], and the
-/// helper returns that step; the caller drains the window's close and calls [`verify`] again.
+/// helper returns that step; the caller drains the window's close and calls [`verify`] again, or
+/// reaches for [`conclude_with`] where the read between is no part of the claim.
 #[must_use]
 pub(crate) fn verify(
     engine: &mut Engine, profile: ProfileId, snapshot: &Arc<DirSnapshot>, start: Instant,
-) -> Verify {
-    let at = start + SETTLE;
-    Verify { out: answer_probe(engine, profile, proven(Arc::clone(snapshot)), at), at }
+) -> StepOutput {
+    answer_probe(engine, profile, proven(Arc::clone(snapshot)), start + SETTLE)
 }
 
 /// Answer `profile`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers
-/// or parks — and return the concluding read's outcome.
+/// or parks — and return the concluding read's step.
 ///
 /// Each read — a look a listing's event or a departure owes, or the window's close — is drained
 /// `SETTLE * 2` after the last where no read is in flight and answered where it is sent; a look,
@@ -296,7 +254,7 @@ pub(crate) fn verify(
 pub(crate) fn conclude_with(
     engine: &mut Engine, profile: ProfileId, make_outcome: impl Fn() -> ProbeOutcome,
     start: Instant,
-) -> Verify {
+) -> StepOutput {
     let mut at = start;
     for _ in 0..4 {
         if engine.pending_probe_for(profile).is_none() {
@@ -310,7 +268,7 @@ pub(crate) fn conclude_with(
                 if matches!(burst.phase, PreFirePhase::Batching { .. })
         );
         if !rested {
-            return Verify { out, at };
+            return out;
         }
     }
     panic!("conclude_with: {profile:?}'s burst kept reopening");
