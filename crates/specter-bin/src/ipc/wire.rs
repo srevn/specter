@@ -1,5 +1,5 @@
-//! A line of the diagnostic stream — when, how loud, and what — and the types of an answer that core
-//! does not declare.
+//! A line of the diagnostic stream — when, how loud, and what — and [`WireTime`], which a line and
+//! an answer both carry. A type an answer holds and no line does is [`super::protocol`]'s.
 //!
 //! # Visibility
 //!
@@ -8,11 +8,8 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use specter_core::{
-    AbsorbMode, DescentEntry, DescentWitness, Diagnostic, Failures, Reaction, SubRef, WatchFailure,
-};
+use specter_core::{DescentEntry, DescentWitness, Diagnostic, SubRef, WatchFailure};
 use std::borrow::Cow;
-use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -351,99 +348,13 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
     }
 }
 
-/// Which kind of watch a row describes, without its payload: `list`'s `reaction`, which says why a
-/// `mint` row's fire columns are empty. Its word is the one `show`'s
-/// [`crate::ipc::protocol::WireReaction`] is tagged with, as
-/// `protocol::tests::the_pinned_blocks_say_every_state_and_reaction_in_its_word` pins.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WireReactionKind {
-    Spawn,
-    Mint,
-}
-
-specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
-
-impl From<&Reaction> for WireReactionKind {
-    fn from(reaction: &Reaction) -> Self {
-        match reaction {
-            Reaction::Spawn { .. } => Self::Spawn,
-            Reaction::Mint { .. } => Self::Mint,
-        }
-    }
-}
-
-/// `show`-detail projection of an armed [`specter_core::AbsorbWindow`].
-///
-/// Constructed field-by-field in the `show` projection (`crate::driver::ipc::project`) rather than
-/// through a `From`: the window's expiry is an engine-monotonic [`std::time::Instant`] with no
-/// wall-clock of its own, so the projection threads it through the driver's startup-anchor pair
-/// (`project_wall`) to reach a [`WireTime`]. The projection is live-gated at the call site — an inert
-/// window (`expiry <= now`) projects to `None`, never a stale `Some`. Surfaces as a spawn row's
-/// `absorb` ([`crate::ipc::protocol::WireReaction::Spawn`]) and, as the window that lapses last, in
-/// [`WireMintedAbsorbing`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireAbsorbWindow {
-    /// Wall-clock projection of the window's expiry instant.
-    pub(crate) expiry: WireTime,
-    /// Retirement discipline — see [`AbsorbMode`].
-    pub(crate) mode: AbsorbMode,
-}
-
-/// How a watch's last run ended, at the instant its last command completed: how many commands it
-/// handed out, and beside them the failures among them, where any failed. A spawn row's `last_run`
-/// on `show` and `list` ([`crate::ipc::protocol::WireReaction::Spawn`],
-/// [`crate::ipc::protocol::ListRow`]).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireLastRun {
-    pub(crate) at: WireTime,
-    pub(crate) commands: NonZeroU32,
-    #[serde(flatten)]
-    pub(crate) failures: Option<Failures>,
-}
-
-/// The live `absorb` windows across a template's matches: how many, and the one that lapses last —
-/// its expiry says when absorbing ends, and its mode is that window's own. A mint row's
-/// `minted_absorbing` ([`crate::ipc::protocol::WireReaction::Mint`]), beside the `minted_live` that
-/// bounds `armed`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct WireMintedAbsorbing {
-    /// Matches whose Profile holds a live window.
-    pub(crate) armed: usize,
-    /// The window that lapses last, its keys inline beside `armed`.
-    #[serde(flatten)]
-    pub(crate) last: WireAbsorbWindow,
-}
-
-/// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The `From` projection lives at
-/// the source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
-/// declaration site, keeping the wire layer a leaf (no `crate::driver` import here). Surfaces in
-/// `StatusResponse.last_reload_via`.
-///
-/// `AutoReload` projects to operator-facing `auto` — the driver-internal `AutoReload` name carries
-/// the "settle-expiry observed drift" mechanism that doesn't belong in the operator vocabulary.
-/// `Startup` projects verbatim and surfaces when boot-time TOCTOU drift drove the reload (the
-/// daemon's first config-handling action was an apply on freshly-detected drift, not a steady-state
-/// operator pulse).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WireReloadTrigger {
-    Sighup,
-    Auto,
-    Ipc,
-    Startup,
-}
-
-specter_core::words!(WireReloadTrigger {
-    Sighup: "sighup",
-    Auto: "auto",
-    Ipc: "ipc",
-    Startup: "startup"
-});
-
 #[cfg(test)]
 mod tests {
-    use super::{LineBody, WireLevel, WireLine, WireReactionKind, WireReloadTrigger, WireTime};
+    use super::{LineBody, WireLevel, WireLine, WireTime};
     use crate::ipc::framing::encode_line;
-    use crate::ipc::protocol::{DisabledSource, WireErrorCode};
+    use crate::ipc::protocol::{
+        DisabledSource, WireErrorCode, WireReactionKind, WireReloadTrigger,
+    };
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{

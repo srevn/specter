@@ -21,10 +21,9 @@ use std::time::Duration;
 use specter_config::DisplayDuration;
 use specter_core::{Failures, Termination};
 
-use crate::ipc::protocol::{ShowResponse, SubDetails, WireReaction};
+use crate::ipc::protocol::{ShowResponse, SubDetails, WireAbsorbWindow, WireLastRun, WireReaction};
 use crate::ipc::render::style::{self, Rule, Styler};
 use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
-use crate::ipc::wire::{WireAbsorbWindow, WireLastRun, WireReactionKind};
 
 /// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
 /// styling on the resolved stdout stream.
@@ -113,12 +112,7 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     }
     // The reaction token shares `WireReactionKind`'s wire vocabulary, so the human view and `list`'s
     // REACTION column read identically.
-    let _ = writeln!(
-        out,
-        "{}{}",
-        label_cell(styler, "reaction"),
-        WireReactionKind::from(&details.reaction)
-    );
+    let _ = writeln!(out, "{}{}", label_cell(styler, "reaction"), details.reaction.kind());
     // Per-variant block, then the shared tail; the program section renders last under a
     // variant-attributed header.
     let (program, program_header) = match &details.reaction {
@@ -464,9 +458,12 @@ const fn absorb_mode_str(mode: AbsorbMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction};
+    use crate::ipc::protocol::{
+        DisabledSource, ShowResponse, SubDetails, WireAbsorbWindow, WireLastRun,
+        WireMintedAbsorbing, WireReaction,
+    };
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{WireAbsorbWindow, WireLastRun, WireMintedAbsorbing, WireTime};
+    use crate::ipc::wire::WireTime;
     use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,

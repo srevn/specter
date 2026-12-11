@@ -10,12 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
 use specter_config::Config;
-use specter_core::{LossyPath, Profile, Sub, SubId, millis};
+use specter_core::{LossyPath, Profile, Reaction, Sub, SubId, millis};
 use specter_engine::Engine;
 
 use crate::driver::DriverState;
-use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
-use crate::ipc::wire::WireReactionKind;
+use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKind};
 
 use super::{project_last_run, project_wall};
 
@@ -82,7 +81,10 @@ fn project_attached(id: SubId, sub: &Sub, engine: &Engine, driver_state: &Driver
         fire_count: history.map(|h| h.fire_count),
         dedup_suppressed_count: history.and(profile).map(Profile::suppressed_count),
         settle_ms: Some(millis(sub.settle())),
-        reaction: Some(WireReactionKind::from(sub.reaction())),
+        reaction: Some(match sub.reaction() {
+            Reaction::Spawn { .. } => WireReactionKind::Spawn,
+            Reaction::Mint { .. } => WireReactionKind::Mint,
+        }),
         disabled: None,
         sub: Some(id),
         profile: Some(sub.profile()),
@@ -113,8 +115,7 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
 #[cfg(test)]
 mod tests {
     use super::{list, project_wall};
-    use crate::ipc::protocol::DisabledSource;
-    use crate::ipc::wire::{WireLastRun, WireReactionKind};
+    use crate::ipc::protocol::{DisabledSource, WireLastRun, WireReactionKind};
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
         woken_over_its_baseline,

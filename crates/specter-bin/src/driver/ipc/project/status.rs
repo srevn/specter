@@ -157,7 +157,7 @@ mod tests {
         // structural mapping, not a string. The single `last_reload` field carries both halves
         // together; partial (Some(at), None) is unconstructable.
         let last_reload = resource.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, crate::ipc::wire::WireReloadTrigger::Sighup);
+        assert_eq!(last_reload.via, crate::ipc::protocol::WireReloadTrigger::Sighup);
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
             NONE_HELD,
         );
         let last_reload = resource.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, crate::ipc::wire::WireReloadTrigger::Ipc);
+        assert_eq!(last_reload.via, crate::ipc::protocol::WireReloadTrigger::Ipc);
     }
 
     #[test]

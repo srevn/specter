@@ -108,9 +108,9 @@ fn format_reloads(count: u64, last: Option<&WireLastReload>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{format_reloads, format_uptime, render};
-    use crate::ipc::protocol::{StatusResponse, WireLastReload};
+    use crate::ipc::protocol::{StatusResponse, WireLastReload, WireReloadTrigger};
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{WireReloadTrigger, WireTime};
+    use crate::ipc::wire::WireTime;
     use specter_core::LossyPath;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};

@@ -38,7 +38,8 @@ use std::time::Instant;
 use specter_core::RunEnd;
 
 use crate::driver::DriverState;
-use crate::ipc::wire::{WireLastRun, WireTime};
+use crate::ipc::protocol::WireLastRun;
+use crate::ipc::wire::WireTime;
 
 /// Project an engine-monotonic [`Instant`] onto the wire's wall clock through the driver's startup
 /// anchor pair.

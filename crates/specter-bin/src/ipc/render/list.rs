@@ -217,9 +217,11 @@ fn col_settle(row: &ListRow) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow};
+    use crate::ipc::protocol::{
+        DisabledSource, ListResponse, ListRow, WireLastRun, WireReactionKind,
+    };
     use crate::ipc::render::style::Styler;
-    use crate::ipc::wire::{WireLastRun, WireReactionKind, WireTime};
+    use crate::ipc::wire::WireTime;
     use specter_core::testkit::key;
     use specter_core::{Failures, LossyPath, StateLabel, Termination};
     use std::num::NonZeroU32;

@@ -32,8 +32,8 @@
 //! *driver* owns the only `&mut DriverState` (it is a field of [`super::EngineDriver`]); a
 //! `&DriverState` borrow handed out cross-module cannot mutate.
 
-use crate::ipc::protocol::WireLastReload;
-use crate::ipc::wire::{WireReloadTrigger, WireTime};
+use crate::ipc::protocol::{WireLastReload, WireReloadTrigger};
+use crate::ipc::wire::WireTime;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
@@ -137,8 +137,8 @@ pub(crate) enum ReloadTrigger {
 }
 
 /// Projection lives at the source so the wire layer stays a leaf (no `crate::driver` import in
-/// [`crate::ipc::wire`]) and a new [`ReloadTrigger`] variant fails compilation here, at the variant's
-/// declaration site.
+/// [`crate::ipc::protocol`]) and a new [`ReloadTrigger`] variant fails compilation here, at the
+/// variant's declaration site.
 impl From<ReloadTrigger> for WireReloadTrigger {
     fn from(trigger: ReloadTrigger) -> Self {
         match trigger {

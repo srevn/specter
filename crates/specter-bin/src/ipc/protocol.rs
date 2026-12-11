@@ -1,5 +1,5 @@
-//! Operator IPC protocol — wire-side request shape, response carriers, and the [`WireErrorCode`]
-//! closed-vocabulary enum.
+//! The operator's request and every answer, with each type an answer holds that no line does. A
+//! line's types, and the [`WireTime`] a line and an answer both carry, are [`super::wire`]'s.
 //!
 //! # Single-type request shape
 //!
@@ -28,14 +28,13 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    ClassSet, EffectScope, LossyPath, ProfileId, StateLabel, SubId, UnwatchedAccount, WatchState,
+    AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, ProfileId, StateLabel, SubId,
+    UnwatchedAccount, WatchState,
 };
 
 use super::framing::InfallibleSerialize;
-use super::wire::{
-    WireAbsorbWindow, WireLastRun, WireMintedAbsorbing, WireReactionKind, WireReloadTrigger,
-    WireTime,
-};
+use super::wire::WireTime;
+use std::num::NonZeroU32;
 
 /// Operator-facing wire request — the shape the daemon parses from the socket and the client
 /// constructs at write time.
@@ -274,12 +273,36 @@ pub(crate) struct WireLastReload {
     pub(crate) at: WireTime,
     /// Trigger of the most recent successful reload. Serializes as `last_reload_via` on the wire so
     /// the JSON form lines up with the flattened [`StatusResponse`] keys on the `Some` side. Typed
-    /// enum (not `&'static str`) so a future variant on [`super::wire::WireReloadTrigger`] is a
-    /// compile error at the declaration site, in the same shape as the rest of the wire projection
-    /// layer.
+    /// enum (not `&'static str`) so a future variant on [`WireReloadTrigger`] is a compile error at
+    /// the declaration site, in the same shape as the rest of the wire projection layer.
     #[serde(rename = "last_reload_via")]
     pub(crate) via: WireReloadTrigger,
 }
+
+/// Reload-trigger projection of [`crate::driver::ReloadTrigger`]. The `From` projection lives at
+/// the source (`crate::driver::state`) so a new `ReloadTrigger` variant fails to compile at its
+/// declaration site, keeping the wire layer a leaf (no `crate::driver` import here). Surfaces in
+/// `StatusResponse.last_reload_via`.
+///
+/// `AutoReload` projects to operator-facing `auto` — the driver-internal `AutoReload` name carries
+/// the "settle-expiry observed drift" mechanism that doesn't belong in the operator vocabulary.
+/// `Startup` projects verbatim and surfaces when boot-time TOCTOU drift drove the reload (the
+/// daemon's first config-handling action was an apply on freshly-detected drift, not a steady-state
+/// operator pulse).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WireReloadTrigger {
+    Sighup,
+    Auto,
+    Ipc,
+    Startup,
+}
+
+specter_core::words!(WireReloadTrigger {
+    Sighup: "sighup",
+    Auto: "auto",
+    Ipc: "ipc",
+    Startup: "startup"
+});
 
 /// `specter list` response — every attached Sub, each match of a dynamic watch under its
 /// `<template_name>@<matched_path>` among them, and every runtime- and TOML-disabled watch: one row
@@ -422,8 +445,7 @@ pub(crate) struct SubDetails {
 /// the same flat JSON object as the rest of the detail block. The `spawn` keys are bare (they
 /// describe *this* Sub's reaction); every `mint` key carries the `minted_` prefix (they describe
 /// the *minted* Subs) — the prefix keeps each key self-describing and keeps the template knob
-/// `minted_settle_ms` from colliding with the top-level `settle_ms` in the flattened object. The
-/// tag tokens are [`WireReactionKind`]'s vocabulary; the lockstep is pinned in this module's tests.
+/// `minted_settle_ms` from colliding with the top-level `settle_ms` in the flattened object.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "reaction", rename_all = "snake_case")]
 pub(crate) enum WireReaction {
@@ -475,28 +497,76 @@ pub(crate) enum WireReaction {
     },
 }
 
-/// Discriminant projection — the `show -o human` renderer's `reaction` line reads its token through
-/// this, so the human vocabulary and the wire tag stay on [`WireReactionKind`]'s single source.
-impl From<&WireReaction> for WireReactionKind {
-    fn from(reaction: &WireReaction) -> Self {
-        match reaction {
-            WireReaction::Spawn { .. } => Self::Spawn,
-            WireReaction::Mint { .. } => Self::Mint,
+impl WireReaction {
+    /// The kind of watch it describes.
+    pub(crate) const fn kind(&self) -> WireReactionKind {
+        match self {
+            Self::Spawn { .. } => WireReactionKind::Spawn,
+            Self::Mint { .. } => WireReactionKind::Mint,
         }
     }
+}
+
+/// Which kind of watch a row describes, without its payload: `list`'s `reaction`, which says why a
+/// `mint` row's fire columns are empty. Its word is the one [`WireReaction`] is tagged with, as
+/// `tests::the_pinned_blocks_say_every_state_and_reaction_in_its_word` pins.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WireReactionKind {
+    Spawn,
+    Mint,
+}
+
+specter_core::words!(WireReactionKind { Spawn: "spawn", Mint: "mint" });
+
+/// How a watch's last run ended, at the instant its last command completed: how many commands it
+/// handed out, and beside them the failures among them, where any failed. A spawn row's `last_run`
+/// on `show` and `list` ([`WireReaction::Spawn`], [`ListRow`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireLastRun {
+    pub(crate) at: WireTime,
+    pub(crate) commands: NonZeroU32,
+    #[serde(flatten)]
+    pub(crate) failures: Option<Failures>,
+}
+
+/// `show`-detail projection of an armed [`specter_core::AbsorbWindow`].
+///
+/// Constructed field-by-field in the `show` projection (`crate::driver::ipc::project`) rather than
+/// through a `From`: the window's expiry is an engine-monotonic [`std::time::Instant`] with no
+/// wall-clock of its own, so the projection threads it through the driver's startup-anchor pair
+/// (`project_wall`) to reach a [`WireTime`]. The projection is live-gated at the call site — an inert
+/// window (`expiry <= now`) projects to `None`, never a stale `Some`. Surfaces as a spawn row's
+/// `absorb` ([`WireReaction::Spawn`]) and, as the window that lapses last, in
+/// [`WireMintedAbsorbing`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireAbsorbWindow {
+    /// Wall-clock projection of the window's expiry instant.
+    pub(crate) expiry: WireTime,
+    /// Retirement discipline — see [`AbsorbMode`].
+    pub(crate) mode: AbsorbMode,
+}
+
+/// The live `absorb` windows across a template's matches: how many, and the one that lapses last —
+/// its expiry says when absorbing ends, and its mode is that window's own. A mint row's
+/// `minted_absorbing` ([`WireReaction::Mint`]), beside the `minted_live` that bounds `armed`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WireMintedAbsorbing {
+    /// Matches whose Profile holds a live window.
+    pub(crate) armed: usize,
+    /// The window that lapses last, its keys inline beside `armed`.
+    #[serde(flatten)]
+    pub(crate) last: WireAbsorbWindow,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ResponsePayload, ShowResponse, StatusResponse,
-        SubDetails, WireErrorCode, WireLastReload, WireReaction, WireRequest,
+        SubDetails, WireAbsorbWindow, WireErrorCode, WireLastReload, WireLastRun,
+        WireMintedAbsorbing, WireReaction, WireReactionKind, WireReloadTrigger, WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
-    use crate::ipc::wire::{
-        WireAbsorbWindow, WireLastRun, WireMintedAbsorbing, WireReactionKind, WireReloadTrigger,
-        WireTime,
-    };
+    use crate::ipc::wire::WireTime;
     use crate::testkit::id;
     use compact_str::CompactString;
     use serde_json::{Value, json};
@@ -657,7 +727,7 @@ mod tests {
                 assert_eq!(json["state"], label.as_str(), "{json}");
                 labels.push(label);
             }
-            let kind = WireReactionKind::from(&details.reaction);
+            let kind = details.reaction.kind();
             assert_eq!(json["reaction"], kind.as_str(), "{json}");
             kinds.push(kind);
         }

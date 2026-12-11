@@ -19,8 +19,9 @@ use specter_core::{
 use specter_engine::{Engine, UnwatchedEntries};
 
 use crate::driver::DriverState;
-use crate::ipc::protocol::{DisabledSource, ShowResponse, SubDetails, WireReaction};
-use crate::ipc::wire::{WireAbsorbWindow, WireMintedAbsorbing};
+use crate::ipc::protocol::{
+    DisabledSource, ShowResponse, SubDetails, WireAbsorbWindow, WireMintedAbsorbing, WireReaction,
+};
 
 use super::{program, project_last_run, project_wall};
 
@@ -243,8 +244,9 @@ fn wire_window(driver_state: &DriverState, window: &AbsorbWindow) -> WireAbsorbW
 #[cfg(test)]
 mod tests {
     use super::{project_wall, show};
-    use crate::ipc::protocol::{DisabledSource, ShowResponse, WireReaction};
-    use crate::ipc::wire::{WireAbsorbWindow, WireLastRun};
+    use crate::ipc::protocol::{
+        DisabledSource, ShowResponse, WireAbsorbWindow, WireLastRun, WireReaction,
+    };
     use crate::testkit::{
         EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
         woken_over_its_baseline,
