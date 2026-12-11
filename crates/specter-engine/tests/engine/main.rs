@@ -2,6 +2,7 @@
 //! it is named for, over a stated disk through the testkit's `Harness`, and reads what each step
 //! hands back.
 
+mod absorb;
 mod account;
 mod anchor;
 mod discovery;

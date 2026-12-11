@@ -1,0 +1,174 @@
+//! An `absorb` window: a burst born under it, or met by its arming, folds where it would run — its
+//! view taken as the baseline, said and counted — once for a window of no duration and until it
+//! lapses for one of a duration; a burst that would run nothing leaves it standing.
+
+use specter_core::{
+    AbsorbMode, AbsorbWindow, Baseline, ClassSet, Diagnostic, EffectCompletion, EffectOutcome,
+    FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest,
+};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
+use specter_engine::{Input, StepOutput, WatchReaction};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// `w` on `/w`, hearing its tree's listings and its files' content, at rest.
+fn watching() -> Harness {
+    let mut harness = Harness::new(["/w/"]);
+    let anchor = SubAttachAnchor::Path(PathBuf::from("/w"));
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
+    harness.read("w");
+    harness
+}
+
+/// An `absorb` of `w` for `duration`, at the clock.
+fn absorb(harness: &mut Harness, duration: Option<Duration>) -> StepOutput {
+    harness.step(Input::ArmAbsorb { sub: harness.watch("w").id(), duration })
+}
+
+/// `name` made in `w`'s tree, heard at its listing, and the burst it opens concluded: the step that
+/// concluded it.
+fn drift(harness: &mut Harness, name: &str) -> StepOutput {
+    harness.disk_mut().create(&format!("/w/{name}"));
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.conclude("w")
+}
+
+/// Whether `out` says `w`'s burst folded.
+fn folded(harness: &Harness, out: &StepOutput) -> bool {
+    let profile = harness.watch("w").profile();
+    out.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile })
+}
+
+/// How many commands `w` ran, and how many of its bursts folded.
+fn counts(harness: &Harness) -> (u64, u64) {
+    match harness.watch("w").reaction() {
+        WatchReaction::Spawn { history, absorb_count, .. } => (history.fire_count, absorb_count),
+        other @ WatchReaction::Mint { .. } => panic!("w runs its program: {other:?}"),
+    }
+}
+
+/// The windows live on `w`'s tree at the clock.
+fn windows(harness: &Harness) -> Vec<AbsorbWindow> {
+    harness.watch("w").absorb_windows(harness.now()).copied().collect()
+}
+
+/// A burst born under a live window folds where it would run: no Effect, the fold said, its view
+/// taken as the baseline, and counted folded, not run.
+#[test]
+fn a_burst_born_under_a_live_window_folds_where_it_would_run() {
+    let mut harness = watching();
+    absorb(&mut harness, None);
+
+    let concluded = drift(&mut harness, "echo.rs");
+
+    assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
+    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    let w = harness.watch("w");
+    assert_eq!(w.label(), StateLabel::Idle);
+    let view = w.view().expect("read");
+    assert_eq!(w.baseline(), &Baseline::Snapshot(view), "the view it folded is the baseline");
+    assert_eq!(counts(&harness), (0, 1), "folded, not run");
+}
+
+/// A window armed while a burst rests for its read folds that burst, as one it was born under; armed
+/// for no duration, it is spent by that fold, its settle not yet lapsed, and the next burst runs.
+#[test]
+fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
+    let mut harness = watching();
+    harness.disk_mut().create("/w/a.rs");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    // Its look shows `a.rs` for the first time: it rests for its closing read.
+    harness.advance(Duration::ZERO);
+    harness.read("w");
+    harness.advance(SETTLE / 2);
+    absorb(&mut harness, None);
+
+    let first = harness.conclude("w");
+
+    assert!(first.effects().is_empty(), "{:?}", first.effects());
+    assert!(folded(&harness, &first), "{:?}", first.diagnostics);
+    assert_eq!(windows(&harness), [], "spent");
+    let next = drift(&mut harness, "b.rs");
+    assert_eq!(next.effects().len(), 1, "the next burst runs");
+    assert_eq!(counts(&harness), (1, 1));
+}
+
+/// A window armed for a duration folds each burst born inside it, and lapses at its end: the first
+/// burst born after it runs.
+#[test]
+fn a_window_for_a_duration_folds_each_burst_born_inside_it() {
+    let mut harness = watching();
+    absorb(&mut harness, Some(SETTLE * 5));
+
+    for name in ["a.rs", "b.rs"] {
+        let concluded = drift(&mut harness, name);
+        assert!(folded(&harness, &concluded), "{name}: {:?}", concluded.diagnostics);
+    }
+    assert_eq!(counts(&harness), (0, 2));
+    harness.advance(SETTLE * 5);
+    let lapsed = drift(&mut harness, "c.rs");
+
+    assert_eq!(lapsed.effects().len(), 1, "a burst born past its end runs");
+}
+
+/// A burst that would run nothing leaves the window standing: an overflow's reseed over an unchanged
+/// tree pins, silently, and the window folds the first burst that would run.
+#[test]
+fn a_burst_that_would_run_nothing_leaves_the_window_standing() {
+    let mut harness = watching();
+    absorb(&mut harness, None);
+    harness.step(Input::SensorOverflow);
+
+    let reseeded = harness.read("w");
+
+    assert!(reseeded.effects().is_empty(), "{:?}", reseeded.effects());
+    assert!(!folded(&harness, &reseeded), "it pins, silently: {:?}", reseeded.diagnostics);
+    assert_eq!(windows(&harness).len(), 1, "the window stands");
+    let concluded = drift(&mut harness, "echo.rs");
+    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert_eq!(counts(&harness), (0, 1));
+}
+
+/// A window armed while the read after a run is in flight folds the burst that read restarts, born
+/// under it: here on a write said while it read.
+#[test]
+fn a_burst_a_run_restarts_under_a_live_window_folds() {
+    let mut harness = watching();
+    let fired = drift(&mut harness, "a.rs");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    // The command writes `a.rs`, which the read after the run reads.
+    harness.disk_mut().write("/w/a.rs", 1);
+    harness.inject("/w/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    absorb(&mut harness, None);
+    harness.disk_mut().write("/w/a.rs", 2);
+    harness.inject("/w/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.read("w");
+    assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst restarts");
+
+    let concluded = harness.conclude("w");
+
+    assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
+    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    assert_eq!(counts(&harness), (1, 1), "the run before it ran, the restart folded");
+}
+
+/// An `absorb` for no duration arms a window of one settle, spent at its first fold; one for a
+/// duration, a window of that duration, which its folds leave standing. A later arming takes the
+/// earlier one's place, and each is said.
+#[test]
+fn an_absorb_arms_a_window_of_a_settle_or_of_its_duration() {
+    let mut harness = watching();
+    let (profile, armed_at) = (harness.watch("w").profile(), harness.now());
+
+    let once = absorb(&mut harness, None);
+
+    let mode = AbsorbMode::ConsumeOnFirst;
+    assert_eq!(windows(&harness), [AbsorbWindow { expiry: armed_at + SETTLE, mode }]);
+    assert!(once.diagnostics.contains(&Diagnostic::AbsorbArmed { profile, mode }));
+    let duration = Duration::from_secs(30);
+    let lasting = absorb(&mut harness, Some(duration));
+    let mode = AbsorbMode::PersistUntil;
+    assert_eq!(windows(&harness), [AbsorbWindow { expiry: armed_at + duration, mode }]);
+    assert!(lasting.diagnostics.contains(&Diagnostic::AbsorbArmed { profile, mode }));
+}

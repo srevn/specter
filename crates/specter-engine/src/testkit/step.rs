@@ -6,11 +6,10 @@ use super::{SETTLE, anchor_request, discovery_request};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::{proven, target_path};
 use specter_core::{
-    ActiveBurst, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, FS_ROOT_SEGMENT, FsEvent, PreFirePhase, ProbeCorrelation, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId, ResourceKind, ResourceRole,
-    SubAttachAnchor, SubAttachRequest, SubId, SubtreeScan, TimerId, Tree, WatchFailure,
-    WatchOutcome,
+    ActiveBurst, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot, FS_ROOT_SEGMENT,
+    PreFirePhase, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    ProfileState, ResourceId, ResourceKind, ResourceRole, SubAttachAnchor, SubAttachRequest, SubId,
+    SubtreeScan, TimerId, Tree, WatchFailure, WatchOutcome,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -250,29 +249,6 @@ pub(crate) fn conclude_with(
         }
     }
     panic!("conclude_with: {profile:?}'s burst kept reopening");
-}
-
-/// Drive the burst's single fired Effect, `effect`, into Rebasing, as a command that wrote its tree.
-///
-/// Steps a change at the Effect's anchor while its command runs — a listing's at a directory, a
-/// file's own at a file — so the run leaves something to read, then its `EffectComplete::Ok`: the
-/// burst advances `Awaiting → Rebasing`, its rebase probe in flight, and that step's output is
-/// returned. The change is said to every Profile and descent waiting at the anchor's slot: a test
-/// where another listens there, or one of a run that left nothing to read, steps the completion
-/// itself. This is the single-`Ok`, single-effect prologue to the rebase's answer, whatever it reads
-/// ([`answer_probe`]). Multi-effect / `Failed`-mix awaiting tests keep their explicit loop inline
-/// (they assert the outstanding-count decrement).
-#[must_use]
-pub(crate) fn complete_effect_to_rebasing(
-    engine: &mut Engine, effect: &Effect, at: Instant,
-) -> StepOutput {
-    let written = match effect.anchor_kind {
-        ResourceKind::File => ClassSet::CONTENT,
-        ResourceKind::Dir | ResourceKind::Unknown => ClassSet::STRUCTURE,
-    };
-    let _ = engine
-        .step(Input::FsEvent { resource: effect.anchor, event: FsEvent::Changed(written) }, at);
-    engine.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), at)
 }
 
 /// Ensure a `User`-roled `Dir` root named `name`, returning its id.
