@@ -77,9 +77,7 @@ struct LastReloadSnapshot {
     last_reload_via: ReloadTriggerSnapshot,
 }
 
-/// Mirror of `ReloadTrigger`. Typed mirror (rather than `Option<String>`) so a rename on the wire
-/// side is a compile error at the integration boundary rather than a silently-passing equality on
-/// stale text.
+/// Mirror of the `ReloadTrigger` words the tests read: a word no variant here spells fails the parse.
 #[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum ReloadTriggerSnapshot {
