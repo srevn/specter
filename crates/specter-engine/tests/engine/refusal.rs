@@ -35,15 +35,15 @@ fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<ProfileId> {
         .collect()
 }
 
-/// A watch whose anchor's watch is refused loses its anchor's claim, which lets the watch go, and
-/// parks; its detach then reaps it.
+/// A watch whose anchor's watch is refused loses its anchor's claim and each its view held, which
+/// lets their watches go, and parks; its detach then reaps it.
 #[test]
 fn anchor_claim_purged_then_detach_no_panic() {
-    let mut harness = Harness::new(["/src/"]);
+    let mut harness = Harness::new(["/src/b/"]);
     harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("build", "/src") });
     harness.read("build");
     let profile = harness.watch("build").profile();
-    assert_eq!(harness.watcher().watched("/src"), Some(ClassSet::CONTENT));
+    assert_eq!(harness.watcher().held(), ["/", "/src", "/src/b"]);
 
     // An overflow reseeds the watch, and its anchor's watch, asked for again, is refused.
     harness.refuse_next("/src", PRESSURE);
@@ -51,7 +51,7 @@ fn anchor_claim_purged_then_detach_no_panic() {
 
     assert_eq!(purges(&overflow, ClaimKind::Anchor), [profile]);
     assert_eq!(harness.watch("build").label(), StateLabel::Parked);
-    assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
+    assert_eq!(harness.watcher().held(), ["/"], "the anchor's watch let go, and its view's");
     let detach = harness.step(Input::DetachSub(harness.watch("build").id()));
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
