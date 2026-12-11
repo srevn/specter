@@ -3338,6 +3338,23 @@ mod tests {
         assert_eq!(profiles.nonsteady(), 0, "a stale-id no-op leaves the carrier count untouched");
     }
 
+    /// A parked Profile is a carrier while it lives, and its removal takes it out of the count, which
+    /// would otherwise hold the event scan's gate open for no carrier.
+    #[test]
+    fn detach_of_a_parked_profile_leaves_the_carrier_count() {
+        let mut tree = Tree::new();
+        let resource = tree.ensure_root("anchor", ResourceRole::User);
+        let mut profiles = ProfileMap::new();
+        let profile =
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
+        let _ = profiles.transition_state(profile, ProfileState::Parked);
+        assert_eq!(profiles.nonsteady(), 1, "a park counts");
+
+        let _ = profiles.detach(&mut tree, profile);
+
+        assert_eq!(profiles.nonsteady(), 0, "its removal leaves the count");
+    }
+
     /// An anchor's loss takes its kind and view and leaves the baseline, whatever kind of object
     /// takes the name again: the return is measured against it, and a view over it is no first read.
     #[test]
