@@ -109,13 +109,11 @@ mod tests {
     use super::{list, project_wall};
     use crate::ipc::protocol::{DisabledSource, WireLastRun, WireReactionKind};
     use crate::testkit::{
-        EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran,
-        woken_over_its_baseline,
+        attached, config_from_watches, fresh_state, minted, ran, woken_over_its_baseline,
     };
     use compact_str::CompactString;
     use specter_config::Config;
     use specter_core::EffectOutcome;
-    use specter_engine::Engine;
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::str::FromStr;
@@ -125,11 +123,11 @@ mod tests {
     fn list_unions_engine_disabled_runtime_toml() {
         let config =
             config_from_watches(&[("attached_a", "/tmp/a", true), ("toml_off", "/tmp/b", false)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let harness = attached(&config);
         let mut disabled = BTreeSet::new();
         disabled.insert(CompactString::const_new("runtime_off"));
 
-        let response = list(guard.engine(), &fresh_state(), &disabled, &config);
+        let response = list(harness.engine(), &fresh_state(), &disabled, &config);
 
         assert_eq!(
             response.rows.len(),
@@ -164,12 +162,12 @@ mod tests {
     #[test]
     fn list_engine_wins_on_name_conflict_with_runtime_set() {
         let config = config_from_watches(&[("alpha", "/tmp/a", true)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let harness = attached(&config);
         let mut disabled = BTreeSet::new();
         // Same name in the runtime-disabled set — should NOT shadow the engine row.
         disabled.insert(CompactString::const_new("alpha"));
 
-        let response = list(guard.engine(), &fresh_state(), &disabled, &config);
+        let response = list(harness.engine(), &fresh_state(), &disabled, &config);
 
         assert_eq!(response.rows.len(), 1, "engine row absorbs the conflict");
         let row = &response.rows[0];
@@ -187,11 +185,11 @@ mod tests {
             ("zebra_toml", "/tmp/z", false),
             ("alpha_attached", "/tmp/a", true),
         ]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let harness = attached(&config);
         let mut disabled = BTreeSet::new();
         disabled.insert(CompactString::const_new("middle_runtime"));
 
-        let response = list(guard.engine(), &fresh_state(), &disabled, &config);
+        let response = list(harness.engine(), &fresh_state(), &disabled, &config);
         let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
@@ -204,9 +202,8 @@ mod tests {
     /// from its Profile's count.
     #[test]
     fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
-        let (engine, config) = woken_over_its_baseline();
-        let guard = EngineGuard::wrap(engine);
-        let response = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let (harness, config) = woken_over_its_baseline();
+        let response = list(harness.engine(), &fresh_state(), &BTreeSet::new(), &config);
         let row = &response.rows[0];
         assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
     }
@@ -215,11 +212,10 @@ mod tests {
     /// clock, and how: here all its commands exited Ok.
     #[test]
     fn list_row_says_how_the_last_run_ended() {
-        let (engine, config, fired, ended) = ran(EffectOutcome::Ok);
-        let guard = EngineGuard::wrap(engine);
+        let (harness, config, fired) = ran(EffectOutcome::Ok);
         let driver_state = fresh_state();
-        let response = list(guard.engine(), &driver_state, &BTreeSet::new(), &config);
-        let at = project_wall(&driver_state, ended);
+        let response = list(harness.engine(), &driver_state, &BTreeSet::new(), &config);
+        let at = project_wall(&driver_state, harness.now());
         let ended = WireLastRun { at, commands: NonZeroU32::MIN, failures: None };
         let row = &response.rows[0];
         assert_eq!(row.last_fired_at, Some(project_wall(&driver_state, fired)));
@@ -231,8 +227,8 @@ mod tests {
     #[test]
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
-        let response = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let harness = attached(&config);
+        let response = list(harness.engine(), &fresh_state(), &BTreeSet::new(), &config);
         let row = &response.rows[0];
 
         assert_eq!(row.name, "only");
@@ -256,12 +252,10 @@ mod tests {
     /// attributes the n/a (distinguishing it from a non-attached row's `None`s).
     #[test]
     fn list_template_row_discriminates_mint_with_no_fire_stats() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let pattern = format!("{}/{{a,b}}/access.log", temp_dir.path().display());
-        let config = config_from_watches(&[("disc", &pattern, true)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
+        let harness = attached(&config);
 
-        let response = list(guard.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let response = list(harness.engine(), &fresh_state(), &BTreeSet::new(), &config);
         assert_eq!(response.rows.len(), 1);
         let row = &response.rows[0];
         assert_eq!(row.name, "disc");
@@ -276,13 +270,11 @@ mod tests {
     /// A minted Sub's row names its template.
     #[test]
     fn list_minted_sub_carries_minted_by() {
-        let mut engine = Engine::new();
-        let [minted] = mint(&mut engine, ["a"]);
-        let template = engine.watch("disc").expect("template attached").id();
-        let guard = EngineGuard::wrap(engine);
+        let harness = minted(["a"]);
+        let template = harness.watch("disc").id();
 
         let response = list(
-            guard.engine(),
+            harness.engine(),
             &fresh_state(),
             &BTreeSet::new(),
             &Config::from_str("").expect("empty config"),
@@ -290,7 +282,7 @@ mod tests {
         let row = response
             .rows
             .iter()
-            .find(|row| row.sub == Some(minted))
+            .find(|row| row.name == "disc@/srv/a")
             .expect("the minted Sub has a row");
         assert_eq!(row.minted_by, Some(template));
     }

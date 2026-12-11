@@ -120,7 +120,7 @@ mod tests {
     use crate::ipc::protocol::{
         DisabledSource, ShowResponse, WireAbsorbWindow, WireLastRun, WireReaction,
     };
-    use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state, mint, ran};
+    use crate::testkit::{attached, config_from_watches, fresh_state, minted, ran};
     use compact_str::CompactString;
     use specter_config::Config;
     use specter_core::{AbsorbMode, ClassSet, EffectOutcome, Failures, Termination, WatchState};
@@ -134,12 +134,11 @@ mod tests {
     /// `None` until first fire.
     #[test]
     fn show_active_returns_full_details() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config = config_from_watches(&[("watched", temp_dir.path().to_str().unwrap(), true)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let config = config_from_watches(&[("watched", "/w", true)]);
+        let harness = attached(&config);
 
         let response = show(
-            guard.engine(),
+            harness.engine(),
             &fresh_state(),
             &BTreeSet::new(),
             &config,
@@ -176,11 +175,10 @@ mod tests {
     /// of those ended.
     #[test]
     fn show_says_how_the_last_run_ended() {
-        let (engine, config, _, at) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
-        let guard = EngineGuard::wrap(engine);
+        let (harness, config, _) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
         let driver_state = fresh_state();
         let response =
-            show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", Instant::now());
+            show(harness.engine(), &driver_state, &BTreeSet::new(), &config, "w", Instant::now());
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
@@ -189,7 +187,7 @@ mod tests {
         };
         let last = Termination::Exit { code: 3 };
         let failures = Some(Failures { count: NonZeroU32::MIN, last });
-        let at = project_wall(&driver_state, at);
+        let at = project_wall(&driver_state, harness.now());
         assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
     }
 
@@ -197,13 +195,12 @@ mod tests {
     /// lapses, each on the wall clock.
     #[test]
     fn show_says_when_a_watch_fired_and_when_its_window_lapses() {
-        let (mut engine, config, fired, ended) = ran(EffectOutcome::Ok);
-        let sub = engine.watch("w").expect("w").id();
+        let (mut harness, config, fired) = ran(EffectOutcome::Ok);
+        let (sub, ended) = (harness.watch("w").id(), harness.now());
         let window = Duration::from_mins(1);
-        let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, ended);
-        let guard = EngineGuard::wrap(engine);
+        harness.step(Input::ArmAbsorb { sub, duration: Some(window) });
         let driver_state = fresh_state();
-        let response = show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", ended);
+        let response = show(harness.engine(), &driver_state, &BTreeSet::new(), &config, "w", ended);
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
@@ -245,9 +242,9 @@ mod tests {
     #[test]
     fn show_toml_disabled() {
         let config = config_from_watches(&[("off_by_toml", "/tmp/foo", false)]);
-        let guard = EngineGuard::wrap(engine_with(&config)); // disabled ⇒ not attached
+        let harness = attached(&config); // disabled ⇒ not attached
         let response = show(
-            guard.engine(),
+            harness.engine(),
             &fresh_state(),
             &BTreeSet::new(),
             &config,
@@ -286,17 +283,16 @@ mod tests {
     /// returns Active — engine wins the precedence ladder. Pins the resolution order.
     #[test]
     fn show_engine_wins_over_disabled_sources_on_name_conflict() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
         // The TOML carries `engaged` enabled, so engine attaches it.
-        let config = config_from_watches(&[("engaged", temp_dir.path().to_str().unwrap(), true)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let config = config_from_watches(&[("engaged", "/w", true)]);
+        let harness = attached(&config);
         let mut disabled = BTreeSet::new();
         // Hypothetical race: operator pushed `disable engaged` and the projection raced ahead of
         // the engine's detach.
         disabled.insert(CompactString::const_new("engaged"));
 
         let response =
-            show(guard.engine(), &fresh_state(), &disabled, &config, "engaged", Instant::now());
+            show(harness.engine(), &fresh_state(), &disabled, &config, "engaged", Instant::now());
         assert!(
             matches!(response, ShowResponse::Active(_)),
             "engine row wins precedence over the runtime-disabled set",
@@ -308,19 +304,20 @@ mod tests {
     /// summary.
     #[test]
     fn show_template_sums_up_its_matches_live_windows() {
-        let mut engine = Engine::new();
-        let [a, b, c] = mint(&mut engine, ["a", "b", "c"]);
-        let armed_at = Instant::now();
-        for (sub, window) in
-            [(a, Duration::from_mins(1)), (b, Duration::from_mins(2)), (c, Duration::from_secs(1))]
-        {
-            let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, armed_at);
+        let mut harness = minted(["a", "b", "c"]);
+        let armed_at = harness.now();
+        for (name, window) in [
+            ("disc@/srv/a", Duration::from_mins(1)),
+            ("disc@/srv/b", Duration::from_mins(2)),
+            ("disc@/srv/c", Duration::from_secs(1)),
+        ] {
+            let sub = harness.watch(name).id();
+            harness.step(Input::ArmAbsorb { sub, duration: Some(window) });
         }
-        let guard = EngineGuard::wrap(engine);
         let driver_state = fresh_state();
         let empty = Config::from_str("").expect("empty");
         let minted_absorbing = |now| match show(
-            guard.engine(),
+            harness.engine(),
             &driver_state,
             &BTreeSet::new(),
             &empty,
@@ -356,13 +353,11 @@ mod tests {
     /// state, its own run, and the dynamic watch that minted it.
     #[test]
     fn show_answers_a_match_as_any_watch() {
-        let mut engine = Engine::new();
-        let [minted] = mint(&mut engine, ["a"]);
-        let template = engine.watch("disc").expect("the dynamic watch").id();
-        let guard = EngineGuard::wrap(engine);
+        let harness = minted(["a"]);
+        let (template, a) = (harness.watch("disc").id(), harness.watch("disc@/srv/a").id());
 
         let response = show(
-            guard.engine(),
+            harness.engine(),
             &fresh_state(),
             &BTreeSet::new(),
             &Config::from_str("").expect("empty"),
@@ -372,7 +367,7 @@ mod tests {
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
-        assert_eq!((details.sub, details.minted_by), (minted, Some(template)));
+        assert_eq!((details.sub, details.minted_by), (a, Some(template)));
         assert!(
             matches!(details.state, WatchState::Verifying { .. }),
             "its own Seed reads: {:?}",
@@ -389,18 +384,21 @@ mod tests {
     /// lowering: a glob-bearing path lowers to a template.
     #[test]
     fn show_discovery_template_returns_active() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let pattern = format!("{}/{{a,b}}/access.log", temp_dir.path().display());
-        let config = config_from_watches(&[("disc", &pattern, true)]);
-        let guard = EngineGuard::wrap(engine_with(&config));
-        let template = guard.engine().watch("disc").expect("template attached");
+        let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
+        let harness = attached(&config);
         assert!(
-            matches!(template.reaction(), WatchReaction::Mint { .. }),
+            matches!(harness.watch("disc").reaction(), WatchReaction::Mint { .. }),
             "fixture lowered to a template (load-bearing precondition)",
         );
 
-        let response =
-            show(guard.engine(), &fresh_state(), &BTreeSet::new(), &config, "disc", Instant::now());
+        let response = show(
+            harness.engine(),
+            &fresh_state(),
+            &BTreeSet::new(),
+            &config,
+            "disc",
+            Instant::now(),
+        );
         match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "disc");

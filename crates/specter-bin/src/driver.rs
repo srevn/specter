@@ -457,7 +457,7 @@ mod tests {
     use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
     use crate::ipc::wire::{WireLine, WireTime};
     use crate::loader::Loader;
-    use crate::testkit::mint;
+    use crate::testkit::minted;
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
@@ -3171,8 +3171,9 @@ actions    = [{{ exec = ["true"] }}]
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
-        let [minted] = mint(&mut rig.driver.engine, ["a"]);
+        rig.driver.engine = minted(["a"]).into_engine();
         let name = CompactString::const_new("disc@/srv/a");
+        let a = rig.driver.engine.watch(&name).expect("the dynamic watch minted it").id();
 
         let mut client = ipc_connect(&rig);
         let reply =
@@ -3188,7 +3189,7 @@ actions    = [{{ exec = ["true"] }}]
             other => panic!("expected Err, got {other:?}"),
         }
         assert!(rig.driver.disabled_runtime.is_empty());
-        assert_eq!(rig.driver.engine.watch(&name).map(Watch::id), Some(minted));
+        assert_eq!(rig.driver.engine.watch(&name).map(Watch::id), Some(a));
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3370,7 +3371,7 @@ actions    = [{{ exec = ["true"] }}]
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
-        let _ = mint(&mut rig.driver.engine, ["a"]);
+        rig.driver.engine = minted(["a"]).into_engine();
         let name = CompactString::const_new("disc@/srv/a");
 
         let mut client = ipc_connect(&rig);

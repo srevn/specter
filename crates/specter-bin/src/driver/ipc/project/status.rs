@@ -53,7 +53,7 @@ mod tests {
     use super::status;
     use crate::driver::DriverState;
     use crate::ipc::protocol::ReloadTrigger;
-    use crate::testkit::{EngineGuard, config_from_watches, engine_with, fresh_state};
+    use crate::testkit::{attached, config_from_watches, fresh_state};
     use compact_str::CompactString;
     use specter_config::Config;
     use specter_core::LossyPath;
@@ -229,10 +229,10 @@ mod tests {
             ("logs_b", "/srv/b/*/log", true),
             ("plain", "/srv/plain", true),
         ]);
-        let guard = EngineGuard::wrap(engine_with(&config));
+        let harness = attached(&config);
 
         let response = status(
-            guard.engine(),
+            harness.engine(),
             &fresh_state(),
             &BTreeSet::new(),
             &config,

@@ -5,25 +5,22 @@ pub mod world;
 
 use serde_json::{Value, json};
 use specter_config::Config;
-use specter_core::testkit::{dir_snapshot, key, proven};
+use specter_core::testkit::key;
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
-    DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, EntryKind, Failures,
+    DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
     ForcedWindow, FsEvent, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
     ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubId, SubRef, Termination, TimerId,
     UnwatchableKind, WatchFailure, WindowTrigger,
 };
-use specter_engine::testkit::{
-    Verify, attach_discovery, conclude_with, pre_place_dir, seed_to_idle,
-};
-use specter_engine::{Engine, Input};
+use specter_engine::Input;
+use specter_engine::testkit::{Harness, discovery_request};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A fresh daemon's driver state; nothing binds its socket path. Only the crate's own tests build
@@ -53,100 +50,65 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
     Config::from_str(&text).expect("test config parses")
 }
 
-/// An engine with every active watch in `config` attached, in source order. The attach outputs are
-/// dropped: the projections read the registries.
+/// The engine over a disk that holds `/` alone, each active watch in `config` attached in source
+/// order: each waits under `/` for its path's first name.
 #[must_use]
-pub fn engine_with(config: &Config) -> Engine {
-    let mut engine = Engine::new();
-    let now = Instant::now();
+pub fn attached(config: &Config) -> Harness {
+    let mut harness = Harness::new([]);
     for spec in config.active_watches() {
-        let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
+        harness.attach(spec.to_attach_request());
     }
-    engine
-}
-
-/// Owns an engine and drains its in-flight probes before it drops: every attach arms one, and
-/// `ProbeSlot`'s tripwire (`specter_core::probe`) panics when an armed slot is destroyed.
-#[derive(Debug)]
-pub struct EngineGuard(Engine);
-
-impl EngineGuard {
-    #[must_use]
-    pub const fn wrap(engine: Engine) -> Self {
-        Self(engine)
-    }
-
-    #[must_use]
-    pub const fn engine(&self) -> &Engine {
-        &self.0
-    }
-}
-
-impl Drop for EngineGuard {
-    fn drop(&mut self) {
-        let _ = self.0.cancel_all_probes();
-    }
+    harness
 }
 
 /// The watch `w` on `/w`, which a change woke once and whose tree settled as its first read found
-/// it: nothing ran, and its Profile counts the burst suppressed.
+/// it: nothing ran, and it counts the burst suppressed.
 #[must_use]
-pub fn woken_over_its_baseline() -> (Engine, Config) {
+pub fn woken_over_its_baseline() -> (Harness, Config) {
     let config = config_from_watches(&[("w", "/w", true)]);
-    let mut engine = Engine::new();
-    let now = Instant::now();
-    let anchor = pre_place_dir(&mut engine, &["w"]);
+    let mut harness = Harness::new(["/w/"]);
     for spec in config.active_watches() {
-        let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
+        harness.attach(spec.to_attach_request());
     }
-    let profile = engine.watch("w").expect("the watch attaches").profile();
-    let tree = dir_snapshot(&[]);
-    let seeded = seed_to_idle(&mut engine, profile, &tree, now);
-    let input = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
-    let _ = engine.step(input, seeded);
-    let _ = conclude_with(&mut engine, profile, || proven(Arc::clone(&tree)), seeded);
-    (engine, config)
+    harness.read("w");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.conclude("w");
+    (harness, config)
 }
 
-/// The watch `w` on `/w`, which a file made under it woke and ran: it fired at the first instant
-/// returned, and its one command ended as `outcome` at the second, a while after.
+/// The watch `w` on `/w`, which a file made under it woke and ran: it fired at the instant returned,
+/// and its one command ended as `outcome` a second later, at the harness's clock.
 #[must_use]
-pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant, Instant) {
+pub fn ran(outcome: EffectOutcome) -> (Harness, Config, Instant) {
     let config = config_from_watches(&[("w", "/w", true)]);
-    let mut engine = Engine::new();
-    let now = Instant::now();
-    let anchor = pre_place_dir(&mut engine, &["w"]);
+    let mut harness = Harness::new(["/w/"]);
     for spec in config.active_watches() {
-        let _ = engine.step(Input::AttachSub(spec.to_attach_request()), now);
+        harness.attach(spec.to_attach_request());
     }
-    let profile = engine.watch("w").expect("the watch attaches").profile();
-    let seeded = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-    let input = Input::FsEvent { resource: anchor, event: FsEvent::Changed(ClassSet::STRUCTURE) };
-    let _ = engine.step(input, seeded);
-    let grown = dir_snapshot(&[("a", EntryKind::File, 1)]);
-    let Verify { out, at } =
-        conclude_with(&mut engine, profile, || proven(Arc::clone(&grown)), seeded);
-    let effect = out.effects().first().expect("the file runs the watch");
-    let ended = at + Duration::from_secs(1);
-    let _ = engine.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)), ended);
-    (engine, config, at, ended)
+    harness.read("w");
+    harness.disk_mut().create("/w/a");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("w");
+    let [effect] = fired.effects() else {
+        panic!("the file runs the watch once: {:?}", fired.effects())
+    };
+    let fired_at = harness.now();
+    harness.advance(Duration::from_secs(1));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
+    (harness, config, fired_at)
 }
 
-/// Mint a Sub per match the way the daemon does.
-///
-/// A template `disc` on `/srv/*` attaches at a pre-placed `/srv`, and its Seed's walk lists
-/// `matches`, each of which the pass mints as `disc@/srv/<match>`. Returns the minted Subs in
-/// `matches`' order; their own Seeds are left in flight.
-pub fn mint<const N: usize>(engine: &mut Engine, matches: [&str; N]) -> [SubId; N] {
-    let now = Instant::now();
-    pre_place_dir(engine, &["srv"]);
-    let (_, discovery) = attach_discovery(engine, "disc", "/srv/*", now);
-    let listing: Vec<_> =
-        matches.iter().zip(1..).map(|(&name, inode)| (name, EntryKind::Dir, inode)).collect();
-    let _ = seed_to_idle(engine, discovery, &dir_snapshot(&listing), now);
-    matches.map(|name| {
-        engine.watch(&format!("disc@/srv/{name}")).expect("the pass mints every match").id()
-    })
+/// The dynamic watch `disc` on `/srv/*`, whose first walk minted `disc@/srv/<match>` for each of
+/// `matches`, a directory made under `/srv`: each match's first read is in flight.
+#[must_use]
+pub fn minted<const N: usize>(matches: [&str; N]) -> Harness {
+    let mut harness = Harness::new(["/srv/"]);
+    for name in matches {
+        harness.disk_mut().create(&format!("/srv/{name}/"));
+    }
+    harness.attach(discovery_request("disc", "/srv/*"));
+    harness.read("disc");
+    harness
 }
 
 /// `styled` with every ANSI SGR sequence (`ESC [ … m`) taken out: what a styled render reads as once
