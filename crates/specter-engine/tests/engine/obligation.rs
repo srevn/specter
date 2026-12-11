@@ -2,10 +2,10 @@
 //! so that the region it named cannot stand on a stale baseline once the obstruction heals. It rides
 //! the next burst's read, never a poll: the park keeps the abandon's intent to stop reading.
 
-use super::undischarged;
+use super::{chains, undischarged};
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, LossyPath, ProbeRequest, ProofObligation, StateLabel,
-    SubAttachAnchor, SubAttachRequest, TreeSnapshot, WatchState, WindowAccount,
+    ClassSet, Diagnostic, FsEvent, LossyPath, StateLabel, SubAttachAnchor, SubAttachRequest,
+    TreeSnapshot, WatchState, WindowAccount,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, anchor_request};
 use specter_engine::{Input, StepOutput};
@@ -62,14 +62,10 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     harness.disk_mut().write("/src/b", 1);
     harness.inject("/src/b", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("test");
-    let ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } =
-        harness.request("test")
-    else {
-        panic!("a mask that hears both classes reads chains: {:?}", harness.request("test"))
-    };
+    let read = chains(&harness, "test");
     assert!(
-        chains.iter().any(|chain| **chain == *Path::new("/src/a")),
-        "the parked chain rides the next burst's read: {chains:?}",
+        read.contains(&Path::new("/src/a")),
+        "the parked chain rides the next burst's read: {read:?}"
     );
 
     // What an earlier burst was told is this one's to read, not its announcement: `a` written is a

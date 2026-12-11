@@ -2,8 +2,8 @@
 //! walker could not read rests the next read a `settle` on — neither backs off — so a storm's burst
 //! converges a `settle` after the storm stops, unforced.
 
-use super::undischarged;
-use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest, WatchState};
+use super::{read_ms, undischarged};
+use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest};
 use specter_engine::testkit::{Harness, SETTLE, anchor_request};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,14 +15,6 @@ fn watching<const N: usize>(paths: [&str; N]) -> Harness {
     harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request });
     harness.read("build");
     harness
-}
-
-/// How long `build`'s read has been in flight. Panics where none is.
-fn read_ms(harness: &Harness) -> u64 {
-    match harness.watch("build").state(harness.now()) {
-        WatchState::Verifying { read_ms, .. } => read_ms,
-        other => panic!("expected build reading, got {other:?}"),
-    }
 }
 
 /// A storm of writes denser than a `settle` holds the burst at rest until it stops: the read is sent
@@ -41,7 +33,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
     assert!(!harness.watch("build").is_probing(), "a half settle after the last write, it rests");
     harness.advance(SETTLE);
 
-    assert_eq!(read_ms(&harness), 50, "the read was sent a settle after the last write");
+    assert_eq!(read_ms(&harness, "build"), 50, "the read was sent a settle after the last write");
     let fired = harness.read("build");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     assert!(!effect.forced, "unforced: the window closed short of the deadline");
@@ -61,6 +53,6 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     for cycle in 0..3 {
         harness.answer("build", undischarged(&harness, harness.request("build"), "/src/opaque"));
         harness.advance(SETTLE + Duration::from_millis(10));
-        assert_eq!(read_ms(&harness), 10, "answer {cycle}'s next read, a settle after it");
+        assert_eq!(read_ms(&harness, "build"), 10, "answer {cycle}'s next read, a settle after it");
     }
 }

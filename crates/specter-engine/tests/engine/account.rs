@@ -1,9 +1,10 @@
 //! What a watch says of itself, read through the door, over a stated disk.
 
+use super::path;
 use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
-    LossyPath, ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachAnchor,
+    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachAnchor,
     SubAttachRequest, SubParameters, SubRegistryDiff, UnwatchableKind, UnwatchedAccount,
     WatchState, WindowAccount, WindowTrigger,
 };
@@ -27,10 +28,6 @@ fn request(settle: Duration) -> SubAttachRequest {
         parameters: SubParameters { settle, ..request.parameters },
         ..request
     }
-}
-
-fn path(path: &str) -> LossyPath {
-    LossyPath::from(Path::new(path))
 }
 
 /// A watch walked from rest through a run says, at each state, the wait that governs it: a burst

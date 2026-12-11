@@ -22,7 +22,7 @@ mod seed;
 use specter_core::testkit::{anchor_ok, file_leaf, target_path};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, FsEvent, LossyPath, ProbeOutcome,
-    ProbeRequest, ProfileState, ProofAuthority, ResourceId, SubId,
+    ProbeRequest, ProfileState, ProofAuthority, ProofObligation, ResourceId, SubId, WatchState,
 };
 use specter_engine::testkit::{
     Harness, SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
@@ -35,6 +35,25 @@ use std::time::Instant;
 
 fn path(path: &str) -> LossyPath {
     LossyPath::from(Path::new(path))
+}
+
+/// The chains `name`'s read in flight reads afresh. Panics where it reads the whole subtree, or none
+/// is in flight.
+fn chains<'h>(harness: &'h Harness, name: &str) -> Vec<&'h Path> {
+    match harness.request(name) {
+        ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
+            chains.iter().map(AsRef::as_ref).collect()
+        }
+        other => panic!("{name}'s read reads no chains: {other:?}"),
+    }
+}
+
+/// How long `name`'s read before its run has been in flight. Panics where none is.
+fn read_ms(harness: &Harness, name: &str) -> u64 {
+    match harness.watch(name).state(harness.now()) {
+        WatchState::Verifying { read_ms, .. } => read_ms,
+        other => panic!("expected {name} reading, got {other:?}"),
+    }
 }
 
 /// Drive one full Standard fire cycle on a File anchor.

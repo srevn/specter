@@ -2,13 +2,13 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::{path, undischarged};
+use super::{chains, path, undischarged};
 use specter_core::testkit::empty_program;
 use specter_core::{
     Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, Failures, FsEvent, ProbeRequest, ProbeResponse, ProofObligation,
-    ReapTrigger, RunEnd, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters,
-    SubRef, Termination, TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
+    EffectScope, EffectTarget, Failures, FsEvent, ProbeResponse, ReapTrigger, RunEnd, SpawnSpec,
+    StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
+    TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 use specter_engine::{Input, StepOutput, WatchReaction};
@@ -106,12 +106,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
 
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
-    let ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } =
-        harness.request("test")
-    else {
-        panic!("the read after the run reads chains: {:?}", harness.request("test"))
-    };
-    assert_eq!(chains.iter().map(AsRef::as_ref).collect::<Vec<&Path>>(), [Path::new("/src/a.rs")]);
+    assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the read after the run");
 }
 
 /// A change said while the read after the run is in flight, the command having ended, is no write
@@ -154,12 +149,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     assert_eq!(harness.watcher().watched("/src"), Some(DEFAULT_EVENTS), "and stands");
 
     harness.advance_to_read("test");
-    let ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } =
-        harness.request("test")
-    else {
-        panic!("the closing read reads chains: {:?}", harness.request("test"))
-    };
-    assert_eq!(chains.iter().map(AsRef::as_ref).collect::<Vec<&Path>>(), [Path::new("/src/a.rs")]);
+    assert_eq!(chains(&harness, "test"), [Path::new("/src/a.rs")], "the closing read");
 }
 
 /// The anchor's removal while its command runs is the run's: the burst waits for its run, whose
