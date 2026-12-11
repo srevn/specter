@@ -183,6 +183,43 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     assert_eq!(harness.watch("A").label(), StateLabel::Verifying, "its anchor found, read");
 }
 
+/// The looks a change at a descent's prefix is owed, failing for want of a resource, are bounded:
+/// once its budget of looks is spent the descent gives up, said with that count, and waits with no
+/// look in flight for its prefix's next change — the change's own look and one a retry, no more.
+#[test]
+fn descent_signal_bearing_pressure_failure_retries_then_exhausts() {
+    let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
+    let mut harness = Harness::new(["/watch/"]);
+    harness.step(Input::AttachSub(request("A", "/watch/foo")));
+    // `/` lists `watch`: the descent's look at `/watch` in flight.
+    harness.read("A");
+    harness.disk_mut().create("/watch/other");
+    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    let mut looks = 0;
+    let gave_up = loop {
+        let failed = harness.answer("A", pressure.clone());
+        if !harness.watch("A").is_probing() {
+            break failed;
+        }
+        looks += 1;
+        assert!(looks <= 16, "the looks are bounded");
+    };
+
+    let retries = gave_up
+        .diagnostics
+        .iter()
+        .find_map(|line| match line {
+            Diagnostic::PendingPathRetriesExhausted { retries, .. } => Some(*retries),
+            _ => None,
+        })
+        .expect("said as it gives up");
+    assert_eq!(looks, 1 + usize::from(retries), "the change's own look, then its budget");
+    let waiting =
+        WatchState::Pending { awaits: "foo".into(), under: path("/watch"), unwatchable: None };
+    assert_eq!(harness.watch("A").state(harness.now()), waiting);
+}
+
 /// A Seed whose reads fail for want of a resource until its deadline rests unread, holding its
 /// anchor's watch with no view — no park, so a change at its parent sends it nowhere.
 #[test]
@@ -207,9 +244,9 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
 
 /// A read that fails for want of a resource is no loss: said, it rests the burst for another window
 /// while the deadline holds — a look's for the closing read, a closing read's for another — and one
-/// at the deadline ends the burst at rest. The anchor stays watched and the baseline as it was — the
-/// want says nothing of the tree — and what the burst was told is left unread for the next change's
-/// burst.
+/// at the deadline ends the burst at rest. The anchor stays watched and the baseline as it was —
+/// the want says nothing of the tree — and what the burst was told is left unread for the next
+/// change's burst.
 #[test]
 fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });

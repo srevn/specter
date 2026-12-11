@@ -13,13 +13,15 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 }
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
-/// nothing, and lets both go when it detaches.
+/// nothing, and lets both go when it detaches. The watch its descent held on `/p` is the parent's
+/// from the anchor's arrival, never let go and asked for again.
 #[test]
 fn a_watch_watches_its_anchors_parent_until_it_detaches() {
     let mut harness = Harness::new(["/p/src/"]);
     harness.attach(request("watch", "/p/src"));
     harness.read("watch");
     let watcher = harness.watcher();
+    assert_eq!(watcher.asks(), ["/", "/p", "/p/src"], "each asked for once");
     assert_eq!(watcher.held(), ["/p", "/p/src"]);
     assert_eq!(watcher.watched("/p"), Some(ClassSet::STRUCTURE), "the parent's listing");
 

@@ -490,6 +490,24 @@ mod tests {
         assert!(out.watch_ops.is_empty(), "no Watch op re-emitted: {:?}", out.watch_ops);
     }
 
+    /// The cancel-first contract on `release_descent_prefix_claim`: called without a prior
+    /// `cancel_owner_probe` on a descent whose look is in flight, its park drops the armed
+    /// `Pending(DescentState)` and trips `ProbeSlot`'s Drop tripwire, which fires in every build.
+    #[test]
+    #[should_panic(expected = "ProbeSlot dropped while armed")]
+    fn release_descent_prefix_claim_without_cancel_trips_probeslot_drop() {
+        let mut harness = Harness::new(["/foo/"]);
+        let anchor = SubAttachAnchor::Path(PathBuf::from("/foo/bar"));
+        harness.step(Input::AttachSub(anchor_request("guard", anchor)));
+        // `/` lists `foo`: the descent's look at `/foo` in flight.
+        harness.read("guard");
+        let profile = harness.watch("guard").profile();
+        let mut engine = harness.into_engine();
+
+        let mut out = StepOutput::default();
+        engine.release_descent_prefix_claim(profile, ParkNarration::Operational, &mut out);
+    }
+
     // ===== the release quartet =====
 
     /// What the four releases leave of a Profile's claims: the bookkeeping they clear — the Profile's

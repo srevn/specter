@@ -158,18 +158,7 @@ pub(crate) fn attach_returning(
     attach_request(engine, request, at)
 }
 
-/// [`attach_returning`] discarding the attach `StepOutput` — the common case. Returns `(SubId,
-/// ProfileId)`.
-#[must_use]
-pub(crate) fn attach(
-    engine: &mut Engine, name: &str, anchor: SubAttachAnchor, scan: SubtreeScan, events: ClassSet,
-    max_settle: Duration, at: Instant,
-) -> (SubId, ProfileId) {
-    let (sub, profile, _) = attach_returning(engine, name, anchor, scan, events, max_settle, at);
-    (sub, profile)
-}
-
-/// [`attach`] then drive the fresh Seed burst to pinned `Idle`. Returns `(SubId, ProfileId,
+/// [`attach_returning`] then drive the fresh Seed burst to pinned `Idle`. Returns `(SubId, ProfileId,
 /// seed_done_instant)` — rebase later timelines strictly past `seed_done`.
 #[must_use]
 pub(crate) fn attach_seeded(

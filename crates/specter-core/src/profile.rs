@@ -2816,6 +2816,12 @@ mod tests {
         assert!(active.descent_state().is_none());
     }
 
+    /// Nothing left to descend is no descent: the segments a descent awaits are never empty.
+    #[test]
+    fn descent_remaining_from_empty_vec_is_none() {
+        assert!(DescentRemaining::from_vec(Vec::<CompactString>::new()).is_none());
+    }
+
     /// `descent_state_mut` lets a caller advance the descent in place when the state is `Pending`.
     #[test]
     fn descent_state_mut_lets_caller_advance_pending() {
