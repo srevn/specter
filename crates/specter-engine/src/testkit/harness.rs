@@ -63,6 +63,14 @@ impl Harness {
         &self.engine
     }
 
+    /// The engine as the acts left it, for a test that steps it itself. Its reads in flight go with
+    /// it: the test cancels them before it drops the engine ([`Engine::cancel_all_probes`]).
+    #[must_use]
+    pub fn into_engine(mut self) -> Engine {
+        // `Drop` forbids moving it out: a fresh engine takes its place, with no read to cancel.
+        std::mem::take(&mut self.engine)
+    }
+
     /// The watcher each step's asks are put to: what the kernel was asked, and what it holds.
     #[must_use]
     pub const fn watcher(&self) -> &DiskWatcher {

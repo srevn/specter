@@ -519,9 +519,13 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{DescentOutcome, ProofOutcome, WalkerContractViolation};
+    use super::{DescentOutcome, ProbeOp, ProofOutcome, WalkerContractViolation};
+    use crate::testkit::{Harness, anchor_request};
     use specter_core::testkit::{dir_snapshot, file_leaf};
-    use specter_core::{EntryKind, ProbeFailure, ProbeOutcome, ProofAuthority};
+    use specter_core::{
+        EntryKind, ProbeFailure, ProbeOutcome, ProfileId, ProofAuthority, SubAttachAnchor,
+    };
+    use std::path::PathBuf;
 
     /// The proof-route parse (`Verifying` / `Rebasing`) accepts the four quiescence shapes one-to-one
     /// and rejects the structural `SegmentObserved` — the single walker-contract violation the typed
@@ -582,5 +586,33 @@ mod tests {
             }),
             Err(WalkerContractViolation),
         ));
+    }
+
+    /// The shutdown's drain cancels every read in flight, a cancel an owner in owner order, and asks
+    /// no watch and runs nothing: its output is sealed as a step's is, with nothing for a round to
+    /// answer.
+    #[test]
+    fn cancel_all_probes_returns_sealed_output() {
+        let mut harness = Harness::new(["/src/", "/dist/"]);
+        for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
+            harness.attach(anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor))));
+        }
+        let profiles =
+            [harness.watch("build_src").profile(), harness.watch("build_dist").profile()];
+        let mut engine = harness.into_engine();
+
+        let out = engine.cancel_all_probes();
+
+        assert!(out.watch_ops.is_empty(), "the drain asks no watch");
+        assert!(out.effects().is_empty(), "the drain runs nothing");
+        let owners: Vec<ProfileId> = out
+            .probe_ops()
+            .iter()
+            .map(|op| match op {
+                ProbeOp::Cancel { owner } => *owner,
+                ProbeOp::Probe { .. } => panic!("the drain sends no read: {op:?}"),
+            })
+            .collect();
+        assert_eq!(owners, profiles, "a cancel each Seed's read, in owner order");
     }
 }

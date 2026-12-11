@@ -905,15 +905,18 @@ mod tests {
     use super::*;
     use crate::input::Input;
     use crate::output::StepOutput;
-    use crate::testkit::{PRESSURE, first_attached_sub, refused};
+    use crate::testkit::{
+        DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, first_attached_sub, refused,
+    };
     use crate::watch::WatchOp;
     use specter_core::testkit::{dir_snapshot, proven, single_exec_program};
     use specter_core::{
         ClassSet, EffectCompletion, EffectKey, EffectOutcome, EffectScope, FsEvent,
-        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec, SubId,
-        SubRegistryDiff, SubtreeScan, TimerId, TimerKind,
+        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SpawnSpec,
+        SubAttachAnchor, SubAttachRequest, SubId, SubRegistryDiff, SubtreeScan, TimerId, TimerKind,
     };
     use std::num::NonZeroU32;
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;
@@ -1020,6 +1023,38 @@ mod tests {
         assert!(out.probe_ops().is_empty());
         assert!(out.effects().is_empty());
         assert!(out.diagnostics.is_empty());
+    }
+
+    /// A step's output is sealed for replay: the watches a read's commit asks for are in slot order,
+    /// whatever order the commit made them in. The outer watch's read lists `a`, then `b`, whose
+    /// slot the inner watch's attach made before `a`'s, and widens `b`'s watch to its own mask.
+    #[test]
+    fn step_output_is_sorted() {
+        let mut harness = Harness::new(["/root/a/", "/root/b/"]);
+        let anchor = |path: &str| SubAttachAnchor::Path(PathBuf::from(path));
+        harness.attach(anchor_request("inner", anchor("/root/b")));
+        harness.read("inner");
+        harness.attach(SubAttachRequest {
+            events: DEFAULT_EVENTS,
+            ..anchor_request("outer", anchor("/root"))
+        });
+        let seed = harness.request("outer").clone();
+        let outcome = harness.disk().probe(&seed);
+        let now = harness.now();
+        let mut engine = harness.into_engine();
+
+        let response =
+            ProbeResponse { owner: seed.owner(), correlation: seed.correlation(), outcome };
+        let out = engine.step(Input::ProbeResponse(response), now);
+
+        let asked: Vec<(ResourceId, Arc<Path>)> = out
+            .watch_ops
+            .iter()
+            .map(|op| (op.resource(), engine.tree.path_of(op.resource()).expect("a live slot")))
+            .collect();
+        assert!(asked.is_sorted_by_key(|(resource, _)| *resource), "{asked:?}");
+        let paths: Vec<&Path> = asked.iter().map(|(_, path)| path.as_ref()).collect();
+        assert_eq!(paths, [Path::new("/root/b"), Path::new("/root/a")], "b's slot is the older");
     }
 
     #[test]
