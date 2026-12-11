@@ -1,213 +1,66 @@
-//! Regression suite for the settle-timer pacing contract: an event moves the window's close to a
-//! `settle` after it, and an answer the walker could not read rests the next read a `settle` on —
-//! neither backs off — so a storm's burst converges a `settle` after the storm stops, unforced.
+//! The settle's pace: an event moves the window's close to a `settle` after it, and an answer the
+//! walker could not read rests the next read a `settle` on — neither backs off — so a storm's burst
+//! converges a `settle` after the storm stops, unforced.
 
-use compact_str::CompactString;
-use specter_core::testkit::{dir_snapshot, dir_snapshot_nested};
-use specter_core::{
-    ChildEntry, ClassSet, DirMetadata, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
-    ProbeOutcome, ProbeResponse, ProofAuthority, ResourceKind, ResourceRole, SubAttachAnchor,
-    SubtreeScan,
-};
-use specter_engine::testkit::{
-    MAX_SETTLE, SETTLE, attach_returning, first_probe_correlation, probe_requests, seed_to_idle,
-};
-use specter_engine::{Engine, Input};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use super::undischarged;
+use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest, WatchState};
+use specter_engine::testkit::{Harness, SETTLE, anchor_request};
+use std::path::PathBuf;
+use std::time::Duration;
 
-#[test]
-fn dense_event_storm_converges_naturally_below_burst_deadline() {
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-
-    let now = Instant::now();
-    let (_, profile, attach_out) = attach_returning(
-        &mut engine,
-        "build",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        now,
-    );
-    assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    let snapshot = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
-    // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut engine, profile, &snapshot, now);
-    let file = engine.tree().find(Some(resource), "a.rs").expect("the Seed's commit watches a.rs");
-
-    // Storm: 8 modify events on `a.rs` at 100 ms intervals, rebased past the Seed-establishment
-    // window so the Profile is Idle when it begins.
-    let storm_start = seed_settled + Duration::from_millis(10);
-    let storm_step = Duration::from_millis(100);
-    let storm_count = 8;
-    for index in 0..storm_count {
-        let at = storm_start + storm_step * index;
-        let _ = engine.step(
-            Input::FsEvent { resource: file, event: FsEvent::Changed(ClassSet::CONTENT) },
-            at,
-        );
-    }
-    let last_event = storm_start + storm_step * (storm_count - 1);
-
-    // Each event moved the window's close to `last_event + settle`, where its timer re-arms at its
-    // pop. Drain timers from there onward; the next probe must fire close to `last_event + SETTLE`
-    // (well below `burst_deadline = now + MAX_SETTLE`).
-    let probe_emit = last_event + SETTLE;
-    let probe_correlation = loop {
-        let Some(entry) = engine.pop_expired(probe_emit) else {
-            panic!(
-                "settle timer did not fire within `last_event + settle`; \
-                 the conflation regressed: events should re-arm the debounce."
-            )
-        };
-        let out = engine.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            probe_emit,
-        );
-        if let Some(correlation) = first_probe_correlation(&out) {
-            break correlation;
-        }
-    };
-
-    // The verify shows `a.rs` grown, a move its events announced over the baseline the Seed pinned:
-    // the response folds to `Stable(StableReason::Natural)` on the first sample — single dispatch
-    // fires the Effect.
-    let grown = dir_snapshot_nested(&[(
-        "a.rs",
-        ChildEntry::Leaf(LeafEntry::synthetic(
-            EntryKind::File,
-            1,
-            UNIX_EPOCH,
-            FsIdentity::synthetic(1, 0),
-        )),
-    )]);
-    let response_at = probe_emit + Duration::from_millis(1);
-    let stable_out = engine.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: profile,
-            correlation: probe_correlation,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: grown,
-                authority: ProofAuthority::Authoritative,
-            },
-        }),
-        response_at,
-    );
-    assert_eq!(stable_out.effects().len(), 1, "Authoritative stable verdict fires one Effect");
-    assert!(
-        !stable_out.effects()[0].forced,
-        "the burst converges before its deadline; \
-         a forced Effect would mean the storm held the window open to it",
-    );
-
-    // The Effect must arrive well below the Standard burst's `burst_deadline`. The Seed runs first
-    // (its own burst, single settle window); the Standard burst under test starts at its first storm
-    // event (`storm_start`), so its deadline is `storm_start + MAX_SETTLE`. Natural convergence costs
-    // one settle cycle; the bound tracks `last_event + SETTLE` with a 0.5×SETTLE slop margin, well
-    // below the forced `burst_deadline`.
-    let burst_deadline = storm_start + MAX_SETTLE;
-    let upper_bound = last_event + SETTLE + SETTLE / 2 + Duration::from_millis(2);
-    assert!(
-        response_at < upper_bound,
-        "Effect fired at {:?} relative to the Standard burst start; \
-         expected near `last_event + settle` ({:?}), well below \
-         `burst_deadline` ({:?})",
-        response_at.duration_since(storm_start),
-        (last_event + SETTLE).duration_since(storm_start),
-        burst_deadline.duration_since(storm_start),
-    );
+/// `build` on `/src`, hearing its files' content alone, at rest over `paths`.
+fn watching<const N: usize>(paths: [&str; N]) -> Harness {
+    let mut harness = Harness::new(paths);
+    let request = anchor_request("build", SubAttachAnchor::Path(PathBuf::from("/src")));
+    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request });
+    harness.read("build");
+    harness
 }
 
+/// How long `build`'s read has been in flight. Panics where none is.
+fn read_ms(harness: &Harness) -> u64 {
+    match harness.watch("build").state(harness.now()) {
+        WatchState::Verifying { read_ms, .. } => read_ms,
+        other => panic!("expected build reading, got {other:?}"),
+    }
+}
+
+/// A storm of writes denser than a `settle` holds the burst at rest until it stops: the read is sent
+/// a `settle` after the last write, not before it and not later, and concludes there, unforced, far
+/// below the burst's deadline.
+#[test]
+fn dense_event_storm_converges_naturally_below_burst_deadline() {
+    let mut harness = watching(["/src/a.rs"]);
+
+    // Eight writes, a half settle apart: each moves the close a settle past it.
+    for size in 1..=8 {
+        harness.disk_mut().write("/src/a.rs", size);
+        harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+        harness.advance(SETTLE / 2);
+    }
+    assert!(!harness.watch("build").is_probing(), "a half settle after the last write, it rests");
+    harness.advance(SETTLE);
+
+    assert_eq!(read_ms(&harness), 50, "the read was sent a settle after the last write");
+    let fired = harness.read("build");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    assert!(!effect.forced, "unforced: the window closed short of the deadline");
+}
+
+/// Every answer that could not read what it was sent for — here a directory the walk may not read —
+/// sends the next read a `settle` after it, however many came before: no backoff.
 #[test]
 fn sustained_undischarged_response_storm_paces_at_settle() {
-    // An answer the walker could not fully read (`Undischarged`) folds to `QuiescenceVerdict::Retry`,
-    // and `Engine::note_walk_unread` rests the next read a `settle` on, not on a backoff curve. We
-    // reproduce a sustained-undischarged burst: every probe response refuses the obligation; no
-    // events arrive in between. Each cycle's next-probe deadline must equal `last_response + settle`,
-    // regardless of how many cycles preceded.
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
+    let mut harness = watching(["/src/file"]);
+    // `opaque` is made, which no watch of the mask hears and the walk may not read.
+    harness.disk_mut().create("/src/opaque/");
+    harness.disk_mut().write("/src/file", 1);
+    harness.inject("/src/file", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("build");
 
-    let now = Instant::now();
-    let (_, profile, attach_out) = attach_returning(
-        &mut engine,
-        "build",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        ClassSet::CONTENT,
-        MAX_SETTLE,
-        now,
-    );
-    assert!(probe_requests(&attach_out).next().is_some(), "a Seed reads at its birth");
-    // Drive the cold Seed burst to Idle; the Standard burst under test starts strictly after the
-    // Seed's settle window to keep instants monotonic.
-    let seed_settled = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-    // Kick off a Standard burst with one event, rebased past the Seed-establishment window.
-    let t_event = seed_settled + Duration::from_millis(10);
-    let _ = engine
-        .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t_event);
-
-    // Three consecutive `ProofAuthority::Undischarged` probe responses (each folding to
-    // `QuiescenceVerdict::Retry`). After each, the next probe should fire at `last_response +
-    // SETTLE`, not amplified.
-    let mut response_at = t_event + SETTLE;
-    let unread: std::sync::Arc<std::path::Path> =
-        std::sync::Arc::from(std::path::Path::new("src/opaque"));
-    for cycle in 0u32..3 {
-        // Drain settle timer → Verifying.
-        let probe_correlation = loop {
-            let entry = engine.pop_expired(response_at).expect("settle timer pending");
-            let out = engine.step(
-                Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-                response_at,
-            );
-            if let Some(correlation) = first_probe_correlation(&out) {
-                break correlation;
-            }
-        };
-
-        // Reply with an Undischarged authority: `QuiescenceVerdict::Retry`, the next read a `settle`
-        // on.
-        let mut entries = BTreeMap::<CompactString, ChildEntry>::new();
-        entries.insert(
-            CompactString::new("file"),
-            ChildEntry::Leaf(specter_core::LeafEntry::synthetic(
-                specter_core::EntryKind::File,
-                u64::from(cycle),
-                UNIX_EPOCH,
-                FsIdentity::synthetic(u64::from(cycle) + 1, 0),
-            )),
-        );
-        let degraded_snapshot = Arc::new(DirSnapshot::new(
-            DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)),
-            entries,
-        ));
-        let _ = engine.step(
-            Input::ProbeResponse(ProbeResponse {
-                owner: profile,
-                correlation: probe_correlation,
-                outcome: ProbeOutcome::SubtreeProven {
-                    snapshot: degraded_snapshot,
-                    authority: ProofAuthority::certify(BTreeSet::from([Arc::clone(&unread)])),
-                },
-            }),
-            response_at,
-        );
-
-        let probe_due = response_at + SETTLE;
-        assert!(
-            engine.next_deadline().is_some_and(|d| d <= probe_due),
-            "after undischarged response cycle {cycle}, next deadline must be at most \
-             last_response + settle (no exponential amplification)",
-        );
-
-        response_at = probe_due;
+    for cycle in 0..3 {
+        harness.answer("build", undischarged(&harness, harness.request("build"), "/src/opaque"));
+        harness.advance(SETTLE + Duration::from_millis(10));
+        assert_eq!(read_ms(&harness), 10, "answer {cycle}'s next read, a settle after it");
     }
 }
