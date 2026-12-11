@@ -1,78 +1,43 @@
-//! Sub-count derivation invariance.
-//!
-//! `SubRegistry::at(profile).len()` is the *sole* source of a Profile's live-Sub count, and the
-//! `detach_sub` choreography derives its post-detach count from it directly. This pins the invariant:
-//! across an arbitrary attach/detach permutation on Subs sharing one Profile, the derived count
-//! tracks the live set exactly — no drift, since there is no second counter to drift from.
+//! The watches on one Profile: counted off the registry alone, so a Profile is reaped with the last
+//! watch on it, whatever came and went before.
 
-use specter_core::{ResourceRole, SubAttachAnchor, SubId, SubtreeScan};
-use specter_engine::testkit::{self, NO_EVENTS};
-use specter_engine::{Engine, Input};
-use std::time::Instant;
+use specter_core::{Diagnostic, ReapTrigger, SubAttachAnchor};
+use specter_engine::Input;
+use specter_engine::testkit::{Harness, anchor_request};
+use std::path::PathBuf;
 
+/// Watches with one request's identity share one Profile. Across any order of attaches and detaches
+/// the Profile counts the watches on it, as the registry holds them, and the detach that takes the
+/// last reaps it, and no other.
 #[test]
-fn subs_at_len_is_the_sole_derived_count_across_attach_detach() {
-    let mut engine = Engine::new();
-    let resource = engine.tree_mut().ensure_root("src", ResourceRole::User);
-    engine.tree_mut().set_kind(resource, specter_core::ResourceKind::Dir);
-    // Identical (resource, SubtreeScan, max_settle, settle, events) ⇒ identical config_hash ⇒ every
-    // Sub attaches to one shared Profile.
-    let scan = SubtreeScan::builder().build();
-    let now = Instant::now();
-
-    let attach = |engine: &mut Engine, name: &str| -> SubId {
-        testkit::attach(
-            engine,
-            name,
-            SubAttachAnchor::Resource(resource),
-            scan.clone(),
-            NO_EVENTS,
-            testkit::MAX_SETTLE,
-            now,
-        )
-        .0
+fn watches_sharing_a_profile_are_counted_and_the_last_detach_reaps_it() {
+    let mut harness = Harness::new(["/src/"]);
+    let attach = |harness: &mut Harness, name: &str| {
+        harness.attach(anchor_request(name, SubAttachAnchor::Path(PathBuf::from("/src"))));
     };
-
-    let sub1 = attach(&mut engine, "A");
-    let profile = engine.subs().get(sub1).expect("Sub A live").profile();
-    assert_eq!(engine.subs().at(profile).len(), 1, "one Sub attached");
-
-    let sub2 = attach(&mut engine, "B");
-    let sub3 = attach(&mut engine, "C");
-    assert_eq!(
-        engine.subs().get(sub2).unwrap().profile(),
-        profile,
-        "B shares the Profile (same config_hash)"
-    );
-    assert_eq!(engine.subs().get(sub3).unwrap().profile(), profile, "C shares the Profile");
-    assert_eq!(engine.subs().at(profile).len(), 3, "count tracks three live Subs");
-
-    // Detach the middle Sub: derived count drops to 2, A and C survive.
-    engine.step(Input::DetachSub(sub2), now);
-    assert_eq!(engine.subs().at(profile).len(), 2, "count derives the live set, not a mirror");
-    assert!(engine.subs().get(sub2).is_none(), "B gone from the registry");
-    for survivor in [sub1, sub3] {
-        assert_eq!(
-            engine.subs().get(survivor).unwrap().profile(),
-            profile,
-            "survivors still share the Profile"
-        );
+    attach(&mut harness, "A");
+    harness.read("A");
+    let profile = harness.watch("A").profile();
+    let watch_count = |harness: &Harness| {
+        harness.engine().watches().filter(|watch| watch.profile() == profile).count()
+    };
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    for name in ["B", "C"] {
+        attach(&mut harness, name);
     }
+    assert_eq!(watch_count(&harness), 3, "B and C join A's Profile");
 
-    // Re-attach pushes the derived count back up — symmetric.
-    let sub4 = attach(&mut engine, "D");
-    assert_eq!(engine.subs().get(sub4).unwrap().profile(), profile, "D shares the Profile");
-    assert_eq!(engine.subs().at(profile).len(), 3, "count climbs back to three");
-
-    // Drain to empty. Each detach derives the next count from the registry alone; the last one leaves
-    // zero.
-    for (sub, expected) in [(sub1, 2), (sub3, 1), (sub4, 0)] {
-        engine.step(Input::DetachSub(sub), now);
-        assert_eq!(
-            engine.subs().at(profile).len(),
-            expected,
-            "post-detach count is the registry-derived live count",
-        );
+    let detach = |harness: &mut Harness, name: &str| {
+        let out = harness.step(Input::DetachSub(harness.watch(name).id()));
+        out.diagnostics.contains(&reaped)
+    };
+    assert!(!detach(&mut harness, "B"));
+    assert_eq!(watch_count(&harness), 2, "the count is the live set's, not a mirror's");
+    attach(&mut harness, "D");
+    assert_eq!(watch_count(&harness), 3, "and climbs back");
+    for (name, left) in [("A", 2), ("C", 1)] {
+        assert!(!detach(&mut harness, name), "{name}'s detach leaves {left}");
+        assert_eq!(watch_count(&harness), left);
     }
-    let _ = engine.cancel_all_probes();
+    assert!(detach(&mut harness, "D"), "the last detach reaps the Profile");
 }
