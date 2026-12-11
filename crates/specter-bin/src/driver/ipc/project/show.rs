@@ -632,7 +632,7 @@ mod tests {
     /// of those ended.
     #[test]
     fn show_says_how_the_last_run_ended() {
-        let (engine, config, at) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
+        let (engine, config, _, at) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
         let guard = EngineGuard::wrap(engine);
         let driver_state = fresh_state();
         let resource =
@@ -647,6 +647,28 @@ mod tests {
         let failures = Some(Failures { count: NonZeroU32::MIN, last });
         let at = project_wall(&driver_state, at);
         assert_eq!(last_run, Some(WireLastRun { at, commands: NonZeroU32::MIN, failures }));
+    }
+
+    /// A watch that fired and holds a live `absorb` window says when it fired and when the window
+    /// lapses, each on the wall clock.
+    #[test]
+    fn show_says_when_a_watch_fired_and_when_its_window_lapses() {
+        let (mut engine, config, fired, ended) = ran(EffectOutcome::Ok);
+        let sub = engine.subs().find_by_name("w").expect("w");
+        let window = Duration::from_mins(1);
+        let _ = engine.step(Input::ArmAbsorb { sub, duration: Some(window) }, ended);
+        let guard = EngineGuard::wrap(engine);
+        let driver_state = fresh_state();
+        let resource = show(guard.engine(), &driver_state, &BTreeSet::new(), &config, "w", ended);
+        let ShowResponse::Active(details) = resource else {
+            panic!("expected Active, got {resource:?}")
+        };
+        let WireReaction::Spawn { last_fired_at, absorb, .. } = details.reaction else {
+            panic!("a static watch projects Spawn")
+        };
+        assert_eq!(last_fired_at, Some(project_wall(&driver_state, fired)));
+        let expiry = project_wall(&driver_state, ended + window);
+        assert_eq!(absorb, Some(WireAbsorbWindow { expiry, mode: AbsorbMode::PersistUntil }));
     }
 
     /// A name in the runtime-disabled set returns `Disabled { Runtime }`. The Sub is not in the

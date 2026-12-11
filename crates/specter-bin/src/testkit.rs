@@ -109,10 +109,10 @@ pub fn woken_over_its_baseline() -> (Engine, Config) {
     (engine, config)
 }
 
-/// The watch `w` on `/w`, which a file made under it woke and ran: its one command ended as
-/// `outcome`, at the instant returned, a while after the run began.
+/// The watch `w` on `/w`, which a file made under it woke and ran: it fired at the first instant
+/// returned, and its one command ended as `outcome` at the second, a while after.
 #[must_use]
-pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant) {
+pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant, Instant) {
     let config = config_from_watches(&[("w", "/w", true)]);
     let mut engine = Engine::new();
     let now = Instant::now();
@@ -131,7 +131,7 @@ pub fn ran(outcome: EffectOutcome) -> (Engine, Config, Instant) {
     let effect = out.effects().first().expect("the file runs the watch");
     let ended = at + Duration::from_secs(1);
     let _ = engine.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)), ended);
-    (engine, config, ended)
+    (engine, config, at, ended)
 }
 
 /// Mint a Sub per match the way the daemon does.

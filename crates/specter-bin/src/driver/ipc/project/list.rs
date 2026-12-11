@@ -219,16 +219,19 @@ mod tests {
         assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
     }
 
-    /// A watch whose run ended carries on its row when, and how: here all its commands exited Ok.
+    /// A watch whose run ended carries on its row when it fired and when the run ended, on the wall
+    /// clock, and how: here all its commands exited Ok.
     #[test]
     fn list_row_says_how_the_last_run_ended() {
-        let (engine, config, at) = ran(EffectOutcome::Ok);
+        let (engine, config, fired, ended) = ran(EffectOutcome::Ok);
         let guard = EngineGuard::wrap(engine);
         let driver_state = fresh_state();
         let response = list(guard.engine(), &driver_state, &BTreeSet::new(), &config);
-        let at = project_wall(&driver_state, at);
+        let at = project_wall(&driver_state, ended);
         let ended = WireLastRun { at, commands: NonZeroU32::MIN, failures: None };
-        assert_eq!(response.rows[0].last_run, Some(ended));
+        let row = &response.rows[0];
+        assert_eq!(row.last_fired_at, Some(project_wall(&driver_state, fired)));
+        assert_eq!(row.last_run, Some(ended));
     }
 
     /// Attached row carries every engine-derived field: state, sub id, profile id, fire counters
