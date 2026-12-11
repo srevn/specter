@@ -444,7 +444,7 @@ fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
     let answer = ProbeResponse {
         owner: rebase.owner(),
         correlation: rebase.correlation(),
-        outcome: undischarged(&harness, &rebase, "/src/locked"),
+        outcome: undischarged(&harness, &rebase, ["/src/locked"]),
     };
     let end = harness.step(Input::ProbeResponse(answer));
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };

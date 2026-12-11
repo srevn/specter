@@ -491,6 +491,21 @@ impl Disk {
         dir.mtime = mtime;
     }
 
+    /// The object at `from`, and everything under it, under the name `to`, which names nothing: its
+    /// own object still, the mtimes of the directory it left and of the one it entered moved.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        let mtime = self.next_mtime();
+        let (dir, name) = self.parent_mut(from);
+        let object = dir.entries.remove(name).unwrap_or_else(|| panic!("{from} names nothing"));
+        dir.mtime = mtime;
+        let (dir, name) = self.parent_mut(to);
+        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
+            panic!("{to} names an object already");
+        };
+        vacant.insert(object);
+        dir.mtime = mtime;
+    }
+
     /// A symbolic link at `path`, which nothing on the disk follows.
     pub fn symlink(&mut self, path: &str) {
         let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());

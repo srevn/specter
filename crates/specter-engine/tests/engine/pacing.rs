@@ -51,7 +51,7 @@ fn sustained_undischarged_response_storm_paces_at_settle() {
     harness.advance_to_read("build");
 
     for cycle in 0..3 {
-        harness.answer("build", undischarged(&harness, harness.request("build"), "/src/opaque"));
+        harness.answer("build", undischarged(&harness, harness.request("build"), ["/src/opaque"]));
         harness.advance(SETTLE + Duration::from_millis(10));
         assert_eq!(read_ms(&harness, "build"), 10, "answer {cycle}'s next read, a settle after it");
     }

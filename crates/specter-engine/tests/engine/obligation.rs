@@ -28,10 +28,10 @@ fn abandoned() -> (Harness, StepOutput) {
     // Its look meets `locked`; its closing read, sent a settle on, is in flight when its deadline
     // falls, and its answer is the burst's last.
     harness.advance_to_read("test");
-    harness.answer("test", undischarged(&harness, harness.request("test"), "/src/locked"));
+    harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
     harness.advance(MAX_SETTLE);
     let abandon =
-        harness.answer("test", undischarged(&harness, harness.request("test"), "/src/locked"));
+        harness.answer("test", undischarged(&harness, harness.request("test"), ["/src/locked"]));
     (harness, abandon)
 }
 

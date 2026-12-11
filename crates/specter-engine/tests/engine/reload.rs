@@ -3,7 +3,7 @@
 //! of its identity replaces it, and what it minted with it; a removal leaves its tree to be reaped,
 //! at once or where its burst ends.
 
-use super::path;
+use super::{detached, path};
 use compact_str::CompactString;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
@@ -15,7 +15,7 @@ use specter_core::{
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request,
 };
-use specter_engine::{Input, StepOutput, Watch};
+use specter_engine::{Input, Watch};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,17 +54,6 @@ fn parameters_edit(request: SubAttachRequest) -> Input {
         modified_parameters: vec![request],
         ..SubRegistryDiff::default()
     })
-}
-
-/// Each watch `out` says it detached, with why, in the order it says them.
-fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason)> {
-    out.diagnostics
-        .iter()
-        .filter_map(|line| match line {
-            Diagnostic::SubDetached { sub, reason, .. } => Some((sub.clone(), *reason)),
-            _ => None,
-        })
-        .collect()
 }
 
 /// A watch a reload removes while its burst reads leaves its tree to that burst, which ends at the

@@ -21,13 +21,14 @@ mod seed;
 
 use specter_core::testkit::{anchor_ok, file_leaf, target_path};
 use specter_core::{
-    ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, FsEvent, LossyPath, ProbeOutcome,
-    ProbeRequest, ProfileState, ProofAuthority, ProofObligation, ResourceId, SubId, WatchState,
+    ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirSnapshot, EntryKind, FsEvent,
+    LossyPath, ProbeOutcome, ProbeRequest, ProfileState, ProofAuthority, ProofObligation,
+    ResourceId, SubId, SubRef, WatchState,
 };
 use specter_engine::testkit::{
     Harness, SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
 };
-use specter_engine::{Engine, Input};
+use specter_engine::{Engine, Input, StepOutput};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -54,6 +55,17 @@ fn read_ms(harness: &Harness, name: &str) -> u64 {
         WatchState::Verifying { read_ms, .. } => read_ms,
         other => panic!("expected {name} reading, got {other:?}"),
     }
+}
+
+/// Each watch `out` says it detached, with why, in the order it says them.
+fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason)> {
+    out.diagnostics
+        .iter()
+        .filter_map(|line| match line {
+            Diagnostic::SubDetached { sub, reason, .. } => Some((sub.clone(), *reason)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Drive one full Standard fire cycle on a File anchor.
@@ -90,30 +102,35 @@ fn fire_standard_once(
     at
 }
 
-/// What a walk of `harness`'s disk answers `request` where it cannot read `dir`, a directory of the
-/// listing the request reads that its prior does not hold: the disk's own answer (`Disk::probe`),
-/// with `dir` held by its identity alone, denied, and the proof certified short of it. A directory
-/// the prior holds is the walker's to stand its earlier listing in for.
-fn undischarged(harness: &Harness, request: &ProbeRequest, dir: &str) -> ProbeOutcome {
-    let dir = Path::new(dir);
-    assert_eq!(
-        dir.parent(),
-        Some(target_path(request)),
-        "{} is no entry of the read",
-        dir.display()
-    );
+/// What a walk of `harness`'s disk answers `request` where it cannot read `dirs`, directories of
+/// the listing the request reads that its prior does not hold: the disk's own answer (`Disk::probe`),
+/// each of `dirs` held by its identity alone, denied, and the proof certified short of them. A
+/// directory the prior holds is the walker's to stand its earlier listing in for.
+fn undischarged<const N: usize>(
+    harness: &Harness, request: &ProbeRequest, dirs: [&str; N],
+) -> ProbeOutcome {
     let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(request) else {
         panic!("{request:?} reads no listing")
     };
-    let name = dir.file_name().and_then(|name| name.to_str()).expect("a UTF-8 name");
-    let fs_id = match snapshot.entries().get(name) {
-        Some(ChildEntry::Dir(read)) => read.fs_id(),
-        other => panic!("{} is no directory of the listing: {other:?}", dir.display()),
-    };
     let mut entries = snapshot.entries().clone();
-    entries.insert(name.into(), ChildEntry::Dir(DirChild::Denied(fs_id)));
+    let mut denied = BTreeSet::new();
+    for dir in dirs.map(Path::new) {
+        assert_eq!(
+            dir.parent(),
+            Some(target_path(request)),
+            "{} is no entry of the read",
+            dir.display()
+        );
+        let name = dir.file_name().and_then(|name| name.to_str()).expect("a UTF-8 name");
+        let fs_id = match entries.get(name) {
+            Some(ChildEntry::Dir(read)) => read.fs_id(),
+            other => panic!("{} is no directory of the listing: {other:?}", dir.display()),
+        };
+        entries.insert(name.into(), ChildEntry::Dir(DirChild::Denied(fs_id)));
+        denied.insert(Arc::from(dir));
+    }
     ProbeOutcome::SubtreeProven {
         snapshot: Arc::new(DirSnapshot::new(snapshot.root_metadata(), entries)),
-        authority: ProofAuthority::certify(BTreeSet::from([Arc::from(dir)])),
+        authority: ProofAuthority::certify(denied),
     }
 }
