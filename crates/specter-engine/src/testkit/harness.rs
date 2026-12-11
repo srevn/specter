@@ -75,11 +75,18 @@ impl Harness {
         self.now
     }
 
-    /// One step at the clock: its watch asks answered from the disk, each read it sends held in
-    /// flight in place of its owner's last, and each it cancels let go. A response a test steps by
-    /// hand is the engine's to gate, and leaves the read in flight here: [`Self::answer`] answers
-    /// one.
+    /// One step at the clock: the read a response answers — its owner's, at its correlation — taken
+    /// out of flight, the step's watch asks answered from the disk, each read it sends held in flight
+    /// in place of its owner's last, and each it cancels let go. A response to a read no longer in
+    /// flight takes none out: the engine's gate says it is stale.
     pub fn step(&mut self, input: Input) -> StepOutput {
+        // Taken out before the step: a read its answer sends for the owner is held in its place.
+        if let Input::ProbeResponse(response) = &input
+            && let Entry::Occupied(read) = self.reads.entry(response.owner)
+            && read.get().correlation() == response.correlation
+        {
+            read.remove();
+        }
         let mut out = self.engine.step(input, self.now);
         self.engine.answer_watches(&mut self.watcher, self.now, &mut out);
         for op in out.probe_ops().iter() {
@@ -155,35 +162,42 @@ impl Harness {
         let request = self.request(watch);
         let response =
             ProbeResponse { owner: request.owner(), correlation: request.correlation(), outcome };
-        self.reads.remove(&response.owner);
         self.step(Input::ProbeResponse(response))
     }
 
     /// The watch's burst driven to its end over the disk: its read in flight answered from the disk,
-    /// and the clock moved to the next deadline where it rests, until it neither rests nor reads.
-    /// Hands back the concluding read's step, which a run's Effects are read off.
+    /// and where it rests the clock moved on to its next read ([`Self::advance_to_read`]), until it
+    /// neither rests nor reads. Hands back the concluding read's step, which a run's Effects are
+    /// read off.
     ///
-    /// The clock is every watch's: another's timer that falls due on the way is stepped, its read
-    /// left in flight. Panics on a watch that holds no burst, naming its label, and past three reads:
-    /// over a disk that stands still a burst concludes within a look, its close, and the close again
-    /// for what the first showed for the first time, so a fourth is the engine's fault.
+    /// Panics on a watch that holds no burst, naming its label, and past three reads: over a disk
+    /// that stands still a burst concludes within a look, its close, and the close again for what
+    /// the first showed for the first time, so a fourth is the engine's fault.
     pub fn conclude(&mut self, watch: &str) -> StepOutput {
-        let label = self.watch(watch).label();
-        assert!(
-            matches!(label, StateLabel::Batching | StateLabel::Verifying),
-            "{watch} holds no burst: {label:?}"
-        );
         for _ in 0..3 {
-            while !self.watch(watch).is_probing() {
-                let deadline = self.engine.next_deadline().expect("a resting burst holds a timer");
-                self.advance(deadline.saturating_duration_since(self.now));
-            }
+            self.advance_to_read(watch);
             let out = self.read(watch);
             if !matches!(self.watch(watch).label(), StateLabel::Batching | StateLabel::Verifying) {
                 return out;
             }
         }
         panic!("{watch}'s burst did not conclude in three reads of a disk that stands still");
+    }
+
+    /// The clock moved on to the deadline the watch's burst rests for, where it sends its next read,
+    /// each timer that falls due on the way stepped ([`Self::advance`]); not at all where its read
+    /// is in flight. The clock is every watch's: another's timer stepped on the way leaves its read
+    /// in flight. Panics on a watch that holds no burst, naming its label.
+    pub fn advance_to_read(&mut self, watch: &str) {
+        let label = self.watch(watch).label();
+        assert!(
+            matches!(label, StateLabel::Batching | StateLabel::Verifying),
+            "{watch} holds no burst: {label:?}"
+        );
+        while !self.watch(watch).is_probing() {
+            let deadline = self.engine.next_deadline().expect("a resting burst holds a timer");
+            self.advance(deadline.saturating_duration_since(self.now));
+        }
     }
 
     /// The clock moved on by `by`, each timer that falls due on the way stepped as a driver that
@@ -621,6 +635,14 @@ mod tests {
         harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
         harness.read("w");
         harness
+    }
+
+    /// A read answered is no longer in flight: asked for, it is refused, where a read the engine no
+    /// longer gates would be handed back.
+    #[test]
+    #[should_panic(expected = "w has no read in flight")]
+    fn an_answered_read_is_no_longer_in_flight() {
+        let _ = watching().request("w");
     }
 
     /// A directory's watch reports its listing alone: a write to a file under it is said at the file.

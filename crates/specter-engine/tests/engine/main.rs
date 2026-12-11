@@ -19,15 +19,18 @@ mod refusal;
 mod reload;
 mod seed;
 
-use specter_core::testkit::{anchor_ok, file_leaf};
+use specter_core::testkit::{anchor_ok, file_leaf, target_path};
 use specter_core::{
-    ActiveBurst, ClassSet, EntryKind, FsEvent, PreFirePhase, ProfileId, ProfileState, ResourceId,
-    SubId,
+    ActiveBurst, ChildEntry, ClassSet, DirChild, DirSnapshot, EntryKind, FsEvent, PreFirePhase,
+    ProbeOutcome, ProbeRequest, ProfileId, ProfileState, ProofAuthority, ResourceId, SubId,
 };
 use specter_engine::testkit::{
-    SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
+    Harness, SETTLE, answer_probe, complete_effect_to_rebasing, drain_due, profile_of,
 };
 use specter_engine::{Engine, Input};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Assert `profile` is in `Active(PreFire(Verifying))`, its read in flight.
@@ -78,4 +81,32 @@ fn fire_standard_once(
         "fire cycle rests at Idle for {profile:?}",
     );
     at
+}
+
+/// What a walk of `harness`'s disk answers `request` where it cannot read `dir`, a directory of the
+/// listing the request reads that its prior does not hold: the disk's own answer (`Disk::probe`),
+/// with `dir` held by its identity alone, denied, and the proof certified short of it. A directory
+/// the prior holds is the walker's to stand its earlier listing in for.
+fn undischarged(harness: &Harness, request: &ProbeRequest, dir: &str) -> ProbeOutcome {
+    let dir = Path::new(dir);
+    assert_eq!(
+        dir.parent(),
+        Some(target_path(request)),
+        "{} is no entry of the read",
+        dir.display()
+    );
+    let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(request) else {
+        panic!("{request:?} reads no listing")
+    };
+    let name = dir.file_name().and_then(|name| name.to_str()).expect("a UTF-8 name");
+    let fs_id = match snapshot.entries().get(name) {
+        Some(ChildEntry::Dir(read)) => read.fs_id(),
+        other => panic!("{} is no directory of the listing: {other:?}", dir.display()),
+    };
+    let mut entries = snapshot.entries().clone();
+    entries.insert(name.into(), ChildEntry::Dir(DirChild::Denied(fs_id)));
+    ProbeOutcome::SubtreeProven {
+        snapshot: Arc::new(DirSnapshot::new(snapshot.root_metadata(), entries)),
+        authority: ProofAuthority::certify(BTreeSet::from([Arc::from(dir)])),
+    }
 }

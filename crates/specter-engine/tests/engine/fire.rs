@@ -1,833 +1,422 @@
-//! Fire-cycle integration tests. The fire-cycle unifies observe → fire → rebase into a single Burst
-//! whose phase walks Batching → Verifying → Awaiting → Rebasing → Idle. Tests in this file pin the
-//! structural invariants:
-//!
-//! - The cycle terminates in one run for an idempotent command.
-//! - Concurrent `FsEvent`s during Awaiting / Rebasing are absorbed and folded into the post-fire
-//!   baseline.
-//! - The Awaiting counter decrements correctly across multi-Effect bursts and mixed Ok/Failed
-//!   outcomes.
-//! - A completion no run awaits — an earlier run's, its burst parked mid-run — counts for nothing.
-//! - `reap_pending` mid-Awaiting reaps without re-probing.
-//! - An anchor gone while the command runs is the run's, lost at its rebase; gone during Rebasing,
-//!   it finishes the burst at once.
-//! - A burst that concludes on its baseline runs nothing and skips Awaiting: a fresh Seed's first
-//!   read, and a Standard burst over the tree its last run left.
+//! A watch's run, over a stated disk: the burst that concludes on a view that differs from its
+//! baseline runs the watch's program, waits for each command to end, and reads after the run what
+//! it left; one that concludes on its baseline runs nothing.
 
-use compact_str::CompactString;
-use specter_core::testkit::{
-    covered_at, dir_snapshot, dir_snapshot_nested, empty_program, leaf, proven, segment_observed,
-};
+use super::undischarged;
+use specter_core::testkit::empty_program;
 use specter_core::{
-    ActiveBurst, Baseline, BurstFinish, ChildEntry, ClassSet, Deadline, Departure, Diagnostic,
-    DirMetadata, DirSnapshot, EffectCompletion, EffectKey, EffectOutcome, EffectScope, EntryKind,
-    Failures, FsEvent, FsIdentity, LeafEntry, PathScope, PostFirePhase, PreFirePhase,
-    ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ProfileState, ProofAuthority,
-    ResourceId, ResourceKind, ResourceRole, RunEnd, SpawnSpec, Sub, SubAttachAnchor,
-    SubAttachRequest, SubId, SubParameters, SubRef, SubtreeScan, Termination, TreeSnapshot,
-    WindowOpening, WindowTrigger,
+    Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
+    EffectScope, EffectTarget, Failures, FsEvent, LossyPath, ProbeRequest, ProbeResponse,
+    ProofObligation, ReapTrigger, RunEnd, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
+    SubParameters, SubRef, Termination, TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
-use specter_engine::testkit::{
-    DEFAULT_EVENTS, MAX_SETTLE, PRESSURE, SETTLE, Verify, anchor_dir, anchor_request, answer_probe,
-    attach, attach_request, attach_returning, attach_structure_only, complete_effect_to_rebasing,
-    conclude_with, drain_due, first_probe_correlation, probe_requests, refused, seed_to_idle,
-};
-use specter_engine::{Engine, Input, ProbeOp, StepOutput};
-use std::collections::{BTreeMap, BTreeSet};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
+use specter_engine::{Input, StepOutput, WatchReaction};
 use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// Single-file directory snapshot with an explicit `size`, so a post-rebase read can carry a
-/// different leaf hash for the same `inode` (an in-place formatter rewrite). The canonical
-/// `dir_snapshot` bakes `size = 0` and offers no override, so this distinct sized fixture stays
-/// file-local — two consumers is not a shared pattern.
-fn sized_file_snapshot(
-    name: &str, kind: EntryKind, inode: u64, size: u64,
-) -> std::sync::Arc<DirSnapshot> {
-    let mut map: BTreeMap<CompactString, ChildEntry> = BTreeMap::new();
-    map.insert(
-        CompactString::new(name),
-        ChildEntry::Leaf(LeafEntry::synthetic(
-            kind,
-            size,
-            UNIX_EPOCH,
-            FsIdentity::synthetic(inode, 0),
-        )),
-    );
-    Arc::new(DirSnapshot::new(DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(0, 0)), map))
+/// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
+fn request(name: &str, anchor: &str) -> SubAttachRequest {
+    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
+    SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 
-/// Drive a fresh attach (with the supplied request) through the cold Seed proof → Idle. Asserts the
-/// attach `StepOutput` emits the Seed's read at its birth. Returns the `SubId`, `ProfileId`, and
-/// the instant the Seed completed.
-fn attach_and_complete_seed_with(
-    engine: &mut Engine, request: SubAttachRequest, snapshot: &std::sync::Arc<DirSnapshot>,
-    now: Instant,
-) -> (SubId, ProfileId, Instant) {
-    let (sub, profile, out) = attach_request(engine, request, now);
-    assert!(
-        probe_requests(&out).next().is_some(),
-        "a Seed reads at its birth: the attach emits its probe",
-    );
-    let done = seed_to_idle(engine, profile, snapshot, now);
-    (sub, profile, done)
+/// The fixtures' watch `name` on `anchor`, running its program once for each file a change holds.
+fn per_file_request(name: &str, anchor: &str) -> SubAttachRequest {
+    let request = request(name, anchor);
+    let spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
+    SubAttachRequest { parameters: SubParameters { spawn, ..request.parameters }, ..request }
 }
 
-/// Drive a fresh subtree-root attach through the cold Seed proof → Idle. Returns the `SubId`,
-/// `ProfileId`, and the instant the Seed completed.
-fn attach_and_complete_seed(
-    engine: &mut Engine, resource: ResourceId, snapshot: &std::sync::Arc<DirSnapshot>, now: Instant,
-) -> (SubId, ProfileId, Instant) {
-    let request = SubAttachRequest {
-        events: DEFAULT_EVENTS,
-        ..anchor_request("test", SubAttachAnchor::Resource(resource))
-    };
-    attach_and_complete_seed_with(engine, request, snapshot, now)
+/// `test` on `/src`, its burst concluded on `a.rs`, made under it, and its run in flight: the
+/// harness, and the step that ran it.
+fn running() -> (Harness, StepOutput) {
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(request("test", "/src"));
+    harness.read("test");
+    harness.disk_mut().create("/src/a.rs");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("test");
+    (harness, fired)
 }
 
-/// Drain timers and inject probe responses until the Standard burst reaches a stable verdict and
-/// emits Effects (transitioning to Awaiting) — or exits the cycle (hash-dedup-suppressed, no Subs
-/// match) and finishes to Idle. Returns the `StepOutput` from the verdict step.
-///
-/// A Standard burst's first probe diffs against the seed baseline; if the response carries a
-/// different snapshot, the verdict is unstable and the burst re-arms `Batching`. The second probe
-/// (with the same response) should match the just-grafted view and stabilise. This helper drives
-/// the loop until either an Effect fires or the burst self-terminates.
-fn drive_to_awaiting(
-    engine: &mut Engine, profile: ProfileId, resource: ResourceId,
-    snapshot: &std::sync::Arc<DirSnapshot>, t: Instant,
-) -> StepOutput {
-    engine.step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::CONTENT) }, t);
-    let mut t_drain = t;
-    let mut last_out = StepOutput::default();
-    for _ in 0..8 {
-        t_drain += SETTLE * 4;
-        // Drain settle / burst-deadline timers to advance to Verifying.
-        let mut probe_correlation: Option<ProbeCorrelation> = None;
-        while let Some(entry) = engine.pop_expired(t_drain) {
-            let timer_out = engine.step(
-                Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-                t_drain,
-            );
-            if let Some(correlation) = first_probe_correlation(&timer_out) {
-                probe_correlation = Some(correlation);
-            }
-        }
-        if let Some(correlation) = probe_correlation {
-            let out = engine.step(
-                Input::ProbeResponse(ProbeResponse {
-                    owner: profile,
-                    correlation,
-                    outcome: proven(std::sync::Arc::clone(snapshot)),
-                }),
-                t_drain,
-            );
-            // Done when an Effect fires OR the burst returned to Idle.
-            let is_idle =
-                matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle);
-            if !out.effects().is_empty() || is_idle {
-                return out;
-            }
-            last_out = out;
-        }
+/// How `name`'s own last run ended, and when.
+fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
+    match harness.watch(name).reaction() {
+        WatchReaction::Spawn { history, .. } => history.last_run,
+        other @ WatchReaction::Mint { .. } => panic!("{name} runs its program: {other:?}"),
     }
-    panic!(
-        "drive_to_awaiting: burst did not stabilise within drain iterations; last_out={last_out:?}"
-    );
 }
 
+fn path(path: &str) -> LossyPath {
+    LossyPath::from(Path::new(path))
+}
+
+/// The one command `fired` runs, where it runs on the file `relative` names under its anchor.
+fn per_file_effect<'o>(fired: &'o StepOutput, relative: &str) -> Option<&'o Effect> {
+    match fired.effects() {
+        [effect] => match &effect.target {
+            EffectTarget::PerFile { relative: file, .. } if file == relative => Some(effect),
+            EffectTarget::PerFile { .. } | EffectTarget::Subtree { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// A run whose command writes nothing a watch hears ends with its last command, sending no read after
+/// it, and leaves its view the baseline: a later event over the same tree concludes on it.
 #[test]
 fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
-    // Subtree-root Sub on /src; baseline = empty. FsEvent → Standard burst → stable verdict over
-    // `a.rs`, which the baseline lacks → Awaiting (one Effect). The command writes nothing the watch
-    // hears, so its completion ends the burst with no read → Idle, baseline == view. A fresh FsEvent
-    // over the same tree must NOT re-fire: its view equals the baseline the run's end moved.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let snapshot = dir_snapshot(&[]);
-    let (_sub, profile, seed_done) =
-        attach_and_complete_seed(&mut engine, resource, &snapshot, now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
+    assert_eq!(harness.watch("test").state(harness.now()), awaiting);
 
-    // Standard burst → Awaiting.
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    assert_eq!(stable_out.effects().len(), 1, "one Effect emitted at stable verdict");
-    let effect = &stable_out.effects()[0];
-    let phase = match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(burst), _) => &burst.phase,
-        _ => panic!("expected Active(Awaiting)"),
-    };
-    assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let test = harness.watch("test");
+    assert!(!test.is_probing(), "the run left nothing to read");
+    assert_eq!(test.label(), StateLabel::Idle);
+    let view = test.view().expect("read");
+    assert_eq!(test.baseline(), &Baseline::Snapshot(view), "the run's view is its baseline");
 
-    // The run left nothing to read: its last completion ends the burst, and no rebase is sent.
-    let done = engine.step(
-        Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
-        seed_done + Duration::from_millis(20),
-    );
-    assert!(done.probe_ops().is_empty(), "the idempotent command's run takes no read");
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "the idempotent command's run ends at Idle (empty residual ⇒ no restart)",
-    );
-    assert!(matches!(engine.profiles().get(profile).unwrap().baseline(), Baseline::Snapshot(_)));
-
-    // Fresh FsEvent over the same tree → a Standard burst starts and concludes on its baseline: no
-    // Effect.
-    let later_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(40),
-    );
-    assert!(
-        later_out.effects().is_empty(),
-        "a view equal to its baseline does not re-fire — fire-cycle terminated cleanly",
-    );
-    // Burst returned to Idle directly (no Awaiting because count==0).
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let again = harness.conclude("test");
+    assert!(again.effects().is_empty(), "a view equal to its baseline runs nothing");
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle);
 }
 
+/// A change heard under the tree while its command runs is the run's: said absorbed, it sends no
+/// read and leaves the run as it was, and the read after the run takes its entry's chain.
 #[test]
 fn fire_cycle_absorbs_descendant_event_during_awaiting() {
-    // Drive to Awaiting; inject an FsEvent at a covered descendant; assert EventAbsorbedByRun; assert
-    // phase still Awaiting and outstanding unchanged.
-    //
-    // The Sub uses a `CONTENT` events mask so the descendant content change passes the class filter
-    // (which sits BEFORE drive_burst's absorb path). With the EMPTY default mask the event would
-    // drop as `EventClassDropped` and never reach the run.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let child = engine
-        .tree_mut()
-        .ensure_child(resource, "child", ResourceRole::User)
-        .expect("test live parent");
-    engine.tree_mut().set_kind(child, ResourceKind::Dir);
-    let now = Instant::now();
-    let snapshot_with_child = dir_snapshot_nested(&[("child", covered_at(7, &[]))]);
-    let (_sub, profile, seed_done) = attach_and_complete_seed_with(
-        &mut engine,
-        SubAttachRequest {
-            events: ClassSet::CONTENT,
-            ..anchor_request("test", SubAttachAnchor::Resource(resource))
-        },
-        &snapshot_with_child,
-        now,
-    );
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let profile = harness.watch("test").profile();
+    let awaiting = harness.watch("test").state(harness.now());
 
-    // Confirm the child has watch_demand > 0 (Seed reconciler bumped it).
+    harness.disk_mut().write("/src/a.rs", 1);
+    let written = harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
     assert!(
-        engine.tree().get(child).unwrap().watch_demand() > 0,
-        "Seed reconciler watched the descendant Dir",
-    );
-
-    // Drive to Awaiting over `a.rs`, which the baseline lacks → stable.
-    let changed =
-        dir_snapshot_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
-    let _ = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let phase_before = match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(burst), _) => format!("{:?}", burst.phase),
-        _ => panic!("expected Active(Awaiting)"),
-    };
-    assert!(phase_before.contains("Awaiting"));
-
-    // Inject FsEvent at the covered descendant. The descendant has a watch_demand bumped via the
-    // Seed's reconcile, so the event isn't dropped as "unwatched".
-    let descendant_event_out = engine.step(
-        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
-        seed_done + Duration::from_millis(50),
-    );
-    assert!(
-        descendant_event_out.diagnostics.iter().any(|d| matches!(
-            d,
-            Diagnostic::EventAbsorbedByRun { profile: p, resource: r, .. }
-                if *p == profile && *r == child,
+        written.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::EventAbsorbedByRun { profile: p, event, .. }
+                if *p == profile && *event == FsEvent::Changed(ClassSet::CONTENT)
         )),
-        "descendant FsEvent absorbed during Awaiting; got diagnostics: {:?}",
-        descendant_event_out.diagnostics,
+        "the run absorbs the write: {:?}",
+        written.diagnostics,
     );
-    assert!(descendant_event_out.probe_ops().is_empty(), "no probe emitted for absorbed event");
+    assert!(!harness.watch("test").is_probing(), "an absorbed change sends no read");
+    assert_eq!(harness.watch("test").state(harness.now()), awaiting, "the run as it was");
 
-    // Phase is unchanged, and the run holds what it absorbed: the descendant's own path.
-    let burst =
-        engine.profiles().get(profile).unwrap().post_fire_burst().expect("still past its fire");
-    assert_eq!(format!("{:?}", burst.phase), phase_before, "phase unchanged after absorb");
-    let child_path = engine.tree().path_of(child).expect("the descendant resolves");
-    assert!(
-        matches!(&burst.absorbed, PathScope::Paths(absorbed) if absorbed.iter().eq([&child_path])),
-        "the run absorbed the descendant's chain; got {:?}",
-        burst.absorbed,
-    );
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } =
+        harness.request("test")
+    else {
+        panic!("the read after the run reads chains: {:?}", harness.request("test"))
+    };
+    assert_eq!(chains.iter().map(AsRef::as_ref).collect::<Vec<&Path>>(), [Path::new("/src/a.rs")]);
 }
 
+/// A change said while the read after the run is in flight, the command having ended, is no write
+/// of the command's: the burst that read restarts is told it, its window opening where and when the
+/// change was said, and rests for its closing read, which reads that change alone. The anchor's watch
+/// stands across the restart, asked for nothing again.
 #[test]
 fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
-    // Drive a Standard burst through its run. An FsEvent said while the rebase reads (after the
-    // command's exit) is nothing the command wrote: the burst the rebase restarts is told it, its
-    // window opening at the event. The restart is a typed PostFire→PreFire move that preserves the
-    // watched anchor — no refcount edge changes (no Unwatch/re-Watch flicker).
-    //
-    // CONTENT events mask: descendants must pass the class filter to reach drive_burst.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let child = engine
-        .tree_mut()
-        .ensure_child(resource, "child", ResourceRole::User)
-        .expect("test live parent");
-    engine.tree_mut().set_kind(child, ResourceKind::Dir);
-    let now = Instant::now();
-    let snapshot = dir_snapshot_nested(&[("child", covered_at(7, &[]))]);
-    let (_sub, profile, seed_done) = attach_and_complete_seed_with(
-        &mut engine,
-        SubAttachRequest {
-            events: ClassSet::CONTENT,
-            ..anchor_request("test", SubAttachAnchor::Resource(resource))
-        },
-        &snapshot,
-        now,
-    );
-    let changed =
-        dir_snapshot_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
+    let ms = Duration::from_millis;
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert_eq!(harness.watch("test").state(harness.now()), WatchState::Rebasing { read_ms: 0 });
 
-    // Drive to Awaiting (a Standard burst — the FsEvent path) over `a.rs`, which the baseline lacks.
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let effect = &stable_out.effects()[0];
-
-    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, the WholeSubtree probe
-    // already in flight in this step's output, sent at the completion.
-    let rebasing_at = seed_done + Duration::from_millis(20);
-    let rearm_out = engine
-        .step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)), rebasing_at);
-    match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(burst), BurstFinish::ReturnToIdle) => assert!(
-            matches!(burst.phase, PostFirePhase::Rebasing { sent, .. } if sent == rebasing_at),
-            "EffectComplete::Ok must go probe-first to Rebasing, sent at the completion; got {:?}",
-            burst.phase,
-        ),
-        other => panic!("EffectComplete::Ok must go probe-first to Rebasing; got {other:?}"),
-    }
-    let rebase_correlation = first_probe_correlation(&rearm_out)
-        .expect("EffectComplete drives Awaiting → Rebasing with the rebase probe in flight");
-
-    // FsEvent during the Rebasing round-trip: the burst the rebase restarts is told it, and nothing
-    // says it was absorbed — the run is over.
-    let said_at = rebasing_at + Duration::from_millis(2);
-    let said_out = engine.step(
-        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
-        said_at,
-    );
+    harness.advance(ms(2));
+    harness.disk_mut().write("/src/a.rs", 2);
+    let said = harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
     assert!(
-        !said_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::EventAbsorbedByRun { .. })),
-        "an event after the exit is not the run's",
+        !said.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventAbsorbedByRun { .. })),
+        "a change after the command's end is not the run's",
     );
+    let asked = harness.watcher().asks().len();
 
-    // The anchor's kernel watch taken at start_standard_burst is held through the loop (the surviving
-    // refcount).
-    let watch_before = engine.tree().get(resource).unwrap().watch_demand();
-    assert_eq!(watch_before, 1, "anchor watched for the in-flight burst");
+    harness.advance(ms(3));
+    harness.read("test");
+    let WatchState::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
+        panic!("the read restarts the burst: {:?}", harness.watch("test").state(harness.now()))
+    };
+    let opened = WindowAccount {
+        quiet_ms: 3,
+        opened_by: WindowTrigger::Event,
+        opened_path: Some(path("/src/a.rs")),
+    };
+    assert_eq!(burst.opened, Some(opened), "opened where and when the change was said");
+    assert!(burst.deadline_in_ms > 0, "its deadline armed");
+    assert!(!harness.watch("test").is_probing(), "it rests for its closing read");
+    assert_eq!(harness.watcher().asks().len(), asked, "the anchor's watch asked for nothing again");
+    assert_eq!(harness.watcher().watched("/src"), Some(DEFAULT_EVENTS), "and stands");
 
-    // Authoritative response; a residual that holds something ⇒ restart, NOT Idle.
-    let t_restart = rebasing_at + Duration::from_millis(5);
-    let restart_out = engine.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: profile,
-            correlation: rebase_correlation,
-            outcome: proven(changed),
-        }),
-        t_restart,
-    );
-
-    // A fresh debounced Standard burst is armed, told the residual — what its closing read reads
-    // and roots at. ReturnToIdle is preserved across the typed move.
-    let child_path = Arc::clone(engine.tree().get(child).unwrap().path());
-    match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PreFire(burst), BurstFinish::ReturnToIdle)
-            if matches!(burst.phase, PreFirePhase::Batching { .. })
-                && matches!(burst.deadline, Deadline::Armed(_)) =>
-        {
-            assert_eq!(
-                burst.named.chains().iter().collect::<Vec<_>>(),
-                [&child_path],
-                "the restarted burst is told the residual alone: its closing read's one chain",
-            );
-            assert_eq!(
-                burst.opened,
-                Some(WindowOpening {
-                    at: said_at,
-                    by: WindowTrigger::Event,
-                    path: Some(child_path)
-                }),
-                "its window opens where and when the event said it, not at the rebase's answer",
-            );
-        }
-        other => panic!("expected a restarted Batching burst, got {other:?}"),
-    }
-
-    // No immediate re-probe — the restart re-enters the settle debounce, so it cannot livelock.
-    assert!(
-        probe_requests(&restart_out).next().is_none(),
-        "restart re-enters Batching, emits no probe",
-    );
-
-    // The kernel watch did NOT flicker: the typed PostFire→PreFire move never finished the burst,
-    // so the watch is still held (not released-then-reacquired) — no refcount edge changes.
-    assert_eq!(
-        engine.tree().get(resource).unwrap().watch_demand(),
-        watch_before,
-        "anchor watch held across the restart, no finish-then-start flicker",
-    );
+    harness.advance_to_read("test");
+    let ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } =
+        harness.request("test")
+    else {
+        panic!("the closing read reads chains: {:?}", harness.request("test"))
+    };
+    assert_eq!(chains.iter().map(AsRef::as_ref).collect::<Vec<&Path>>(), [Path::new("/src/a.rs")]);
 }
 
+/// The anchor's removal while its command runs is the run's: the burst waits for its run, whose
+/// completion sends the read after it, and that read, finding nothing at the anchor, loses it: the
+/// watch looks for it under `/` again, and keeps the baseline the run's end left.
 #[test]
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
-    // Drive to Awaiting; the anchor's terminal event is the run's: the burst awaits its run, whose
-    // completion sends the rebase, and the rebase that finds nothing at the anchor loses it — the
-    // root anchor parks (no recovery parent), the baseline the run's end left kept across the loss.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let snapshot = dir_snapshot(&[]);
-    let (_sub, profile, seed_done) =
-        attach_and_complete_seed(&mut engine, resource, &snapshot, now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let effect = &stable_out.effects()[0];
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let profile = harness.watch("test").profile();
+    let view = harness.watch("test").view().expect("read");
 
-    let departed = engine.step(
-        Input::FsEvent { resource, event: FsEvent::Gone(Departure::Removed) },
-        seed_done + Duration::from_millis(15),
-    );
+    harness.disk_mut().remove("/src");
+    let departed = harness.inject("/src", FsEvent::Gone(Departure::Removed));
     assert!(
-        departed.diagnostics.contains(&Diagnostic::EventAbsorbedByRun {
-            profile,
-            resource,
-            event: FsEvent::Gone(Departure::Removed),
-        }),
-        "the departure is the run's",
+        departed.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::EventAbsorbedByRun { profile: p, event, .. }
+                if *p == profile && *event == FsEvent::Gone(Departure::Removed)
+        )),
+        "the departure is the run's: {:?}",
+        departed.diagnostics,
     );
-    assert!(matches!(
-        engine.profiles().get(profile).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(burst), BurstFinish::ReturnToIdle)
-            if matches!(burst.phase, PostFirePhase::Awaiting(_)),
-    ));
+    assert_eq!(harness.watch("test").label(), StateLabel::Awaiting);
 
-    let _ = engine.step(
-        Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)),
-        seed_done + Duration::from_millis(20),
-    );
-    let _ = answer_probe(
-        &mut engine,
-        profile,
-        ProbeOutcome::Vanished,
-        seed_done + Duration::from_millis(21),
-    );
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Parked));
-    assert_eq!(
-        engine.profiles().get(profile).unwrap().baseline(),
-        &Baseline::Snapshot(TreeSnapshot::Dir(changed)),
-        "the baseline the run's end left is kept across the loss",
-    );
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.read("test");
+    let lost = harness.watch("test");
+    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(lost.state(harness.now()), looking);
+    assert_eq!(lost.baseline(), &Baseline::Snapshot(view), "the run's view, kept across the loss");
 }
 
+/// The anchor's removal while the read after its run is in flight cancels that read and loses the
+/// anchor at once: the watch looks for it under `/`, and the cancelled read's late answer is stale.
 #[test]
 fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
-    // Drive to Rebasing; inject anchor terminal event; cancel_pending_probe emits ProbeOp::Cancel;
-    // the burst finishes and the root anchor parks (no recovery parent).
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let snapshot = dir_snapshot(&[]);
-    let (_sub, profile, seed_done) =
-        attach_and_complete_seed(&mut engine, resource, &snapshot, now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let effect = &stable_out.effects()[0];
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    // The command writes `a.rs`, so its completion sends the read after it.
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let rebase = harness.request("test").clone();
 
-    // The command wrote its tree, so its completion sends the rebase: its probe is in flight.
-    let rebasing_at = seed_done + Duration::from_millis(20);
-    let _ = complete_effect_to_rebasing(&mut engine, effect, rebasing_at);
-    assert!(matches!(
-        engine.profiles().get(profile).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(burst), BurstFinish::ReturnToIdle)
-            if matches!(burst.phase, PostFirePhase::Rebasing { .. }),
-    ));
+    harness.disk_mut().remove("/src");
+    harness.inject("/src", FsEvent::Gone(Departure::Removed));
+    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("test").state(harness.now()), looking);
 
-    // Anchor terminal event during Rebasing.
-    let lost_out = engine.step(
-        Input::FsEvent { resource, event: FsEvent::Gone(Departure::Removed) },
-        rebasing_at + Duration::from_millis(1),
-    );
-    // Probe Cancel emitted (Rebasing's probe in flight).
-    let cancels = lost_out
-        .probe_ops()
-        .iter()
-        .filter(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile))
-        .count();
-    assert_eq!(cancels, 1, "Rebasing probe cancelled on anchor loss");
-    // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Parked));
+    let late = ProbeResponse {
+        owner: rebase.owner(),
+        correlation: rebase.correlation(),
+        outcome: harness.disk().probe(&rebase),
+    };
+    let stale = harness.step(Input::ProbeResponse(late));
+    let line =
+        Diagnostic::StaleProbeResponse { owner: rebase.owner(), correlation: rebase.correlation() };
+    assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
+    // Its descent's read finds no `src` under `/` yet: it waits there.
+    harness.read("test");
+    assert_eq!(harness.watch("test").state(harness.now()), looking);
 }
 
+/// Run 1's anchor watch is refused while its command runs, as an overflow asks for it again: the
+/// watch parks, which ends its burst, and the pool still owes the run's completion. A change at the
+/// parent sends the watch looking for its anchor, and the Seed born there runs run 2 on the same
+/// key. Run 1's completion then names an Effect run 2 did not emit: it counts for nothing, and run
+/// 2 waits for its own.
 #[test]
 fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
-    // Run 1's anchor watch is refused while its command runs: the Profile parks, which ends the
-    // burst, and the pool still owes run 1's completion. A change at the parent recovers the anchor,
-    // and its Seed fires run 2 on the same key. Run 1's completion then names an Effect run 2 did
-    // not emit: it counts for nothing, and run 2 waits for its own.
-    let mut engine = Engine::new();
-    let parent = anchor_dir(&mut engine, "var");
-    let resource =
-        engine.tree_mut().ensure_child(parent, "w", ResourceRole::User).expect("test live parent");
-    engine.tree_mut().set_kind(resource, ResourceKind::Dir);
-    let now = Instant::now();
-    let tree = |size| sized_file_snapshot("big.bin", EntryKind::File, 1, size);
-    let (sub, profile, seed_done) = attach_and_complete_seed(&mut engine, resource, &tree(1), now);
+    let mut harness = Harness::new(["/var/w/big.bin"]);
+    harness.attach(request("test", "/var/w"));
+    harness.read("test");
+    let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
+    let found = harness.watch("test").baseline().clone();
+    harness.disk_mut().write("/var/w/big.bin", 2);
+    harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
+    let run_1 = harness.conclude("test");
+    let [earlier] = run_1.effects() else { panic!("run 1 is one Effect: {:?}", run_1.effects()) };
 
-    let run_1 = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &tree(2),
-        seed_done + Duration::from_millis(10),
-    );
-    assert_eq!(run_1.effects().len(), 1, "run 1 is one Effect");
-    // Past the instant `drive_to_awaiting` fired at, whose reads take at most eight rounds.
-    let parked_at = seed_done + SETTLE * 40;
-    let _ = engine.step(refused(resource, PRESSURE), parked_at);
-    let parked = engine.profiles().get(profile).unwrap();
-    assert!(matches!(parked.state(), ProfileState::Parked), "the refused anchor parks mid-run");
-    assert_eq!(
-        parked.baseline(),
-        &Baseline::Snapshot(TreeSnapshot::Dir(tree(1))),
-        "the park leaves the baseline where the run found it",
-    );
+    harness.refuse_next("/var/w", PRESSURE);
+    harness.step(Input::SensorOverflow);
+    let parked = harness.watch("test");
+    assert_eq!(parked.state(harness.now()), WatchState::Parked { resumes_at: Some(path("/var")) });
+    assert_eq!(parked.baseline(), &found, "the park leaves the baseline where the run found it");
 
-    let recovered_at = parked_at + Duration::from_millis(1);
-    let _ = engine.step(
-        Input::FsEvent { resource: parent, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-        recovered_at,
-    );
-    let _ =
-        answer_probe(&mut engine, profile, segment_observed(Some(EntryKind::Dir)), recovered_at);
-    let Verify { out: run_2, at: fired_at } =
-        conclude_with(&mut engine, profile, || proven(tree(3)), recovered_at);
-    assert_eq!(run_2.effects().len(), 1, "the recovered anchor fires run 2");
-    let (earlier, own) = (&run_1.effects()[0], &run_2.effects()[0]);
+    harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.read("test");
+    let run_2 = harness.conclude("test");
+    let [own] = run_2.effects() else { panic!("run 2 is one Effect: {:?}", run_2.effects()) };
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
 
-    let late = engine.step(
-        Input::EffectComplete(EffectCompletion::new(earlier, EffectOutcome::Ok)),
-        fired_at + Duration::from_millis(1),
-    );
-    assert!(
-        matches!(
-            engine.profiles().get(profile).unwrap().state(),
-            ProfileState::Active(ActiveBurst::PostFire(burst), BurstFinish::ReturnToIdle)
-                if matches!(burst.phase, PostFirePhase::Awaiting(_))
-        ),
-        "run 2 still awaits its own Effect",
-    );
-    assert!(
-        late.diagnostics.contains(&Diagnostic::EffectCompleteUnawaited {
-            sub: SubRef { id: sub, name: "test".into(), minted_by: None },
-            profile,
-            correlation: earlier.correlation,
-            outcome: EffectOutcome::Ok,
-        }),
-        "the earlier run's completion is narrated, naming its Effect",
-    );
+    let late =
+        harness.step(Input::EffectComplete(EffectCompletion::new(earlier, EffectOutcome::Ok)));
+    let unawaited = Diagnostic::EffectCompleteUnawaited {
+        sub: SubRef { id: sub, name: "test".into(), minted_by: None },
+        profile,
+        correlation: earlier.correlation,
+        outcome: EffectOutcome::Ok,
+    };
+    assert!(late.diagnostics.contains(&unawaited), "{:?}", late.diagnostics);
+    let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
+    assert_eq!(harness.watch("test").state(harness.now()), awaiting, "run 2 awaits its own");
 
-    let _ = engine.step(
-        Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)),
-        fired_at + Duration::from_millis(2),
-    );
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "run 2's own completion ends it",
-    );
+    harness.step(Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)));
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle, "run 2's own completion ends it");
 }
 
+/// A watch's first read is its baseline: its Seed concludes on it and runs nothing, whatever the
+/// tree holds, and waits for no run.
 #[test]
 fn fire_cycle_fresh_seed_skips_awaiting() {
-    // A fresh attach with NO FsEvents injected: its first read is the baseline, so the Seed pins
-    // and finishes to Idle on that one read, with no Awaiting tail.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let (_, profile, out) = attach_returning(
-        &mut engine,
-        "test",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        DEFAULT_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    assert!(
-        probe_requests(&out).next().is_some(),
-        "a Seed reads at its birth: the attach emits its probe",
-    );
+    let mut harness = Harness::new(["/src/a.rs"]);
+    harness.attach(request("test", "/src"));
+    assert!(harness.watch("test").is_probing(), "a Seed reads at its birth");
 
-    let snapshot = dir_snapshot(&[]);
-    // The cold Seed burst pins on the first Authoritative read, which is its baseline, and finishes
-    // to Idle without a post-fire Awaiting tail.
-    let response_out = answer_probe(&mut engine, profile, proven(Arc::clone(&snapshot)), now);
-    assert!(response_out.effects().is_empty(), "a fresh Seed's first read pins: no Effect");
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
-    assert!(
-        engine.subs().at(profile).iter().all(|&sub| engine
-            .subs()
-            .get(sub)
-            .and_then(Sub::fire_history)
-            .is_none_or(|h| h.fire_count == 0)),
-        "fresh Seed leaves all Subs unfired",
-    );
+    let seeded = harness.read("test");
+    assert!(seeded.effects().is_empty(), "a first read runs nothing");
+    assert_eq!(harness.watch("test").state(harness.now()), WatchState::Idle { left_unread: None });
+    let WatchReaction::Spawn { history, .. } = harness.watch("test").reaction() else {
+        panic!("a watch runs its program")
+    };
+    assert_eq!(history.fire_count, 0);
 }
 
 /// A per-file run of two files is one line counting both, and counts their completions alike, a
-/// failure first, then routes on at its last: and the Sub keeps how its run ended there — two
-/// commands, one failed, as it ended — and not at the failure.
+/// failure first, then ends at its last: the watch keeps how its run ended there — two commands,
+/// one failed, as it ended — and not at the failure.
 #[test]
 fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-
-    // Per-stable-file requires CONTENT in the events mask.
-    let request = SubAttachRequest {
-        events: ClassSet::CONTENT,
-        parameters: SubParameters {
-            settle: SETTLE,
-            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
-        },
-        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(per_file_request("fmt", "/src"));
+    harness.read("fmt");
+    let (sub, profile) = (harness.watch("fmt").id(), harness.watch("fmt").profile());
+    for file in ["/src/a.txt", "/src/b.txt"] {
+        harness.disk_mut().create(file);
+    }
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("fmt");
+    let [effect_a, effect_b] = fired.effects() else {
+        panic!("an Effect a file: {:?}", fired.effects())
     };
-    let (sub, profile, seed_done) =
-        attach_and_complete_seed_with(&mut engine, request, &dir_snapshot(&[]), now);
-    let last_run = |e: &Engine| e.subs().get(sub).and_then(Sub::fire_history)?.last_run;
-
-    // Standard burst with two files in the response.
-    let snapshot_with_files =
-        dir_snapshot(&[("a.txt", EntryKind::File, 1), ("b.txt", EntryKind::File, 2)]);
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &snapshot_with_files,
-        seed_done + Duration::from_millis(10),
-    );
-    assert_eq!(stable_out.effects().len(), 2, "two PerStableFile Effects emitted");
-    let counted = stable_out.diagnostics.iter().find_map(|d| match d {
+    let counted = fired.diagnostics.iter().find_map(|line| match line {
         Diagnostic::SubFired { count, .. } => Some(count.get()),
         _ => None,
     });
-    assert_eq!(counted, Some(2), "the fire's line counts both files");
-    let phase = match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(burst), _) => &burst.phase,
-        _ => panic!(),
-    };
-    assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 2));
-    let effect_a = &stable_out.effects()[0];
-    let effect_b = &stable_out.effects()[1];
+    assert_eq!(counted, Some(2), "the run's line counts both files");
+    let commands = NonZeroU32::new(2).expect("two files");
+    let awaiting = |ended| WatchState::Awaiting { commands, ended };
+    assert_eq!(harness.watch("fmt").state(harness.now()), awaiting(0));
 
-    // First completion: Failed → outstanding=1, the run's end not yet the Sub's.
-    let failed = Termination::Exit { code: 1 };
-    let first_out = engine.step(
-        Input::EffectComplete(EffectCompletion::new(effect_a, EffectOutcome::Failed(failed))),
-        seed_done + Duration::from_millis(20),
-    );
+    let exited = Termination::Exit { code: 1 };
+    let failed = EffectOutcome::Failed(exited);
+    let first = harness.step(Input::EffectComplete(EffectCompletion::new(effect_a, failed)));
     assert!(
-        !first_out.diagnostics.iter().any(|d| matches!(d, Diagnostic::RunFailed { .. })),
+        !first.diagnostics.iter().any(|line| matches!(line, Diagnostic::RunFailed { .. })),
         "a failure is said with its run's end, not before",
     );
-    let phase = match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(burst), _) => &burst.phase,
-        _ => panic!(),
-    };
-    assert!(matches!(phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1));
-    assert_eq!(last_run(&engine), None, "a run ends at its last completion, not at a failure");
+    assert_eq!(harness.watch("fmt").state(harness.now()), awaiting(1));
+    assert_eq!(last_run(&harness, "fmt"), None, "a run ends at its last completion");
 
-    // Second completion: Ok → outstanding=0 → LastReached. The last completion goes probe-first to
-    // Rebasing directly (the Ok outcome decrements the counter uniformly, as the failure did), with
-    // the rebase probe already in flight in this step's output.
-    let second_complete_at = seed_done + Duration::from_millis(30);
-    let rebase_out = engine.step(
-        Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)),
-        second_complete_at,
-    );
-    let failures = Failures { count: NonZeroU32::MIN, last: failed };
-    let commands = NonZeroU32::new(2).expect("two files");
+    harness.advance(Duration::from_millis(10));
+    let last =
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)));
+    let failures = Failures { count: NonZeroU32::MIN, last: exited };
     let end = RunEnd { commands, failures: Some(failures) };
-    assert_eq!(last_run(&engine), Some((second_complete_at, end)));
-    let lines: Vec<&Diagnostic> = rebase_out
+    assert_eq!(last_run(&harness, "fmt"), Some((harness.now(), end)));
+    let lines: Vec<&Diagnostic> = last
         .diagnostics
         .iter()
-        .filter(|d| matches!(d, Diagnostic::RunFailed { .. }))
+        .filter(|line| matches!(line, Diagnostic::RunFailed { .. }))
         .collect();
     let fmt = SubRef { id: sub, name: "fmt".into(), minted_by: None };
     let line = Diagnostic::RunFailed { sub: fmt, profile, commands, failures };
     assert_eq!(lines, [&line], "one line for the run, whose last command exited Ok");
-    assert!(matches!(
-        engine.profiles().get(profile).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(burst), BurstFinish::ReturnToIdle)
-            if matches!(burst.phase, PostFirePhase::Rebasing { .. }),
-    ));
-    assert!(
-        probe_requests(&rebase_out).next().is_some(),
-        "rebase probe emitted probe-first on the last EffectComplete"
-    );
-    let _ = engine.cancel_all_probes();
+    assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
 }
 
-/// Two watches of one tree each hold their share of its run: the first share to end is its Sub's to
-/// keep while the other's command still runs, and the run's last completion ends the other's.
+/// Two watches of one tree each hold their share of its run: the first share to end is its watch's
+/// to keep while the other's command still runs, and the run's last completion ends the other's.
 #[test]
 fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let (a, profile) = attach(
-        &mut engine,
-        "a",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        DEFAULT_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    let (b, profile_b) = attach(
-        &mut engine,
-        "b",
-        SubAttachAnchor::Resource(resource),
-        SubtreeScan::builder().build(),
-        DEFAULT_EVENTS,
-        MAX_SETTLE,
-        now,
-    );
-    assert_eq!(profile_b, profile, "both watches share one Profile");
-    let seed_done = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let fired = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
+    let mut harness = Harness::new(["/src/"]);
+    for name in ["a", "b"] {
+        harness.attach(request(name, "/src"));
+    }
+    let (a, b, profile) =
+        (harness.watch("a").id(), harness.watch("b").id(), harness.watch("a").profile());
+    assert_eq!(harness.watch("b").profile(), profile, "both watches share one Profile");
+    harness.read("a");
+    harness.disk_mut().create("/src/a.rs");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("a");
     let [effect_a, effect_b] = [a, b].map(|sub| {
         fired.effects().iter().find(|effect| effect.sub == sub).expect("each watch is handed one")
     });
-    let last_run = |e: &Engine, sub| e.subs().get(sub).and_then(Sub::fire_history)?.last_run;
 
-    let first_at = seed_done + Duration::from_millis(20);
-    let ended = EffectOutcome::Failed(Termination::Exit { code: 3 });
-    let first =
-        engine.step(Input::EffectComplete(EffectCompletion::new(effect_a, ended)), first_at);
-    let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 3 } };
+    let exited = Termination::Exit { code: 3 };
+    let failed = EffectOutcome::Failed(exited);
+    let first = harness.step(Input::EffectComplete(EffectCompletion::new(effect_a, failed)));
+    let first_at = harness.now();
+    let failures = Failures { count: NonZeroU32::MIN, last: exited };
     let end_a = RunEnd { commands: NonZeroU32::MIN, failures: Some(failures) };
     let ref_a = SubRef { id: a, name: "a".into(), minted_by: None };
     let line = Diagnostic::RunFailed { sub: ref_a, profile, commands: NonZeroU32::MIN, failures };
     assert_eq!(first.diagnostics[..], [line], "a's run is said while b's command runs");
-    assert_eq!(last_run(&engine, a), Some((first_at, end_a)), "a's share ended at its own command");
-    assert_eq!(last_run(&engine, b), None, "b's command still runs");
-    assert!(matches!(
-        engine.profiles().get(profile).unwrap().state(),
-        ProfileState::Active(ActiveBurst::PostFire(burst), _)
-            if matches!(&burst.phase, PostFirePhase::Awaiting(run) if run.outstanding() == 1),
-    ));
+    assert_eq!(last_run(&harness, "a"), Some((first_at, end_a)), "a's share ended at its command");
+    assert_eq!(last_run(&harness, "b"), None, "b's command still runs");
+    let commands = NonZeroU32::new(2).expect("two watches");
+    let awaiting = WatchState::Awaiting { commands, ended: 1 };
+    assert_eq!(harness.watch("b").state(harness.now()), awaiting);
 
-    let last_at = first_at + Duration::from_millis(10);
-    let last = engine
-        .step(Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)), last_at);
+    harness.advance(Duration::from_millis(10));
+    let last =
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)));
     assert!(
-        !last.diagnostics.iter().any(|d| matches!(d, Diagnostic::RunFailed { .. })),
+        !last.diagnostics.iter().any(|line| matches!(line, Diagnostic::RunFailed { .. })),
         "b's commands all exited Ok: its run says nothing",
     );
     let end_b = RunEnd { commands: NonZeroU32::MIN, failures: None };
-    assert_eq!(last_run(&engine, b), Some((last_at, end_b)));
-    assert_eq!(last_run(&engine, a), Some((first_at, end_a)), "the run's end leaves a's as it was");
-    let _ = engine.cancel_all_probes();
+    assert_eq!(last_run(&harness, "b"), Some((harness.now(), end_b)));
+    assert_eq!(
+        last_run(&harness, "a"),
+        Some((first_at, end_a)),
+        "the run's end leaves a's as it was"
+    );
 }
 
+/// A watch detached while its command runs leaves its Profile to the run: no watch is found by its
+/// name while the Profile is counted at work, and the run's last completion ends the burst, says
+/// the run's end under the detached watch's name, and reaps the Profile, where a watch's burst would
+/// read after its run what the command wrote.
 #[test]
-fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
-    // Drive to Awaiting; detach the only Sub → reap_pending=true, phase still Awaiting. Inject its
-    // EffectComplete, the command stopped → last completion (LastReached) + BurstFinish::Reap →
-    // finish_burst_to_idle → reap_profile (deferred). Profile gone from registry; the run's line
-    // names the detached watch, then ProfileReaped(DeferredFromBurst).
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let snapshot = dir_snapshot(&[]);
-    let (sub, profile, seed_done) = attach_and_complete_seed(&mut engine, resource, &snapshot, now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let effect = &stable_out.effects()[0];
+fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
 
-    // Detach the only Sub. Profile is Active(Awaiting) → reap_pending=true.
-    let _detach_out = engine.step(Input::DetachSub(sub), seed_done + Duration::from_millis(15));
-    assert!(
-        matches!(
-            engine.profiles().get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. })
-        ),
-        "reap_pending set on Active profile detach",
-    );
-    // The command writes its tree, so the run leaves something to read: a zombie's last completion
-    // finishes all the same, and sends no rebase.
-    let _ = engine.step(
-        Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-        seed_done + Duration::from_millis(16),
-    );
+    harness.step(Input::DetachSub(sub));
+    assert!(harness.engine().watch("test").is_none(), "detached");
+    assert_eq!(harness.engine().active_profile_count(), 1, "its Profile awaits the run");
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
 
-    // EffectComplete, stopped → LastReached + BurstFinish::Reap → finish_burst_to_idle → reap.
     let stopped = EffectOutcome::Failed(Termination::Stopped);
-    let reap_out = engine.step(
-        Input::EffectComplete(EffectCompletion::new(effect, stopped)),
-        seed_done + Duration::from_millis(20),
-    );
-    let ends: Vec<&Diagnostic> = reap_out
+    let reaped = harness.step(Input::EffectComplete(EffectCompletion::new(effect, stopped)));
+    let ends: Vec<&Diagnostic> = reaped
         .diagnostics
         .iter()
-        .filter(|d| matches!(d, Diagnostic::RunFailed { .. } | Diagnostic::ProfileReaped { .. }))
+        .filter(|line| {
+            matches!(line, Diagnostic::RunFailed { .. } | Diagnostic::ProfileReaped { .. })
+        })
         .collect();
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Stopped };
     assert_eq!(
@@ -839,289 +428,113 @@ fn fire_cycle_reap_pending_during_awaiting_reaps_at_its_last_completion() {
                 commands: NonZeroU32::MIN,
                 failures,
             },
-            &Diagnostic::ProfileReaped {
-                profile,
-                via: specter_core::ReapTrigger::DeferredFromBurst,
-            },
+            &Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst },
         ],
         "the run's line names the watch the registry no longer holds, before the reap",
     );
-    assert!(reap_out.probe_ops().is_empty(), "no rebase is sent for a zombie");
-    assert!(engine.profiles().get(profile).is_none(), "Profile reaped from registry");
+    assert_eq!(harness.engine().active_profile_count(), 0, "reaped at the run's end");
 }
 
+/// A burst whose last watch detached while the read after its run is in flight ends at that read's
+/// answer, as any burst does, and its Profile is reaped there, though a change was said while it
+/// read and the answer could not read a directory: no burst restarts, no read follows, and no timer
+/// wakes it.
 #[test]
 fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
-    // A burst whose last Sub detached mid-tail (`BurstFinish::Reap`) ends at its rebase's answer as
-    // any burst does, and is reaped there, though something was said while it read: an unread answer
-    // parks, and the park dies with the Profile. No burst restarts, no probe follows, and no timer
-    // wakes it.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let snapshot = dir_snapshot(&[]);
-    let (sub, profile, seed_done) = attach_and_complete_seed(&mut engine, resource, &snapshot, now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
+    // The command makes `locked`, which the read after it cannot read.
+    harness.disk_mut().create("/src/locked/");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let rebase = harness.request("test").clone();
 
-    // Standard fire → Awaiting → EffectComplete::Ok → Rebasing (probe in flight).
-    let t_fire = seed_done + Duration::from_millis(10);
-    let stable_out = drive_to_awaiting(&mut engine, profile, resource, &changed, t_fire);
-    let effect = &stable_out.effects()[0];
-    let t_rebase = t_fire + SETTLE * 8;
-    let _ = complete_effect_to_rebasing(&mut engine, effect, t_rebase);
-    let correlation = engine.pending_probe_for(profile).expect("rebase probe in flight");
+    harness.step(Input::DetachSub(sub));
+    assert!(harness.engine().watch("test").is_none(), "detached");
+    harness.disk_mut().write("/src/a.rs", 1);
+    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
 
-    // The last Sub detaches while the rebase reads — the burst is now a zombie.
-    let t1 = t_rebase + Duration::from_millis(1);
-    let _ = engine.step(Input::DetachSub(sub), t1);
-    assert!(
-        matches!(
-            engine.profiles().get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { .. })
-        ),
-        "last-Sub detach mid-burst defers the reap to burst end",
-    );
-    let _ = engine.step(
-        Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-        t1 + Duration::from_millis(1),
-    );
+    let answer = ProbeResponse {
+        owner: rebase.owner(),
+        correlation: rebase.correlation(),
+        outcome: undischarged(&harness, &rebase, "/src/locked"),
+    };
+    let end = harness.step(Input::ProbeResponse(answer));
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
+    assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
+    assert_eq!(harness.engine().active_profile_count(), 0);
 
-    let unread: Arc<std::path::Path> = Arc::from(std::path::Path::new("/src/opaque"));
-    let end_out = engine.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: profile,
-            correlation,
-            outcome: ProbeOutcome::SubtreeProven {
-                snapshot: Arc::clone(&changed),
-                authority: ProofAuthority::certify(BTreeSet::from([unread])),
-            },
-        }),
-        t1 + Duration::from_millis(2),
-    );
-    assert!(end_out.probe_ops().is_empty(), "the zombie's end emits no further probe");
-    assert!(
-        engine.profiles().get(profile).is_none(),
-        "the zombie burst ended and the Profile reaped"
-    );
-    let _ = drain_due(&mut engine, t1 + Duration::from_hours(1));
-    assert!(
-        engine.profiles().get(profile).is_none(),
-        "an hour of timer drains produces nothing further"
-    );
+    harness.advance(Duration::from_hours(1));
+    assert_eq!(harness.engine().active_profile_count(), 0, "an hour on, nothing woke it");
 }
 
+/// The deadline a burst armed before its run falls due while the run's command still runs: the run
+/// waits on, and no read is sent.
 #[test]
 fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
-    // The pre-fire BurstDeadline timer scheduled at start_standard_burst remains in the heap when
-    // the burst transitions to Awaiting. Once the burst is post-fire, is_timer_referenced filters
-    // BurstDeadline out of Awaiting — pop_expired drops the stale entry without dispatching
-    // on_burst_deadline_expired (which would otherwise try to re-emit a probe).
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let snapshot = dir_snapshot(&[]);
-    let (_sub, profile, seed_done) =
-        attach_and_complete_seed(&mut engine, resource, &snapshot, now);
-    let changed = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let _ = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let pending_probe_before = engine.pending_probe_for(profile);
+    let (mut harness, _fired) = running();
+    let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
 
-    // Advance past max_settle, the BurstDeadline's instant. No probe emitted: the stale BurstDeadline
-    // is filtered out, and Awaiting holds no timer.
-    let post_burst_deadline = seed_done + Duration::from_millis(10) + MAX_SETTLE * 2;
-    while let Some(entry) = engine.pop_expired(post_burst_deadline) {
-        let timer_out = engine.step(
-            Input::TimerExpired { profile: entry.profile, kind: entry.kind, id: entry.id },
-            post_burst_deadline,
-        );
-        assert!(
-            timer_out.probe_ops().is_empty(),
-            "stale BurstDeadline in Awaiting does not emit a probe",
-        );
-    }
-    // Phase still Awaiting.
-    let phase = match engine.profiles().get(profile).unwrap().state() {
-        ProfileState::Active(ActiveBurst::PostFire(burst), _) => &burst.phase,
-        _ => panic!(),
-    };
-    assert!(matches!(phase, PostFirePhase::Awaiting(_)));
-    assert_eq!(engine.pending_probe_for(profile), pending_probe_before, "no probe minted");
+    harness.advance(MAX_SETTLE * 2);
+
+    assert_eq!(harness.watch("test").state(harness.now()), awaiting);
+    assert!(!harness.watch("test").is_probing(), "the deadline past the fire sends no read");
 }
 
+/// A change made by another hand while the command runs is absorbed by the run: the read after the
+/// run takes it into the baseline, and it runs no command of its own, a stated loss of fidelity.
 #[test]
 fn fire_cycle_concurrent_user_edit_during_awaiting_folds_into_baseline() {
-    // Concurrent user edit during Awaiting on a covered descendant: absorbed by the run. The rebase
-    // reads what the run absorbed, the post-edit state; the user's edit folds into the new baseline;
-    // it does not fire its own Effect (a stated loss of fidelity).
-    //
-    // CONTENT events mask so the content change passes the class filter.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let child = engine
-        .tree_mut()
-        .ensure_child(resource, "child", ResourceRole::User)
-        .expect("test live parent");
-    engine.tree_mut().set_kind(child, ResourceKind::Dir);
-    let now = Instant::now();
-    let initial_snapshot = dir_snapshot_nested(&[("child", covered_at(7, &[]))]);
-    let (_sub, profile, seed_done) = attach_and_complete_seed_with(
-        &mut engine,
-        SubAttachRequest {
-            events: ClassSet::CONTENT,
-            ..anchor_request("test", SubAttachAnchor::Resource(resource))
-        },
-        &initial_snapshot,
-        now,
-    );
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
 
-    let changed =
-        dir_snapshot_nested(&[("child", covered_at(7, &[])), ("a.rs", leaf(EntryKind::File, 1))]);
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &changed,
-        seed_done + Duration::from_millis(10),
-    );
-    let effect = &stable_out.effects()[0];
+    harness.disk_mut().create("/src/user_edit.txt");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    let rebased = harness.read("test");
 
-    // User edits the child (concurrent with the in-flight Effect). The event is the run's, noted
-    // nowhere.
-    engine.step(
-        Input::FsEvent { resource: child, event: FsEvent::Changed(ClassSet::CONTENT) },
-        seed_done + Duration::from_millis(15),
-    );
-    // Effect completes — probe-first: Awaiting → Rebasing directly. The WholeSubtree rebase walk
-    // re-observes the edit via the post-edit response below.
-    let _ = complete_effect_to_rebasing(&mut engine, effect, seed_done + Duration::from_millis(20));
-
-    // The rebase read carries the post-edit snapshot (the user's edit changed the directory; the
-    // post-command tree is now quiescent at that state). The rebase settles on it and the post-rebase
-    // baseline reflects the new state.
-    let snapshot_after_edit = dir_snapshot_nested(&[
-        ("child", covered_at(7, &[])),
-        ("a.rs", leaf(EntryKind::File, 1)),
-        ("user_edit.txt", leaf(EntryKind::File, 99)),
-    ]);
-    let finish = answer_probe(
-        &mut engine,
-        profile,
-        proven(snapshot_after_edit),
-        seed_done + Duration::from_millis(30),
-    );
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
-    );
-    // No second Effect — the rebase path never emits; the user's edit folded into baseline silently.
-    assert!(
-        finish.effects().is_empty(),
-        "loss of fidelity: a user edit during the run does not fire its own Effect",
-    );
-    // baseline reflects the post-edit tree.
-    let Baseline::Snapshot(baseline) = engine.profiles().get(profile).unwrap().baseline() else {
-        panic!("expected a baseline");
+    assert!(rebased.effects().is_empty(), "the edit runs no command of its own");
+    let test = harness.watch("test");
+    assert_eq!(test.label(), StateLabel::Idle);
+    let Baseline::Snapshot(TreeSnapshot::Dir(listing)) = test.baseline() else {
+        panic!("a listing: {:?}", test.baseline())
     };
-    match baseline {
-        TreeSnapshot::Dir(listing) => {
-            assert!(
-                listing.entries().contains_key("user_edit.txt"),
-                "baseline includes the user's edit",
-            );
-        }
-        TreeSnapshot::File(_) => panic!("expected Dir baseline"),
-    }
+    assert!(listing.entries().contains_key("user_edit.txt"), "the baseline holds the edit");
 }
 
+/// A command that writes into the tree it watches leaves the tree the read after its run takes as
+/// its baseline: a later event over that tree concludes on the baseline without a second run, and
+/// is counted suppressed.
 #[test]
 fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_command() {
-    // A non-idempotent command rewrites the watched tree mid-burst. The post-fire rebase sets
-    // baseline := view := the post-Effect tree. The next Standard burst probes that same post-Effect
-    // tree, a view equal to its baseline, so the phantom concludes without a run — no second Effect
-    // for the same intent.
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-
-    let seeded = dir_snapshot(&[]);
-    let pre_emit = dir_snapshot(&[("a.rs", EntryKind::File, 1)]);
-    let post_effect =
-        dir_snapshot(&[("a.rs", EntryKind::File, 1), ("post.rs", EntryKind::File, 42)]);
-    assert_ne!(
-        pre_emit.dir_hash(),
-        post_effect.dir_hash(),
-        "test sanity: pre/post-Effect hashes differ",
-    );
-
-    let (_sub, profile, seed_done) = attach_and_complete_seed(&mut engine, resource, &seeded, now);
-    let suppressed = |e: &Engine| e.profiles().get(profile).unwrap().suppressed_count();
-    assert_eq!(suppressed(&engine), 0, "the first read's pin: nothing asked it for quiet");
-
-    // Burst 1 — verify response = pre_emit, which the seed's baseline lacks `a.rs` of. The Standard
-    // verify folds to `Stable` and fires one Effect.
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &pre_emit,
-        seed_done + Duration::from_millis(10),
-    );
-    assert_eq!(stable_out.effects().len(), 1, "burst 1 fires one Effect");
-    let effect = &stable_out.effects()[0];
-
-    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, rebase probe already in
-    // flight (answered below).
-    let _ = complete_effect_to_rebasing(&mut engine, effect, seed_done + Duration::from_millis(20));
-
-    // The rebase read = post_effect (non-idempotent — the command rewrote the tree, which is now
-    // quiescent at the post-Effect state). The rebase reads the anchor's listing the run's change
-    // named: dispatch_rebase_read rebases baseline := post_effect.
-    let _ = answer_probe(
-        &mut engine,
-        profile,
-        proven(Arc::clone(&post_effect)),
-        seed_done + Duration::from_millis(30),
-    );
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
-    );
-
-    // Post-rebase: baseline := view (= post_effect).
-    let live = engine.profiles().get(profile).unwrap();
-    assert!(matches!(live.state(), ProfileState::Idle));
-    let Baseline::Snapshot(baseline) = live.baseline() else {
-        panic!("expected a baseline");
+    let (mut harness, fired) = running();
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let suppressed = |harness: &Harness| match harness.watch("test").reaction() {
+        WatchReaction::Spawn { suppressed_count, .. } => suppressed_count,
+        other @ WatchReaction::Mint { .. } => panic!("a watch runs its program: {other:?}"),
     };
-    assert_eq!(
-        baseline.hash(),
-        post_effect.dir_hash(),
-        "rebase aligned baseline with the post-Effect tree",
-    );
+    assert_eq!(suppressed(&harness), 0, "the first read's pin: nothing asked it for quiet");
 
-    // Burst 2 — phantom event. The verify probe responds with post_effect (the tree the user actually
-    // has now), a view equal to its baseline, so the phantom concludes without a run.
-    let phantom_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &post_effect,
-        seed_done + Duration::from_millis(40),
-    );
-    assert!(
-        phantom_out.effects().is_empty(),
-        "a post-rebase phantom does not re-fire for a non-idempotent command",
-    );
-    // Burst returned to Idle (no Awaiting because count==0).
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    harness.disk_mut().create("/src/post.rs");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.read("test");
+    let test = harness.watch("test");
+    assert_eq!(test.label(), StateLabel::Idle);
+    let Some(TreeSnapshot::Dir(listing)) = test.view() else {
+        panic!("a listing: {:?}", test.view())
+    };
+    assert!(listing.entries().contains_key("post.rs"), "the read after the run took the write");
+    let view = TreeSnapshot::Dir(listing);
+    assert_eq!(test.baseline(), &Baseline::Snapshot(view), "and is the baseline");
+
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let phantom = harness.conclude("test");
+    assert!(phantom.effects().is_empty(), "the tree the run left runs nothing again");
+    assert_eq!(harness.watch("test").label(), StateLabel::Idle);
     assert_eq!(
-        suppressed(&engine),
+        suppressed(&harness),
         1,
         "a burst an event woke, settled on the baseline, is counted"
     );
@@ -1131,249 +544,96 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
 /// baseline the next change is measured against.
 #[test]
 fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
-    let request = SubAttachRequest {
-        events: ClassSet::CONTENT,
-        parameters: SubParameters {
-            settle: SETTLE,
-            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
-        },
-        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
-    };
-    let seeded = dir_snapshot(&[("x", EntryKind::File, 1)]);
-    let (_sub, profile, seed_done) =
-        attach_and_complete_seed_with(&mut engine, request, &seeded, now);
+    let mut harness = Harness::new(["/src/x"]);
+    harness.attach(per_file_request("fmt", "/src"));
+    harness.read("fmt");
 
-    let gone = dir_snapshot(&[]);
-    let out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &gone,
-        seed_done + Duration::from_millis(10),
-    );
-    assert!(out.effects().is_empty(), "a deletion hands a per-file Sub no file");
-    assert_eq!(
-        engine.profiles().get(profile).unwrap().baseline(),
-        &Baseline::Snapshot(TreeSnapshot::Dir(gone)),
-        "the view is the baseline",
-    );
+    harness.disk_mut().remove("/src/x");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let concluded = harness.conclude("fmt");
+
+    assert!(concluded.effects().is_empty(), "a deletion hands a per-file watch no file");
+    let fmt = harness.watch("fmt");
+    let Some(TreeSnapshot::Dir(listing)) = fmt.view() else {
+        panic!("a listing: {:?}", fmt.view())
+    };
+    assert!(listing.entries().is_empty(), "x gone");
+    let view = TreeSnapshot::Dir(listing);
+    assert_eq!(fmt.baseline(), &Baseline::Snapshot(view), "the view is the baseline");
 }
 
+/// The per-file mirror of the phantom: a formatter that rewrites its file in place — the same object,
+/// another size — leaves the file the read after its run takes into the baseline, so a later event
+/// at that file finds it as the baseline holds it and runs nothing.
 #[test]
 fn fire_cycle_per_file_suppresses_post_rebase_phantom_for_non_idempotent_format() {
-    // PerFile mirror of the Subtree test. A formatter-style non-idempotent command rewrites foo.rs's
-    // content **in place** (same inode, different leaf-hash inputs — `size` here, the same shape as
-    // a real formatter's `mtime`/`size` change). The slot survives `graft` (same inode/device →
-    // identity match). Post-rebase the baseline carries the post-Effect leaf hash, so a phantom event
-    // at the same file diffs empty against the rebased baseline — no re-fire.
-    //
-    // `sized_file_snapshot` builds a `foo.rs` LeafEntry with an explicit `size` so post-rebase
-    // carries a different leaf hash for the same `inode` (the canonical `dir_snapshot` bakes `size =
-    // 0`).
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
+    let mut harness = Harness::new(["/src/"]);
+    harness.attach(per_file_request("fmt", "/src"));
+    harness.read("fmt");
+    harness.disk_mut().create("/src/foo.rs");
+    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
+    let fired = harness.conclude("fmt");
+    let effect = per_file_effect(&fired, "foo.rs").expect("the new file runs");
 
-    // PerStableFile Sub on the anchor; CONTENT events so per-leaf FDs are issued. Seed baseline
-    // empty.
-    let request = SubAttachRequest {
-        events: ClassSet::CONTENT,
-        parameters: SubParameters {
-            settle: SETTLE,
-            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
-        },
-        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
-    };
-    let (_sub, profile, seed_done) =
-        attach_and_complete_seed_with(&mut engine, request, &dir_snapshot(&[]), now);
+    harness.disk_mut().write("/src/foo.rs", 1);
+    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.read("fmt");
+    assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
 
-    // Burst 1 — verify response = pre_emit (foo.rs at inode 42, size 0). The Seed → Standard diff
-    // (created foo.rs) drives one PerFile Effect.
-    let pre_emit = sized_file_snapshot("foo.rs", EntryKind::File, 42, 0);
-    let stable_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &pre_emit,
-        seed_done + Duration::from_millis(10),
-    );
-    assert_eq!(stable_out.effects().len(), 1, "one PerFile Effect for foo.rs");
-    let effect_key = stable_out.effects()[0].key();
-    assert!(matches!(effect_key, EffectKey::PerFile { .. }), "expected PerFile key for foo.rs");
-
-    // EffectComplete::Ok goes probe-first: Awaiting → Rebasing directly, minting the WholeSubtree
-    // rebase probe in this step's output.
-    let effect_complete_at = seed_done + Duration::from_millis(20);
-    let rebase_out = engine.step(
-        Input::EffectComplete(EffectCompletion::new(&stable_out.effects()[0], EffectOutcome::Ok)),
-        effect_complete_at,
-    );
-    let rebase_correlation = first_probe_correlation(&rebase_out)
-        .expect("EffectComplete drives Awaiting → Rebasing with the rebase probe in flight");
-
-    // Rebase response: foo.rs at the **same inode 42** (in-place formatter rewrite, slot identity
-    // preserved) but `size = 1` — changes the leaf hash without triggering a delete/create cycle.
-    let post_effect = sized_file_snapshot("foo.rs", EntryKind::File, 42, 1);
-    engine.step(
-        Input::ProbeResponse(ProbeResponse {
-            owner: profile,
-            correlation: rebase_correlation,
-            outcome: proven(post_effect.clone()),
-        }),
-        effect_complete_at + Duration::from_millis(5),
-    );
-
-    // Burst 2 — phantom event. The verify probe responds with post_effect (foo.rs at inode 42, size
-    // 1 — the "formatted" content). The diff is empty (baseline == response), so the per-file fire
-    // finds no file to run on, and the burst returns to Idle without entering Awaiting.
-    let phantom_out = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &post_effect,
-        seed_done + Duration::from_millis(40),
-    );
-    assert!(phantom_out.effects().is_empty(), "an empty diff gives the phantom no file to run on");
-    assert!(matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle));
+    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let phantom = harness.conclude("fmt");
+    assert!(phantom.effects().is_empty(), "the file as the baseline holds it runs nothing");
+    assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
 }
 
-/// `PerStableFile` contract regression: a `PerStableFile` Sub's Effect fires iff its file is in the
-/// diff, re-fires on a *subsequent real change* to that file, and is deduped by **nothing but diff
-/// membership**.
-///
-/// The load-bearing step is Burst 2: the Sub ran in Burst 1, yet a real `foo.rs` content change must
-/// still fire a fresh `PerFile` Effect. A suppression gate keyed on the Sub having run makes Burst
-/// 2 emit zero effects, and this test fail.
+/// A per-file watch's Effect fires where its file is in the diff, and again on a later real change
+/// to that file, deduped by nothing but the diff: here a rewrite in place that keeps its size, told
+/// by its stamp's mtime alone. A gate keyed on the watch having run, or on a file's size, runs
+/// nothing the second time.
 #[test]
 fn fire_cycle_per_file_refires_on_real_change() {
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "src");
-    let now = Instant::now();
+    let mut harness = Harness::new(["/src/foo.rs"]);
+    harness.attach(per_file_request("fmt", "/src"));
+    harness.read("fmt");
 
-    // PerStableFile Sub on the anchor; CONTENT events so per-leaf FDs are issued. Seed baseline
-    // empty.
-    let request = SubAttachRequest {
-        events: ClassSet::CONTENT,
-        parameters: SubParameters {
-            settle: SETTLE,
-            spawn: SpawnSpec::new(empty_program(), EffectScope::PerStableFile),
-        },
-        ..anchor_request("fmt", SubAttachAnchor::Resource(resource))
-    };
-    let (sub, profile, seed_done) =
-        attach_and_complete_seed_with(&mut engine, request, &dir_snapshot(&[]), now);
+    harness.disk_mut().write("/src/foo.rs", 5);
+    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let first = harness.conclude("fmt");
+    let effect = per_file_effect(&first, "foo.rs").expect("the written file runs");
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    assert_eq!(harness.watch("fmt").label(), StateLabel::Idle);
 
-    // Burst 1 — foo.rs created (inode 42, size 0). Seed → Standard diff (created foo.rs) drives
-    // exactly one PerFile Effect.
-    let snapshot1 = sized_file_snapshot("foo.rs", EntryKind::File, 42, 0);
-    let out1 = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &snapshot1,
-        seed_done + Duration::from_millis(10),
-    );
-    let per_file1: Vec<_> = out1
-        .effects()
-        .iter()
-        .filter(|effect| matches!(effect.key(), EffectKey::PerFile { sub: s, .. } if s == sub))
-        .collect();
-    assert_eq!(per_file1.len(), 1, "Burst 1: PerFile Effect fires for the created foo.rs");
-    let effect1 = per_file1[0];
-
-    // EffectComplete::Ok goes probe-first to Rebasing. Idempotent command: rebase response leaves
-    // foo.rs unchanged (inode 42, size 0). baseline := view carries foo.rs.
-    let _ =
-        complete_effect_to_rebasing(&mut engine, effect1, seed_done + Duration::from_millis(20));
-    // The rebase read leaves foo.rs unchanged (inode 42, size 0) → Stable, baseline := view carries
-    // foo.rs.
-    let _ = answer_probe(
-        &mut engine,
-        profile,
-        proven(snapshot1),
-        seed_done + Duration::from_millis(30),
-    );
-    assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
-        "the idempotent command's rebase ends at Idle (empty residual ⇒ no restart)",
-    );
-    // Burst 2 — a *real* change: foo.rs rewritten in place (same inode 42, size 0 → 1). The diff
-    // carries foo.rs as modified, so the PerFile Effect MUST re-fire: PerFile emission is gated by
-    // diff membership alone.
-    let snapshot2 = sized_file_snapshot("foo.rs", EntryKind::File, 42, 1);
-    let out2 = drive_to_awaiting(
-        &mut engine,
-        profile,
-        resource,
-        &snapshot2,
-        seed_done + Duration::from_millis(40),
-    );
-    let per_file2 = out2
-        .effects()
-        .iter()
-        .filter(|effect| matches!(effect.key(), EffectKey::PerFile { sub: s, .. } if s == sub))
-        .count();
-    assert_eq!(
-        per_file2, 1,
-        "Burst 2: PerFile Effect RE-FIRES on a real foo.rs change; \
-         PerFile is gated by diff membership alone",
-    );
+    harness.disk_mut().write("/src/foo.rs", 5);
+    harness.inject("/src/foo.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let second = harness.conclude("fmt");
+    assert!(per_file_effect(&second, "foo.rs").is_some(), "the file rewritten runs again");
 }
 
-/// The user-reported scp regression, reduced to its Standard-burst shape. A structure-only Profile
-/// attached to a Dir; scp creates the destination file (a `structure` change at the anchor) then
-/// streams data into it across many settle windows, kernel-silent without being tree-quiescent: no
-/// per-file FDs wired, no `CONTENT` subscription to catch `NOTE_WRITE`.
-///
-/// Every read that finds the file first seen or moved reopens the window: the first shows it for
-/// the first time, the second shows it grown, which no event announced (`size = 10` → `size = 4096`)
-/// — both fold to `Retry`; the third read (file stabilised) shows nothing new, closes `Stable`, and
-/// the burst fires exactly once.
+/// The user-reported `scp` regression. A watch on a directory hears its listing alone: `scp` makes
+/// the destination file, which its listing says, then streams data into it across many settle
+/// windows, kernel-silent without being still. Each read that finds the file first seen or moved
+/// reopens the window — the look shows it for the first time, the closing read shows it grown, which
+/// no event announced — and the next closing read, finding nothing new, concludes and runs once.
 #[test]
 fn scp_into_structure_only_does_not_fire_during_growing_file() {
-    let mut engine = Engine::new();
-    let resource = anchor_dir(&mut engine, "dest");
-    let now = Instant::now();
-    let (_sub, profile) = attach_structure_only(&mut engine, resource, now);
+    let mut harness = Harness::new(["/dest/"]);
+    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("build", "/dest") });
+    harness.read("build");
 
-    // Cold-Seed bypass: an empty-dir baseline pins on one Authoritative read (a first read is the
-    // baseline ⇒ its answer is not sorted, even on a structure-only mask).
-    let seed_done = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
+    harness.disk_mut().create("/dest/scp.bin");
+    harness.disk_mut().write("/dest/scp.bin", 10);
+    harness.inject("/dest", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance_to_read("build");
+    let seen = harness.read("build");
+    assert!(seen.effects().is_empty(), "the file seen for the first time is still moving");
 
-    // Open the Standard burst — the `scp` create at the anchor.
-    let burst_start = seed_done + Duration::from_millis(1);
-    engine.step(
-        Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-        burst_start,
-    );
+    harness.disk_mut().write("/dest/scp.bin", 4096);
+    harness.advance_to_read("build");
+    let grown = harness.read("build");
+    assert!(grown.effects().is_empty(), "the file grown, which no event said, is still moving");
 
-    // Two settle-spaced still-moving reads (file growing in place): first seen, then grown with no
-    // event; both fold to Retry. **No fire** — the regression-guarded contract.
-    let snapshot1 = sized_file_snapshot("scp.bin", EntryKind::File, 21, 10);
-    let snapshot2 = sized_file_snapshot("scp.bin", EntryKind::File, 21, 4096);
-    assert_ne!(
-        snapshot1.dir_hash(),
-        snapshot2.dir_hash(),
-        "the growing-leaf answers must differ so a read finds the file moved",
-    );
-    let mut at = burst_start;
-    for read in [&snapshot1, &snapshot2] {
-        at += SETTLE * 2;
-        drain_due(&mut engine, at);
-        let out = answer_probe(&mut engine, profile, proven(Arc::clone(read)), at);
-        assert!(out.effects().is_empty(), "a read that finds the file still moving must NOT fire");
-    }
-
-    // Third read: the file is now stable. Nothing new ⇒ Stable ⇒ fire.
-    at += SETTLE * 2;
-    drain_due(&mut engine, at);
-    let stable_out = answer_probe(&mut engine, profile, proven(Arc::clone(&snapshot2)), at);
-    assert_eq!(
-        stable_out.effects().len(),
-        1,
-        "the third read (nothing new) fires exactly one Effect",
-    );
+    harness.advance_to_read("build");
+    let still = harness.read("build");
+    assert_eq!(still.effects().len(), 1, "the read that finds nothing new runs once");
 }
