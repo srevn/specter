@@ -101,6 +101,7 @@ impl Engine {
     /// that mutates `ProbeSlot`s, so an unwind on any other thread never reaches an armed slot. The
     /// driver's `tick` / `run` carry the matching contract; this is the engine-side mirror, the seam
     /// any library or test consumer of the engine crate that bypasses the driver first encounters.
+    #[must_use]
     pub fn step(&mut self, input: Input, now: Instant) -> StepOutput {
         let mut out = StepOutput::default();
         match input {

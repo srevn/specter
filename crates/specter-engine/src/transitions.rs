@@ -1720,7 +1720,7 @@ mod tests {
         let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
         let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         // Drive a Standard burst: a listing's change, all a directory raises.
-        engine.step(
+        let _ = engine.step(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
@@ -1809,7 +1809,7 @@ mod tests {
         // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor
         // has no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that
         // must move the count 0 → 1.
-        engine
+        let _ = engine
             .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
 
         {
