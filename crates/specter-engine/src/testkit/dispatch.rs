@@ -6,9 +6,8 @@ use super::SETTLE;
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
-    ActiveBurst, ContribKey, Deadline, Diagnostic, DirSnapshot, PreFirePhase, ProbeCorrelation,
-    ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProfileState, ResourceId, TimerId,
-    WatchFailure, WatchOutcome,
+    ActiveBurst, Deadline, Diagnostic, DirSnapshot, PreFirePhase, ProbeCorrelation, ProbeOutcome,
+    ProbeRequest, ProbeResponse, ProfileId, ProfileState, TimerId,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -29,7 +28,7 @@ pub(crate) fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     while let Some(due) = engine.pop_expired(at) {
         let out = engine
-            .step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
+            .dispatch(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
         diagnostics.extend(out.diagnostics);
     }
     diagnostics
@@ -41,21 +40,8 @@ pub(crate) fn answer_probe(
     engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
     let correlation = engine.pending_probe_for(profile).expect("a probe in flight");
-    engine.step(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
-}
-
-/// The sensor's answer to `resource`'s watch, which `asker` asked for.
-#[must_use]
-pub(crate) const fn watch_response(
-    resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
-) -> Input {
-    Input::WatchResponse { resource, asker, outcome }
-}
-
-/// The sensor's refusal of `resource`'s watch, an op no claim's arrival asked for.
-#[must_use]
-pub(crate) const fn refused(resource: ResourceId, failure: WatchFailure) -> Input {
-    watch_response(resource, None, WatchOutcome::Failed(failure))
+    engine
+        .dispatch(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
 }
 
 /// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.

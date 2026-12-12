@@ -1,11 +1,11 @@
 //! Downstream dispatch — the terminal-consumer drain of a [`StepOutput`]: each diagnostic logged as
 //! `tail` prints it after its time and level, and sent to operator-IPC subscribers.
 //!
-//! [`EngineDriver::step`] has the engine's round answer a step's watch ops, lent the owned watcher
-//! ([`specter_engine::Engine::answer_watches`]), and [`EngineDriver::forward`] ships what is left
-//! onward: `probe_ops` → `prober.submit` / `cancel`; `effects` → `actuator_io.effects_tx`;
-//! `diagnostics` → [`log`], each at its level, and, where an IPC subscriber stands, a [`WireLine`]
-//! each, which [`crate::driver::Hub::dispatch_to_subscribers`] sends.
+//! [`EngineDriver::step`] steps the engine lent the owned watcher ([`specter_engine::Engine::step`]),
+//! and [`EngineDriver::forward`] ships what the step hands on: `probe_ops` → `prober.submit` /
+//! `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` → [`log`], each at its level, and,
+//! where an IPC subscriber stands, a [`WireLine`] each, which
+//! [`crate::driver::Hub::dispatch_to_subscribers`] sends.
 //!
 //! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
 //! [`super::EngineDriver::dispatch_signal`], and a send on the effects channel, which has no bound,
@@ -23,20 +23,14 @@ use std::ops::ControlFlow;
 use std::time::{Instant, SystemTime};
 
 impl<W: FsWatcher> EngineDriver<W> {
-    /// Step `input` at `now`, have the engine's round answer the watches it asks for at that instant,
-    /// and hand on what the step leaves ([`Self::forward`]).
-    ///
-    /// The round is lent the watcher the driver thread owns — no channel between them — and runs
-    /// before anything leaves: no later input is stepped by an engine that holds a watch the sensor
-    /// refused, and a walk emitted beside a refused watch never leaves, its refusal's cancel in its
-    /// place.
+    /// Step `input` at `now`, lent the watcher the driver thread owns — no channel between them
+    /// ([`specter_engine::Engine::step`]) — and hand on what the step hands back ([`Self::forward`]).
     pub(super) fn step(&mut self, input: Input, now: Instant) -> ControlFlow<()> {
-        let mut out = self.engine.step(input, now);
-        self.engine.answer_watches(self.reactor.watcher_mut(), now, &mut out);
+        let out = self.engine.step(input, now, self.reactor.watcher_mut());
         self.forward(out)
     }
 
-    /// Push a [`StepOutput`], its watches answered, to its downstream consumers.
+    /// Push a [`StepOutput`] to its downstream consumers.
     ///
     /// **Every Effect reaches `effects_tx`, in the step's order.** The channel has no bound
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops; its one

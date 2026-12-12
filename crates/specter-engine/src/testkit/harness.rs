@@ -95,8 +95,7 @@ impl Harness {
         {
             read.remove();
         }
-        let mut out = self.engine.step(input, self.now);
-        self.engine.answer_watches(&mut self.watcher, self.now, &mut out);
+        let out = self.engine.step(input, self.now, &mut self.watcher);
         for op in out.probe_ops().iter() {
             match op {
                 ProbeOp::Probe { request } => {

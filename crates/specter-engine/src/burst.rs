@@ -1190,7 +1190,7 @@ mod tests {
 
         let look = crate::testkit::settle_timer(&engine, profile);
         let out =
-            engine.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+            engine.dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         match probe_requests(&out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
@@ -1260,7 +1260,8 @@ mod tests {
             &mut out,
         );
         let look = crate::testkit::settle_timer(&engine, profile);
-        let _ = engine.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+        let _ =
+            engine.dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t0);
 
         crate::testkit::drain_due(&mut engine, t0 + SETTLE);
@@ -1278,10 +1279,11 @@ mod tests {
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         engine.start_standard_burst(profile, EntryNote::Listing(rpath(&engine, a)), t0, &mut out);
         let look = crate::testkit::settle_timer(&engine, profile);
-        let _ = engine.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+        let _ =
+            engine.dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
         let reached = t0 + MAX_SETTLE;
         let deadline = crate::testkit::deadline_timer(&engine, profile);
-        let _ = engine.step(
+        let _ = engine.dispatch(
             Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
             reached,
         );
@@ -1324,11 +1326,11 @@ mod tests {
                 &mut out,
             );
             let look = crate::testkit::settle_timer(&engine, profile);
-            let _ =
-                engine.step(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+            let _ = engine
+                .dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
             let deadline = crate::testkit::deadline_timer(&engine, profile);
             let reached = t0 + MAX_SETTLE;
-            let _ = engine.step(
+            let _ = engine.dispatch(
                 Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
                 reached,
             );
@@ -1502,7 +1504,7 @@ mod tests {
         // ── Invariant 3: the initial timer pops before the window's close moved to `last_event +
         // settle`: `on_settle_expired` re-arms a fresh timer there, and the phase stays Batching.
         let expiry_now = t0 + SETTLE; // initial timer's deadline
-        let _ = engine.step(
+        let _ = engine.dispatch(
             Input::TimerExpired { profile, kind: TimerKind::Settle, id: initial_settle_timer },
             expiry_now,
         );
@@ -1523,7 +1525,7 @@ mod tests {
         // ── Invariant 5: when the re-armed timer expires and no further notes have come in, the
         // window has closed and on_settle_expired reads.
         let final_expiry = last_event + SETTLE;
-        let _ = engine.step(
+        let _ = engine.dispatch(
             Input::TimerExpired { profile, kind: TimerKind::Settle, id: rescheduled_timer },
             final_expiry,
         );
@@ -1672,7 +1674,7 @@ mod tests {
         // discriminates "live but wrong state" (loud) from "no longer exists" (silent).
         let (mut engine, profile) = engine_with_profile();
         let sub = engine.watch("w").expect("attached").id();
-        let _ = engine.step(Input::DetachSub(sub), Instant::now());
+        let _ = engine.dispatch(Input::DetachSub(sub), Instant::now());
         let mut out = StepOutput::default();
 
         engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
@@ -1862,7 +1864,7 @@ mod tests {
         );
 
         let gone = FsEvent::Gone(Departure::Removed);
-        let _ = engine.step(Input::FsEvent { resource: b, event: gone }, Instant::now());
+        let _ = engine.dispatch(Input::FsEvent { resource: b, event: gone }, Instant::now());
         engine.finish_burst_to_idle(profile, &mut StepOutput::default());
         assert_eq!(
             closing_read(&mut engine, profile, EntryNote::Listing(Arc::clone(&path_a))),

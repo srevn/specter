@@ -1,8 +1,8 @@
 //! The input a step consumes.
 
 use specter_core::{
-    ContribKey, EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest,
-    SubId, SubRegistryDiff, TimerId, TimerKind, WatchOutcome,
+    EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest, SubId,
+    SubRegistryDiff, TimerId, TimerKind,
 };
 use std::time::Duration;
 
@@ -25,13 +25,6 @@ pub enum Input {
     },
     /// One Effect's completion, as the actuator answers it.
     EffectComplete(EffectCompletion),
-    /// The answer to `resource`'s watch, which `asker` asked for, as a test forges it: the round
-    /// answers a step's own watch ops with no input ([`crate::Engine::answer_watches`]).
-    WatchResponse {
-        resource: ResourceId,
-        asker: Option<ContribKey>,
-        outcome: WatchOutcome,
-    },
     /// Hot-reload diff payload. **Name-keyed**: the loader carries operator names, never engine ids.
     /// The engine's `on_config_diff` resolves each name to its live id through the registry's
     /// `by_name` index, then applies the buckets atomically in one step — removals → modifications

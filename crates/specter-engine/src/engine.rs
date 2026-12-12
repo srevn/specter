@@ -1,11 +1,5 @@
-//! `Engine` — pure, deterministic, total.
-//!
-//! The engine owns the data model (`Tree`, `ProfileMap`, `SubRegistry`), the timer wheel, and the
-//! stability index; `step` consumes one [`Input`] at a time and emits a sorted [`StepOutput`].
-//!
-//! `step` is the single dispatch point; each `Input` variant routes to the corresponding `on_*`
-//! handler — Sub attachment and detachment enter as `Input::AttachSub` / `Input::DetachSub` through
-//! `step`, not as standalone methods (`attach_sub` / `detach_sub` are `pub(crate)` internals).
+//! `Engine` and its step: one input at a time, every watch the step asks for answered through the
+//! watcher it is lent before the step hands anything on.
 
 use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
@@ -20,7 +14,7 @@ use specter_core::{
     DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, MintEntry, MintSpec,
     ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState, ReapTrigger,
     ResourceId, ResourceKind, ScanPath, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
-    SubId, SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath,
+    SubId, SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -85,16 +79,10 @@ impl Engine {
         self.profiles.get(owner)?.state().descent_state()
     }
 
-    /// Pure, deterministic, total. Consumes one [`Input`], emits a sorted [`StepOutput`]. Each
-    /// variant routes to the corresponding `on_*` handler (`transitions.rs`) or registration entry
-    /// (`attach_sub` / `detach_sub`). Exhaustive — adding a variant to [`Input`] is a compile error
-    /// here until a handler lands.
-    ///
-    /// Lifecycle inputs ([`Input::AttachSub`], [`Input::DetachSub`]) take effect on the engine's
-    /// registries and narrate the outcome via `out.diagnostics` ([`Diagnostic::SubAttached`]), not
-    /// via a synchronous return. Identity (`name → SubId`) is resolved engine-side through the
-    /// registry's `by_name` index, so the dispatcher's uniform shape (one input, one [`StepOutput`])
-    /// holds across every variant.
+    /// `input` stepped at `now`, and every watch the step asks for put to `watcher` and its answer
+    /// handled, until no answer asks for another. So no later input is stepped by an engine that
+    /// holds a watch the sensor refused, and a walk emitted beside a refused watch never leaves:
+    /// the refusal's cancel leaves in its place.
     ///
     /// **MUST NOT be wrapped in `catch_unwind`.** [`specter_core::ProbeSlot`]'s in-unwind silence
     /// depends on a mid-`step` panic being fatal — *and* on the engine thread being the only thread
@@ -102,7 +90,17 @@ impl Engine {
     /// driver's `tick` / `run` carry the matching contract; this is the engine-side mirror, the seam
     /// any library or test consumer of the engine crate that bypasses the driver first encounters.
     #[must_use]
-    pub fn step(&mut self, input: Input, now: Instant) -> StepOutput {
+    pub fn step(&mut self, input: Input, now: Instant, watcher: &mut impl Watcher) -> StepOutput {
+        let mut out = self.dispatch(input, now);
+        self.answer_watches(watcher, now, &mut out);
+        out
+    }
+
+    /// The pure step: `input` at `now`, deterministic and total, with no call out. What it hands
+    /// back is sealed ([`StepOutput::sort_for_emission`]), the watches it asks for left in it, in
+    /// slot order, for the round ([`Self::answer_watches`]).
+    #[must_use]
+    pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> StepOutput {
         let mut out = StepOutput::default();
         match input {
             Input::FsEvent { resource, event } => {
@@ -116,9 +114,6 @@ impl Engine {
             }
             Input::EffectComplete(completion) => {
                 self.on_effect_complete(completion, now, &mut out);
-            }
-            Input::WatchResponse { resource, asker, outcome } => {
-                self.on_watch_response(resource, asker, outcome, now, &mut out);
             }
             Input::ConfigDiff(diff) => {
                 self.on_config_diff(diff, now, &mut out);
@@ -765,8 +760,8 @@ impl Engine {
 }
 
 /// Whether `id` is the live timer for `profile`'s `kind` slot — the heap's reads use this to drop
-/// stale heads ([`Engine::live_top`]), and `on_timer_expired` re-runs it as defense-in-depth for
-/// direct `step(Input::TimerExpired)` callers (tests, fuzzers).
+/// stale heads ([`Engine::live_top`]), and `on_timer_expired` re-runs it as defense-in-depth for a
+/// timer stepped by hand (a test's, a fuzzer's).
 ///
 /// Implemented as a thin lookup-and-compare against [`ProfileState::timer_token`]: every `(state,
 /// kind)` pair routes to whichever burst-side type carries the field, with the type-impossible pairs
@@ -922,9 +917,9 @@ mod tests {
     };
 
     #[test]
-    fn step_fs_event_for_unwatched_resource_diagnoses() {
+    fn dispatch_fs_event_for_unwatched_resource_diagnoses() {
         let mut engine = Engine::new();
-        let out = engine.step(
+        let out = engine.dispatch(
             Input::FsEvent {
                 resource: ResourceId::default(),
                 event: FsEvent::Changed(ClassSet::CONTENT),
@@ -942,14 +937,14 @@ mod tests {
     }
 
     #[test]
-    fn step_probe_response_unknown_profile_diagnoses() {
+    fn dispatch_probe_response_unknown_profile_diagnoses() {
         let mut engine = Engine::new();
         let response = ProbeResponse {
             owner: ProfileId::default(),
             correlation: ProbeCorrelation::from(0),
             outcome: ProbeOutcome::Vanished,
         };
-        let out = engine.step(Input::ProbeResponse(response), Instant::now());
+        let out = engine.dispatch(Input::ProbeResponse(response), Instant::now());
         let has_diagnostic = out
             .diagnostics
             .iter()
@@ -958,18 +953,19 @@ mod tests {
     }
 
     #[test]
-    fn step_config_diff_with_empty_diff_is_noop() {
+    fn dispatch_config_diff_with_empty_diff_is_noop() {
         let mut engine = Engine::new();
-        let out = engine.step(Input::ConfigDiff(SubRegistryDiff::default()), Instant::now());
+        let out = engine.dispatch(Input::ConfigDiff(SubRegistryDiff::default()), Instant::now());
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
         assert!(out.effects().is_empty());
         assert!(out.diagnostics.is_empty());
     }
 
-    /// A step's output is sealed for replay: the watches a read's commit asks for are in slot order,
-    /// whatever order the commit made them in. The outer watch's read lists `a`, then `b`, whose
-    /// slot the inner watch's attach made before `a`'s, and widens `b`'s watch to its own mask.
+    /// The pure step's output is sealed: the watches a read's commit asks for are in slot order,
+    /// whatever order the commit made them in, for the round to put. The outer watch's read lists
+    /// `a`, then `b`, whose slot the inner watch's attach made before `a`'s, and widens `b`'s watch
+    /// to its own mask.
     #[test]
     fn step_output_is_sorted() {
         let mut harness = Harness::new(["/root/a/", "/root/b/"]);
@@ -984,7 +980,7 @@ mod tests {
         let now = harness.now();
         let mut engine = harness.into_engine();
 
-        let out = engine.step(probe_response(&seed, outcome), now);
+        let out = engine.dispatch(probe_response(&seed, outcome), now);
 
         let asked: Vec<(ResourceId, Arc<Path>)> = out
             .watch_ops
@@ -1046,7 +1042,7 @@ mod tests {
         let stale = ResourceId::default();
         let target = SubAttachTarget::At(SubAttachAnchor::Resource(stale));
         let request = SubAttachRequest { target, ..anchor_request("stale", "/") };
-        let out = engine.step(Input::AttachSub(request), Instant::now());
+        let out = engine.dispatch(Input::AttachSub(request), Instant::now());
 
         assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
         assert_eq!(engine.profiles.len(), pre_profile_count, "no Profile attached");
@@ -1077,7 +1073,7 @@ mod tests {
     fn detach_unknown_sub_emits_dedicated_diagnostic() {
         let mut engine = Engine::new();
         let bogus = SubId::default();
-        let out = engine.step(Input::DetachSub(bogus), Instant::now());
+        let out = engine.dispatch(Input::DetachSub(bogus), Instant::now());
 
         let saw_dedicated = out.diagnostics.iter().any(|diagnostic| {
             matches!(

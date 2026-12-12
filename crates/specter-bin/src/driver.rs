@@ -11,9 +11,9 @@
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
 //! - [`reload`] — the SIGHUP + auto-reload settle pipeline.
-//! - [`forward`] — steps an input, has the engine's round answer its watch ops, and ships the rest
-//!   of its `StepOutput` downstream; maps a `Diagnostic` to tracing, and fans diagnostics out to
-//!   live IPC subscribers via [`ipc::Hub::dispatch_to_subscribers`].
+//! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; maps a
+//!   `Diagnostic` to tracing, and fans diagnostics out to live IPC subscribers via
+//!   [`ipc::Hub::dispatch_to_subscribers`].
 //! - [`state`] — driver-owned process facts (startup instants, reload counters, socket path) consumed
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
@@ -345,11 +345,10 @@ impl<W: FsWatcher> EngineDriver<W> {
         let out = self.engine.cancel_all_probes();
         // INVARIANT: cancel_all_probes emits exclusively `ProbeOp::Cancel` ops (see
         // `engine::probe::cancel_owner_probe` — the disarm-then-`Cancel` choke this drain iterates
-        // over), so it asks no watch for a round to answer and sends nothing to the actuator:
-        // `forward`'s `ControlFlow` is structurally `Continue`. The cancels dispatch through
-        // `forward`'s probe arm directly to the prober (no channel, no shutdown race), so the discard
-        // is intentional. A future refactor adding Effects to `cancel_all_probes` must thread `Break`
-        // here.
+        // over), so it sends nothing to the actuator: `forward`'s `ControlFlow` is structurally
+        // `Continue`. The cancels dispatch through `forward`'s probe arm directly to the prober (no
+        // channel, no shutdown race), so the discard is intentional. A future refactor adding Effects
+        // to `cancel_all_probes` must thread `Break` here.
         debug_assert!(out.effects().is_empty(), "cancel_all_probes must emit only ProbeOp::Cancel");
         let _ = self.forward(out);
         TickOutcome::Shutdown
@@ -2269,9 +2268,9 @@ actions   = [{{ exec = ["true"] }}]
     // ============================================================
 
     /// The step in which a watch's descent finds its anchor asks for the anchor's watch beside the
-    /// Seed's walk. The sensor refuses the watch, and the walk never reaches the prober: the driver's
-    /// step has the engine's round answer the refusal before anything leaves, which parks the watch
-    /// and cancels the walk in its place.
+    /// Seed's walk. The sensor refuses the watch, and the walk never reaches the prober: the engine's
+    /// step answers the refusal before anything leaves, which parks the watch and cancels the walk
+    /// in its place.
     #[test]
     fn a_refused_anchors_walk_is_never_submitted() {
         let temp_dir = tempfile::TempDir::new().unwrap();

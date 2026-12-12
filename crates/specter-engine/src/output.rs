@@ -3,10 +3,11 @@
 //! Four streams ride one value; shapes and seal mechanisms differ because the consumers and roles
 //! differ:
 //!
-//! - **`watch_ops`** — `pub SmallVec<[WatchOp; 2]>`. Sorted by [`WatchOp::resource`]; resealed at
-//!   the boundary by [`StepOutput::sort_for_emission`]. The round answers them into the value it
-//!   takes them from, and leaves the stream empty ([`crate::Engine::answer_watches`]) before
-//!   [`StepOutput::into_parts`] takes the other three.
+//! - **`watch_ops`** — the crate's `SmallVec<[WatchOp; 2]>`, the round's queue: the watches a step
+//!   has yet to ask for. Sorted by [`WatchOp::resource`]; resealed by
+//!   [`StepOutput::sort_for_emission`]. The round answers them into the value it takes them from
+//!   until none is left ([`crate::Engine::answer_watches`]), so no output [`crate::Engine::step`]
+//!   hands on holds one.
 //! - **`effects`** — private `SmallVec<[Effect; 2]>`. Sorted by [`Effect::sort_key`]; resealed at
 //!   the boundary by [`StepOutput::sort_for_emission`].
 //! - **`probe_ops`** — private [`ProbeOps`] (`BTreeMap`). Order is intrinsic to the [`ProfileId`]
@@ -74,11 +75,10 @@ impl ProbeOps {
 pub type StepOutputParts =
     (BTreeMap<ProfileId, ProbeOp>, SmallVec<[Effect; 2]>, SmallVec<[Diagnostic; 2]>);
 
-/// What one step emits: the watches it asks for, the reads it sends and cancels, the Effects it runs
-/// and the lines it says.
+/// What a step hands on: the reads it sends and cancels, the Effects it runs and the lines it says.
 #[derive(Debug, Default)]
 pub struct StepOutput {
-    pub watch_ops: SmallVec<[WatchOp; 2]>,
+    pub(crate) watch_ops: SmallVec<[WatchOp; 2]>,
     probe_ops: ProbeOps,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
@@ -118,15 +118,9 @@ impl StepOutput {
     }
 
     /// Consume into the three streams a step hands on, owned: probe ops owner-keyed, effects in
-    /// emission order, diagnostics. Taken once the step's watches are answered
-    /// ([`crate::Engine::answer_watches`]).
-    ///
-    /// Terminal-consumer drain: `self` is owned, so this is only reachable on a fully built,
-    /// already-resealed value (every `StepOutput`-returning entry point reseals before returning).
-    /// Zero-copy — every stream moves out.
+    /// emission order, diagnostics.
     #[must_use]
     pub fn into_parts(self) -> StepOutputParts {
-        debug_assert!(self.watch_ops.is_empty(), "an output taken apart with watches unanswered");
         (self.probe_ops.0, self.effects, self.diagnostics)
     }
 

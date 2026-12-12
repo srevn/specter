@@ -27,12 +27,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[derive(Debug, Clone)]
-pub enum WatchOp {
+#[derive(Debug)]
+pub(crate) enum WatchOp {
     /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
     /// ([`specter_core::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor
-    /// alone. `asker` is the claim whose arrival asked, none where a release narrowed the union;
-    /// its answer echoes it ([`crate::Input::WatchResponse`]).
+    /// alone. `asker` is the claim whose arrival asked, none where a release narrowed the union or
+    /// an overflow asked again, and the answer's handler reads it ([`Engine::on_watch_outcome`]).
     Watch {
         resource: ResourceId,
         path: Arc<Path>,
@@ -45,10 +45,10 @@ pub enum WatchOp {
 }
 
 impl WatchOp {
-    /// The Resource this op targets. Every variant carries one — the match is exhaustive and `const`.
-    /// This is the determinism-sort key for [`crate::StepOutput::watch_ops`].
+    /// The slot this op is for: what the seal orders a round's asks by
+    /// ([`StepOutput::sort_for_emission`]).
     #[must_use]
-    pub const fn resource(&self) -> ResourceId {
+    pub(crate) const fn resource(&self) -> ResourceId {
         match self {
             Self::Watch { resource, .. } | Self::Unwatch { resource } => *resource,
         }
@@ -205,7 +205,7 @@ impl ViewVerdict {
 
 impl Engine {
     /// The Profiles waiting at `resource` for what its watch says, in one pass: an event at the slot
-    /// ([`Engine::on_fs_event`]) and an answer to an ask for its watch ([`Self::on_watch_response`])
+    /// ([`Engine::on_fs_event`]) and an answer to an ask for its watch ([`Self::on_watch_outcome`])
     /// each tell them.
     ///
     /// Two carrier classes:
@@ -321,7 +321,7 @@ impl Engine {
     /// or rewind that made it. No answer commits a view or fires. So the rounds are bounded by what
     /// each Profile can climb, and the loop asserts, in debug builds, a bound only a spin reaches:
     /// a climb from every slot, for every Profile, and back.
-    pub fn answer_watches(
+    pub(crate) fn answer_watches(
         &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
     ) {
         let bound = 2 * (self.tree.len() + 1) * (self.profiles.len() + 1);
@@ -335,7 +335,7 @@ impl Engine {
                 match op {
                     WatchOp::Watch { resource, path, events, asker } => {
                         let outcome = watcher.watch(resource, &path, events);
-                        self.on_watch_response(resource, asker, outcome, now, out);
+                        self.on_watch_outcome(resource, asker, outcome, now, out);
                     }
                     WatchOp::Unwatch { resource } => watcher.unwatch(resource),
                 }
@@ -344,9 +344,10 @@ impl Engine {
         }
     }
 
-    /// Step `outcome`, the answer to `resource`'s watch, which `asker` asked for. A slot reaped, or
-    /// one no claim leans on any more, since its op was emitted has nothing left to tell.
-    pub(crate) fn on_watch_response(
+    /// What `outcome`, the answer to `resource`'s watch that `asker` asked for, tells the claims at
+    /// the slot. A slot reaped, or one no claim leans on any more, since its op was emitted has
+    /// nothing left to tell.
+    fn on_watch_outcome(
         &mut self, resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
         now: Instant, out: &mut StepOutput,
     ) {
@@ -547,9 +548,7 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::output::StepOutput;
-    use crate::testkit::{
-        DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, refused, watch_response,
-    };
+    use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request};
     use specter_core::testkit::file_leaf;
     use specter_core::{
         ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
@@ -628,7 +627,7 @@ mod tests {
     /// An anchor's own read is compared as an entry's is: a file anchor bound as read draws nothing;
     /// moved, it is named itself, and opens a burst from rest; another file under its name is its
     /// loss, the descent born a witness. No round places a watch on an anchor its Seed has read, so
-    /// each answer is stepped by hand.
+    /// the cell hands the engine each answer itself.
     #[test]
     fn a_placed_watch_compares_a_file_anchors_own_read() {
         let mut harness = Harness::new(["/w/f"]);
@@ -640,19 +639,22 @@ mod tests {
         let (anchor, Some(TreeSnapshot::File(leaf))) = (read.resource(), read.view()) else {
             panic!("a file anchor reads a leaf")
         };
-        let placed = |stat| watch_response(anchor, None, WatchOutcome::Placed(stat));
+        let placed = |engine: &mut Engine, stat| {
+            let mut out = StepOutput::default();
+            engine.on_watch_outcome(anchor, None, WatchOutcome::Placed(stat), now, &mut out);
+            out
+        };
         let stamp = leaf.stamp().expect("a regular file's");
 
-        let as_read = engine.step(placed(EntryStat::File { fs_id: leaf.fs_id(), stamp }), now);
+        let as_read = placed(&mut engine, EntryStat::File { fs_id: leaf.fs_id(), stamp });
         assert_eq!(not_as_read(&as_read), []);
 
         let written = Stamp::synthetic(stamp.size() + 1, UNIX_EPOCH);
-        let moved =
-            engine.step(placed(EntryStat::File { fs_id: leaf.fs_id(), stamp: written }), now);
+        let moved = placed(&mut engine, EntryStat::File { fs_id: leaf.fs_id(), stamp: written });
         assert_eq!(not_as_read(&moved), [(profile, anchor)]);
         assert_eq!(label(&engine, profile), StateLabel::Batching);
 
-        let _ = engine.step(placed(file(99, 0)), now);
+        let _ = placed(&mut engine, file(99, 0));
         assert_eq!(label(&engine, profile), StateLabel::Pending);
         assert_eq!(
             engine.descent_state(profile).map(DescentState::witness),
@@ -664,7 +666,7 @@ mod tests {
     /// On a new registration, what waits at the slot for a watch looks again: a park whose parent
     /// the slot is descends anew. The descent that asked does not walk again: its walk went with
     /// its ask. The park's own claim on the parent holds its watch, so no round asks for it at the
-    /// descent's arrival, and the answer is stepped by hand.
+    /// descent's arrival, and the cell hands the engine the answer itself.
     #[test]
     fn a_placed_watch_has_what_waits_at_its_slot_look_again_but_the_asker() {
         let mut harness = Harness::new(["/q/a/"]);
@@ -680,11 +682,12 @@ mod tests {
         let q = engine.descent_state(asker).map(DescentState::current_prefix).expect("at q");
 
         let placed = WatchOutcome::Placed(dir(4, 0));
-        let _ = engine.step(watch_response(q, Some(ContribKey::DescentPrefix(asker)), placed), now);
+        let mut out = StepOutput::default();
+        engine.on_watch_outcome(q, Some(ContribKey::DescentPrefix(asker)), placed, now, &mut out);
 
         assert_eq!(label(&engine, parked), StateLabel::Pending, "the park descends anew from q");
         assert_eq!(engine.pending_probe_for(asker), Some(walking), "the asker's walk stands");
-        let _ = engine.step(
+        let _ = engine.dispatch(
             Input::ProbeResponse(ProbeResponse {
                 owner: asker,
                 correlation: walking,
@@ -709,7 +712,8 @@ mod tests {
         let w = engine.profiles().get(profile).expect("at rest").resource();
         let root = engine.tree().ancestors(w).last().expect("w lies under /");
 
-        let out = engine.step(refused(root, PRESSURE), now);
+        let mut out = StepOutput::default();
+        engine.on_watch_outcome(root, None, WatchOutcome::Failed(PRESSURE), now, &mut out);
 
         assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
         let line = Diagnostic::WatchOpRejected { resource: root, failure: PRESSURE };
@@ -786,12 +790,11 @@ mod tests {
             let mut engine = harness.into_engine();
             let y =
                 engine.descent_state(profile).map(DescentState::current_prefix).expect("at /x/y");
-            let removed = FsEvent::Gone(Departure::Removed);
-            let mut out = engine.step(Input::FsEvent { resource: y, event: removed }, now);
             let mut watcher = DiskWatcher::new([]);
             watcher.answer_next("/", WatchOutcome::Vanished);
+            let removed = FsEvent::Gone(Departure::Removed);
 
-            engine.answer_watches(&mut watcher, now, &mut out);
+            let _ = engine.step(Input::FsEvent { resource: y, event: removed }, now, &mut watcher);
 
             assert_eq!(label(&engine, profile), StateLabel::Parked);
             assert_eq!(watcher.asks(), ["/x", "/"], "each found empty, once");

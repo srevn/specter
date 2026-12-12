@@ -1,5 +1,5 @@
 //! The engine's test fixtures: [`Harness`], the engine over one stated disk, the requests a test
-//! attaches by, and the drivers of the pure step (`step`).
+//! attaches by, and the drivers of the pure step (`dispatch`).
 //!
 //! Gated behind the `testkit` feature; the drivers, behind the crate's own test build too, are its
 //! unit tests' alone.
@@ -8,16 +8,16 @@
 //! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
 //! test's claim stay at the call site — the harness drives, the test proves.
 
+#[cfg(test)]
+mod dispatch;
 pub mod harness;
-#[cfg(test)]
-mod step;
 
-pub use harness::{Disk, DiskWatcher, Harness, probe_response};
 #[cfg(test)]
-pub(crate) use step::{
+pub(crate) use dispatch::{
     answer_probe, conclude_with, deadline_timer, drain_due, first_probe_correlation,
-    probe_requests, probes, refused, seed_to_idle, seed_to_idle_with, settle_timer, watch_response,
+    probe_requests, probes, seed_to_idle, seed_to_idle_with, settle_timer,
 };
+pub use harness::{Disk, DiskWatcher, Harness, probe_response};
 
 use specter_core::{
     ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachAnchor, SubAttachRequest,

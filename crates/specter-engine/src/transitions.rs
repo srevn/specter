@@ -567,9 +567,8 @@ impl Engine {
     /// `kind` tells us which transition this timer drives — a resting pre-fire burst's next read,
     /// or burst-deadline expiry. The `id` epoch survives the validation re-check that
     /// [`is_timer_referenced`] performs against the live burst slot for that `kind`; `pop_expired`
-    /// already ran the same check before `step` was called, so the production path runs it twice
-    /// (cheap), and any direct `step(Input::TimerExpired)` from a test or fuzzer falls through the
-    /// same gate.
+    /// already ran the same check before the input was stepped, so the production path runs it twice
+    /// (cheap), and a timer a test or a fuzzer steps by hand falls through the same gate.
     pub(crate) fn on_timer_expired(
         &mut self, profile: ProfileId, kind: TimerKind, id: TimerId, now: Instant,
         out: &mut StepOutput,
@@ -590,8 +589,7 @@ impl Engine {
     ///
     /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Profile.state ==
     /// Active(PreFire(_))` and `burst.phase == PreFirePhase::Batching { timer == popped_id }`. The
-    /// defensive early returns below cover direct `step(Input::TimerExpired)` calls that bypass
-    /// `pop_expired`.
+    /// defensive early returns below cover a timer stepped by hand, past `pop_expired`.
     pub(crate) fn on_settle_expired(
         &mut self, profile: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
@@ -786,13 +784,13 @@ impl Engine {
         for request in diff.added {
             self.attach_sub(request, now, out);
         }
-        // The single-StepOutput sort happens at `step`'s caller.
+        // The output is sealed where `dispatch` ends.
     }
 
     /// The sensor dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among
     /// them: each watch the Tree takes to be bound is asked for again — at once, or by the commit
     /// that still shows its entry ([`reask_watch`]) — and what its answer finds takes its route
-    /// ([`Self::on_watch_response`]). No Profile stands on what it read before the loss, and every
+    /// ([`Self::on_watch_outcome`]). No Profile stands on what it read before the loss, and every
     /// burst in flight is kept.
     ///
     /// # Per-Profile dispatch
@@ -1623,7 +1621,7 @@ mod tests {
     fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
         let mut engine = Engine::new();
         let now = Instant::now();
-        let _ = engine.step(Input::AttachSub(anchor_request("guard", "/foo/bar")), now);
+        let _ = engine.dispatch(Input::AttachSub(anchor_request("guard", "/foo/bar")), now);
         let profile = engine.watch("guard").expect("attached").profile();
         assert!(
             matches!(
@@ -1720,7 +1718,7 @@ mod tests {
         let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
         let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         // Drive a Standard burst: a listing's change, all a directory raises.
-        let _ = engine.step(
+        let _ = engine.dispatch(
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
@@ -1729,8 +1727,10 @@ mod tests {
             ProfileState::Active(_, _)
         ));
         // Now Removed at anchor → terminate.
-        let out = engine
-            .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
+        let out = engine.dispatch(
+            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+            now,
+        );
         let live = engine.profiles.get(profile).unwrap();
         // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
         assert!(matches!(live.state(), ProfileState::Parked));
@@ -1761,8 +1761,10 @@ mod tests {
         assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
         assert!(engine.profiles.get(profile).unwrap().view().is_some());
 
-        let _ = engine
-            .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
+        let _ = engine.dispatch(
+            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+            now,
+        );
 
         // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
         assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Parked));
@@ -1809,8 +1811,10 @@ mod tests {
         // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor
         // has no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that
         // must move the count 0 → 1.
-        let _ = engine
-            .step(Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) }, now);
+        let _ = engine.dispatch(
+            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
+            now,
+        );
 
         {
             let live = engine.profiles().get(profile).unwrap();
@@ -1857,7 +1861,7 @@ mod tests {
     fn timer_expired_stale_id_emits_diagnostic() {
         let mut engine = Engine::new();
         let bogus = specter_core::TimerId::from(99_999);
-        let out = engine.step(
+        let out = engine.dispatch(
             Input::TimerExpired {
                 profile: specter_core::ProfileId::default(),
                 kind: specter_core::TimerKind::Settle,
@@ -1882,7 +1886,7 @@ mod tests {
         let walk = engine
             .pending_probe_for(profile)
             .expect("fixture: a Seed's walk is in flight from its birth");
-        let _ = engine.step(Input::DetachSub(sub), Instant::now());
+        let _ = engine.dispatch(Input::DetachSub(sub), Instant::now());
         assert!(
             matches!(
                 engine.profiles.get(profile).unwrap().state().burst_finish(),
@@ -1891,7 +1895,7 @@ mod tests {
             "fixture: burst marked Reap by detaching the last Sub",
         );
 
-        let out = engine.step(Input::SensorOverflow, Instant::now());
+        let out = engine.dispatch(Input::SensorOverflow, Instant::now());
 
         assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
         assert!(
@@ -1925,8 +1929,8 @@ mod tests {
         let (fast, slow) = (harness.watch("fast").id(), harness.watch("slow").id());
         let mut engine = harness.into_engine();
         let resource = engine.profiles.get(profile).expect("attached").resource();
-        let _ = engine.step(Input::DetachSub(slow), Instant::now());
-        let _ = engine.step(Input::DetachSub(fast), Instant::now());
+        let _ = engine.dispatch(Input::DetachSub(slow), Instant::now());
+        let _ = engine.dispatch(Input::DetachSub(fast), Instant::now());
         assert_eq!(
             engine.profiles.get(profile).unwrap().state().burst_finish(),
             Some(BurstFinish::Reap { settle: Duration::from_millis(50) }),
@@ -1935,8 +1939,10 @@ mod tests {
         // The listing's change meets the Seed's walk, whose answer rests the burst for the look it
         // owes, and the look's for the window's close.
         let now = Instant::now();
-        let _ = engine
-            .step(Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) }, now);
+        let _ = engine.dispatch(
+            Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
+            now,
+        );
         let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
         crate::testkit::drain_due(&mut engine, now);
         let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
@@ -2089,7 +2095,7 @@ mod tests {
         let data = template.resource();
         template.arm_absorb(t1 + Duration::from_mins(1), specter_core::AbsorbMode::PersistUntil);
 
-        let _ = engine.step(
+        let _ = engine.dispatch(
             Input::FsEvent { resource: data, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             t1,
         );
@@ -2170,12 +2176,14 @@ mod tests {
         ) -> Vec<StepOutput> {
             let profile = engine.subs.get(sub).unwrap().profile();
             let outs = match action {
-                Action::FsEvent(event) => vec![engine.step(Input::FsEvent { resource, event }, *t)],
+                Action::FsEvent(event) => {
+                    vec![engine.dispatch(Input::FsEvent { resource, event }, *t)]
+                }
                 Action::AdvanceTime(millis) => {
                     *t += Duration::from_millis(u64::from(millis));
                     let mut timers = Vec::new();
                     while let Some(entry) = engine.pop_expired(*t) {
-                        timers.push(engine.step(
+                        timers.push(engine.dispatch(
                             Input::TimerExpired {
                                 profile: entry.profile,
                                 kind: entry.kind,
@@ -2189,7 +2197,7 @@ mod tests {
                 Action::Probe => {
                     let snapshot = dir_snapshot(&[]);
                     let correlation = last.probe.unwrap_or_default();
-                    vec![engine.step(
+                    vec![engine.dispatch(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
                             correlation,
@@ -2203,7 +2211,7 @@ mod tests {
                 }
                 Action::ProbeVanished => {
                     let correlation = last.probe.unwrap_or_default();
-                    vec![engine.step(
+                    vec![engine.dispatch(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
                             correlation,
@@ -2214,7 +2222,7 @@ mod tests {
                 }
                 Action::ProbeFailed(errno) => {
                     let correlation = last.probe.unwrap_or_default();
-                    vec![engine.step(
+                    vec![engine.dispatch(
                         Input::ProbeResponse(ProbeResponse {
                             owner: profile,
                             correlation,
@@ -2233,7 +2241,7 @@ mod tests {
                             outcome: EffectOutcome::Ok,
                         },
                     };
-                    vec![engine.step(Input::EffectComplete(completion), *t)]
+                    vec![engine.dispatch(Input::EffectComplete(completion), *t)]
                 }
             };
 
