@@ -37,6 +37,9 @@ impl Engine {
 ///
 /// Its state, its view and its counts are its Profile's, which every watch on its tree shares; its
 /// name, its settle and its runs are its own.
+///
+/// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
+/// [`Self::is_probing`] — is what an instrument reads to set against the disk.
 #[derive(Clone, Copy)]
 pub struct Watch<'e> {
     engine: &'e Engine,
