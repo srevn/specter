@@ -2240,13 +2240,11 @@ mod tests {
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
     }
 
-    /// [`ProfileMap::active_count`] reports the count of Profiles **not** in [`ProfileState::Idle`]
-    /// — the operator-facing "in flight" tally surfaced via `specter status`. Empty map, fresh
-    /// attach, and round-trip Idle → Pending → Idle each pin one row of the counting contract; other
-    /// non-Idle variants (Active) share the same `!matches!(_, Idle)` predicate, so pinning a single
-    /// non-Idle variant is sufficient.
+    /// [`ProfileMap::active_count`] counts the Profiles at work — a pending descent or a burst in
+    /// flight — and leaves out those at rest: a healthy `Idle` one and a `Parked` one. Empty map,
+    /// fresh attach, the round trip Idle → Pending → Idle, and a park each pin one row.
     #[test]
-    fn active_count_counts_only_non_idle_profiles() {
+    fn active_count_counts_only_pending_and_active_profiles() {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         assert_eq!(profiles.active_count(), 0, "empty ⇒ 0");
@@ -2275,6 +2273,10 @@ mod tests {
             0,
             "transitioning back to Idle excludes the Profile again",
         );
+
+        let _prior =
+            profiles.transition_state(profile, ProfileState::Parked).expect("known id transitions");
+        assert_eq!(profiles.active_count(), 0, "a Parked Profile rests outside active_count");
     }
 
     // -----------------------------------------------------------------------
