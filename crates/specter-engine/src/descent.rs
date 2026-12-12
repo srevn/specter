@@ -439,8 +439,8 @@ impl crate::Engine {
     ///    witnessed descent owes its terminus Seed the appearance; an unwitnessed one (every segment
     ///    found on first observation — no absence half was ever observed) stays cold:
     ///    attach-over-existing pins silently, the restart-safe doctrine.
-    /// 2. Transition the Profile via [`specter_core::Profile::materialize_anchor`] — atomic `Pending
-    ///    → Idle`, kind pin.
+    /// 2. Transition the Profile via [`specter_core::ProfileMap::materialize_anchor`] — atomic
+    ///    `Pending → Idle`, kind pin.
     /// 3. Narrate [`Diagnostic::PendingPathMaterialized`] before the Seed, so the stream says the
     ///    anchor live before its baseline.
     /// 4. Seed at the anchor ([`Self::seed_at_anchor`]): its claim and its parent's, then the Seed

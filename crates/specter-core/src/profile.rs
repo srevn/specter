@@ -265,7 +265,7 @@ impl ProfileState {
     /// `Idle | Parked | Pending ⇒` an empty take (no burst, no evidence — the "nothing to park"
     /// shape). Wildcard-free, same layered shape as the other burst-carrier delegates.
     #[must_use]
-    pub(crate) fn take_burst_evidence(&mut self) -> PathScope {
+    fn take_burst_evidence(&mut self) -> PathScope {
         match self {
             Self::Active(burst, _) => burst.take_evidence(),
             Self::Idle | Self::Parked | Self::Pending(_) => PathScope::default(),
@@ -276,7 +276,7 @@ impl ProfileState {
     /// ([`Profile::take_burst_residual`]). `Active ⇒` delegate to [`ActiveBurst::take_residual`];
     /// `Idle | Parked | Pending ⇒` an empty take. Wildcard-free, as [`Self::take_burst_evidence`] is.
     #[must_use]
-    pub(crate) fn take_burst_residual(&mut self) -> Residual {
+    fn take_burst_residual(&mut self) -> Residual {
         match self {
             Self::Active(burst, _) => burst.take_residual(),
             Self::Idle | Self::Parked | Self::Pending(_) => Residual::default(),
@@ -693,7 +693,7 @@ impl DescentState {
     /// linear-probe protocol. [`crate::ProfileState::probe_correlation`] delegates here for its
     /// descent carrier rather than reaching the private slot.
     #[must_use]
-    pub(crate) const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
+    const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
         self.probe.correlation()
     }
 
@@ -706,7 +706,7 @@ impl DescentState {
     /// routes through the typed protocol instead of a raw field and `probe` stays module-private.
     /// Routing-once is unaffected — the engine still sees exactly one consume entry point per owner.
     #[must_use]
-    pub(crate) const fn disarm_probe(&mut self) -> Option<ProbeCorrelation> {
+    const fn disarm_probe(&mut self) -> Option<ProbeCorrelation> {
         self.probe.disarm()
     }
 }
@@ -1013,10 +1013,11 @@ pub struct AbsorbWindow {
 /// cross-field invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification`
 /// (the kind ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The
 /// burst state machine needs no such wrapper: it is the plain module-private [`ProfileState`] field
-/// `state`, read via [`Self::state`] and transitioned via [`Self::transition_state`] / the typed-move
-/// accessors — its variants (`Idle | Parked | Pending | Active`) and their payloads (`DescentState`,
-/// the `ActiveBurst` split) are themselves the single source of every burst invariant. What releases
-/// a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over the live tree), not a cached
+/// `state`, read via [`Self::state`] and transitioned through the map that counts its edges
+/// ([`ProfileMap::transition_state`], [`ProfileMap::map_state`]) / the typed-move accessors — its
+/// variants (`Idle | Parked | Pending | Active`) and their payloads (`DescentState`, the
+/// `ActiveBurst` split) are themselves the single source of every burst invariant. What releases a
+/// `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over the live tree), not a cached
 /// counter. A Sub's runs are counted on the Sub ([`crate::FireHistory`]); what a burst decides for
 /// every Sub of the Profile — a fold, a conclusion that owed no run — is counted here.
 #[derive(Debug)]
@@ -1104,7 +1105,7 @@ impl Profile {
     ///
     /// `kind` is the anchor's classified shape at construction, projected into the
     /// `AnchorClassification` sum: `None` ⇒ `Unclassified` (a slot no read has classified; descent
-    /// materialisation classifies it via [`Self::materialize_anchor`], the first Seed-Ok via
+    /// materialisation classifies it via [`ProfileMap::materialize_anchor`], the first Seed-Ok via
     /// [`Self::install_view_dir`] / [`Self::install_view_file`]); `Some(Dir)` / `Some(File)` ⇒ a
     /// classified anchor with no snapshot or baseline yet (the first probe response grafts the view).
     /// `Some(Unknown)` is defensively dead: `Resource::kind()` maps `Unknown → None`, so the sole
@@ -1211,23 +1212,23 @@ impl Profile {
     }
 
     /// Clear the anchor's classification at its loss: the kind and the view go, and the baseline
-    /// stands, for the return to be measured against. Idempotent. Inverse of
-    /// [`Self::materialize_anchor`].
+    /// stands, for the return to be measured against. Idempotent. Inverse of the classification
+    /// [`ProfileMap::materialize_anchor`] writes.
     pub fn clear_anchor_classification(&mut self) {
         self.anchor = AnchorClassification::Unclassified;
     }
 
     /// Atomically install a descent-materialised anchor: transition `Pending → Idle` and classify
-    /// the anchor with the discovered `kind`, holding no view yet; the baseline stands. Reached only
-    /// through [`ProfileMap::materialize_anchor`] (which reconciles the carrier count across the
-    /// `Pending → Idle` edge). The anchor claim is not written here: the engine installs it together
-    /// with its Tree contribution, in the same step, before it launches the Seed burst — the `Idle`
-    /// written here is a structural intermediate, never observed. Both writes run under one `&mut
-    /// self` so no reader sees a partial one. Inverse of [`Self::clear_anchor_classification`].
+    /// the anchor with the discovered `kind`, holding no view yet; the baseline stands. The map's
+    /// [`ProfileMap::materialize_anchor`] counts its `Pending → Idle` edge. The anchor claim is not
+    /// written here: the engine installs it together with its Tree contribution, in the same step,
+    /// before it launches the Seed burst — the `Idle` written here is a structural intermediate,
+    /// never observed. Both writes run under one `&mut self` so no reader sees a partial one. Inverse
+    /// of [`Self::clear_anchor_classification`].
     ///
     /// Debug-asserts the fresh-materialisation preconditions (`state == Pending`, no claim, anchor
     /// `Unclassified`); release builds compile the asserts out and still classify atomically.
-    pub fn materialize_anchor(&mut self, kind: ResourceKind) {
+    fn materialize_anchor(&mut self, kind: ResourceKind) {
         debug_assert!(
             matches!(self.state, ProfileState::Pending(_)),
             "materialize_anchor: state must be Pending (was {:?})",
@@ -1286,39 +1287,28 @@ impl Profile {
         }
     }
 
-    /// General-purpose **push** `state` writer: installs the given `new` and returns the prior via
-    /// `mem::replace`. Reached (through [`ProfileMap::transition_state`]) by the
-    /// install-a-given-state paths — `start_seed_burst` / `start_standard_burst` / descent
-    /// materialisation / the claims-ledger Idle reset — which discard the returned prior, relying
-    /// only on its drop (the claims reset drops a disarmed `Pending` descent this way). The
-    /// **transform** dual — compute `new` from the *consumed* prior, for the typed fire-boundary
-    /// moves — is [`Self::map_state`]. Preconditions live at the engine boundary (its `require`
-    /// gate), not here.
-    ///
-    /// [`Self::materialize_anchor`] is the single documented bypass — a two-field atomic `Pending →
-    /// (Idle, classified)` write; [`ProfileMap::materialize_anchor`] is its counter-reconciling
-    /// wrapper (the bypass is a genuine `Pending → Idle` carrier-count edge).
-    pub const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
+    /// The **push** `state` writer: installs `new` and returns the prior; the map's
+    /// [`ProfileMap::transition_state`] counts the edge. Its **transform** dual, which computes the
+    /// new state from the consumed prior, is [`Self::map_state`]; [`Self::materialize_anchor`] is
+    /// the one write beside them, two fields at once. Preconditions live at the engine boundary (its
+    /// `require` gate), not here.
+    const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
         std::mem::replace(&mut self.state, new)
     }
 
     /// Transform `state` in place: extract the prior by value, hand it to `transform`, and install
     /// the [`ProfileState`] `transform` returns (alongside its auxiliary `R`, threaded back out).
-    /// The **transform** dual of [`Self::transition_state`]'s **push** — for the callers that must
-    /// *consume* the prior to compute the new: the typed fire move [`PreFireBurst::into_post_fire`],
-    /// a restart born from what a burst left ([`crate::Residual::into_pre_fire`]) and the burst-end
-    /// `finish_burst_to_idle`. `transition_state` cannot serve them — it wants `new` up front, but
-    /// `new = transform(prior)` needs `prior` extracted first.
+    /// The **transform** dual of [`Self::transition_state`]'s **push**, for a new state computed
+    /// from the consumed prior; the map's [`ProfileMap::map_state`] counts the edge.
     ///
     /// The `Idle` the `mem::replace` parks while `transform` runs is never observed: the engine step
     /// is synchronous and single-threaded, and `transform`'s returned state overwrites it before
     /// this returns. A panic inside `transform` would leave `state == Idle` with the prior burst
-    /// dropped — but in release the typed moves don't panic, and the swap-to-Idle dance this replaces
-    /// had the identical property, so no regression and no `catch_unwind`.
+    /// dropped; in release the typed moves don't panic, so there is no `catch_unwind`.
     ///
     /// Not `const` — it invokes `transform`, which `const fn` cannot; `transition_state` stays
     /// `const`. Preconditions live at the engine boundary, not here.
-    pub fn map_state<R>(&mut self, transform: impl FnOnce(ProfileState) -> (ProfileState, R)) -> R {
+    fn map_state<R>(&mut self, transform: impl FnOnce(ProfileState) -> (ProfileState, R)) -> R {
         let prior = std::mem::replace(&mut self.state, ProfileState::Idle);
         let (new, auxiliary) = transform(prior);
         self.state = new;
@@ -1374,9 +1364,9 @@ impl Profile {
     }
 
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — a read of the state's
-    /// structural shape, *not* a variant transition (the variant-level move still routes through
-    /// [`Self::transition_state`]). Sole production caller surface: `burst.rs` named helpers — the
-    /// single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
+    /// structural shape, *not* a variant transition (the variant-level move routes through
+    /// [`ProfileMap::transition_state`]). Sole production caller surface: `burst.rs` named helpers
+    /// — the single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
     /// [`Self::post_fire_burst_mut`].
     pub const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
         match &mut self.state {
@@ -1643,12 +1633,11 @@ impl Profile {
     /// Profile and a steady `Active` burst are excluded, so a quiet watcher coexisting with a storm
     /// does not pin the count above zero.
     ///
-    /// Because the predicate reads only `state`, every edge flows through the [`ProfileMap`]
-    /// chokepoints: [`ProfileMap::transition_state`] / [`ProfileMap::map_state`] (the push and
-    /// transform writers) and [`ProfileMap::materialize_anchor`] (the wrapper over
-    /// [`Profile::materialize_anchor`]'s two-field atomic write, whose `Pending → Idle` move is a
-    /// genuine `true → false` counting edge). [`ProfileMap::attach`] / [`ProfileMap::detach`] derive
-    /// the membership edges from the predicate directly.
+    /// Because the predicate reads only `state`, whose writers the map's edges alone reach, every
+    /// edge flows through them: [`ProfileMap::transition_state`] / [`ProfileMap::map_state`] (the
+    /// push and transform writers) and [`ProfileMap::materialize_anchor`] (a two-field atomic write,
+    /// whose `Pending → Idle` move is a genuine `true → false` counting edge). [`ProfileMap::attach`]
+    /// / [`ProfileMap::detach`] derive the membership edges from the predicate directly.
     #[must_use]
     pub const fn is_nonsteady(&self) -> bool {
         matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked)
@@ -1901,17 +1890,9 @@ impl ProfileMap {
         }
     }
 
-    /// The **push**-shape counter-reconciling path for a Profile **state** edge — the sibling of
-    /// [`Self::map_state`] (the **transform** dual). Delegates to [`Profile::transition_state`] (the
-    /// core `state` chokepoint, installing the given `new`) and reconciles [`Self::nonsteady`] across
-    /// the edge from [`Profile::is_nonsteady`] read before and after the swap.
-    ///
-    /// Reached by the install-a-given-state callers — `start_seed_burst` / `start_standard_burst` /
-    /// descent materialisation / the claims-ledger Idle reset — which discard the returned prior
-    /// (relying only on its drop; the claims reset drops a disarmed `Pending` descent this way).
-    /// Returns `None` for a stale id, which the callers branch on via `?` or simply discard. A missed
-    /// reconcile is perf-only — the debug full-scan tripwire in `Engine::classify_event_carriers`
-    /// surfaces a desync in CI.
+    /// Install `new` as `id`'s state, counting the edge into [`Self::nonsteady`]: the **push**
+    /// writer, beside the **transform** [`Self::map_state`]. Returns the prior state; `None` for a
+    /// stale id.
     pub fn transition_state(&mut self, id: ProfileId, new: ProfileState) -> Option<ProfileState> {
         let profile = self.profiles.get_mut(id)?;
         let before = profile.is_nonsteady();
@@ -1921,16 +1902,9 @@ impl ProfileMap {
         Some(prior)
     }
 
-    /// The counter-reconciling path for a **transform** state edge — the [`Self::transition_state`]
-    /// sibling that delegates to [`Profile::map_state`] (consume the prior, install `transform`'s
-    /// result) rather than [`Profile::transition_state`] (install a given `new`). Reconciles
-    /// [`Self::nonsteady`] across the edge identically: read [`Profile::is_nonsteady`] before and
-    /// after the swap, apply the one edge via `Self::apply_nonsteady_edge`. The auxiliary `R` that
-    /// `transform` computed from the prior is threaded back out.
-    ///
-    /// Returns `None` for a stale id — the same `?` short-circuit `transition_state` offers, which
-    /// the typed-move callers branch on. A missed reconcile is perf-only, caught by the debug
-    /// full-scan tripwire in `Engine::classify_event_carriers`.
+    /// Transform `id`'s state, counting the edge into [`Self::nonsteady`]: `transform` consumes the
+    /// prior and returns the new state beside an auxiliary `R`, which is handed back; `None` for a
+    /// stale id.
     pub fn map_state<R>(
         &mut self, id: ProfileId, transform: impl FnOnce(ProfileState) -> (ProfileState, R),
     ) -> Option<R> {
@@ -1942,16 +1916,9 @@ impl ProfileMap {
         Some(auxiliary)
     }
 
-    /// The counter-reconciling wrapper over [`Profile::materialize_anchor`]'s two-field atomic
-    /// `Pending → (Idle, classified)` write — the chokepoint sibling of [`Self::transition_state`]
-    /// / [`Self::map_state`] for the one documented `state` write that bypasses
-    /// [`Profile::transition_state`]. Under the pure-state [`Profile::is_nonsteady`] predicate that
-    /// bypass is a genuine `true → false` counting edge (`Pending` counted, `Idle` not), so it must
-    /// reconcile here or the engine's debug full-recount tripwire fires on the next delivered event.
-    ///
-    /// Silently no-ops on a stale id — the same policy as `transition_state`'s `None` return; the
-    /// sole caller (`Engine::materialize_profile_anchor`, the descent terminus) operates on an owner
-    /// the probe gate just proved live.
+    /// Install a descent-materialised anchor on `id` — `Pending → (Idle, classified)` in one
+    /// two-field write — counting its edge into [`Self::nonsteady`]: `Pending` is counted and `Idle`
+    /// is not. Nothing for a stale id.
     pub fn materialize_anchor(&mut self, id: ProfileId, kind: ResourceKind) {
         let Some(profile) = self.profiles.get_mut(id) else {
             return;
