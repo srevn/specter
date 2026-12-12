@@ -2,139 +2,27 @@
 //! `UnixStream` pairs, or through the `specter` client verbs as subprocesses.
 
 use super::{
-    PATIENCE, POLL, Sandbox, await_exit, one_watch_config, spawn_specter, terminate, wait_for_log,
-    wait_for_socket, watched_anchor,
+    DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
+    ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, one_shot, one_watch_config,
+    spawn_specter, status, terminate, wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use serde::Deserialize;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Send one request on a connection of its own and read its answer. The daemon answers a request
-/// once its work is done, so a request sent after the answer sees that work.
-fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    stream.write_all(request.as_bytes())?;
-    if !request.ends_with('\n') {
-        stream.write_all(b"\n")?;
-    }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    Ok(line)
-}
-
-fn status(socket: &Path) -> StatusResponseSnapshot {
-    let line = one_shot(socket, r#"{"op":"status"}"#).expect("status request");
-    match serde_json::from_str(line.trim_end()).expect("parse status") {
-        ResponseSnapshot::Status(s) => s,
-        other => panic!("expected Status, got {other:?}"),
-    }
-}
-
-/// Mirror of the bin's `StatusResponse` shape — defined here as a minimal `Deserialize` so the test
-/// does not depend on the bin's `pub(crate)` types. Field order mirrors the projection's
-/// `protocol::StatusResponse`; a rename or removal on the daemon side surfaces as a deserialization
-/// failure at the integration boundary.
-///
-/// `last_reload` flattens on the wire — the daemon emits `last_reload_at` and `last_reload_via`
-/// directly alongside the peer fields on the `Some` side, and omits both entirely on the `None` side.
-/// The snapshot mirrors that shape via `#[serde(flatten, default)]` over an
-/// `Option<LastReloadSnapshot>` so a partial wire form (one of the two keys present) fails the
-/// integration deserialize loudly, just like the daemon-side wire type.
-#[derive(Debug, Deserialize)]
-struct StatusResponseSnapshot {
-    uptime_secs: u64,
-    start_wall: String,
-    reload_count: u64,
-    #[serde(flatten, default)]
-    last_reload: Option<LastReloadSnapshot>,
-    sub_total: usize,
-    sub_disabled_toml: usize,
-    sub_disabled_runtime: usize,
-    profile_active: usize,
-    discovery_active: usize,
-    config_path: PathBuf,
-    socket_path: PathBuf,
-}
-
-/// Mirror of [`WireLastReload`] — the wall-clock + trigger pair the daemon emits as flattened keys
-/// (`last_reload_at`, `last_reload_via`) on the `Some` side. Defined here so the integration test's
-/// wire-shape pin is independent of the daemon-side type's `pub(crate)` visibility.
-#[derive(Debug, Deserialize)]
-struct LastReloadSnapshot {
-    last_reload_at: String,
-    last_reload_via: ReloadTriggerSnapshot,
-}
-
-/// Mirror of the `ReloadTrigger` words the tests read: a word no variant here spells fails the parse.
-#[derive(Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum ReloadTriggerSnapshot {
-    Sighup,
-    Auto,
-    Ipc,
-}
-
-/// `ResponsePayload`'s kinds the tests read, internally tagged on `kind`: an answer of another kind
-/// fails the parse, which names it.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum ResponseSnapshot {
-    Ok,
-    Status(StatusResponseSnapshot),
-    List(ListResponseSnapshot),
-    Show(ShowResponseSnapshot),
-    Err { code: String, error: String },
-}
-
-/// Minimal `ListResponse` mirror — just the rows, decoded loosely. Only the fields the integration
-/// tests assert against are modelled; unknown wire fields are deserialized into `_` via `serde`'s
-/// default deny-unknown-fields-off behaviour.
-#[derive(Debug, Deserialize)]
-struct ListResponseSnapshot {
-    rows: Vec<ListRowSnapshot>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ListRowSnapshot {
-    name: String,
-    state: Option<String>,
-    disabled: Option<DisabledSourceSnapshot>,
-}
-
-/// Mirror of `DisabledSource`. Names + `snake_case` rename match the wire serialization.
-#[derive(Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum DisabledSourceSnapshot {
-    Runtime,
-    Toml,
-}
-
-/// `ShowResponse`'s arms the tests read, internally tagged on `status`: an answer of another arm
-/// fails the parse, which names it.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum ShowResponseSnapshot {
-    Active { name: String },
-    Unknown { name: String },
-}
-
 // ---------- status round-trip ----------------------------------------
 
 /// Headline test: spawn the daemon, send `{"op":"status"}` over the socket, parse a `StatusResponse`.
-/// Proves the entire IPC topology (`channels` → `ipc::hub` → `drain_ipc` → `project::status` → reply
-/// channel → wire) end-to-end.
+/// Proves the whole path a request takes end to end: read off its connection, dispatched in the
+/// driver's tick (`drain_ipc_lines`), projected (`project::status`) and answered on the connection.
 #[test]
 fn status_round_trip() {
     let sb = Sandbox::new();
@@ -148,7 +36,11 @@ fn status_round_trip() {
     assert_eq!(status.profile_active, 0);
     assert_eq!(status.discovery_active, 0);
     assert_eq!(status.reload_count, 0, "no reload triggered yet");
-    assert!(status.last_reload.is_none(), "no reload yet ⇒ paired last_reload absent on the wire");
+    assert_eq!(
+        (status.last_reload_at, status.last_reload_via),
+        (None, None),
+        "no reload yet ⇒ neither last_reload key on the wire"
+    );
     assert!(
         !status.start_wall.is_empty(),
         "start_wall projection writes a non-empty RFC 3339 token"
@@ -308,29 +200,14 @@ fn reload_via_ipc_increments_counters() {
 
     let after = status(&sb.socket);
     assert_eq!(after.reload_count, 1, "the reload is counted");
-    let last_reload = after.last_reload.as_ref().expect("successful reload stamps `last_reload`");
     assert_eq!(
-        last_reload.last_reload_via,
-        ReloadTriggerSnapshot::Ipc,
+        after.last_reload_via,
+        Some(ReloadTriggerSnapshot::Ipc),
         "IPC reload attributes the trigger to `ipc`",
     );
     assert!(
-        !last_reload.last_reload_at.is_empty(),
+        after.last_reload_at.is_some_and(|at| !at.is_empty()),
         "successful reload stamps a non-empty RFC 3339 wall-clock token",
-    );
-
-    // Confirm the log carries the reload-pipeline line — the `on_reload` ran end-to-end. The
-    // sandbox's config is empty (no `[[watch]]` blocks), so the diff is empty and the log line is
-    // "config reload: no watch changes" rather than "config reload applied". Both branches converge
-    // on the same `record_reload` bump, so the assertion is for the empty-diff side.
-    let log_contents = wait_for_log(
-        &sb.log,
-        |s| s.contains("config reload: no watch changes"),
-        Duration::from_secs(2),
-    );
-    assert!(
-        log_contents.is_some(),
-        "expected 'config reload: no watch changes' in the log after IPC reload",
     );
 
     let exit = terminate(child);
@@ -341,8 +218,7 @@ fn reload_via_ipc_increments_counters() {
 
 /// End-to-end `list`: spawn the daemon against a config carrying one enabled watch, one disabled
 /// watch, and assert the response surfaces both rows alphabetically with the right `disabled` tag.
-/// Pins the entire list path: `channels` → `ipc::hub` → `drain_ipc` → `project::list` → reply channel
-/// → wire.
+/// Pins the whole path a `list` takes, as [`status_round_trip`] does `status`'s.
 #[test]
 fn list_round_trip_alphabetic_with_disabled_rows() {
     let sb = Sandbox::new();

@@ -11,9 +11,10 @@ mod reload;
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
+use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -212,4 +213,108 @@ fn terminate(daemon: Daemon) -> ExitStatus {
     let pid = Pid::from_raw(child.id().cast_signed());
     kill(pid, Signal::SIGTERM).expect("SIGTERM");
     await_exit(&mut child).expect("clean exit on SIGTERM")
+}
+
+/// Send one request on a connection of its own and read its answer. The daemon answers a request
+/// once its work is done, so a request sent after the answer sees that work.
+fn one_shot(socket: &Path, request: &str) -> io::Result<String> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(request.as_bytes())?;
+    if !request.ends_with('\n') {
+        stream.write_all(b"\n")?;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    Ok(line)
+}
+
+fn status(socket: &Path) -> StatusResponseSnapshot {
+    let line = one_shot(socket, r#"{"op":"status"}"#).expect("status request");
+    match serde_json::from_str(line.trim_end()).expect("parse status") {
+        ResponseSnapshot::Status(s) => s,
+        other => panic!("expected Status, got {other:?}"),
+    }
+}
+
+/// Mirror of the bin's `StatusResponse` shape — defined here as a minimal `Deserialize` so the test
+/// does not depend on the bin's `pub(crate)` types. Field order mirrors the projection's
+/// `protocol::StatusResponse`; a rename or removal on the daemon side surfaces as a deserialization
+/// failure at the integration boundary.
+///
+/// The last reload's two keys are read apart, each `None` where the wire omits it: the daemon sends
+/// both after a reload and neither before one. A flattened `Option` of the pair would read a pair
+/// it cannot parse, a trigger word it lacks among them, as no reload at all.
+#[derive(Debug, Deserialize)]
+struct StatusResponseSnapshot {
+    uptime_secs: u64,
+    start_wall: String,
+    reload_count: u64,
+    last_reload_at: Option<String>,
+    last_reload_via: Option<ReloadTriggerSnapshot>,
+    sub_total: usize,
+    sub_disabled_toml: usize,
+    sub_disabled_runtime: usize,
+    profile_active: usize,
+    discovery_active: usize,
+    config_path: PathBuf,
+    socket_path: PathBuf,
+}
+
+/// Mirror of the `ReloadTrigger` words: a word no variant here spells fails the parse.
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ReloadTriggerSnapshot {
+    Sighup,
+    Auto,
+    Ipc,
+    Startup,
+}
+
+/// `ResponsePayload`'s kinds the tests read, internally tagged on `kind`: an answer of another kind
+/// fails the parse, which names it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ResponseSnapshot {
+    Ok,
+    Status(StatusResponseSnapshot),
+    List(ListResponseSnapshot),
+    Show(ShowResponseSnapshot),
+    Err { code: String, error: String },
+}
+
+/// Minimal `ListResponse` mirror — just the rows, decoded loosely. Only the fields the integration
+/// tests assert against are modelled; unknown wire fields are deserialized into `_` via `serde`'s
+/// default deny-unknown-fields-off behaviour.
+#[derive(Debug, Deserialize)]
+struct ListResponseSnapshot {
+    rows: Vec<ListRowSnapshot>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListRowSnapshot {
+    name: String,
+    state: Option<String>,
+    disabled: Option<DisabledSourceSnapshot>,
+    /// The watch's number: a watch the daemon holds keeps it until it detaches.
+    sub: Option<u64>,
+}
+
+/// Mirror of `DisabledSource`. Names + `snake_case` rename match the wire serialization.
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum DisabledSourceSnapshot {
+    Runtime,
+    Toml,
+}
+
+/// `ShowResponse`'s arms the tests read, internally tagged on `status`: an answer of another arm
+/// fails the parse, which names it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ShowResponseSnapshot {
+    Active { name: String },
+    Unknown { name: String },
 }
