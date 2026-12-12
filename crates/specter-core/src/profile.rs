@@ -1830,11 +1830,6 @@ pub struct ProfileMap {
 }
 
 impl ProfileMap {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Insert a fresh Profile and record it on its anchor's slot ([`Tree::attach_profile`]), where
     /// [`Tree::find_profile`] finds it. Caller has verified that lookup returns `None` for
     /// `(profile.resource, profile.config_hash)`.
@@ -2128,8 +2123,8 @@ mod tests {
 
     #[test]
     fn attach_records_the_profile_on_its_slot() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
         let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         let hash = unattached.config_hash();
@@ -2141,8 +2136,8 @@ mod tests {
 
     #[test]
     fn attach_anchors_resource_against_reap() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
         let _profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
@@ -2152,8 +2147,8 @@ mod tests {
 
     #[test]
     fn detach_clears_back_references() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
         let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         let hash = unattached.config_hash();
@@ -2167,8 +2162,8 @@ mod tests {
 
     #[test]
     fn detach_then_reap_succeeds_when_no_other_anchors() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
         let profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
@@ -2180,8 +2175,8 @@ mod tests {
 
     #[test]
     fn a_slot_lists_every_profile_attached_at_it() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
 
         let profile_a = profiles.attach(
@@ -2203,8 +2198,8 @@ mod tests {
 
     #[test]
     fn distinct_resources_get_distinct_profiles() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let root = tree.ensure_root();
         let resource1 = tree.ensure_child(root, "a").expect("a live /");
         let resource2 = tree.ensure_child(root, "b").expect("a live /");
@@ -2221,8 +2216,8 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "called twice")]
     fn attach_duplicate_panics_in_debug() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
         let _profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
@@ -2236,8 +2231,8 @@ mod tests {
     /// fresh attach, the round trip Idle → Pending → Idle, and a park each pin one row.
     #[test]
     fn active_count_counts_only_pending_and_active_profiles() {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         assert_eq!(profiles.active_count(), 0, "empty ⇒ 0");
 
         let resource = tree.ensure_root();
@@ -2408,7 +2403,7 @@ mod tests {
     /// A baseline that is a tree stands through an appearance.
     #[test]
     fn an_appearance_is_measured_against_absence() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let base = Path::new("/anchor");
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
@@ -3224,9 +3219,9 @@ mod tests {
     /// on.
     #[test]
     fn map_state_transforms_reconciles_once_and_skips_stale() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let mut profiles = ProfileMap::new();
+        let mut profiles = ProfileMap::default();
         let profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
         // A fresh Profile births steady Idle; the descent entry's `transition_state(Pending)` records
@@ -3267,9 +3262,9 @@ mod tests {
     /// would otherwise hold the event scan's gate open for no carrier.
     #[test]
     fn detach_of_a_parked_profile_leaves_the_carrier_count() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let mut profiles = ProfileMap::new();
+        let mut profiles = ProfileMap::default();
         let profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
         let _ = profiles.transition_state(profile, ProfileState::Parked);

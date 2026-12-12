@@ -484,8 +484,8 @@ mod tests {
         fn collapses_unprobed_slot_to_interior() {
             // An unprobed slot under a scan one level deep: a boundary were it known for a directory,
             // it routes as a file.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile = profiles.attach(
@@ -504,8 +504,8 @@ mod tests {
 
         #[test]
         fn returns_none_for_orphan_profile() {
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile =
@@ -518,8 +518,8 @@ mod tests {
 
         #[test]
         fn walks_up_to_first_covering_ancestor() {
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
@@ -550,8 +550,8 @@ mod tests {
             // root has Profile p_root with recursive=false → does not cover deep descendants. The
             // deeper Profile's resolution must walk past p_root and return None (no further covering
             // ancestor).
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
@@ -572,8 +572,8 @@ mod tests {
         fn co_anchors_are_not_each_others_ancestor() {
             // Two Profiles co-anchored at one slot: the ascent starts above it, so neither resolves
             // to the other.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let resource = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile_a = profiles.attach(
@@ -599,8 +599,8 @@ mod tests {
         fn ties_by_smallest_profile_id() {
             // Two co-located covering Profiles at the same ancestor Resource. Resolution for a deeper
             // Profile picks the smaller ProfileId.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
@@ -628,8 +628,8 @@ mod tests {
         fn skips_resource_ancestor_lacking_profile() {
             // root(profiled, recursive) → a(NO profile) → b(profiled). The walk from `b` skips the
             // Profile-less Resource `a` and resolves to `root_profile` two Resource-hops up.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
@@ -654,8 +654,8 @@ mod tests {
         /// excludes `b` covers the watch two names below it at `a/b`, and not the one at `b/a`.
         #[test]
         fn reads_the_names_from_the_ancestor_down() {
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
@@ -740,8 +740,8 @@ mod tests {
             // chain is deep → p_mid → p_a, so the predicate is true *via the intermediate broader
             // Profile*. Pins: the query is the transitive chain, not the raw subtree filtered by
             // whether `a` covers each Profile directly.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let a = child(&mut tree, fs_root, "a", ResourceKind::Dir);
             let mid = child(&mut tree, a, "mid", ResourceKind::Dir);
@@ -772,8 +772,8 @@ mod tests {
                 "true via the transitive chain deep → p_mid → p_a",
             );
             // Sanity: with the deep Profile Idle the predicate is false.
-            let mut profiles_idle = ProfileMap::new();
-            let mut tree2 = Tree::new();
+            let mut profiles_idle = ProfileMap::default();
+            let mut tree2 = Tree::default();
             let fs_root2 = tree2.ensure_root();
             let a2 = child(&mut tree2, fs_root2, "a", ResourceKind::Dir);
             let mid2 = child(&mut tree2, a2, "mid", ResourceKind::Dir);
@@ -799,8 +799,8 @@ mod tests {
             // Two Profiles co-located at the ancestor's own Resource. The strict-subtree DFS starts
             // at `root`'s *children*, so a co-anchor Profile whose burst holds does NOT make the
             // predicate true for its sibling.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile_a = attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
@@ -825,8 +825,8 @@ mod tests {
         fn yields_each_holder_among_idle_siblings() {
             // root → {c1(Idle), c2(holding), c3(holding)}: each holder is yielded, the idle sibling
             // not, and a first suffices for the predicate.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let c1 = child(&mut tree, root, "c1", ResourceKind::Dir);
@@ -854,8 +854,8 @@ mod tests {
             // A descendant's burst that nothing asked for quiet holds no ancestor; the same burst
             // asked for quiet does.
             let topo = |opened: Option<WindowOpening>| {
-                let mut tree = Tree::new();
-                let mut profiles = ProfileMap::new();
+                let mut tree = Tree::default();
+                let mut profiles = ProfileMap::default();
                 let fs_root = tree.ensure_root();
                 let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
                 let c = child(&mut tree, root, "c", ResourceKind::Dir);
@@ -874,8 +874,8 @@ mod tests {
             // `chain_reaches` climbs `nearest_covering_ancestor`, whose co-anchor tie-break is the
             // smallest ProfileId — deterministically resolving `deep`'s first hop and still reaching
             // `profile_a`.
-            let mut tree = Tree::new();
-            let mut profiles = ProfileMap::new();
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let a = child(&mut tree, fs_root, "a", ResourceKind::Dir);
             let mid = child(&mut tree, a, "mid", ResourceKind::Dir);

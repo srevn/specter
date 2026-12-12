@@ -117,11 +117,6 @@ pub struct Tree {
 }
 
 impl Tree {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Parse an absolute, UTF-8 attach path into a validated [`TreePath`]: its normal components.
     /// `Component::RootDir` yields none: `/` is the root's slot ([`Tree::ensure_root`]), which every
     /// path shares.
@@ -498,7 +493,7 @@ mod tests {
 
     #[test]
     fn ensure_root_is_idempotent() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource1 = tree.ensure_root();
         let resource2 = tree.ensure_root();
         assert_eq!(resource1, resource2);
@@ -507,7 +502,7 @@ mod tests {
 
     #[test]
     fn ensure_root_after_reap_mints_fresh_slot() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource1 = tree.ensure_root();
         assert!(tree.try_reap(resource1));
         let resource2 = tree.ensure_root();
@@ -516,7 +511,7 @@ mod tests {
 
     #[test]
     fn ensure_child_creates_and_is_idempotent() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let parent = tree.ensure_root();
         let resource1 = tree.ensure_child(parent, "child").expect("parent is live");
         let resource2 = tree.ensure_child(parent, "child").expect("parent is live");
@@ -525,7 +520,7 @@ mod tests {
 
     #[test]
     fn ensure_child_returns_none_for_reaped_id() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let parent = tree.ensure_root();
         assert!(tree.try_reap(parent));
         assert_eq!(tree.ensure_child(parent, "child"), None);
@@ -534,7 +529,7 @@ mod tests {
     /// The slotmap null key names no slot, as a reaped id names none.
     #[test]
     fn ensure_child_returns_none_for_default_id() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         assert_eq!(tree.ensure_child(ResourceId::default(), "child"), None);
     }
 
@@ -542,7 +537,7 @@ mod tests {
     /// on a departed or a refused one — and its ask binds the slot.
     #[test]
     fn a_claim_asks_where_no_bound_watch_stands() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
@@ -559,7 +554,7 @@ mod tests {
     /// A claim asks where the union moves, its own mask replaced in it.
     #[test]
     fn a_claim_asks_where_the_union_moves() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
@@ -575,7 +570,7 @@ mod tests {
     /// claim again does not.
     #[test]
     fn a_claim_that_reads_first_asks_when_it_arrives() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
         let _ = tree.claim(resource, ContribKey::Anchor(profile), ClassSet::CONTENT);
@@ -588,7 +583,7 @@ mod tests {
     /// the key held no claim.
     #[test]
     fn a_release_narrows_only_a_bound_slot() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
         let (anchor, parent, descent) = (
@@ -611,7 +606,7 @@ mod tests {
     /// departed object's watch until then.
     #[test]
     fn the_last_release_lets_the_watch_go_whatever_the_mark() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let key = ContribKey::Anchor(ProfileId::default());
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
@@ -625,7 +620,7 @@ mod tests {
     /// leaves it unclaimed; a slot no claim holds never is.
     #[test]
     fn a_slot_is_departed_until_an_ask_or_its_last_release() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let key = ContribKey::Descendant(ProfileId::default());
         let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
@@ -645,7 +640,7 @@ mod tests {
     /// claim's ask binds it; a slot no claim holds never is.
     #[test]
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let key = ContribKey::Descendant(ProfileId::default());
         let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
@@ -665,7 +660,7 @@ mod tests {
     /// an unbound slot owes nothing.
     #[test]
     fn an_overflow_asks_now_where_no_read_would_and_unbinds_the_rest() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let root = tree.ensure_root();
         let [anchored, viewed] =
             ["a", "v"].map(|name| tree.ensure_child(root, name).expect("a live /"));
@@ -690,7 +685,7 @@ mod tests {
     /// reporting its old object gone says nothing of the object the sensor would not watch.
     #[test]
     fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let _ =
             tree.claim(resource, ContribKey::Descendant(ProfileId::default()), ClassSet::CONTENT);
@@ -704,7 +699,7 @@ mod tests {
 
     #[test]
     fn a_stale_slot_owes_nothing() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource = tree.ensure_root();
         assert!(tree.try_reap(resource));
         let key = ContribKey::Anchor(ProfileId::default());
@@ -723,7 +718,7 @@ mod tests {
 
         #[test]
         fn prop_find_round_trip(segment in any_segment()) {
-            let mut tree = Tree::new();
+            let mut tree = Tree::default();
             let root = tree.ensure_root();
             prop_assert!(tree.find(root, &segment).is_none());
             let id = tree.ensure_child(root, &segment).expect("a live /");
@@ -738,7 +733,7 @@ mod tests {
         ) {
             prop_assume!(old_segment != new_segment);
             prop_assume!(old_segment != "sibling" && new_segment != "sibling");
-            let mut tree = Tree::new();
+            let mut tree = Tree::default();
             let parent = tree.ensure_root();
             let _sibling = tree.ensure_child(parent, "sibling").expect("test live parent");
             let old_resource = tree
@@ -755,7 +750,7 @@ mod tests {
         fn prop_path_of_inverse_of_walk(
             segments in proptest::collection::vec(any_segment(), 0..6),
         ) {
-            let mut tree = Tree::new();
+            let mut tree = Tree::default();
             let mut current = tree.ensure_root();
             let mut expected = PathBuf::from("/");
             for segment in &segments {
@@ -783,7 +778,7 @@ mod tests {
             segments.sort();
             segments.dedup();
 
-            let mut tree = Tree::new();
+            let mut tree = Tree::default();
             let parent = tree.ensure_root();
             let _ = tree.claim(
                 parent,
@@ -813,7 +808,7 @@ mod tests {
 
     #[test]
     fn try_reap_refused_with_children() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let parent = tree.ensure_root();
         let _child = tree.ensure_child(parent, "child").expect("test live parent");
         assert!(!tree.try_reap(parent), "parent with child must not reap");
@@ -826,7 +821,7 @@ mod tests {
     /// chain to it, the cascade frees the whole prefix on a single `try_reap` of the leaf.
     #[test]
     fn try_reap_cascades_through_unanchored_ancestors() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let leaf = tree.ensure_path(&tree_path("/a/b"));
         let a = tree.parent(leaf).unwrap();
         let root = tree.parent(a).unwrap();
@@ -843,7 +838,7 @@ mod tests {
     /// The intermediate ancestor shared by the reaped leaf and the surviving sibling stays alive.
     #[test]
     fn try_reap_cascade_halts_at_anchored_ancestor() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let root = tree.ensure_root();
         let mid = tree.ensure_child(root, "mid").expect("test live parent");
         let a = tree.ensure_child(mid, "a").expect("test live parent");
@@ -860,7 +855,7 @@ mod tests {
     /// reap of one claim. The cascade does not fire because the slot itself never becomes empty.
     #[test]
     fn try_reap_refused_with_live_contribution() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let id = tree.ensure_root();
         let _ = tree.claim(id, ContribKey::Anchor(ProfileId::default()), ClassSet::STRUCTURE);
         assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
@@ -869,7 +864,7 @@ mod tests {
 
     #[test]
     fn ancestors_walks_to_root() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let resource0 = tree.ensure_root();
         let resource1 = tree.ensure_child(resource0, "a").expect("test live parent");
         let resource2 = tree.ensure_child(resource1, "b").expect("test live parent");
@@ -881,7 +876,7 @@ mod tests {
 
     #[test]
     fn names_between_lead_down_from_the_ancestor() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let d = tree.ensure_path(&tree_path("/a/b/c/d"));
         let a = tree.ensure_path(&tree_path("/a"));
         assert_eq!(tree.names_between(a, d).as_deref(), Some(&["b", "c", "d"][..]));
@@ -890,7 +885,7 @@ mod tests {
 
     #[test]
     fn names_between_miss_a_slot_outside_the_ancestor_or_gone() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let b = tree.ensure_path(&tree_path("/a/b"));
         let c = tree.ensure_path(&tree_path("/a/c"));
         let a = tree.parent(b).expect("b lies under a");
@@ -903,7 +898,7 @@ mod tests {
 
     #[test]
     fn path_of_returns_none_for_stale_id() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let id = tree.ensure_root();
         assert!(tree.try_reap(id));
         assert!(tree.path_of(id).is_none());
@@ -915,7 +910,7 @@ mod tests {
 
     #[test]
     fn ensure_path_creates_each_slot_from_the_root() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let leaf = tree.ensure_path(&tree_path("/a/b"));
 
         assert_eq!(tree.name(leaf), Some("b"));

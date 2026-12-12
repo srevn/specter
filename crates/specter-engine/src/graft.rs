@@ -302,8 +302,8 @@ mod tests {
     /// mask that hears files (`content`, `metadata`) watches each regular file a read lists, one
     /// that hears listings alone (`structure`) the directories alone.
     fn anchor(events: ClassSet) -> (Tree, ProfileMap, ResourceId, ProfileId) {
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
@@ -503,8 +503,8 @@ mod tests {
         // the slot Boundary, where no install puts a watch. The release gives the per-file
         // contribution back all the same, or it, the slot and its kernel FD would stay for the
         // daemon's lifetime.
-        let mut tree = Tree::new();
-        let mut profiles = ProfileMap::new();
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
         let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);

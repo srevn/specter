@@ -2084,7 +2084,7 @@ mod tests {
         fn profile_listing(
             scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
         ) -> (Tree, Profile, ResourceId, Vec<ResourceId>) {
-            let mut tree = Tree::new();
+            let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
             let root = tree.ensure_child(fs_root, "root").expect("a live /");
             tree.set_kind(root, ResourceKind::Dir);
@@ -2116,7 +2116,7 @@ mod tests {
         /// A Tree under `/` holding `/parentdir/main.rs`, and a Profile anchored at the file, kinded
         /// so as its first read kinds it: hands back the file's slot.
         fn profile_with_file_anchor() -> (Tree, Profile, ResourceId) {
-            let mut tree = Tree::new();
+            let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
             let parent = tree.ensure_child(fs_root, "parentdir").expect("a live /");
             tree.set_kind(parent, ResourceKind::Dir);

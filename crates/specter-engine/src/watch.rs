@@ -722,7 +722,7 @@ mod tests {
 
     /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let fs_root = tree.ensure_root();
         let anchor = tree.ensure_child(fs_root, "anchor").expect("a live /");
         (tree, anchor)

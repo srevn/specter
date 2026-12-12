@@ -371,7 +371,7 @@ mod tests {
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
     fn anchored() -> (Tree, ResourceId) {
-        let mut tree = Tree::new();
+        let mut tree = Tree::default();
         let root = tree.ensure_root();
         let srv = tree.ensure_child(root, "srv").expect("live root");
         (tree, srv)

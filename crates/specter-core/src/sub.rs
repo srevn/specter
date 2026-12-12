@@ -340,11 +340,6 @@ pub struct RemovedSub {
 }
 
 impl SubRegistry {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Insert a Sub and file it in every index; the returned slotmap [`SubId`] is its identity
     /// authority (the Sub carries no `id` field).
     pub fn insert(&mut self, sub: Sub) -> SubId {
@@ -634,7 +629,7 @@ mod tests {
     /// the supplied instant.
     #[test]
     fn record_fired_bumps_count_and_stamps_last_fired() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let sub = reg.insert(declared(profile, "build"));
         let t0 = Instant::now();
@@ -657,7 +652,7 @@ mod tests {
 
     #[test]
     fn registry_at_groups_by_profile() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
 
         let sub1 = reg.insert(declared(profile, "a"));
@@ -672,7 +667,7 @@ mod tests {
 
     #[test]
     fn registry_at_empty_for_unknown_profile() {
-        let reg = SubRegistry::new();
+        let reg = SubRegistry::default();
         assert_eq!(reg.at(ProfileId::default()), []);
     }
 
@@ -681,7 +676,7 @@ mod tests {
     /// authority (a `Sub` carries no `id`).
     #[test]
     fn registry_iter_keys_round_trip_through_get() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let declared_sub = |name: &str| declared(profile, name);
         let a = reg.insert(declared_sub("a"));
@@ -716,7 +711,7 @@ mod tests {
 
     #[test]
     fn find_by_name_returns_some_for_match() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let id = reg.insert(declared(profile, "build"));
         assert_eq!(reg.find_by_name("build"), Some(id));
@@ -724,13 +719,13 @@ mod tests {
 
     #[test]
     fn find_by_name_returns_none_for_absent() {
-        let reg = SubRegistry::new();
+        let reg = SubRegistry::default();
         assert!(reg.find_by_name("missing").is_none());
     }
 
     #[test]
     fn find_by_name_returns_none_after_remove() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let id = reg.insert(declared(profile, "build"));
         let _ = reg.remove(id);
@@ -742,7 +737,7 @@ mod tests {
     /// disjoint by the config validator's `@`-byte reservation, so their indexed union is unique.
     #[test]
     fn by_name_indexes_declared_and_minted_subs() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let declared = reg.insert(declared(profile, "foo"));
         let minted = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
@@ -760,7 +755,7 @@ mod tests {
     /// accounting is symmetric across the two.
     #[test]
     fn remove_clears_by_name_for_minted_sub() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let minted = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
         assert_eq!(reg.find_by_name("p@/tmp/x"), Some(minted));
@@ -775,7 +770,7 @@ mod tests {
 
     #[test]
     fn registry_remove_clears_by_profile_and_drops_empty_bucket() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let sub = reg.insert(declared(profile, "build"));
 
@@ -791,7 +786,7 @@ mod tests {
     /// its detach — and no entry outlives the Subs it holds.
     #[test]
     fn minted_set_follows_insert_and_remove_and_leaves_with_its_template() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let template = reg.insert(template(profile, "disc"));
         let a = reg.insert(minted(profile, "disc@/a", template));
@@ -821,7 +816,7 @@ mod tests {
     #[test]
     fn minted_at_reads_only_the_templates_own_sub_on_a_profile() {
         let (discovery, shared) = (key(1), key(2));
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let alpha = reg.insert(template(discovery, "alpha"));
         let beta = reg.insert(template(discovery, "beta"));
         let _ = reg.insert(declared(shared, "build"));
@@ -876,7 +871,7 @@ mod tests {
     /// history: a program swap changes *what runs*, not what ran.
     #[test]
     fn rebind_replaces_per_sub_fields_and_preserves_the_run_history() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let sub = reg.insert(declared(profile, "build"));
         let fired_at = Instant::now();
@@ -919,7 +914,7 @@ mod tests {
     /// `RebindUnknownSub` diagnostic when it does.
     #[test]
     fn rebind_returns_none_on_stale_sub_id() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let sub = reg.insert(declared(profile, "build"));
         let _ = reg.remove(sub).expect("removed");
@@ -951,7 +946,7 @@ mod tests {
     /// Each line is made once per template lifetime, and making one leaves the other unmade.
     #[test]
     fn narrate_once_makes_each_line_once() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let sub = reg.insert(template(ProfileId::default(), "disc"));
         assert!(reg.narrate_once(sub, MintNarration::FanoutThreshold));
         assert!(!reg.narrate_once(sub, MintNarration::FanoutThreshold));
@@ -964,7 +959,7 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "reached a Spawn Sub"))]
     fn narrate_once_on_a_spawn_sub_is_loud_in_debug_and_makes_no_line() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let plain = reg.insert(declared(ProfileId::default(), "build"));
         assert!(!reg.narrate_once(plain, MintNarration::FanoutThreshold));
     }
@@ -972,7 +967,7 @@ mod tests {
     /// A stale id makes no line, quietly: the template died with its slotmap entry.
     #[test]
     fn narrate_once_makes_no_line_for_a_stale_id() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let sub = reg.insert(template(ProfileId::default(), "disc"));
         let _ = reg.remove(sub).expect("removed");
         assert!(!reg.narrate_once(sub, MintNarration::FanoutThreshold));
@@ -982,7 +977,7 @@ mod tests {
     /// appearance, for good.
     #[test]
     fn close_enumeration_makes_a_miss_an_appearance_for_good() {
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let sub = reg.insert(template(ProfileId::default(), "disc"));
         let miss = |reg: &SubRegistry| reg.get(sub).unwrap().mint_state().unwrap().miss();
         assert_eq!(miss(&reg), MintEntry::Enumerated);
@@ -998,7 +993,7 @@ mod tests {
     #[test]
     fn rebind_of_a_template_reaches_what_it_minted_and_nothing_beside() {
         let (discovery, at_a, at_b) = (key(1), key(2), key(3));
-        let mut reg = SubRegistry::new();
+        let mut reg = SubRegistry::default();
         let disc = reg.insert(template(discovery, "disc"));
         let other = reg.insert(template(discovery, "other"));
         let a = reg.insert(minted(at_a, "disc@/a", disc));
