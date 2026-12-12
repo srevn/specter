@@ -654,6 +654,39 @@ mod tests {
                 None
             );
         }
+
+        /// The ascent hands the fold its names from the ancestor down: an ancestor whose scan
+        /// excludes `b` covers the watch two names below it at `a/b`, and not the one at `b/a`.
+        #[test]
+        fn reads_the_names_from_the_ancestor_down() {
+            let mut tree = Tree::new();
+            let mut profiles = ProfileMap::new();
+            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
+            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
+            let a = child(&mut tree, root, "a", ResourceKind::Dir);
+            let a_b = child(&mut tree, a, "b", ResourceKind::Dir);
+            let b = child(&mut tree, root, "b", ResourceKind::Dir);
+            let b_a = child(&mut tree, b, "a", ResourceKind::Dir);
+            let ancestor = profiles.attach(
+                &mut tree,
+                profile_at(root, SubtreeScan::builder().exclude(glob("b")).build()),
+            );
+            let under_a =
+                profiles.attach(&mut tree, profile_at(a_b, SubtreeScan::builder().build()));
+            let under_b =
+                profiles.attach(&mut tree, profile_at(b_a, SubtreeScan::builder().build()));
+
+            assert_eq!(
+                nearest_covering_ancestor(&tree, &profiles, under_a, &mut ScanPath::default()),
+                Some(ancestor),
+                "`a/b` passes an exclude of `b`",
+            );
+            assert_eq!(
+                nearest_covering_ancestor(&tree, &profiles, under_b, &mut ScanPath::default()),
+                None,
+                "`b/a` lies under the excluded `b`",
+            );
+        }
     }
 
     mod holding_descendants {
