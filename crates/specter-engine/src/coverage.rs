@@ -1,18 +1,17 @@
 //! The coverage relation, its proof-object refinement, and the reconfirm query derived from it.
 //!
-//! [`classify`] walks the segment chain from `profile.resource` (the anchor) down to the candidate
-//! `target`, delegating each prefix's in-scope test to [`specter_core::ScanConfig::accepts`] — the
-//! single source of the scope predicate, shared with the walker — then refines the admitted case by
-//! the shape's recursion edge ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`].
-//! The classification decides whether an `FsEvent` at `R` drives `P`'s burst. [`covers`] is the
-//! boolean projection (`!= Outside`) the chain queries and external consumers keep.
+//! [`classify_chain`] folds the scope predicate over the names from an anchor down to a target —
+//! [`specter_core::ScanConfig::accepts`] at each, the single source of the predicate, shared with
+//! the walker — then refines an admitted directory by the shape's recursion edge
+//! ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`]. The class per-event routing
+//! reads ([`covering_profiles`]) decides whether an `FsEvent` at a slot drives a Profile's burst.
 //!
-//! [`nearest_covering_ancestor`] is the transitive derivation of [`covers`], and
-//! [`holding_descendants`] (via [`chain_reaches`]) is the pure query answering, fresh at each consult
-//! point, "which strict-descendant Profiles that hold their covering ancestors still cover this one?"
-//! — whether there is a first ([`has_holding_descendant`]) is the condition a `Draining` burst is
-//! released on. Evaluating it as a query rather than maintaining it as a counter is what makes it
-//! robust to mid-burst topology moves; the rationale lives on [`holding_descendants`].
+//! [`nearest_covering_ancestor`] reads a class as a cover, and [`holding_descendants`] (via
+//! [`chain_reaches`]) is the pure query answering, fresh at each consult point, "which
+//! strict-descendant Profiles that hold their covering ancestors still cover this one?" — whether
+//! there is a first ([`has_holding_descendant`]) is the condition a `Draining` burst is released
+//! on. Evaluating it as a query rather than maintaining it as a counter is what makes it robust to
+//! mid-burst topology moves; the rationale lives on [`holding_descendants`].
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
@@ -31,12 +30,11 @@ use specter_core::{
 };
 use std::borrow::BorrowMut;
 
-/// Where `target` sits relative to `profile`'s **proof object** — the `(path, attribute)` cells that
+/// Where a target sits relative to a Profile's **proof object** — the `(path, attribute)` cells that
 /// actually fold into `dir_hash` / `leaf_hash` — not merely whether the scope predicate admits it.
 ///
 /// - [`Self::Outside`] — some prefix on the anchor → target chain fails
-///   [`specter_core::ScanConfig::accepts`] (or the chain is stale / doesn't reach the anchor). The
-///   target contributes nothing to this Profile.
+///   [`specter_core::ScanConfig::accepts`]. The target contributes nothing to this Profile.
 /// - [`Self::Boundary`] — admitted at every prefix, but the scan shape does not descend below it.
 ///   **Dir-only by construction**: a covered Dir at depth `d` with `descends_into(d)` false. The
 ///   walker records such a Dir as `DirChild::Uncovered(fs_id)`, so the proof object folds only its
@@ -48,10 +46,10 @@ use std::borrow::BorrowMut;
 ///
 /// Neither the pre-fire target nor the watch a commit asks for reads this classification: both read
 /// what the snapshot listed. The chain queries ([`nearest_covering_ancestor`] / [`chain_reaches`])
-/// deliberately stay on boolean [`covers`]: a minted Profile's anchor sits on the discovery Profile's
-/// terminus slot — `Boundary` for the discovery Profile — and minted bursts gate outer Profiles
-/// *through* the discovery Profile by resolving their chain across exactly that boundary coverage.
-/// Lifting the classification into the chain queries would sever the gate.
+/// deliberately read any class but `Outside` as a cover: a minted Profile's anchor sits on the
+/// discovery Profile's terminus slot — `Boundary` for the discovery Profile — and minted bursts gate
+/// outer Profiles *through* the discovery Profile by resolving their chain across exactly that
+/// boundary coverage. Lifting the classification into the chain queries would sever the gate.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum CoverageClass {
     Outside,
@@ -59,78 +57,22 @@ pub(crate) enum CoverageClass {
     Interior,
 }
 
-/// True iff `profile` would scan `target` given its `ScanConfig` — the boolean projection of
-/// `classify` (`!= Outside`).
-///
-/// The chain queries (`nearest_covering_ancestor` / `chain_reaches`) and cross-crate consumers read
-/// coverage at this granularity.
-#[must_use]
-pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut ScanPath) -> bool {
-    !matches!(classify(profile, target, tree, scratch), CoverageClass::Outside)
-}
-
-/// Classify `target` against `profile`'s proof object — see [`CoverageClass`] for the vocabulary.
-///
-/// The slot is classified as it is now: its kind, an unprobed slot collapsed to File-shape
-/// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
-/// driving (the probe and the target clamp sort out what the slot really is).
-///
-/// **Depth 0** (`target == profile.resource`) is the empty chain, which [`classify_chain`] classes
-/// [`CoverageClass::Interior`].
-///
-/// **Descendants.** Build the cumulative relative path segment-by-segment from `profile.resource`
-/// to `target`, calling `accepts` at each prefix. Intermediate prefixes are typed
-/// [`ResourceKind::Dir`] (the Tree invariant: a non-Dir parent can't have children); the final prefix
-/// tests as the slot's kind. A failure at any prefix short-circuits to [`CoverageClass::Outside`];
-/// an admitted directory then forks `Interior` / `Boundary` on the recursion edge at its own depth
-/// ([`classify_chain`]).
-///
-/// Per-prefix evaluation through the same predicate the walker consumes is what makes
-/// pattern/exclude/depth/hidden semantics co-evolve across the two callers. Drift is structurally
-/// impossible only because both also measure from the same origin: this builds each prefix's
-/// `relative` from the anchor, and the walker measures every dirent from the anchor shipped on
-/// `ProbeRequest::Subtree`'s `anchor_path` — same predicate body, same basis. A walker measuring
-/// `relative` from a deeper recursion root would silently diverge here.
-///
-/// Returns [`CoverageClass::Outside`] if `target` is not on the descendant chain of
-/// `profile.resource` (sibling, ancestor, or unrelated subtree), or if any node along the chain is
-/// stale (its `ResourceId` no longer names a live slot).
-#[must_use]
-pub(crate) fn classify(
-    profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut ScanPath,
-) -> CoverageClass {
-    let anchor = profile.resource();
-    let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
-
-    // Walk target → ancestor chain to anchor, collecting segments in target-to-root order — the order
-    // [`classify_chain`] consumes. Inline cap of 8 covers typical source-tree depths from a workspace
-    // anchor (`src/foo/bar/baz/qux/file.rs` is 6 deep); cap 4 spilled on every such path.
-    //
-    // Termination relies on the `Tree` acyclicity invariant: each `parent()` step strictly ascends,
-    // so the walk reaches `anchor` or bottoms out at a root (`None`) in at most `depth(target)`
-    // steps. Intentionally not depth-bounded — a defensive cap here would mask a real
-    // `Tree`-construction cycle bug instead of surfacing it.
-    let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut current = target;
-    while current != anchor {
-        let (Some(parent), Some(name)) = (tree.parent(current), tree.name(current)) else {
-            return CoverageClass::Outside;
-        };
-        segments.push(name);
-        current = parent;
-    }
-    classify_chain(profile.config(), &segments, target_kind, scratch)
-}
-
 /// Fold the admission predicate over one anchor → target segment chain, then refine the admitted
-/// case by the recursion edge — the classification kernel shared by [`classify`],
-/// [`covering_profiles`], and [`nearest_covering_ancestor`]. The chain is **target-to-root order**
-/// (the natural order an upward Tree walk collects; the fold iterates it reversed). The empty chain
-/// is the anchor itself: the fold reads no name, and every shape descends into depth 0, so it is
+/// case by the recursion edge — the classification [`covering_profiles`] and
+/// [`nearest_covering_ancestor`] share. The chain is **target-to-root order** (the natural order an
+/// upward Tree walk collects; the fold iterates it reversed). The empty chain is the anchor itself:
+/// the fold reads no name, and every shape descends into depth 0, so it is
 /// [`CoverageClass::Interior`].
 ///
 /// Intermediate prefixes test as [`ResourceKind::Dir`] (the Tree invariant: a non-Dir parent has no
 /// children); the final prefix — the deepest segment, `segments[0]` — tests as `target_kind`.
+///
+/// Per-prefix evaluation through the same predicate the walker consumes is what makes
+/// pattern/exclude/depth/hidden semantics co-evolve across the walker and coverage. Drift is
+/// structurally impossible only because both also measure from the same origin: this builds each
+/// prefix's `relative` from the anchor, and the walker measures every dirent from the anchor shipped
+/// on `ProbeRequest::Subtree`'s `anchor_path` — same predicate body, same basis. A walker measuring
+/// `relative` from a deeper recursion root would silently diverge here.
 fn classify_chain(
     config: &ScanConfig, segments: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
 ) -> CoverageClass {
@@ -162,8 +104,8 @@ fn classify_chain(
     }
 }
 
-/// Resolve the nearest covering ancestor Profile of `child` — the derivation companion to [`covers`],
-/// and the **query core** of a `Draining` burst's release.
+/// Resolve the nearest covering ancestor Profile of `child` — the **query core** of a `Draining`
+/// burst's release.
 ///
 /// Walks Resource ancestors of `child.resource`; at each ancestor Resource, picks the smallest
 /// covering [`ProfileId`] for a deterministic tie-break. Returns `None` for root Profiles whose
@@ -195,8 +137,7 @@ pub(crate) fn nearest_covering_ancestor(
     tree: &Tree, profiles: &ProfileMap, child: ProfileId, scratch: &mut ScanPath,
 ) -> Option<ProfileId> {
     let anchor = profiles.get(child)?.resource();
-    // Live observation is the only kind authority on this path — the same `kind_or_file` collapse
-    // `covers` applies (see `classify`'s kind-authority contract).
+    // The anchor's kind as routing reads a target's (`covering_profiles`).
     let target_kind = tree.get(anchor).map_or(ResourceKind::File, Resource::kind_or_file);
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut current = anchor;
@@ -224,12 +165,14 @@ pub(crate) fn nearest_covering_ancestor(
     }
 }
 
-/// Walk `target` and its strict ancestors looking for Profiles whose [`classify`] is not `Outside`
-/// for `target`, pairing each with its [`CoverageClass`] — the per-Profile class feeds the routing
+/// Walk `target` and its strict ancestors looking for Profiles whose class of `target` is not
+/// `Outside`, pairing each with its [`CoverageClass`] — the per-Profile class feeds the routing
 /// guard's proof-relevance fork (the same slot can be `Interior` for one Profile and `Boundary` for
-/// a co-located other). Returns matches in encounter order. `pub(crate)` — the sole caller is
-/// `Engine::on_fs_event`; a coverage derivation co-located with [`covers`] /
-/// [`nearest_covering_ancestor`].
+/// a co-located other). Returns matches in encounter order.
+///
+/// `target` is classified as it is now: its kind, an unprobed slot collapsed to File-shape
+/// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
+/// driving (the probe and the target clamp sort out what the slot really is).
 ///
 /// **Pending and Parked Profiles are filtered at the source — load-bearing routing policy, not
 /// belt-and-braces.** Neither holds an anchor-side `watch_demand` of its own (a Pending descent's
@@ -254,7 +197,8 @@ pub(crate) fn covering_profiles(
     // per Profile. This is the per-event routing entry, where the per-candidate re-walk would be
     // quadratic in depth on co-covered trees. No dedup pass is needed: a Profile is anchored at
     // exactly one Resource and the strict ascent visits each Resource once, so a ProfileId cannot
-    // repeat across the walk.
+    // repeat across the walk. Inline for 8 names: a source tree's depth below a workspace anchor
+    // (`src/foo/bar/baz/qux/file.rs` is 6 deep); 4 spilled on every such path.
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut anchor = target;
     loop {
@@ -287,8 +231,8 @@ pub(crate) fn covering_profiles(
 /// borrowed where it keeps one, or owned by the iterator.
 ///
 /// A derived, never-cached query over the *transitive nearest-covering-ancestor chain* — **not**
-/// the raw Tree subtree and **not** a single direct [`covers`] test (`covers` is not transitive: an
-/// intermediate broader Profile keeps a deeper one on `ancestor`'s chain even where `ancestor`'s
+/// the raw Tree subtree and **not** whether `ancestor` covers it directly (a cover is not transitive:
+/// an intermediate broader Profile keeps a deeper one on `ancestor`'s chain even where `ancestor`'s
 /// own `max_depth`/`pattern` would exclude it). Evaluated fresh at each consult point, never
 /// accumulated, so no mid-burst topology move can desynchronise it.
 ///
@@ -296,19 +240,18 @@ pub(crate) fn covering_profiles(
 /// ([`ProfileMap::iter`]), keeps each candidate that holds, then tests **strict** Tree-descendancy
 /// of its anchor under `ancestor.resource` by an upward parent walk ([`Tree::ancestors`], which
 /// starts above the candidate's own anchor). The strict test fails for `ancestor` itself and for
-/// any co-anchor Profile sharing its slot — matching the old refcount never self-counting. Strict
-/// descendancy is a sound superset of `{D : ancestor ∈ chain(D)}` (every
-/// [`nearest_covering_ancestor`] hop is a strict Resource-ancestor move, so a contributing
-/// `D.resource` is necessarily a Tree-descendant of `ancestor.resource`); [`chain_reaches`] is the
-/// exact filter, each witness yielded as it is found.
+/// any co-anchor Profile sharing its slot. Strict descendancy is a sound superset of `{D : ancestor
+/// ∈ chain(D)}` (every [`nearest_covering_ancestor`] hop is a strict Resource-ancestor move, so a
+/// contributing `D.resource` is necessarily a Tree-descendant of `ancestor.resource`);
+/// [`chain_reaches`] is the exact filter, each witness yielded as it is found.
 ///
 /// Profile-major (`O(profiles × depth)`), not subtree-major (`O(covered slots)`): this consult is
-/// hot — `Engine::conclude` runs it on **every** natural fire — and a Tree-subtree walk visited every
-/// covered Resource slot beneath the anchor (with `has_per_file_fds`, every covered *file* slot)
-/// even when no Profile sat below. The query is existential, so the changed iteration order is
-/// unobservable, and freshness — the load-bearing property — is untouched. With the superset producer
-/// now `O(depth)`, [`chain_reaches`] re-deriving [`nearest_covering_ancestor`] per hop is the
-/// dominant per-witness cost; fine at Profile cardinalities.
+/// hot — `Engine::conclude` runs it on **every** natural fire — and a walk of the Tree's subtree
+/// would visit every covered Resource slot beneath the anchor (with `has_per_file_fds`, every covered
+/// *file* slot) even where no Profile sits below. The query is existential, so its iteration order
+/// is unobservable. With the superset producer `O(depth)`, [`chain_reaches`] re-deriving
+/// [`nearest_covering_ancestor`] per hop is the dominant per-witness cost; fine at Profile
+/// cardinalities.
 ///
 /// A pattern's own burst holds no one, for it runs no command; [`chain_reaches`] stays
 /// shape-agnostic, so a mid-burst **minted** descendant still holds the outer ancestor, resolving
@@ -376,9 +319,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// The subtree `Profile` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`,
-    /// unclassified kind; a chain's is [`anchor_chain`]'s. Coverage is a pure function of `(resource,
-    /// config)`; the other identity axes are held constant so every test reads as a config-shape
-    /// variation.
+    /// unclassified kind. Coverage is a pure function of `(resource, config)`; the other identity
+    /// axes are held constant so every test reads as a config-shape variation.
     fn profile_with(resource: ResourceId, scan: SubtreeScan, max_settle: Duration) -> Profile {
         Profile::new(resource, ProfileIdentity::new(scan, max_settle, NO_EVENTS), None)
     }
@@ -397,502 +339,166 @@ mod tests {
         resource
     }
 
-    /// A Profile under `builder`'s scan, anchored at the directory `/<segment>`. The caller owns
-    /// the Tree, and the slots it makes under the anchor.
-    fn anchor(
-        tree: &mut Tree, segment: &str, builder: SubtreeScanBuilder,
-    ) -> (ResourceId, Profile) {
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let resource = child(tree, fs_root, segment, ResourceKind::Dir);
-        (resource, profile_at(resource, builder.build()))
-    }
-
     fn glob(source: &str) -> GlobPattern {
         GlobPattern::compile(source).expect("test glob compiles")
     }
 
-    #[test]
-    fn target_equals_anchor_dir_is_covered() {
-        let mut tree = Tree::new();
-        let (anchor, profile) = anchor(&mut tree, "root", SubtreeScan::builder());
-        assert!(covers(&profile, anchor, &tree, &mut ScanPath::default()));
-    }
+    /// The fold's rules over values: a scan and the names below an anchor, with no `Tree` and no
+    /// `Profile`. A scope predicate's own arms are `core/scan.rs`'s grid's.
+    mod classify_chain {
+        use super::*;
+        use specter_core::PatternSpec;
+        use std::sync::Arc;
 
-    #[test]
-    fn target_equals_anchor_file_is_covered_no_pattern() {
-        let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let resource = child(&mut tree, fs_root, "log.txt", ResourceKind::File);
-        let profile =
-            profile_at(resource, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert!(covers(&profile, resource, &tree, &mut ScanPath::default()));
-    }
+        /// The class `config` gives the entry of `kind` at `relative` below its anchor (`""`, the
+        /// anchor itself), its names handed as an ascent collects them: the target's first.
+        fn class(config: &ScanConfig, relative: &str, kind: ResourceKind) -> CoverageClass {
+            let segments: SmallVec<[&str; 8]> = relative.rsplit_terminator('/').collect();
+            classify_chain(config, &segments, kind, &mut ScanPath::default())
+        }
 
-    #[test]
-    fn target_equals_anchor_file_is_covered_with_pattern() {
-        // Depth-0 bypasses the pattern check. The user anchored here; the file is part of the
-        // Profile's scope by construction.
-        let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let resource = child(&mut tree, fs_root, "log.txt", ResourceKind::File);
-        let profile = profile_at(
-            resource,
-            SubtreeScan::builder().pattern(glob("*.rs")).max_depth(NonZeroU32::new(1)).build(),
-        );
-        assert!(covers(&profile, resource, &tree, &mut ScanPath::default()));
-    }
+        /// The scan `builder` builds.
+        fn subtree(builder: SubtreeScanBuilder) -> ScanConfig {
+            builder.build().into()
+        }
 
-    #[test]
-    fn target_outside_anchor_subtree_is_uncovered() {
-        let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let (_anchor, profile) = anchor(&mut tree, "root", SubtreeScan::builder());
-        let sibling = child(&mut tree, fs_root, "sibling", ResourceKind::Dir);
-        assert!(!covers(&profile, sibling, &tree, &mut ScanPath::default()));
-    }
+        /// The chain `pattern` parses to, anchored at the pattern's literal prefix.
+        fn chain(pattern: &str) -> ScanConfig {
+            ScanConfig::MatchChain(Arc::new(
+                PatternSpec::parse(pattern).expect("test pattern parses"),
+            ))
+        }
 
-    #[test]
-    fn ancestor_is_uncovered() {
-        // covers(P, R) when R is an ancestor of P.resource — not on the descendant chain, returns
-        // false.
-        let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let parent = child(&mut tree, fs_root, "parent", ResourceKind::Dir);
-        let anchor = child(&mut tree, parent, "anchor", ResourceKind::Dir);
-        let profile = profile_at(anchor, SubtreeScan::builder().build());
-        assert!(!covers(&profile, parent, &tree, &mut ScanPath::default()));
-    }
+        /// No name is read and every shape descends into depth 0, so the anchor is `Interior`
+        /// whatever its kind, under a scan as narrow as one level of `.rs` files and under a chain.
+        #[test]
+        fn the_anchor_is_interior_under_every_shape() {
+            let narrowest =
+                subtree(SubtreeScan::builder().pattern(glob("*.rs")).max_depth(NonZeroU32::new(1)));
+            for config in [narrowest, chain("/srv/*/log")] {
+                for kind in [ResourceKind::Dir, ResourceKind::File] {
+                    assert_eq!(
+                        class(&config, "", kind),
+                        CoverageClass::Interior,
+                        "{kind:?} under {config:?}"
+                    );
+                }
+            }
+        }
 
-    #[test]
-    fn recursive_true_covers_deep_descendants() {
-        let mut tree = Tree::new();
-        let (root, profile) = anchor(&mut tree, "root", SubtreeScan::builder());
-        let a = child(&mut tree, root, "a", ResourceKind::Dir);
-        let b = child(&mut tree, a, "b", ResourceKind::Dir);
-        let c = child(&mut tree, b, "c.rs", ResourceKind::File);
-        assert!(covers(&profile, a, &tree, &mut ScanPath::default()));
-        assert!(covers(&profile, b, &tree, &mut ScanPath::default()));
-        assert!(covers(&profile, c, &tree, &mut ScanPath::default()));
-    }
+        /// Every name from the anchor down is read, so an exclude of a directory, or a hidden name,
+        /// holds for all that lies under it — and past a name it admits.
+        #[test]
+        fn a_name_refused_above_the_target_refuses_it() {
+            let without_a = subtree(SubtreeScan::builder().exclude(glob("a")));
+            assert_eq!(class(&without_a, "a/b.rs", ResourceKind::File), CoverageClass::Outside);
+            assert_eq!(class(&without_a, "b/a.rs", ResourceKind::File), CoverageClass::Interior);
 
-    #[test]
-    fn recursive_false_covers_depth_one_only() {
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
-        let a = child(&mut tree, root, "a", ResourceKind::Dir);
-        let b = child(&mut tree, a, "b.rs", ResourceKind::File);
-        assert!(covers(&profile, a, &tree, &mut ScanPath::default()));
-        assert!(!covers(&profile, b, &tree, &mut ScanPath::default()));
-    }
+            let visible = subtree(SubtreeScan::builder());
+            assert_eq!(
+                class(&visible, ".hidden/leaf.rs", ResourceKind::File),
+                CoverageClass::Outside
+            );
+            assert_eq!(class(&visible, "src/.secret", ResourceKind::Dir), CoverageClass::Outside);
+            assert_eq!(class(&visible, "src/leaf.rs", ResourceKind::File), CoverageClass::Interior);
+        }
 
-    #[test]
-    fn max_depth_caps_descent() {
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(2)));
-        let a = child(&mut tree, root, "a", ResourceKind::Dir);
-        let b = child(&mut tree, a, "b", ResourceKind::Dir);
-        let c = child(&mut tree, b, "c", ResourceKind::Dir);
-        assert!(covers(&profile, a, &tree, &mut ScanPath::default())); // depth 1
-        assert!(covers(&profile, b, &tree, &mut ScanPath::default())); // depth 2
-        assert!(!covers(&profile, c, &tree, &mut ScanPath::default())); // depth 3 > max
-    }
+        /// A name above the target is read as a directory and the target as its own kind: a file
+        /// pattern passes the directories a file lies under, and a chain's file terminus the
+        /// positions above it.
+        #[test]
+        fn a_name_above_the_target_is_read_as_a_directory() {
+            let sources = subtree(SubtreeScan::builder().pattern(glob("src/**/*.rs")));
+            assert_eq!(class(&sources, "src/lib.rs", ResourceKind::File), CoverageClass::Interior);
+            assert_eq!(
+                class(&sources, "lib.rs", ResourceKind::File),
+                CoverageClass::Outside,
+                "the pattern reads a file's whole path",
+            );
 
-    #[test]
-    fn exclude_segment_pattern_drops_at_depth_one() {
-        // "target" excludes the `target` directory at depth 1.
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().exclude(glob("target")));
-        let target = child(&mut tree, root, "target", ResourceKind::Dir);
-        let other = child(&mut tree, root, "src", ResourceKind::Dir);
-        assert!(!covers(&profile, target, &tree, &mut ScanPath::default()));
-        assert!(covers(&profile, other, &tree, &mut ScanPath::default()));
-    }
+            let rust = subtree(SubtreeScan::builder().pattern(glob("*.rs")));
+            assert_eq!(
+                class(&rust, "src/foo/deeper.rs", ResourceKind::File),
+                CoverageClass::Interior,
+                "the glob's `*` crosses a `/`",
+            );
 
-    #[test]
-    fn exclude_recursive_pattern_drops_at_depth_two() {
-        // "target/**" excludes target/foo at depth 2.
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().exclude(glob("target/**")));
-        let target = child(&mut tree, root, "target", ResourceKind::Dir);
-        let foo = child(&mut tree, target, "foo", ResourceKind::Dir);
-        assert!(!covers(&profile, foo, &tree, &mut ScanPath::default()));
-    }
+            let logs = chain("/srv/*/*.log");
+            assert_eq!(class(&logs, "app1/x.log", ResourceKind::File), CoverageClass::Interior);
+            assert_eq!(class(&logs, "app1/x.txt", ResourceKind::File), CoverageClass::Outside);
+        }
 
-    #[test]
-    fn pattern_matches_file_extension() {
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("*.rs")));
-        let lib_rs = child(&mut tree, root, "lib.rs", ResourceKind::File);
-        let lib_c = child(&mut tree, root, "lib.c", ResourceKind::File);
-        assert!(covers(&profile, lib_rs, &tree, &mut ScanPath::default()));
-        assert!(!covers(&profile, lib_c, &tree, &mut ScanPath::default()));
-    }
+        /// The names are read from the anchor down: each prefix is the path from the anchor, as an
+        /// exclude and a chain's positions match it.
+        #[test]
+        fn the_names_are_read_from_the_anchor_down() {
+            let under_target = subtree(SubtreeScan::builder().exclude(glob("target/**")));
+            assert_eq!(
+                class(&under_target, "target", ResourceKind::Dir),
+                CoverageClass::Interior,
+                "`target/**` matches what lies under `target`, not `target` itself",
+            );
+            assert_eq!(
+                class(&under_target, "target/foo", ResourceKind::Dir),
+                CoverageClass::Outside
+            );
 
-    #[test]
-    fn pattern_bypasses_directories() {
-        // dirs are always covered (we descend through them) regardless of the file pattern.
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("*.rs")));
-        let src = child(&mut tree, root, "src", ResourceKind::Dir);
-        assert!(covers(&profile, src, &tree, &mut ScanPath::default()));
-    }
+            let logs = chain("/srv/*/data/*/log");
+            assert_eq!(
+                class(&logs, "app1/data/box1/log", ResourceKind::Dir),
+                CoverageClass::Boundary
+            );
+            assert_eq!(class(&logs, "app1/etc", ResourceKind::Dir), CoverageClass::Outside);
+        }
 
-    #[test]
-    fn pattern_matches_full_relative_path_for_files() {
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("src/**/*.rs")));
-        let src = child(&mut tree, root, "src", ResourceKind::Dir);
-        let lib = child(&mut tree, src, "lib.rs", ResourceKind::File);
-        let other = child(&mut tree, root, "other.rs", ResourceKind::File);
-        assert!(covers(&profile, lib, &tree, &mut ScanPath::default()));
-        // `other.rs` lives directly under root and doesn't match `src/**/*.rs`.
-        assert!(!covers(&profile, other, &tree, &mut ScanPath::default()));
-    }
+        /// An admitted directory is a boundary where its shape stops descending, and what lies under
+        /// it is outside; a file is its own proof wherever it is admitted.
+        #[test]
+        fn a_directory_is_a_boundary_where_its_shape_stops_descending() {
+            let unbounded = subtree(SubtreeScan::builder());
+            assert_eq!(class(&unbounded, "a/b/c", ResourceKind::Dir), CoverageClass::Interior);
 
-    #[test]
-    fn stale_resource_id_returns_false() {
-        let mut tree = Tree::new();
-        let (root, profile) = anchor(&mut tree, "root", SubtreeScan::builder());
-        // Build a Resource then drop it via reap so the id is stale.
-        let temp = child(&mut tree, root, "ghost", ResourceKind::Dir);
-        // Nothing holds `temp` — no child, no Profile, no claim — so it reaps.
-        assert!(tree.try_reap(temp));
-        assert!(tree.get(temp).is_none());
-        assert!(!covers(&profile, temp, &tree, &mut ScanPath::default()));
-    }
+            let one_deep = subtree(SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
+            assert_eq!(class(&one_deep, "sub", ResourceKind::Dir), CoverageClass::Boundary);
+            assert_eq!(class(&one_deep, "f.rs", ResourceKind::File), CoverageClass::Interior);
+            assert_eq!(class(&one_deep, "sub/deep", ResourceKind::Dir), CoverageClass::Outside);
 
-    #[test]
-    fn exclude_short_circuits_descendants() {
-        // Excluding `a` also rejects `a/b`, since the cumulative path matches at depth 1 already (a
-        // Path's glob matcher is checked progressively).
-        let mut tree = Tree::new();
-        let (root, profile) = anchor(&mut tree, "root", SubtreeScan::builder().exclude(glob("a")));
-        let a = child(&mut tree, root, "a", ResourceKind::Dir);
-        let b = child(&mut tree, a, "b.rs", ResourceKind::File);
-        assert!(!covers(&profile, a, &tree, &mut ScanPath::default()));
-        assert!(!covers(&profile, b, &tree, &mut ScanPath::default()));
-    }
+            let two_deep = subtree(SubtreeScan::builder().max_depth(NonZeroU32::new(2)));
+            assert_eq!(class(&two_deep, "d1", ResourceKind::Dir), CoverageClass::Interior);
+            assert_eq!(class(&two_deep, "d1/d2", ResourceKind::Dir), CoverageClass::Boundary);
 
-    #[test]
-    fn star_pattern_descends_through_directories() {
-        // globset's `*` does NOT respect `/` — `*.rs` is "any path ending in `.rs`," not
-        // basename-only. Pin the semantic so a future glob-engine swap surfaces the deviation as a
-        // test failure rather than a silent change in user-visible coverage.
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("*.rs")));
-        // Top-level .rs file matches.
-        let lib = child(&mut tree, root, "lib.rs", ResourceKind::File);
-        // Deep .rs file also matches — `*` is path-blind.
-        let src = child(&mut tree, root, "src", ResourceKind::Dir);
-        let deep = child(&mut tree, src, "deep.rs", ResourceKind::File);
-        let deeper_dir = child(&mut tree, src, "foo", ResourceKind::Dir);
-        let deepest = child(&mut tree, deeper_dir, "deeper.rs", ResourceKind::File);
-        assert!(covers(&profile, lib, &tree, &mut ScanPath::default()));
-        assert!(covers(&profile, deep, &tree, &mut ScanPath::default()));
-        assert!(covers(&profile, deepest, &tree, &mut ScanPath::default()));
-    }
-
-    #[test]
-    fn pattern_applies_to_unprobed_kind_targets() {
-        // An FsEvent on a descendant whose kind hasn't been classified yet (Resource::kind() == None)
-        // must still be filtered by the user's pattern: `kind_or_file()` reads an unprobed slot as
-        // File-shape.
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().pattern(glob("*.rs")));
-        // Made with no kind: it stays the unprobed placeholder, `ResourceKind::Unknown`.
-        let unprobed =
-            tree.ensure_child(root, "lib.c", ResourceRole::User).expect("test live parent");
-        assert!(tree.get(unprobed).unwrap().kind().is_none());
-        // Pattern is `*.rs`; lib.c does not match. Unprobed must still be filtered out.
-        assert!(!covers(&profile, unprobed, &tree, &mut ScanPath::default()));
-    }
-
-    #[test]
-    fn double_star_exclude_does_not_match_directory_itself() {
-        // `target/**` matches `target/foo` but not `target` literally. The directory itself remains
-        // covered; only its contents are excluded. Surprises users coming from gitignore (where
-        // `target/` excludes the directory and contents); pinned here so the contrast is explicit.
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().exclude(glob("target/**")));
-        let target = child(&mut tree, root, "target", ResourceKind::Dir);
-        let inside = child(&mut tree, target, "foo", ResourceKind::Dir);
-        assert!(
-            covers(&profile, target, &tree, &mut ScanPath::default()),
-            "`target/**` does not match `target` literally — the directory \
-             itself stays covered",
-        );
-        assert!(
-            !covers(&profile, inside, &tree, &mut ScanPath::default()),
-            "`target/foo` matches `target/**` — contents excluded",
-        );
-    }
-
-    /// Load-bearing regression pin for the predicate unification. Pre-fix, `covers` reimplemented
-    /// its own filter and missed the `hidden` gate — an FS event at a `.hidden` descendant drove
-    /// the parent Profile's burst even when the walker had filtered the dirent out of the snapshot.
-    /// Multi-Profile setups with mixed `hidden` settings ended up with spurious wake-ups + spurious
-    /// watch contributions. After the migration both consumers share `ScanConfig::accepts`, so
-    /// `hidden=false` rejects the segment at every depth.
-    ///
-    /// The basename test is per-segment by construction (the predicate is called at every prefix on
-    /// the chain anchor → target). Both "hidden at depth 1" and "hidden at depth 2" are exercised
-    /// here because they hit different short-circuit arms of the chain walker: a depth-1 hidden
-    /// segment rejects at the first iteration; a depth-2 case proves the cumulative-path walk doesn't
-    /// lose the gate when a non-hidden depth-1 segment precedes it.
-    #[test]
-    fn covers_rejects_hidden_segments_when_hidden_false() {
-        let mut tree = Tree::new();
-        let (root, profile) = anchor(&mut tree, "root", SubtreeScan::builder());
-        let hidden_dir = child(&mut tree, root, ".hidden", ResourceKind::Dir);
-        let inside_hidden = child(&mut tree, hidden_dir, "leaf.rs", ResourceKind::File);
-        let sub = child(&mut tree, root, "src", ResourceKind::Dir);
-        let hidden_under_sub = child(&mut tree, sub, ".secret", ResourceKind::Dir);
-
-        assert!(
-            !covers(&profile, hidden_dir, &tree, &mut ScanPath::default()),
-            "depth-1 hidden segment must be rejected"
-        );
-        assert!(
-            !covers(&profile, inside_hidden, &tree, &mut ScanPath::default()),
-            "descendant of a hidden segment is also out of scope"
-        );
-        assert!(
-            covers(&profile, sub, &tree, &mut ScanPath::default()),
-            "sanity: a non-hidden sibling stays covered"
-        );
-        assert!(
-            !covers(&profile, hidden_under_sub, &tree, &mut ScanPath::default()),
-            "depth-2 hidden segment must be rejected — the per-segment \
-             basename test reaches every prefix"
-        );
-    }
-
-    // ===== classify (CoverageClass) =====
-    //
-    // The three-way proof-object refinement consumed by event routing, watch installation, and the
-    // pre-fire clamp. These pin the classification's load-bearing distinctions: Boundary is Dir-only
-    // (a covered Leaf at the same depth is Interior — its `leaf_hash` is in the proof object), the
-    // anchor is Interior unconditionally, and the unprobed File-shape collapse lands on Interior.
-    // The admission walk itself (pattern / exclude / hidden / depth arms) is pinned by the `covers`
-    // grid above — `covers` is `classify != Outside`, so those tests already exercise the shared
-    // body.
-
-    #[test]
-    fn classify_recursive_false_forks_boundary_dir_from_interior_leaf_at_depth_one() {
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
-        let dir = child(&mut tree, root, "sub", ResourceKind::Dir);
-        let file = child(&mut tree, root, "f.rs", ResourceKind::File);
-        let deep = child(&mut tree, dir, "deep", ResourceKind::Dir);
-
-        let mut scratch = ScanPath::default();
-        assert_eq!(
-            classify(&profile, dir, &tree, &mut scratch),
-            CoverageClass::Boundary,
-            "covered depth-1 Dir under recursive=false is not descended into",
-        );
-        assert_eq!(
-            classify(&profile, file, &tree, &mut scratch),
-            CoverageClass::Interior,
-            "a covered Leaf at the same depth is Interior — leaf_hash is in the proof object",
-        );
-        assert_eq!(
-            classify(&profile, deep, &tree, &mut scratch),
-            CoverageClass::Outside,
-            "the boundary's interior is Outside, not Boundary",
-        );
-    }
-
-    #[test]
-    fn classify_max_depth_rim_dir_is_boundary_interior_above() {
-        let mut tree = Tree::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(2)));
-        let d1 = child(&mut tree, root, "d1", ResourceKind::Dir);
-        let d2 = child(&mut tree, d1, "d2", ResourceKind::Dir);
-        let file = child(&mut tree, d1, "f.rs", ResourceKind::File);
-
-        let mut scratch = ScanPath::default();
-        assert_eq!(
-            classify(&profile, d1, &tree, &mut scratch),
-            CoverageClass::Interior,
-            "depth 1 < max_depth: the shape descends into it",
-        );
-        assert_eq!(
-            classify(&profile, d2, &tree, &mut scratch),
-            CoverageClass::Boundary,
-            "the max_depth rim Dir is admitted but not descended into",
-        );
-        assert_eq!(
-            classify(&profile, file, &tree, &mut scratch),
-            CoverageClass::Interior,
-            "a File on the rim depth is Interior",
-        );
-    }
-
-    #[test]
-    fn classify_anchor_is_interior_unconditionally() {
-        // recursive=false would make any non-anchor Dir at this position a Boundary; depth 0 bypasses
-        // the recursion edge entirely. Same for a File anchor.
-        let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
-        assert_eq!(
-            classify(&profile, root, &tree, &mut ScanPath::default()),
-            CoverageClass::Interior
-        );
-        let file = child(&mut tree, fs_root, "log.txt", ResourceKind::File);
-        let file_profile =
-            profile_at(file, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build());
-        assert_eq!(
-            classify(&file_profile, file, &tree, &mut ScanPath::default()),
-            CoverageClass::Interior
-        );
+            let logs = chain("/srv/*/log");
+            assert_eq!(class(&logs, "app1", ResourceKind::Dir), CoverageClass::Interior);
+            assert_eq!(
+                class(&logs, "app1/log", ResourceKind::Dir),
+                CoverageClass::Boundary,
+                "a matched directory is not explored",
+            );
+            assert_eq!(
+                class(&logs, "app1/log/below", ResourceKind::Dir),
+                CoverageClass::Outside,
+                "nothing below a terminus is the chain's: a minted watch owns it",
+            );
+        }
     }
 
     #[test]
     fn covering_profiles_collapses_unprobed_slot_to_interior() {
-        // The routing surface reads the slot live (`kind_or_file`): an unprobed slot (kind None)
-        // collapses to File-shape, so a slot that *would* be Boundary if it turned out to be a Dir
-        // routes as Interior — deliberately conservative toward driving; the probe and the target
-        // clamp sort out what the slot really is.
+        // An unprobed slot under a scan one level deep: a boundary were it known for a directory,
+        // it routes as a file.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let (root, profile) =
-            anchor(&mut tree, "root", SubtreeScan::builder().max_depth(NonZeroU32::new(1)));
-        let profile = profiles.attach(&mut tree, profile);
+        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
+        let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
+        let profile = profiles.attach(
+            &mut tree,
+            profile_at(root, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()),
+        );
         let unprobed =
             tree.ensure_child(root, "sub", ResourceRole::User).expect("test live parent");
         assert!(tree.get(unprobed).unwrap().kind().is_none());
         let got = covering_profiles(&tree, &profiles, unprobed, &mut ScanPath::default());
         assert_eq!(got.as_slice(), &[(profile, CoverageClass::Interior)]);
-    }
-
-    // ===== positional covers (MatchChain) =====
-    //
-    // `covers` reuses its chain walk unchanged — the positional shape only swaps the per-prefix
-    // predicate. These pin the covers-specific compositions (cumulative-`relative` depth feeding
-    // `matches_at`; the final prefix's `kind_or_file` collapse meeting the kinded chain rule); the
-    // predicate arms themselves are the `scan` grid's.
-
-    use specter_core::PatternSpec;
-    use std::sync::Arc;
-
-    /// A Profile whose scan shape is the positional chain parsed from `pattern`, anchored at the
-    /// directory `/<segment>`: the pattern's literal prefix by convention, which `covers` never
-    /// re-derives (it measures depths from `profile.resource`).
-    fn anchor_chain(tree: &mut Tree, segment: &str, pattern: &str) -> (ResourceId, Profile) {
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let resource = child(tree, fs_root, segment, ResourceKind::Dir);
-        let pattern = Arc::new(PatternSpec::parse(pattern).expect("test pattern parses"));
-        (resource, Profile::new(resource, ProfileIdentity::discovery(pattern), None))
-    }
-
-    #[test]
-    fn match_chain_covers_chain_prefixes_and_stops_below_terminus() {
-        // `/srv/*/data/*/log`, anchored at `/srv` (terminus depth 4). Every matching chain prefix
-        // is covered; the slot below the terminus is not — discovery never covers below a terminus,
-        // so a minted Profile owns that subtree without overlap; and a non-matching sibling rejects
-        // at its position.
-        let mut tree = Tree::new();
-        let (root, profile) = anchor_chain(&mut tree, "srv", "/srv/*/data/*/log");
-        let app1 = child(&mut tree, root, "app1", ResourceKind::Dir);
-        let data = child(&mut tree, app1, "data", ResourceKind::Dir);
-        let box1 = child(&mut tree, data, "box1", ResourceKind::Dir);
-        let log = child(&mut tree, box1, "log", ResourceKind::Dir);
-        let below = child(&mut tree, log, "below", ResourceKind::Dir);
-        let etc = child(&mut tree, app1, "etc", ResourceKind::Dir);
-
-        let mut scratch = ScanPath::default();
-        assert!(covers(&profile, app1, &tree, &mut scratch));
-        assert!(covers(&profile, data, &tree, &mut scratch));
-        assert!(covers(&profile, box1, &tree, &mut scratch));
-        assert!(covers(&profile, log, &tree, &mut scratch), "a Dir terminus is covered");
-        assert!(
-            !covers(&profile, below, &tree, &mut scratch),
-            "discovery never covers below a terminus",
-        );
-        assert!(
-            !covers(&profile, etc, &tree, &mut scratch),
-            "a non-matching segment rejects at its chain position",
-        );
-    }
-
-    #[test]
-    fn classify_match_chain_terminus_dir_boundary_mid_chain_interior_file_terminus_interior() {
-        // The discovery shape's proof object is the match set: mid-chain Dirs are walked through
-        // (Interior); a Dir terminus is matched-but-unexplored (Boundary — only its membership in
-        // the parent's enumeration folds); a File terminus is its own proof object (Interior).
-        let mut tree = Tree::new();
-        let (root, profile) = anchor_chain(&mut tree, "srv", "/srv/*/log");
-        let mid = child(&mut tree, root, "app1", ResourceKind::Dir);
-        let dir_terminus = child(&mut tree, mid, "log", ResourceKind::Dir);
-        let mut scratch = ScanPath::default();
-        assert_eq!(classify(&profile, mid, &tree, &mut scratch), CoverageClass::Interior);
-        assert_eq!(classify(&profile, dir_terminus, &tree, &mut scratch), CoverageClass::Boundary);
-
-        let (root2, glob_profile) = anchor_chain(&mut tree, "srv2", "/srv2/*/*.log");
-        let mid2 = child(&mut tree, root2, "app", ResourceKind::Dir);
-        let file_terminus = child(&mut tree, mid2, "x.log", ResourceKind::File);
-        assert_eq!(
-            classify(&glob_profile, file_terminus, &tree, &mut scratch),
-            CoverageClass::Interior,
-        );
-    }
-
-    #[test]
-    fn match_chain_covers_file_terminus_via_glob() {
-        // `/srv/*/*.log` — a Glob terminus admitting File targets at depth 2; the terminus pattern
-        // still discriminates.
-        let mut tree = Tree::new();
-        let (root, profile) = anchor_chain(&mut tree, "srv", "/srv/*/*.log");
-        let app1 = child(&mut tree, root, "app1", ResourceKind::Dir);
-        let log = child(&mut tree, app1, "x.log", ResourceKind::File);
-        let txt = child(&mut tree, app1, "x.txt", ResourceKind::File);
-        let mut scratch = ScanPath::default();
-        assert!(covers(&profile, log, &tree, &mut scratch));
-        assert!(!covers(&profile, txt, &tree, &mut scratch));
-    }
-
-    #[test]
-    fn match_chain_rejects_mid_chain_non_dir_and_unclassified_slots() {
-        // Mid-chain positions name directories the chain descends through. A File target there is
-        // out of scope — and so is an *unclassified* slot: `covers` collapses Unknown to File-shape
-        // (`kind_or_file`), which composes with the kinded chain rule. The walker can never pin this
-        // case (it always knows the kind post-`lstat`); only `covers` sees unprobed slots.
-        let mut tree = Tree::new();
-        let (root, profile) = anchor_chain(&mut tree, "srv", "/srv/*/log");
-        let as_file = child(&mut tree, root, "app1", ResourceKind::File);
-        let unclassified =
-            tree.ensure_child(root, "app2", ResourceRole::User).expect("test live parent");
-        assert!(tree.get(unclassified).unwrap().kind().is_none());
-        let as_dir = child(&mut tree, root, "app3", ResourceKind::Dir);
-
-        let mut scratch = ScanPath::default();
-        assert!(
-            !covers(&profile, as_file, &tree, &mut scratch),
-            "a mid-chain File is out of scope",
-        );
-        assert!(
-            !covers(&profile, unclassified, &tree, &mut scratch),
-            "an unprobed slot collapses to File-shape and rejects mid-chain",
-        );
-        assert!(
-            covers(&profile, as_dir, &tree, &mut scratch),
-            "control: a classified Dir at the same position is covered",
-        );
     }
 
     // ===== nearest_covering_ancestor =====
@@ -1099,8 +705,8 @@ mod tests {
         // a(recursive, max_depth=1) → mid(recursive, unbounded) → deep(holding). `a` does NOT
         // directly cover `deep` (depth 2 > max_depth 1), but `deep`'s nearest-covering-ancestor chain
         // is deep → p_mid → p_a, so the predicate is true *via the intermediate broader Profile*.
-        // Pins: the query is the transitive chain, not the raw subtree filtered by a single direct
-        // `covers(a, ·)` test.
+        // Pins: the query is the transitive chain, not the raw subtree filtered by whether `a` covers
+        // each Profile directly.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
         let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
@@ -1118,8 +724,10 @@ mod tests {
             attach_active(&mut tree, &mut profiles, deep, SubtreeScan::builder(), Some(asked()));
 
         assert!(
-            !covers(profiles.get(profile_a).unwrap(), deep, &tree, &mut ScanPath::default()),
-            "premise: `a` does not directly cover `deep` (depth 2 > max_depth 1)",
+            covering_profiles(&tree, &profiles, deep, &mut ScanPath::default())
+                .iter()
+                .all(|&(covering, _)| covering != profile_a),
+            "premise: `a` does not cover `deep` (depth 2 > max_depth 1)",
         );
         assert!(
             has_holding_descendant(&tree, &profiles, profile_a, &mut ScanPath::default()),

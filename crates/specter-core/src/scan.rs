@@ -186,7 +186,7 @@ impl From<SubtreeScan> for ScanConfig {
     }
 }
 
-/// What a walk reads and what `covers` tests: a subtree scan, or a pattern's chain.
+/// What a walk reads and the engine's coverage tests: a subtree scan, or a pattern's chain.
 ///
 /// Every consumer goes through the named predicates ([`Self::accepts`], [`Self::accepts_structural`],
 /// [`Self::accepts_kinded`], [`Self::descends_into`], [`Self::exclude_globs`],
@@ -242,7 +242,7 @@ impl ScanConfig {
     /// `pattern.matches == false`) or admit a pattern-violating File (guess `Dir`). Splitting lets
     /// the walker reject out-of-scope dirents pre-`lstat` — saving the syscall on a `target/` tree
     /// in a Cargo project (thousands of excluded dirents) — and gate the kinded half post-`lstat`
-    /// against the known kind. `covers` has `kind` in hand and calls [`Self::accepts`] directly.
+    /// against the known kind. Coverage has `kind` in hand and calls [`Self::accepts`] directly.
     ///
     /// **Fold-completeness ratchet, predicate tier.** The `Subtree` arm destructures exhaustively:
     /// a new field of [`SubtreeScan`] is a compile error here until the author decides which half
@@ -279,7 +279,7 @@ impl ScanConfig {
     /// The kind-dependent half of [`Self::accepts`]: the residual gate that needs to know whether
     /// the entry is a directory. For `Subtree`, the `pattern` arm — files must match the pattern
     /// when one is set; directories are always covered (the walker descends through them, and
-    /// `covers` checks them as intermediate prefixes). For `MatchChain`, the positional kind rule —
+    /// coverage checks them as intermediate prefixes). For `MatchChain`, the positional kind rule —
     /// an intermediate chain position names a directory the walk descends through, so a mid-chain
     /// non-dir is out of scope; the terminus admits any kind (a match terminates there regardless).
     ///

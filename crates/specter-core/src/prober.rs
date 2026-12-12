@@ -119,7 +119,7 @@ pub enum ProbeRequest {
         /// empty as `Vanished`.
         target_path: Arc<Path>,
         /// The Profile anchor: the basis every dirent's scope is measured from, as the engine's
-        /// `covers` measures it. Measured from `target_path` instead, an anchor-relative glob would
+        /// coverage measures it. Measured from `target_path` instead, an anchor-relative glob would
         /// drop an in-scope leaf whenever the walk roots below the anchor. `target_path` is
         /// at-or-under it; a walk rooted outside it is a walker fault.
         anchor_path: Arc<Path>,

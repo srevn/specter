@@ -1963,7 +1963,7 @@ mod tests {
         // Two grandchildren /root/sub/{a,b} told → component-LCA /root/sub, strictly below the anchor
         // /root. The emitted Subtree probe ships target_path = /root/sub (recursion root) AND
         // anchor_path = /root (scope basis). Measuring the walker's `relative` from target_path would
-        // desync exclude/pattern/depth from the engine's `covers` for any burst whose LCA sits below
+        // desync exclude/pattern/depth from the engine's coverage for any burst whose LCA sits below
         // the anchor. (transition_to_verifying_standard_uses_lowest_common_ancestor covers only the
         // sibling-LCA==anchor case; this pins the genuine split.)
         let (mut engine, profile, root, slots) = engine_listing(

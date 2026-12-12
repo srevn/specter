@@ -153,7 +153,7 @@ impl WalkContext<'_> {
 /// Where a walk stands: a path on its way and that path's place under the Profile anchor — the
 /// directory it reads, or, at a child's name, one entry of that directory's level. The kernel is
 /// asked by the path; the shape's gates and its edge by the place, measured from the anchor as the
-/// engine's `covers` measures it, even where the walk roots below it.
+/// engine's coverage measures it, even where the walk roots below it.
 struct Frame {
     path: PathBuf,
     relative: ScanPath,
@@ -395,7 +395,7 @@ fn read_level<'p>(
     for name in names {
         let entry = frame.child(&name);
         if !context.scan_config.accepts_structural(&entry.relative) {
-            // The engine chains only a path `covers` admits, by this gate from this basis.
+            // The engine chains only a path its coverage admits, by this gate from this basis.
             if context.chain_through(&entry.path) {
                 return Err(walker_fault(
                     &entry.path,
@@ -1013,7 +1013,7 @@ mod tests {
     }
 
     /// A symlink is a non-directory to the kinded gate, so `pattern` applies to it exactly as to a
-    /// regular file. Pins the `accepts_kinded` agreement the walker and `covers` share:
+    /// regular file. Pins the `accepts_kinded` agreement the walker and the engine's coverage share:
     /// `ResourceKind` folds symlinks to `File`, so the walker's `!is_dir` and the predicate's `kind
     /// != Dir` mean the same thing — a non-matching symlink drops, a matching one stays.
     #[test]
@@ -1640,11 +1640,12 @@ mod tests {
     // `ProbeRequest::Subtree` carries the Profile anchor distinct from the recursion-root
     // `target_path`. The walk's frame starts at its root's place under the anchor, so every dirent's
     // `relative` (hence its depth) is measured from the anchor, and `exclude` / `pattern` /
-    // `max_depth` / `recursive` resolve against the same origin the engine's `covers` uses even when
+    // `max_depth` / `recursive` resolve against the same origin the engine's coverage uses even when
     // a burst roots the walk at its chains' common ancestor below the anchor. These pins drive
     // `target` strictly below `anchor`, where measuring `relative` from the walk root instead of
-    // the anchor would diverge from `covers`: a false `Authoritative` for path-shaped filters
-    // (`exclude` / `pattern`), over-inclusion for depth-shaped ones (`max_depth` / `recursive`).
+    // the anchor would diverge from the engine's coverage: a false `Authoritative` for path-shaped
+    // filters (`exclude` / `pattern`), over-inclusion for depth-shaped ones (`max_depth` /
+    // `recursive`).
 
     /// `<temp_dir>/sub/secret/a` under a recursive `exclude=["secret/**"]` config, plus the
     /// obligation chain through the nested leaf. The recursion root is `<temp_dir>/sub`; the *true*
@@ -1741,9 +1742,9 @@ mod tests {
 
     // ---------------------------------------------------------------- on-chain filter-drop tripwire
     //
-    // The engine chains only a path `covers` admits, and the walker's structural gate measures the
-    // same predicate from the same anchor basis, so the gate dropping a dirent on an obligation chain
-    // is a scope regression — a walker fault, not a refusal by the filesystem. Feeding the
+    // The engine chains only a path its coverage admits, and the walker's structural gate measures
+    // the same predicate from the same anchor basis, so the gate dropping a dirent on an obligation
+    // chain is a scope regression — a walker fault, not a refusal by the filesystem. Feeding the
     // nested-secret fixture with `anchor_path == target` sets the basis to the LCA instead of the
     // true anchor, so the start-anchored `secret/**` matches the LCA-relative `secret/a` and drops
     // the on-chain leaf at the exclude gate. The kinded gate carries no such tripwire (its drop is

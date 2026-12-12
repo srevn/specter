@@ -22,7 +22,6 @@ mod transitions;
 mod watch;
 
 pub use account::{Watch, WatchReaction};
-pub use coverage::covers;
 pub use engine::Engine;
 pub use input::Input;
 pub use output::StepOutput;
