@@ -392,6 +392,27 @@ impl Tree {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
+    /// Record `profile` at `id` under `config_hash`, where [`Self::find_profile`] finds it: a slot
+    /// holds one Profile a hash, which a debug build asserts. Panics where `id` is no live slot.
+    pub fn attach_profile(&mut self, id: ResourceId, config_hash: u64, profile: ProfileId) {
+        debug_assert!(
+            self.find_profile(id, config_hash).is_none(),
+            "Tree::attach_profile called twice for one (resource, config_hash)",
+        );
+        self.resources
+            .get_mut(id)
+            .expect("a Profile attaches at a live slot")
+            .profiles
+            .push((config_hash, profile));
+    }
+
+    /// Forget `profile` at `id`; nothing where the slot is gone.
+    pub fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
+        if let Some(resource) = self.resources.get_mut(id) {
+            resource.profiles.retain(|&mut (_, anchored)| anchored != profile);
+        }
+    }
+
     /// The Profiles anchored at `id`, in attach order.
     pub fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
         self.resources
@@ -452,10 +473,6 @@ impl Tree {
     #[must_use]
     pub fn get(&self, id: ResourceId) -> Option<&Resource> {
         self.resources.get(id)
-    }
-
-    pub(crate) fn get_mut(&mut self, id: ResourceId) -> Option<&mut Resource> {
-        self.resources.get_mut(id)
     }
 
     #[must_use]

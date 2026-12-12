@@ -79,9 +79,10 @@ pub struct Resource {
     pub(crate) children: BTreeMap<CompactString, ResourceId>,
     /// The Profiles anchored at this slot, each beside its `config_hash`: a Profile is one per
     /// `(resource, config_hash)`, and this is where the pair is looked up
-    /// ([`crate::Tree::find_profile`]). Written by [`crate::ProfileMap::attach`] and
-    /// [`crate::ProfileMap::detach`] alone. Inline cap 1 covers the typical case: most Resources
-    /// have at most one Profile anchored at them; cross-`ScanConfig` sharing on one slot is rare.
+    /// ([`crate::Tree::find_profile`]). Written by the Tree's edges alone
+    /// ([`crate::Tree::attach_profile`], [`crate::Tree::detach_profile`]). Inline cap 1 covers the
+    /// typical case: most Resources have at most one Profile anchored at them; cross-`ScanConfig`
+    /// sharing on one slot is rare.
     pub(crate) profiles: SmallVec<[(u64, ProfileId); 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine

@@ -1844,9 +1844,9 @@ impl ProfileMap {
         Self::default()
     }
 
-    /// Insert a fresh Profile and record it on its anchor's slot, where [`Tree::find_profile`] finds
-    /// it. Caller has verified that lookup returns `None` for `(profile.resource,
-    /// profile.config_hash)`; a debug-build assertion guards against repeat.
+    /// Insert a fresh Profile and record it on its anchor's slot ([`Tree::attach_profile`]), where
+    /// [`Tree::find_profile`] finds it. Caller has verified that lookup returns `None` for
+    /// `(profile.resource, profile.config_hash)`.
     ///
     /// Panics if `profile.resource` is stale (no live Tree slot). The Engine must construct the
     /// Resource before attaching a Profile to it.
@@ -1857,31 +1857,23 @@ impl ProfileMap {
         // the anchor absent (nonsteady), but reading the predicate keeps `nonsteady` exact even if
         // a future construction path births a different state.
         let born_nonsteady = profile.is_nonsteady();
-        debug_assert!(
-            tree.find_profile(resource, config_hash).is_none(),
-            "ProfileMap::attach called twice for one (resource, config_hash)",
-        );
         let id = self.profiles.insert(profile);
         if born_nonsteady {
             self.nonsteady += 1;
         }
-        tree.get_mut(resource)
-            .expect("ProfileMap::attach: resource has no live Tree slot")
-            .profiles
-            .push((config_hash, id));
+        tree.attach_profile(resource, config_hash, id);
         id
     }
 
-    /// Remove a Profile and its anchor slot's record of it. The caller is responsible for any
-    /// subsequent `tree.try_reap(resource)` once it confirms no other anchors remain.
+    /// Remove a Profile and its anchor slot's record of it ([`Tree::detach_profile`]). The caller
+    /// is responsible for any subsequent `tree.try_reap(resource)` once it confirms no other anchors
+    /// remain.
     pub fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
         let profile = self.profiles.remove(id)?;
         if profile.is_nonsteady() {
             self.nonsteady = self.nonsteady.saturating_sub(1);
         }
-        if let Some(resource) = tree.get_mut(profile.resource) {
-            resource.profiles.retain(|(_, anchored)| *anchored != id);
-        }
+        tree.detach_profile(profile.resource, id);
         Some(profile)
     }
 
