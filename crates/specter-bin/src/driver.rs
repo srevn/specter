@@ -57,7 +57,7 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 
 /// Outcome of a single [`EngineDriver::tick`] call; an explicit enum is friendlier than a bool.
 #[derive(Debug, Eq, PartialEq)]
-pub enum TickOutcome {
+pub(crate) enum TickOutcome {
     /// Inputs drained; loop again.
     Continue,
     /// Operator signal or sensor disconnect. The tick has already run the cancel-first probe drain
@@ -94,7 +94,7 @@ pub enum TickOutcome {
 /// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
 /// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
 /// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
-pub struct EngineDriver<W: FsWatcher = DefaultWatcher> {
+pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
     config_path: PathBuf,
@@ -267,7 +267,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching it here
     /// would let the daemon carry on with a probe-bearing state torn down mid-flight.
-    pub fn run(&mut self) {
+    pub(crate) fn run(&mut self) {
         while self.tick() == TickOutcome::Continue {}
     }
 

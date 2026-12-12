@@ -10,7 +10,7 @@ use std::io;
 /// watcher's slots may hold beside `reserve`, the descriptors the rest of the daemon may hold at
 /// once. The kernel's cap a process (`kern.maxfilesperproc`) is its own bound on how much of the
 /// system's table (`kern.maxfiles`) one process takes: half of it, by macOS's defaults.
-pub fn raise_open_file_limit(reserve: usize) -> io::Result<Descriptors> {
+pub(crate) fn raise_open_file_limit(reserve: usize) -> io::Result<Descriptors> {
     let found = ffi::open_file_limit()?;
     let most = ffi::max_files_per_process()?;
     let (raised, descriptors) = plan(found, most, reserve);

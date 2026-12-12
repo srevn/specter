@@ -100,7 +100,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// drain above is the *only* sanctioned path to a probe-free engine; catching a `step` panic
     /// would bypass it and resume on torn-down probe state.
     #[must_use]
-    pub fn tick(&mut self) -> TickOutcome {
+    pub(crate) fn tick(&mut self) -> TickOutcome {
         let now = Instant::now();
 
         // Compute the block-until timeout. `None` blocks forever (mio honors `None` directly);

@@ -83,7 +83,7 @@ const DESCRIPTORS_AT_REST: usize = 16;
 /// (the actuator), drives the engine to completion, and runs the shutdown sequence. Returns
 /// `ExitCode::SUCCESS` on graceful exit; `ExitCode::from(1)` on startup failure (config / watcher /
 /// prober / thread spawn / reactor / IPC server / listener bind).
-pub fn run(args: DaemonArgs) -> ExitCode {
+pub(crate) fn run(args: DaemonArgs) -> ExitCode {
     match try_run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(()) => ExitCode::from(1),

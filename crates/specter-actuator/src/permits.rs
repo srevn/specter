@@ -28,7 +28,7 @@ pub(crate) struct Permits {
 impl Permits {
     /// Construct with `count` tokens.
     #[must_use]
-    pub fn new(count: NonZeroUsize) -> Self {
+    pub(crate) fn new(count: NonZeroUsize) -> Self {
         let capacity = count.get();
         let (tx, rx) = bounded::<()>(capacity);
         for _ in 0..capacity {
@@ -40,7 +40,7 @@ impl Permits {
     /// Non-blocking acquire. Returns `Some(Permit)` if a token was available; `None` if the semaphore
     /// is at capacity.
     #[must_use]
-    pub fn try_acquire(&self) -> Option<Permit> {
+    pub(crate) fn try_acquire(&self) -> Option<Permit> {
         match self.rx.try_recv() {
             Ok(()) => Some(Permit { tx: self.tx.clone() }),
             Err(_) => None,

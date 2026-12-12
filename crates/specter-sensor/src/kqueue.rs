@@ -24,5 +24,5 @@ mod translate;
 mod watcher;
 
 pub use config::KqueueConfigWatcher;
-pub use limit::raise_open_file_limit;
+pub(crate) use limit::raise_open_file_limit;
 pub use watcher::KqueueWatcher;

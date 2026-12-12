@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 
 /// The three streams a step hands on, owned: probe ops by owner, effects in emission order,
 /// diagnostics.
-pub type StepOutputParts =
+pub(crate) type StepOutputParts =
     (BTreeMap<ProfileId, ProbeOp>, SmallVec<[Effect; 2]>, SmallVec<[Diagnostic; 2]>);
 
 /// What a step hands on: the reads it sends and cancels, the Effects it runs and the lines it says.

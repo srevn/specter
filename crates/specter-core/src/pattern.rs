@@ -51,7 +51,7 @@ pub struct PatternSpec {
 /// Brace patterns (`{a,b,c}`) compile to one `Glob` — globset matches alternatives natively. The
 /// parser never enumerates the alternation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PatternComponent {
+pub(crate) enum PatternComponent {
     Literal(CompactString),
     Glob(GlobPattern),
 }

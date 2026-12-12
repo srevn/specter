@@ -79,7 +79,9 @@ impl TimerHeap {
     /// heap stores it directly without a backing slotmap allocation, and lazy invalidation makes
     /// the per-id state cheap (one heap entry per schedule; no per-mint slot to free on cancel).
     #[must_use]
-    pub fn schedule(&mut self, deadline: Instant, profile: ProfileId, kind: TimerKind) -> TimerId {
+    pub(crate) fn schedule(
+        &mut self, deadline: Instant, profile: ProfileId, kind: TimerKind,
+    ) -> TimerId {
         let id = self.counter.next();
         self.inner.push(Reverse(TimerEntry { deadline, profile, id, kind }));
         id
@@ -87,17 +89,17 @@ impl TimerHeap {
 
     /// When the timer `id` falls, while the heap holds it: a scan, for a reader no hot path holds.
     #[must_use]
-    pub fn due(&self, id: TimerId) -> Option<Instant> {
+    pub(crate) fn due(&self, id: TimerId) -> Option<Instant> {
         self.inner.iter().find(|r| r.0.id == id).map(|r| r.0.deadline)
     }
 
     #[must_use]
-    pub fn peek_top(&self) -> Option<&TimerEntry> {
+    pub(crate) fn peek_top(&self) -> Option<&TimerEntry> {
         self.inner.peek().map(|r| &r.0)
     }
 
     #[must_use]
-    pub fn pop_top(&mut self) -> Option<TimerEntry> {
+    pub(crate) fn pop_top(&mut self) -> Option<TimerEntry> {
         self.inner.pop().map(|r| r.0)
     }
 }

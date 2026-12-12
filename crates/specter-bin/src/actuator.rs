@@ -51,7 +51,7 @@ use specter_core::Effect;
 /// SIGTERM.
 #[derive(Debug)]
 #[must_use]
-pub struct ActuatorIO {
+pub(crate) struct ActuatorIO {
     /// Effects pipe. The driver dispatches every emitted [`Effect`] here; the actuator's controller
     /// drains it via `select!` against its shutdown legs. Unbounded — see the module rustdoc.
     pub effects_tx: Sender<Effect>,
@@ -73,7 +73,7 @@ pub struct ActuatorIO {
 impl ActuatorIO {
     /// Allocate the four channel pairs and distribute halves into the driver-side ([`ActuatorIO`])
     /// and the actuator's owned [`RunWiring`] in one move.
-    pub fn pair() -> (Self, RunWiring) {
+    pub(crate) fn pair() -> (Self, RunWiring) {
         let (effects_tx, effects_rx) = unbounded::<Effect>();
         let (shutdown_actuator_tx, shutdown_rx) = bounded::<()>(1);
         let (hard_shutdown_actuator_tx, hard_shutdown_rx) = bounded::<()>(1);

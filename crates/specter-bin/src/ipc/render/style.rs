@@ -141,7 +141,7 @@ mod sealed {
     /// Sealing supertrait for [`super::PaintLeaf`]. A private module ⇒ the whitelist in the parent
     /// is the single site any leaf can be admitted; no other module (and no other crate) can widen
     /// it, and [`super::Painted`] is structurally excluded.
-    pub trait Sealed {}
+    pub(crate) trait Sealed {}
 }
 
 /// Marker for the leaf token types [`Styler::paint`] accepts. The impls below are the entire

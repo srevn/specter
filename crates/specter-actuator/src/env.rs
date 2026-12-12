@@ -41,7 +41,7 @@ impl EnvSnapshot {
     /// Capture the current process environment. Called once per actuator at startup. Non-UTF-8 keys
     /// or values are skipped.
     #[must_use]
-    pub fn capture() -> Self {
+    pub(crate) fn capture() -> Self {
         Self::from_vars_os(std::env::vars_os())
     }
 
@@ -50,7 +50,7 @@ impl EnvSnapshot {
     /// line per dropped entry naming the offending key (rendered lossily for the key-side drop; UTF-8
     /// key + non-UTF-8 value renders the key as-is).
     #[must_use]
-    pub fn from_vars_os<I>(vars: I) -> Self
+    pub(crate) fn from_vars_os<I>(vars: I) -> Self
     where
         I: IntoIterator<Item = (OsString, OsString)>,
     {
@@ -85,7 +85,7 @@ impl EnvSnapshot {
 
     /// Look up an env var by name. Returns `None` if the key is absent.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&str> {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.map.get(name).map(CompactString::as_str)
     }
 }

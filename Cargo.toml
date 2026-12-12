@@ -51,6 +51,7 @@ unsafe_code                   = "deny"
 unused_imports                = "warn"
 unused_must_use               = "deny"
 missing_debug_implementations = "warn"
+unreachable_pub               = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
