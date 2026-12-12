@@ -243,11 +243,10 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   match's own name is refused (`minted_sub_no_op`). `show` takes either:
   the watch's own name, or a match's, which shows the match. See
   [control.md](control.md).
-- **An edit** of `actions` or `settle` — or of `scope` with `events` written
-  out — applies in place, to every match. An edit of the pattern, a scan
-  knob, `events`, `max_settle`, or `scope` with `events` omitted (the
-  default mask moves with it) replaces the watch: its matches are found
-  again, and, present when it attaches, do not run.
+- **An edit** applies in place or replaces the configured watch as
+  [Hot reload](#hot-reload) says of any watch: in place, it applies to
+  every match; replaced, the watch's matches are found again, and,
+  present when it attaches, do not run.
 
 ## Actions
 
@@ -405,11 +404,12 @@ otherwise leaves the running config in place and says why in the log.
 A reload leaves each watch the file did not change as it was. An edit of
 `actions`, `settle` or `scope` applies in place, the watch's history
 kept — but where `events` is left out, a `scope` edit moves the default
-mask, and so replaces the watch. An edit of `path`, a scan setting,
-`events` or `max_settle` replaces the watch, which starts from the tree
-it finds. A watch disabled
-with `specter disable` stays disabled across reloads while its
-`[[watch]]` entry stays in the file.
+mask, and where `max_settle` is left out, a `settle` edit past fifteen
+minutes moves the default `max_settle`: either replaces the watch. An
+edit of `path`, a scan setting, `events` or `max_settle` replaces the
+watch, which starts from the tree it finds. A watch disabled with
+`specter disable` stays disabled across reloads while its `[[watch]]`
+entry stays in the file.
 
 A watch removed or edited while its commands run lets them run to their
 end, each stopped at its own timeout; `list` no longer shows a removed
