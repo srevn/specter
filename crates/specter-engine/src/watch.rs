@@ -93,8 +93,8 @@ pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, out: &mut StepO
 }
 
 /// The Profiles waiting at a slot for what its watch says ([`Engine::classify_event_carriers`]).
-/// The inline caps of 2 cover the typical shared scaffold, two Subs anchored at sibling children of
-/// one parent, without a heap allocation.
+/// The inline caps of 2 cover the typical shared parent, two Subs anchored at sibling children of
+/// it, without a heap allocation.
 ///
 /// `descents` (via `current_prefix`) and `recoveries` (`Parked`, via `watch_root_parent` or the
 /// co-claimed anchor slot) are honest parallel fields: the entry helpers genuinely differ
@@ -553,8 +553,7 @@ mod tests {
     use specter_core::{
         ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
         EntryStat, FS_ROOT_SEGMENT, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource,
-        ResourceId, ResourceRole, Stamp, StateLabel, SubAttachRequest, Tree, TreeSnapshot,
-        WatchOutcome,
+        ResourceId, Stamp, StateLabel, SubAttachRequest, Tree, TreeSnapshot, WatchOutcome,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -724,8 +723,8 @@ mod tests {
     /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let anchor = tree.ensure_child(fs_root, "anchor", ResourceRole::User).expect("a live /");
+        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let anchor = tree.ensure_child(fs_root, "anchor").expect("a live /");
         (tree, anchor)
     }
 

@@ -37,7 +37,7 @@ use crate::output::StepOutput;
 use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
 use specter_core::{
-    AnchorClaim, ClassSet, ContribKey, DescentState, Diff, ProfileId, ResourceRole, TreeSnapshot,
+    AnchorClaim, ClassSet, ContribKey, DescentState, Diff, ProfileId, TreeSnapshot,
 };
 
 impl Engine {
@@ -87,10 +87,6 @@ impl Engine {
     /// Profile's own identity axis, write-once for its lifetime, so a caller passing the wrong anchor
     /// is unrepresentable.
     ///
-    /// The parent's role tag flips from `DescentScaffold` to `WatchRootParent`; a `User` parent stays
-    /// `User` (a real role is never demoted). The tag is metadata — retention runs through the
-    /// contribution.
-    ///
     /// This parent-edge channel is what makes `rm -rf anchor` survivable: the anchor re-materialises
     /// via descent, and its return is measured against the baseline the loss left.
     pub(crate) fn install_watch_root_parent_claim(&mut self, id: ProfileId, out: &mut StepOutput) {
@@ -104,7 +100,6 @@ impl Engine {
             return;
         }
         profile.set_watch_root_parent(parent);
-        self.tree.promote_scaffold(parent, ResourceRole::WatchRootParent);
         claim_watch(
             &mut self.tree,
             parent,

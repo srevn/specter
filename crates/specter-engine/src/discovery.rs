@@ -34,8 +34,8 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, MintNarration,
-    NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind, ResourceRole, Sub,
-    SubId, Tree, UnwatchableKind,
+    NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind, Sub, SubId, Tree,
+    UnwatchableKind,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -162,7 +162,7 @@ impl MatchSet {
 
 /// The slot of the listed entry `name` in the directory at `dir`.
 fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
-    tree.ensure_child(dir, name, ResourceRole::User)
+    tree.ensure_child(dir, name)
         .expect("the walk descends from a live Profile's anchor, through slots it resolved")
 }
 
@@ -361,16 +361,16 @@ mod tests {
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
     use specter_core::{
-        EntryKind, FS_ROOT_SEGMENT, MintEntry, PriorDir, ResourceId, ResourceKind, ResourceRole,
-        Tree, UnwatchableKind,
+        EntryKind, FS_ROOT_SEGMENT, MintEntry, PriorDir, ResourceId, ResourceKind, Tree,
+        UnwatchableKind,
     };
     use std::path::Path;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
     fn anchored() -> (Tree, ResourceId) {
         let mut tree = Tree::new();
-        let root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let srv = tree.ensure_child(root, "srv", ResourceRole::User).expect("live root");
+        let root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let srv = tree.ensure_child(root, "srv").expect("live root");
         (tree, srv)
     }
 
@@ -418,9 +418,9 @@ mod tests {
     fn depth_three_walks_the_chain_beside_the_tree_and_the_baseline() {
         let (mut tree, srv) = anchored();
         // A Sub minted beneath `locked` before it was denied holds that slot chain.
-        let kept = ["locked", "q", "m"].iter().fold(srv, |dir, name| {
-            tree.ensure_child(dir, name, ResourceRole::User).expect("live parent")
-        });
+        let kept = ["locked", "q", "m"]
+            .iter()
+            .fold(srv, |dir, name| tree.ensure_child(dir, name).expect("live parent"));
         let prior = dir_snapshot_nested(&[("o", covered_at(40, &[("p", denied(41))]))]);
         let snapshot = dir_snapshot_nested(&[
             ("early.txt", leaf(EntryKind::File, 1)),
@@ -478,7 +478,7 @@ mod tests {
         );
         assert!(!set.certifies_absent(&tree, slot(&["x", "y", "log"])));
         let y = slot(&["x", "y"]);
-        let gone = tree.ensure_child(y, "gone", ResourceRole::User).expect("live y");
+        let gone = tree.ensure_child(y, "gone").expect("live y");
         assert!(set.certifies_absent(&tree, gone), "a listing answers for a name it lacks");
     }
 

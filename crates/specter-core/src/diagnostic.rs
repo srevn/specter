@@ -427,7 +427,7 @@ pub enum Diagnostic {
     /// Pending-path descent probe returned `Vanished` for `prefix` — the probed prefix is itself
     /// gone — or the prefix's own departure, or a watch that found nothing there, said so before a
     /// probe could. The usual consequence is a rewind: descent retreats to the next-existing ancestor
-    /// of `prefix` and re-probes (repeated occurrences during scaffold tear-down are normal, and
+    /// of `prefix` and re-probes (repeated occurrences while a path is torn down are normal, and
     /// the FS-root bootstrap guarantees a rewind target for every non-root prefix). The one exception
     /// is a vanished root prefix with no parent to descend from: the Profile parks instead, narrated
     /// by a trailing [`Self::ProfileParked`] in the same step. So the operator-visible distinction

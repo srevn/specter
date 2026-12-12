@@ -14,7 +14,7 @@
 //! Borrow<str>`), and a segment string is materialised only when a slot is actually created.
 
 use crate::ids::{ProfileId, ResourceId};
-use crate::resource::{ContribKey, Resource, ResourceRole};
+use crate::resource::{ContribKey, Resource};
 use crate::snapshot::ResourceKind;
 use crate::sub::ClassSet;
 use compact_str::CompactString;
@@ -167,40 +167,13 @@ impl Tree {
     }
 
     /// Walk `path` down from the filesystem root's slot ([`FS_ROOT_SEGMENT`]), ensuring each segment,
-    /// and return its leaf's slot. A slot above the leaf defaults to
-    /// [`ResourceRole::DescentScaffold`] on creation; the leaf takes `leaf_role`. Existing slots'
-    /// roles are preserved (role-on-creation contract).
-    pub fn ensure_path(&mut self, path: &TreePath, leaf_role: ResourceRole) -> ResourceId {
-        let Some((leaf, above)) = path.segments.split_last() else {
-            return self.ensure_root(FS_ROOT_SEGMENT, leaf_role);
-        };
-        let mut parent = self.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
-        for segment in above {
-            parent = self
-                .ensure_child(parent, segment, ResourceRole::DescentScaffold)
-                .expect("a slot this walk ensured");
+    /// and return its leaf's slot.
+    pub fn ensure_path(&mut self, path: &TreePath) -> ResourceId {
+        let mut current = self.ensure_root(FS_ROOT_SEGMENT);
+        for segment in &path.segments {
+            current = self.ensure_child(current, segment).expect("a slot this walk ensured");
         }
-        self.ensure_child(parent, leaf, leaf_role).expect("a slot this walk ensured")
-    }
-
-    /// Promote a `DescentScaffold`-roled slot to `new_role`. No-op if the slot is already `User` /
-    /// `WatchRootParent` (preserves the existing role — never demote a real role to its scaffold
-    /// origin) or if the slot is stale.
-    ///
-    /// Captures the common attach pattern: a slot that came from `ensure_path` as a scaffold has
-    /// now acquired a real purpose (anchor of a User Profile, or parent of one) — flip its tag for
-    /// diagnostic clarity.
-    ///
-    /// Role is metadata: retention runs through the structural claimants on [`Resource::has_anchors`]
-    /// (`children`, `profiles`, `contributions`), so the tag mutation is observer-only. The helper
-    /// exists to keep the four-line "get + role-match + role-write" idiom from drifting across call
-    /// sites.
-    pub fn promote_scaffold(&mut self, id: ResourceId, new_role: ResourceRole) {
-        if let Some(resource) = self.resources.get_mut(id)
-            && matches!(resource.role, ResourceRole::DescentScaffold)
-        {
-            resource.role = new_role;
-        }
+        current
     }
 
     /// Set the probed kind on the slot, from a read that has just observed its inode and classified
@@ -223,33 +196,29 @@ impl Tree {
         Arc::from(path.as_path())
     }
 
-    /// Get-or-create a root-level Resource. Idempotent on `segment`; `role` applies only on creation.
-    /// Infallible — a root has no parent to be stale against.
-    pub fn ensure_root(&mut self, segment: &str, role: ResourceRole) -> ResourceId {
+    /// Get-or-create a root-level Resource. Idempotent on `segment`. Infallible — a root has no
+    /// parent to be stale against.
+    pub fn ensure_root(&mut self, segment: &str) -> ResourceId {
         if let Some(id) = self.find_root(segment) {
             return id;
         }
         // Slot creation is the only place the segment string is materialised; the idempotent hit
         // above keys on `&str`.
         let path = Arc::from(Path::new(segment));
-        let id =
-            self.resources.insert(Resource::new(None, CompactString::from(segment), role, path));
+        let id = self.resources.insert(Resource::new(None, CompactString::from(segment), path));
         self.roots.push(id);
         id
     }
 
-    /// Get-or-create a Resource at `(parent, segment)`. Idempotent; `role` applies only on creation.
-    /// `None` iff `parent` doesn't name a live slot (reaped, never-existed, or the slotmap null key
-    /// `ResourceId::default()`).
+    /// Get-or-create a Resource at `(parent, segment)`. Idempotent. `None` iff `parent` doesn't name
+    /// a live slot (reaped, never-existed, or the slotmap null key `ResourceId::default()`).
     ///
     /// Production callers `.expect()` the answer with a panic message pinning whichever structural
     /// invariant keeps `parent` alive. The stale-parent check and the idempotent existing-child hit
     /// both run before any segment string is materialised, so a faulted or idempotent call neither
     /// allocates nor mutates the Tree.
     #[must_use]
-    pub fn ensure_child(
-        &mut self, parent: ResourceId, segment: &str, role: ResourceRole,
-    ) -> Option<ResourceId> {
+    pub fn ensure_child(&mut self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
         let parent_resource = self.resources.get(parent)?;
         if let Some(child) = parent_resource.children.get(segment).copied() {
             return Some(child);
@@ -260,7 +229,7 @@ impl Tree {
         // name of a media library is.
         let key = CompactString::from(segment);
         let path = Self::build_child_path(&parent_resource.path, segment);
-        let id = self.resources.insert(Resource::new(Some(parent), key.clone(), role, path));
+        let id = self.resources.insert(Resource::new(Some(parent), key.clone(), path));
         self.resources[parent].children.insert(key, id);
         Some(id)
     }
@@ -507,7 +476,7 @@ impl Tree {
         self.resources.get(id)
     }
 
-    pub fn get_mut(&mut self, id: ResourceId) -> Option<&mut Resource> {
+    pub(crate) fn get_mut(&mut self, id: ResourceId) -> Option<&mut Resource> {
         self.resources.get_mut(id)
     }
 
@@ -531,7 +500,7 @@ impl Tree {
 mod tests {
     use super::{Release, Tree, TreePath};
     use crate::ids::{ProfileId, ResourceId};
-    use crate::resource::{ContribKey, ResourceRole};
+    use crate::resource::ContribKey;
     use crate::sub::ClassSet;
     use proptest::prelude::*;
     use std::path::{Path, PathBuf};
@@ -539,18 +508,17 @@ mod tests {
     #[test]
     fn ensure_root_is_idempotent_on_segment() {
         let mut tree = Tree::new();
-        let resource1 = tree.ensure_root("alpha", ResourceRole::User);
-        let resource2 = tree.ensure_root("alpha", ResourceRole::DescentScaffold);
+        let resource1 = tree.ensure_root("alpha");
+        let resource2 = tree.ensure_root("alpha");
         assert_eq!(resource1, resource2);
-        assert!(matches!(tree.get(resource1).unwrap().role, ResourceRole::User));
         assert_eq!(tree.roots().len(), 1);
     }
 
     #[test]
     fn ensure_root_distinct_segments_distinct_ids() {
         let mut tree = Tree::new();
-        let resource1 = tree.ensure_root("/alpha", ResourceRole::User);
-        let resource2 = tree.ensure_root("/beta", ResourceRole::User);
+        let resource1 = tree.ensure_root("/alpha");
+        let resource2 = tree.ensure_root("/beta");
         assert_ne!(resource1, resource2);
         assert_eq!(tree.roots().len(), 2);
     }
@@ -558,38 +526,34 @@ mod tests {
     #[test]
     fn ensure_root_after_reap_mints_fresh_slot() {
         let mut tree = Tree::new();
-        let resource1 = tree.ensure_root("gamma", ResourceRole::User);
+        let resource1 = tree.ensure_root("gamma");
         assert!(tree.try_reap(resource1));
-        let resource2 = tree.ensure_root("gamma", ResourceRole::User);
+        let resource2 = tree.ensure_root("gamma");
         assert_ne!(resource1, resource2);
     }
 
     #[test]
     fn ensure_child_creates_and_is_idempotent() {
         let mut tree = Tree::new();
-        let parent = tree.ensure_root("/p", ResourceRole::User);
-        let resource1 =
-            tree.ensure_child(parent, "child", ResourceRole::User).expect("parent is live");
-        let resource2 = tree
-            .ensure_child(parent, "child", ResourceRole::DescentScaffold)
-            .expect("parent is live");
+        let parent = tree.ensure_root("/p");
+        let resource1 = tree.ensure_child(parent, "child").expect("parent is live");
+        let resource2 = tree.ensure_child(parent, "child").expect("parent is live");
         assert_eq!(resource1, resource2);
-        assert!(matches!(tree.get(resource1).unwrap().role, ResourceRole::User));
     }
 
     #[test]
     fn ensure_child_returns_none_for_reaped_id() {
         let mut tree = Tree::new();
-        let parent = tree.ensure_root("/p", ResourceRole::User);
+        let parent = tree.ensure_root("/p");
         assert!(tree.try_reap(parent));
-        assert_eq!(tree.ensure_child(parent, "child", ResourceRole::User), None);
+        assert_eq!(tree.ensure_child(parent, "child"), None);
     }
 
     /// The slotmap null key names no slot, as a reaped id names none.
     #[test]
     fn ensure_child_returns_none_for_default_id() {
         let mut tree = Tree::new();
-        assert_eq!(tree.ensure_child(ResourceId::default(), "child", ResourceRole::User), None);
+        assert_eq!(tree.ensure_child(ResourceId::default(), "child"), None);
     }
 
     /// A claim asks where no bound watch stands — on a slot no claim held, even for no class, and
@@ -597,7 +561,7 @@ mod tests {
     #[test]
     fn a_claim_asks_where_no_bound_watch_stands() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let profile = ProfileId::default();
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
         let none = ClassSet::EMPTY;
@@ -614,7 +578,7 @@ mod tests {
     #[test]
     fn a_claim_asks_where_the_union_moves() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let profile = ProfileId::default();
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
@@ -630,7 +594,7 @@ mod tests {
     #[test]
     fn a_claim_that_reads_first_asks_when_it_arrives() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let profile = ProfileId::default();
         let _ = tree.claim(resource, ContribKey::Anchor(profile), ClassSet::CONTENT);
         let descendant = ContribKey::Descendant(profile);
@@ -643,7 +607,7 @@ mod tests {
     #[test]
     fn a_release_narrows_only_a_bound_slot() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let profile = ProfileId::default();
         let (anchor, parent, descent) = (
             ContribKey::Anchor(profile),
@@ -666,7 +630,7 @@ mod tests {
     #[test]
     fn the_last_release_lets_the_watch_go_whatever_the_mark() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let key = ContribKey::Anchor(ProfileId::default());
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
         assert_eq!(tree.release(resource, key), Release::Emptied, "a bound slot");
@@ -680,7 +644,7 @@ mod tests {
     #[test]
     fn a_slot_is_departed_until_an_ask_or_its_last_release() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let key = ContribKey::Descendant(ProfileId::default());
         let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
         tree.depart(resource);
@@ -700,7 +664,7 @@ mod tests {
     #[test]
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let key = ContribKey::Descendant(ProfileId::default());
         let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
         assert_eq!(bound(&tree), [], "a slot no claim holds");
@@ -720,7 +684,7 @@ mod tests {
     #[test]
     fn an_overflow_asks_now_where_no_read_would_and_unbinds_the_rest() {
         let mut tree = Tree::new();
-        let [anchored, viewed] = ["a", "v"].map(|name| tree.ensure_root(name, ResourceRole::User));
+        let [anchored, viewed] = ["a", "v"].map(|name| tree.ensure_root(name));
         let profile = ProfileId::default();
         let view = ContribKey::Descendant(profile);
         let _ = tree.claim(anchored, ContribKey::Anchor(profile), ClassSet::CONTENT);
@@ -743,7 +707,7 @@ mod tests {
     #[test]
     fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         let _ =
             tree.claim(resource, ContribKey::Descendant(ProfileId::default()), ClassSet::CONTENT);
         tree.depart(resource);
@@ -757,7 +721,7 @@ mod tests {
     #[test]
     fn a_stale_slot_owes_nothing() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("resource", ResourceRole::User);
+        let resource = tree.ensure_root("resource");
         assert!(tree.try_reap(resource));
         let key = ContribKey::Anchor(ProfileId::default());
         tree.depart(resource);
@@ -767,28 +731,16 @@ mod tests {
         assert_eq!(tree.release(resource, key), Release::Unchanged);
     }
 
-    fn any_role() -> impl Strategy<Value = ResourceRole> {
-        prop_oneof![
-            Just(ResourceRole::User),
-            Just(ResourceRole::WatchRootParent),
-            Just(ResourceRole::DescentScaffold),
-        ]
-    }
-
     fn any_segment() -> impl Strategy<Value = String> {
         "[a-zA-Z][a-zA-Z0-9_.-]{0,8}".prop_map(String::from)
     }
 
     proptest! {
         #[test]
-        fn prop_ensure_idempotent(
-            segment in any_segment(),
-            role_a in any_role(),
-            role_b in any_role(),
-        ) {
+        fn prop_ensure_idempotent(segment in any_segment()) {
             let mut tree = Tree::new();
-            let resource1 = tree.ensure_root(&segment, role_a);
-            let resource2 = tree.ensure_root(&segment, role_b);
+            let resource1 = tree.ensure_root(&segment);
+            let resource2 = tree.ensure_root(&segment);
             prop_assert_eq!(resource1, resource2);
             prop_assert_eq!(tree.len(), 1);
         }
@@ -797,14 +749,14 @@ mod tests {
         fn prop_find_round_trip(segment in any_segment()) {
             let mut tree = Tree::new();
             prop_assert!(tree.find(None, &segment).is_none());
-            let id = tree.ensure_root(&segment, ResourceRole::User);
+            let id = tree.ensure_root(&segment);
             prop_assert_eq!(tree.find(None, &segment), Some(id));
         }
 
         #[test]
         fn prop_reap_invalidates(segment in any_segment()) {
             let mut tree = Tree::new();
-            let id = tree.ensure_root(&segment, ResourceRole::User);
+            let id = tree.ensure_root(&segment);
             prop_assert!(tree.try_reap(id));
             prop_assert!(tree.get(id).is_none());
             prop_assert!(tree.find(None, &segment).is_none());
@@ -819,14 +771,14 @@ mod tests {
             prop_assume!(old_segment != new_segment);
             prop_assume!(old_segment != "sibling" && new_segment != "sibling");
             let mut tree = Tree::new();
-            let parent = tree.ensure_root("p", ResourceRole::User);
-            let _sibling = tree.ensure_child(parent, "sibling", ResourceRole::User).expect("test live parent");
+            let parent = tree.ensure_root("p");
+            let _sibling = tree.ensure_child(parent, "sibling").expect("test live parent");
             let old_resource = tree
-                .ensure_child(parent, &old_segment, ResourceRole::User)
+                .ensure_child(parent, &old_segment)
                 .expect("test live parent");
             prop_assert!(tree.try_reap(old_resource));
             let new_resource = tree
-                .ensure_child(parent, &new_segment, ResourceRole::User)
+                .ensure_child(parent, &new_segment)
                 .expect("test live parent");
             prop_assert_ne!(old_resource, new_resource);
         }
@@ -840,9 +792,9 @@ mod tests {
             let mut last = None;
             for segment in &segments {
                 let id = match parent {
-                    None => tree.ensure_root(segment, ResourceRole::User),
+                    None => tree.ensure_root(segment),
                     Some(parent) => tree
-                        .ensure_child(parent, segment, ResourceRole::User)
+                        .ensure_child(parent, segment)
                         .expect("test live parent"),
                 };
                 parent = Some(id);
@@ -875,7 +827,7 @@ mod tests {
             segments.dedup();
 
             let mut tree = Tree::new();
-            let parent = tree.ensure_root("anchor-root", ResourceRole::User);
+            let parent = tree.ensure_root("anchor-root");
             let _ = tree.claim(
                 parent,
                 ContribKey::Anchor(ProfileId::default()),
@@ -884,7 +836,7 @@ mod tests {
             let base_len = tree.len(); // parent only
 
             for segment in &segments {
-                tree.ensure_child(parent, segment, ResourceRole::User)
+                tree.ensure_child(parent, segment)
                     .expect("parent is anchored, never stale");
             }
             prop_assert_eq!(tree.len(), base_len + segments.len());
@@ -902,41 +854,25 @@ mod tests {
         }
     }
 
-    /// Role is metadata, not retention: a `WatchRootParent` slot with no structural anchors
-    /// (children, profiles, contributions) is reapable. Were the role tag alone to pin the slot,
-    /// every Profile reap would leak its watch-root parent slot. See `has_anchors`'s rustdoc for
-    /// the contract.
-    #[test]
-    fn try_reap_succeeds_for_role_only_slot() {
-        let mut tree = Tree::new();
-        let id = tree.ensure_root("watch-root", ResourceRole::WatchRootParent);
-        assert!(tree.try_reap(id), "role is metadata; a slot with no structural anchors reaps");
-        assert!(tree.get(id).is_none());
-    }
-
     #[test]
     fn try_reap_refused_with_children() {
         let mut tree = Tree::new();
-        let parent = tree.ensure_root("parent", ResourceRole::User);
-        let _child =
-            tree.ensure_child(parent, "child", ResourceRole::User).expect("test live parent");
+        let parent = tree.ensure_root("parent");
+        let _child = tree.ensure_child(parent, "child").expect("test live parent");
         assert!(!tree.try_reap(parent), "parent with child must not reap");
         assert!(tree.get(parent).is_some());
     }
 
     /// Reaping a leaf unlinks it from its parent's `children`, which may orphan the parent. The
     /// cascade walks up and reaps each ancestor that no longer has any anchors, stopping at the first
-    /// ancestor that still does. With `ensure_path`'s `DescentScaffold` intermediates anchored only
-    /// by the chain to a now-reaped leaf, the cascade frees the whole prefix on a single `try_reap`
-    /// of the leaf.
+    /// ancestor that still does. With the slots `ensure_path` made above the leaf held only by the
+    /// chain to it, the cascade frees the whole prefix on a single `try_reap` of the leaf.
     #[test]
-    fn try_reap_cascades_through_role_only_ancestors() {
+    fn try_reap_cascades_through_unanchored_ancestors() {
         let mut tree = Tree::new();
-        let leaf = tree.ensure_path(&tree_path("/a/b"), ResourceRole::User);
+        let leaf = tree.ensure_path(&tree_path("/a/b"));
         let root = tree.find(None, "/").unwrap();
         let a = tree.find(Some(root), "a").unwrap();
-        assert!(matches!(tree.get(root).unwrap().role, ResourceRole::DescentScaffold));
-        assert!(matches!(tree.get(a).unwrap().role, ResourceRole::DescentScaffold));
 
         assert!(tree.try_reap(leaf), "leaf reaps on the empty edge");
 
@@ -951,12 +887,10 @@ mod tests {
     #[test]
     fn try_reap_cascade_halts_at_anchored_ancestor() {
         let mut tree = Tree::new();
-        let root = tree.ensure_root("root", ResourceRole::User);
-        let mid = tree
-            .ensure_child(root, "mid", ResourceRole::DescentScaffold)
-            .expect("test live parent");
-        let a = tree.ensure_child(mid, "a", ResourceRole::User).expect("test live parent");
-        let _b = tree.ensure_child(mid, "b", ResourceRole::User).expect("test live parent");
+        let root = tree.ensure_root("root");
+        let mid = tree.ensure_child(root, "mid").expect("test live parent");
+        let a = tree.ensure_child(mid, "a").expect("test live parent");
+        let _b = tree.ensure_child(mid, "b").expect("test live parent");
 
         assert!(tree.try_reap(a), "a reaps — no anchors of its own");
 
@@ -970,7 +904,7 @@ mod tests {
     #[test]
     fn try_reap_refused_with_live_contribution() {
         let mut tree = Tree::new();
-        let id = tree.ensure_root("root", ResourceRole::User);
+        let id = tree.ensure_root("root");
         let _ = tree.claim(id, ContribKey::Anchor(ProfileId::default()), ClassSet::STRUCTURE);
         assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
         assert!(tree.get(id).is_some());
@@ -979,13 +913,10 @@ mod tests {
     #[test]
     fn ancestors_walks_to_root() {
         let mut tree = Tree::new();
-        let resource0 = tree.ensure_root("root", ResourceRole::User);
-        let resource1 =
-            tree.ensure_child(resource0, "a", ResourceRole::User).expect("test live parent");
-        let resource2 =
-            tree.ensure_child(resource1, "b", ResourceRole::User).expect("test live parent");
-        let resource3 =
-            tree.ensure_child(resource2, "c", ResourceRole::User).expect("test live parent");
+        let resource0 = tree.ensure_root("root");
+        let resource1 = tree.ensure_child(resource0, "a").expect("test live parent");
+        let resource2 = tree.ensure_child(resource1, "b").expect("test live parent");
+        let resource3 = tree.ensure_child(resource2, "c").expect("test live parent");
 
         let chain: Vec<_> = tree.ancestors(resource3).collect();
         assert_eq!(chain, vec![resource2, resource1, resource0]);
@@ -994,8 +925,8 @@ mod tests {
     #[test]
     fn names_between_lead_down_from_the_ancestor() {
         let mut tree = Tree::new();
-        let d = tree.ensure_path(&tree_path("/a/b/c/d"), ResourceRole::User);
-        let a = tree.ensure_path(&tree_path("/a"), ResourceRole::User);
+        let d = tree.ensure_path(&tree_path("/a/b/c/d"));
+        let a = tree.ensure_path(&tree_path("/a"));
         assert_eq!(tree.names_between(a, d).as_deref(), Some(&["b", "c", "d"][..]));
         assert_eq!(tree.names_between(d, d).as_deref(), Some(&[][..]));
     }
@@ -1003,8 +934,8 @@ mod tests {
     #[test]
     fn names_between_miss_a_slot_outside_the_ancestor_or_gone() {
         let mut tree = Tree::new();
-        let b = tree.ensure_path(&tree_path("/a/b"), ResourceRole::User);
-        let c = tree.ensure_path(&tree_path("/a/c"), ResourceRole::User);
+        let b = tree.ensure_path(&tree_path("/a/b"));
+        let c = tree.ensure_path(&tree_path("/a/c"));
         let a = tree.parent(b).expect("b lies under a");
         assert_eq!(tree.names_between(a, b).as_deref(), Some(&["b"][..]));
         assert!(tree.names_between(b, a).is_none(), "a lies above b: its walk up leaves a root");
@@ -1016,10 +947,9 @@ mod tests {
     #[test]
     fn path_of_handles_absolute_root_segment() {
         let mut tree = Tree::new();
-        let root = tree.ensure_root("/home", ResourceRole::User);
-        let user = tree.ensure_child(root, "user", ResourceRole::User).expect("test live parent");
-        let project =
-            tree.ensure_child(user, "project", ResourceRole::User).expect("test live parent");
+        let root = tree.ensure_root("/home");
+        let user = tree.ensure_child(root, "user").expect("test live parent");
+        let project = tree.ensure_child(user, "project").expect("test live parent");
 
         assert_eq!(tree.path_of(project).as_deref(), Some(Path::new("/home/user/project")));
     }
@@ -1027,7 +957,7 @@ mod tests {
     #[test]
     fn path_of_returns_none_for_stale_id() {
         let mut tree = Tree::new();
-        let id = tree.ensure_root("x", ResourceRole::User);
+        let id = tree.ensure_root("x");
         assert!(tree.try_reap(id));
         assert!(tree.path_of(id).is_none());
     }
@@ -1035,8 +965,8 @@ mod tests {
     #[test]
     fn distinct_roots_are_independent() {
         let mut tree = Tree::new();
-        let resource1 = tree.ensure_root("/a", ResourceRole::User);
-        let resource2 = tree.ensure_root("/b", ResourceRole::User);
+        let resource1 = tree.ensure_root("/a");
+        let resource2 = tree.ensure_root("/b");
         assert_ne!(resource1, resource2);
         assert_eq!(tree.roots().len(), 2);
     }
@@ -1046,76 +976,14 @@ mod tests {
     }
 
     #[test]
-    fn ensure_path_creates_intermediate_scaffolds() {
+    fn ensure_path_creates_each_slot_from_the_root() {
         let mut tree = Tree::new();
-        let leaf = tree.ensure_path(&tree_path("/a/b"), ResourceRole::User);
+        let leaf = tree.ensure_path(&tree_path("/a/b"));
 
         assert_eq!(tree.name(leaf), Some("b"));
         let a = tree.parent(leaf).unwrap();
         let root = tree.parent(a).unwrap();
         assert!(tree.parent(root).is_none(), "the FS-root is a root");
-
-        assert!(matches!(tree.get(root).unwrap().role, ResourceRole::DescentScaffold));
-        assert!(matches!(tree.get(a).unwrap().role, ResourceRole::DescentScaffold));
-        assert!(matches!(tree.get(leaf).unwrap().role, ResourceRole::User));
-    }
-
-    #[test]
-    fn ensure_path_preserves_existing_user_role() {
-        let mut tree = Tree::new();
-        let root = tree.ensure_root("/", ResourceRole::User);
-        let leaf = tree.ensure_path(&tree_path("/b"), ResourceRole::User);
-        assert!(matches!(tree.get(root).unwrap().role, ResourceRole::User));
-        assert!(matches!(tree.get(leaf).unwrap().role, ResourceRole::User));
-    }
-
-    #[test]
-    fn ensure_path_of_the_root_alone_takes_the_leaf_role() {
-        let mut tree = Tree::new();
-        let id = tree.ensure_path(&tree_path("/"), ResourceRole::User);
-        assert!(matches!(tree.get(id).unwrap().role, ResourceRole::User));
-    }
-
-    #[test]
-    fn promote_scaffold_flips_descent_scaffold_to_new_role() {
-        // The materialization path: a descent-walk scaffold acquires a real purpose and its tag flips
-        // for diagnostic clarity.
-        let mut tree = Tree::new();
-        let id = tree.ensure_root("x", ResourceRole::DescentScaffold);
-        tree.promote_scaffold(id, ResourceRole::User);
-        assert!(matches!(tree.get(id).unwrap().role, ResourceRole::User));
-    }
-
-    /// Anchor materialization relies on this strictly-safer property: a slot a co-resident peer
-    /// already promoted to a real role (`User` or `WatchRootParent`) is never clobbered back by a
-    /// later promotion. Pinning it keeps the conditional-promote contract regression-protected.
-    #[test]
-    fn promote_scaffold_is_noop_on_an_already_real_role() {
-        let mut tree = Tree::new();
-
-        let user = tree.ensure_root("u", ResourceRole::User);
-        tree.promote_scaffold(user, ResourceRole::WatchRootParent);
-        assert!(
-            matches!(tree.get(user).unwrap().role, ResourceRole::User),
-            "User is a real role; promote_scaffold must not overwrite it",
-        );
-
-        let parent = tree.ensure_root("p", ResourceRole::WatchRootParent);
-        tree.promote_scaffold(parent, ResourceRole::User);
-        assert!(
-            matches!(tree.get(parent).unwrap().role, ResourceRole::WatchRootParent),
-            "WatchRootParent is a real role; a peer's claim survives",
-        );
-    }
-
-    #[test]
-    fn promote_scaffold_on_stale_id_is_noop() {
-        let mut tree = Tree::new();
-        let id = tree.ensure_root("x", ResourceRole::DescentScaffold);
-        assert!(tree.try_reap(id));
-        tree.promote_scaffold(id, ResourceRole::User);
-        // No panic; the reaped slot stays gone.
-        assert!(tree.get(id).is_none());
     }
 
     mod parse_attach_path {

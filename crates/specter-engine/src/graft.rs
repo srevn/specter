@@ -6,8 +6,8 @@ use crate::watch::{claim_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
     Baseline, ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind,
-    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, ResourceRole, Tree, TreeSnapshot,
-    diff_dir_pair, splice,
+    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, Tree, TreeSnapshot, diff_dir_pair,
+    splice,
 };
 use std::sync::Arc;
 
@@ -71,7 +71,7 @@ pub(crate) fn ensure_descendant(
     let mut current = base;
     while let Some(segment) = segments.next() {
         current = tree
-            .ensure_child(current, segment, ResourceRole::User)
+            .ensure_child(current, segment)
             .expect("current is the base or just minted by a prior loop iteration");
         let is_leaf = segments.peek().is_none();
         if is_leaf {
@@ -81,8 +81,7 @@ pub(crate) fn ensure_descendant(
             );
         } else if tree.get(current).is_some_and(|r| r.kind().is_none()) {
             // Intermediate path component: default to Dir when first created (kind is Unknown /
-            // unprobed). Don't override an existing kind — pending-path scaffolding stamps `Dir`
-            // already.
+            // unprobed). Don't override an existing kind — a descent's advance stamps `Dir` already.
             tree.set_kind(current, ResourceKind::Dir);
         }
     }
@@ -289,7 +288,7 @@ mod tests {
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
         EntryKind, EntryRef, FS_ROOT_SEGMENT, FsIdentity, Profile, ProfileId, ProfileIdentity,
-        ProfileMap, ResourceId, ResourceKind, ResourceRole, SubtreeScan, Tree, TreeSnapshot,
+        ProfileMap, ResourceId, ResourceKind, SubtreeScan, Tree, TreeSnapshot,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -305,8 +304,8 @@ mod tests {
     fn anchor(events: ClassSet) -> (Tree, ProfileMap, ResourceId, ProfileId) {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let resource = tree.ensure_child(fs_root, "root", ResourceRole::User).expect("a live /");
+        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
         let profile = profiles.attach(
             &mut tree,
@@ -444,7 +443,7 @@ mod tests {
         // Materialise the Dir slot first so the delete path has something to `release_watch` against.
         // Pre-populate with the same contribution release_deleted will drop on delete (the Profile's
         // events, here STRUCTURE).
-        let sub_dir = tree.ensure_child(root, "sub", ResourceRole::User).expect("test live parent");
+        let sub_dir = tree.ensure_child(root, "sub").expect("test live parent");
         tree.set_kind(sub_dir, ResourceKind::Dir);
         crate::watch::claim_watch(
             &mut tree,
@@ -473,7 +472,7 @@ mod tests {
         // PerStableFile Profile (has_per_file_fds=true): covered Leaf carries a Watch contribution;
         // delete should release it (symmetric to create).
         let (mut tree, _, root, profile) = anchor(ClassSet::CONTENT);
-        let leaf = tree.ensure_child(root, "a.rs", ResourceRole::User).expect("test live parent");
+        let leaf = tree.ensure_child(root, "a.rs").expect("test live parent");
         tree.set_kind(leaf, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
@@ -506,8 +505,8 @@ mod tests {
         // daemon's lifetime.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let resource = tree.ensure_child(fs_root, "root", ResourceRole::User).expect("a live /");
+        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
         let profile = profiles.attach(
             &mut tree,
@@ -521,8 +520,7 @@ mod tests {
                 None,
             ),
         );
-        let leaf =
-            tree.ensure_child(resource, "current", ResourceRole::User).expect("test live parent");
+        let leaf = tree.ensure_child(resource, "current").expect("test live parent");
         tree.set_kind(leaf, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
@@ -564,7 +562,7 @@ mod tests {
         // Net: one Unwatch + one Watch.
         let (mut tree, profiles, root, profile) = anchor(ClassSet::STRUCTURE);
         // Pre-materialise the prior Dir slot with the matching mask.
-        let foo = tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
+        let foo = tree.ensure_child(root, "foo").expect("test live parent");
         tree.set_kind(foo, ResourceKind::Dir);
         crate::watch::claim_watch(
             &mut tree,
@@ -608,7 +606,7 @@ mod tests {
         // A file replaced by a symlink, on a slot another claim keeps through the replace: the slot
         // is not reaped, and holds no kind after it.
         let (mut tree, profiles, root, profile) = anchor(ClassSet::STRUCTURE);
-        let f = tree.ensure_child(root, "f", ResourceRole::User).expect("test live parent");
+        let f = tree.ensure_child(root, "f").expect("test live parent");
         tree.set_kind(f, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,
@@ -739,8 +737,8 @@ mod tests {
     #[test]
     fn graft_watches_a_mount_point_for_its_departure_alone() {
         let (mut tree, mut profiles, root, structure) = anchor(ClassSet::STRUCTURE);
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-        let other = tree.ensure_child(fs_root, "other", ResourceRole::User).expect("a live /");
+        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let other = tree.ensure_child(fs_root, "other").expect("a live /");
         tree.set_kind(other, ResourceKind::Dir);
         let content = profiles.attach(
             &mut tree,
@@ -895,9 +893,9 @@ mod tests {
         // Diagnostic::SpliceCrossedUncovered, apply no diff, AND keep the prior view unchanged so
         // the anchor-rooted invariant on `Profile::view` is preserved.
         let (mut tree, mut profiles, root, profile) = anchor(ClassSet::STRUCTURE);
-        let a = tree.ensure_child(root, "a", ResourceRole::User).expect("test live parent");
+        let a = tree.ensure_child(root, "a").expect("test live parent");
         tree.set_kind(a, ResourceKind::Dir);
-        let b = tree.ensure_child(a, "b", ResourceRole::User).expect("test live parent");
+        let b = tree.ensure_child(a, "b").expect("test live parent");
         tree.set_kind(b, ResourceKind::Dir);
 
         let prior_current = dir_snapshot_nested_at(100, &[("a", uncovered(2))]);
@@ -950,8 +948,7 @@ mod tests {
 
         // Pre-materialise the prior File slot at `(root, "foo")` with a watch contribution matching
         // the per-file Profile's mask.
-        let prior_foo =
-            tree.ensure_child(root, "foo", ResourceRole::User).expect("test live parent");
+        let prior_foo = tree.ensure_child(root, "foo").expect("test live parent");
         tree.set_kind(prior_foo, ResourceKind::File);
         crate::watch::claim_watch(
             &mut tree,

@@ -2072,8 +2072,7 @@ mod tests {
         use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested, path_set};
         use specter_core::{
             ClassSet, DirSnapshot, EntryKind, FS_ROOT_SEGMENT, PathScope, PathSet, Profile,
-            ProfileIdentity, ProofObligation, ResourceId, ResourceKind, ResourceRole, SubtreeScan,
-            Tree,
+            ProfileIdentity, ProofObligation, ResourceId, ResourceKind, SubtreeScan, Tree,
         };
         use std::num::NonZeroU32;
         use std::sync::Arc;
@@ -2086,15 +2085,14 @@ mod tests {
             scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
         ) -> (Tree, Profile, ResourceId, Vec<ResourceId>) {
             let mut tree = Tree::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-            let root = tree.ensure_child(fs_root, "root", ResourceRole::User).expect("a live /");
+            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let root = tree.ensure_child(fs_root, "root").expect("a live /");
             tree.set_kind(root, ResourceKind::Dir);
             let slots = slots
                 .iter()
                 .map(|relative| {
                     relative.split('/').fold(root, |parent, segment| {
-                        tree.ensure_child(parent, segment, ResourceRole::User)
-                            .expect("test live parent")
+                        tree.ensure_child(parent, segment).expect("test live parent")
                     })
                 })
                 .collect();
@@ -2119,12 +2117,10 @@ mod tests {
         /// so as its first read kinds it: hands back the file's slot.
         fn profile_with_file_anchor() -> (Tree, Profile, ResourceId) {
             let mut tree = Tree::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
-            let parent =
-                tree.ensure_child(fs_root, "parentdir", ResourceRole::User).expect("a live /");
+            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let parent = tree.ensure_child(fs_root, "parentdir").expect("a live /");
             tree.set_kind(parent, ResourceKind::Dir);
-            let file =
-                tree.ensure_child(parent, "main.rs", ResourceRole::User).expect("test live parent");
+            let file = tree.ensure_child(parent, "main.rs").expect("test live parent");
             tree.set_kind(file, ResourceKind::File);
             let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);

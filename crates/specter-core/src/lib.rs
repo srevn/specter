@@ -60,7 +60,7 @@ pub use profile::{
     DetachLifecycle, Profile, ProfileMap, ProfileState,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
-pub use resource::{ContribKey, Resource, ResourceRole};
+pub use resource::{ContribKey, Resource};
 pub use scan::{
     DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, ScanPath,
     SubtreeScan, SubtreeScanBuilder,

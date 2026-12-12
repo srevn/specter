@@ -168,20 +168,19 @@ impl Engine {
     ///    of an [`Input`].
     /// 2. **Single FS-root.** Every validated [`specter_core::TreePath`] lies under
     ///    [`specter_core::FS_ROOT_SEGMENT`]; `materialize_path` lazily bootstraps a synthetic `/`
-    ///    slot (role `ResourceRole::DescentScaffold`) before the pre-existence walk so every
-    ///    Profile's rewind chain terminates at this shared slot. The FS-root invariant is documented
-    ///    here rather than enforced at the Tree type level — unit tests for lower-level Tree
-    ///    functions (`coverage`, `watch`) still construct multi-root trees outside of the attach
-    ///    pipeline.
+    ///    slot before the pre-existence walk so every Profile's rewind chain terminates at this
+    ///    shared slot. The FS-root invariant is documented here rather than enforced at the Tree
+    ///    type level — unit tests for lower-level Tree functions (`coverage`, `watch`) still
+    ///    construct multi-root trees outside of the attach pipeline.
     /// 3. **`Tree::path_of` gives absolute paths.** The FS-root's slot holds `/` as its path and
     ///    each slot below it its parent's with its segment pushed, so the Sensor's `WatchOp::Watch
     ///    { path }` always carries an absolute path for any Profile registered through this pipeline.
     ///
     /// # Pipeline
     ///
-    /// 1. **The anchor.** The gate admits the target; a path then materialises, or scaffolds for
-    ///    its descent ([`MaterializeResult`]). `find_or_create_profile` classifies the `(anchor,
-    ///    config_hash)` lookup into a [`ProfileOrigin`].
+    /// 1. **The anchor.** The gate admits the target; a path then materialises, or awaits its descent
+    ///    ([`MaterializeResult`]). `find_or_create_profile` classifies the `(anchor, config_hash)`
+    ///    lookup into a [`ProfileOrigin`].
     /// 2. **Sub registration** ([`Self::register_sub`]).
     /// 3. **Per-origin bookkeeping.** A Profile that already stood takes the join; a fresh one seeds
     ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
@@ -359,12 +358,10 @@ impl Engine {
     /// descent's terminus just found it (`materialize_profile_anchor`).
     ///
     /// Sequence:
-    /// 1. Promote the anchor slot to `User` — a no-op where a real role stands, so a co-resident
-    ///    peer's `WatchRootParent` / `User` is never clobbered (the tag is metadata).
-    /// 2. Install the anchor claim ([`Self::install_anchor_claim`]) and the watch-root parent claim
+    /// 1. Install the anchor claim ([`Self::install_anchor_claim`]) and the watch-root parent claim
     ///    ([`Self::install_watch_root_parent_claim`] — a recovery descent's outlived the loss, so
     ///    that install adds nothing).
-    /// 3. Start the Seed burst, which reads the anchor whole at its birth
+    /// 2. Start the Seed burst, which reads the anchor whole at its birth
     ///    ([`Self::start_seed_burst`]). `Appeared` is drained into its two readers, one per kind of
     ///    reaction: every template on the Profile closes its enumeration
     ///    ([`Self::close_enumerations`]), the appearance makes a baseline never set absence
@@ -380,7 +377,6 @@ impl Engine {
         let Some((anchor, kind)) = self.profiles.get(id).map(|p| (p.resource(), p.kind())) else {
             return;
         };
-        self.tree.promote_scaffold(anchor, specter_core::ResourceRole::User);
         self.install_anchor_claim(id, out);
         self.install_watch_root_parent_claim(id, out);
         let trigger = match witness {
@@ -661,11 +657,11 @@ impl Engine {
         // field was needed.
         let _detached = self.profiles.detach(&mut self.tree, id);
 
-        // Try to reap the anchor's slot. No-op if it still has children (a descendant Profile /
-        // scaffold survives here), other Profiles attached at the same slot, or any co-resident
-        // contribution. On success, [`Tree::try_reap`] cascades upward through any now-orphaned
-        // ancestors — the watch-root parent slot whose only remaining claim was *this* Profile's
-        // anchor as its sole child is freed in the same step.
+        // Try to reap the anchor's slot. No-op if it still has children (a slot below it survives
+        // here), other Profiles attached at the same slot, or any co-resident contribution. On
+        // success, [`Tree::try_reap`] cascades upward through any now-orphaned ancestors — the
+        // watch-root parent slot whose only remaining claim was *this* Profile's anchor as its sole
+        // child is freed in the same step.
         self.tree.try_reap(anchor);
 
         out.diagnostics.push(Diagnostic::ProfileReaped { profile: id, via });
@@ -748,10 +744,10 @@ fn admit_path(path: &Path, out: &mut StepOutput) -> Option<TreePath> {
 /// A function of the two registries it writes, borrowing its identity, so a mint holds its template's
 /// spec across it — the Sub registry is left free — and the identity is cloned only into a Profile
 /// founded here. The anchor's classified kind is read from the Tree slot and threaded through the
-/// constructor: `None` for a `DescentScaffold` anchor (descent materialisation classifies it) or a
-/// freshly-`ensure`d-but-unprobed slot (the first Seed-Ok classifies it). `profiles.attach` registers
-/// only Profile-side indices on the slot, never its `kind`, so the read before construction is the
-/// read after.
+/// constructor: `None` for an anchor no read has classified, a pending path's (descent
+/// materialisation classifies it) or a freshly-`ensure`d slot's (the first Seed-Ok classifies it).
+/// `profiles.attach` registers only Profile-side indices on the slot, never its `kind`, so the read
+/// before construction is the read after.
 fn find_or_create_profile(
     profiles: &mut ProfileMap, tree: &mut Tree, anchor: ResourceId, identity: &ProfileIdentity,
 ) -> (ProfileId, ProfileOrigin) {

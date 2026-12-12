@@ -7,8 +7,8 @@
 use specter_core::program::{BranchTarget, ProgramBuilder, SpawnBody};
 use specter_core::{
     ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, ExecAction, GlobPattern,
-    Placeholder, Profile, ProfileIdentity, ProfileMap, ResourceRole, SpawnSpec, Sub, SubParameters,
-    SubRegistry, SubtreeScan, Tree,
+    Placeholder, Profile, ProfileIdentity, ProfileMap, SpawnSpec, Sub, SubParameters, SubRegistry,
+    SubtreeScan, Tree,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ fn shared_profile_via_config_hash() {
     let mut profiles = ProfileMap::new();
     let mut subs = SubRegistry::new();
 
-    let resource = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor");
     let scan = bare_scan();
     let hash = ProfileIdentity::new(scan.clone(), MAX_SETTLE, NO_EVENTS).config_hash();
 
@@ -75,7 +75,7 @@ fn distinct_profile_for_distinct_max_settle() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
-    let resource = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor");
 
     let short_profile = profiles.attach(
         &mut tree,
@@ -104,7 +104,7 @@ fn distinct_profile_for_distinct_pattern() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
-    let resource = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor");
 
     let rs_scan = SubtreeScan::builder()
         .pattern(GlobPattern::compile("*.rs").unwrap())
@@ -132,7 +132,7 @@ fn detach_removes_the_profile_and_its_slots_record() {
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
 
-    let resource = tree.ensure_root("/anchor", ResourceRole::User);
+    let resource = tree.ensure_root("/anchor");
     let profile = profiles.attach(
         &mut tree,
         Profile::new(resource, ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS), None),
@@ -159,10 +159,9 @@ fn rename_after_detach_yields_fresh_id() {
     // via `materialize_path`.
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
-    let parent = tree.ensure_root("/dir", ResourceRole::User);
+    let parent = tree.ensure_root("/dir");
 
-    let old_resource =
-        tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
+    let old_resource = tree.ensure_child(parent, "foo.c").expect("test live parent");
     let profile = profiles.attach(
         &mut tree,
         Profile::new(old_resource, ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS), None),
@@ -175,9 +174,8 @@ fn rename_after_detach_yields_fresh_id() {
 
     // Re-ensure the path (the engine's own re-attach flow). The fresh `/dir` slot gets a new id;
     // the renamed `bar.c` under it likewise.
-    let parent_fresh = tree.ensure_root("/dir", ResourceRole::User);
-    let new_resource =
-        tree.ensure_child(parent_fresh, "bar.c", ResourceRole::User).expect("test live parent");
+    let parent_fresh = tree.ensure_root("/dir");
+    let new_resource = tree.ensure_child(parent_fresh, "bar.c").expect("test live parent");
     assert_ne!(parent, parent_fresh, "parent slot was reaped and re-minted");
     assert_ne!(old_resource, new_resource, "renamed slot yields fresh id");
 }
@@ -187,8 +185,8 @@ fn recreate_at_anchored_slot_keeps_id() {
     // Mimics `touch foo.c` recreating after a delete that didn't detach the Profile.
     let mut tree = Tree::new();
     let mut profiles = ProfileMap::new();
-    let parent = tree.ensure_root("/dir", ResourceRole::User);
-    let id = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
+    let parent = tree.ensure_root("/dir");
+    let id = tree.ensure_child(parent, "foo.c").expect("test live parent");
     let _profile = profiles.attach(
         &mut tree,
         Profile::new(id, ProfileIdentity::new(bare_scan(), MAX_SETTLE, NO_EVENTS), None),
@@ -198,6 +196,6 @@ fn recreate_at_anchored_slot_keeps_id() {
     assert!(!tree.try_reap(id), "Profile-anchored slot must not reap");
 
     // Same (parent, segment) returns the same id.
-    let reused = tree.ensure_child(parent, "foo.c", ResourceRole::User).expect("test live parent");
+    let reused = tree.ensure_child(parent, "foo.c").expect("test live parent");
     assert_eq!(id, reused, "anchored slot reused on re-ensure");
 }

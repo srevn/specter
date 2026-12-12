@@ -20,9 +20,9 @@
 //!   probes are unconstructable.
 //!
 //! **Three entries, one machine** ([`specter_core::DescentEntry`]). Descent is entered from:
-//! - **Attach time** (`materialize_path` → Pending): the requested path has scaffold segments — the
-//!   anchor doesn't exist yet. Unwitnessed: no kernel signal stands behind the entry, so an anchor
-//!   the entry probe finds pins silently (restart-safe doctrine).
+//! - **Attach time** (`materialize_path` → Pending): the requested path has segments no read has
+//!   observed — the anchor doesn't exist yet. Unwitnessed: no kernel signal stands behind the entry,
+//!   so an anchor the entry probe finds pins silently (restart-safe doctrine).
 //! - **Observed anchor loss** (`Engine::lose_anchor_to_descent`): the anchor-terminal event, a
 //!   probe-`Vanished` dispatch, or a kind-mismatched response re-enters descent at
 //!   `watch_root_parent` *inside the loss step itself* — "anchor lost" and "anchor doesn't yet exist"
@@ -49,10 +49,10 @@
 //!    either backend, so sibling churn at a shared prefix can never masquerade as the anchor
 //!    appearing.
 //!    - `SegmentObserved { kind: Some(_) }`, a file or a directory at the anchor: materialize — set
-//!      its kind, transition Pending → Idle, run the tail every anchor that goes live runs (promote
-//!      to `User`, the anchor's and parent's claims, a Seed burst told the appearance when the
-//!      descent's witnessed-appearance latch is set), then drop the prefix's claim. A directory short
-//!      of it: advance descent one segment.
+//!      its kind, transition Pending → Idle, run the tail every anchor that goes live runs (the
+//!      anchor's and parent's claims, a Seed burst told the appearance when the descent's
+//!      witnessed-appearance latch is set), then drop the prefix's claim. A directory short of it:
+//!      advance descent one segment.
 //!    - Any other `SegmentObserved` — the segment absent, a symlink or a special file, or short of
 //!      the anchor anything but a directory: the prefix is healthy and the segment not there yet —
 //!      record the absence observation and park awaiting the next event (an anchor's name holding a
@@ -78,7 +78,7 @@ use compact_str::CompactString;
 use specter_core::{
     ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
     EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, Profile, ProfileId, ProfileState,
-    Resource, ResourceId, ResourceKind, ResourceRole, TreePath,
+    Resource, ResourceId, ResourceKind, TreePath,
 };
 use std::time::Instant;
 
@@ -96,7 +96,7 @@ const SIGNAL_PROBE_RETRY_BUDGET: u8 = 3;
 /// Seed-burst flow) or the deepest disk-observed prefix is an ancestor (descent registers; remaining
 /// components are tracked).
 pub(crate) enum MaterializeResult {
-    /// The anchor is live: every segment of its path is disk-observed and the leaf `User`-rooted.
+    /// The anchor is live: every segment of its path is disk-observed.
     Materialized(ResourceId),
     /// Descent is needed: `anchor` is the path's leaf slot, `prefix` the deepest disk-observed
     /// ancestor, and `remaining` the segments below it; the engine registers `DescentState` keyed
@@ -105,7 +105,7 @@ pub(crate) enum MaterializeResult {
 }
 
 impl MaterializeResult {
-    /// The anchor's slot, materialised or scaffolded.
+    /// The anchor's slot, materialised or awaiting its descent.
     pub(crate) const fn anchor(&self) -> ResourceId {
         match self {
             Self::Materialized(anchor) | Self::Pending { anchor, .. } => *anchor,
@@ -114,9 +114,7 @@ impl MaterializeResult {
 }
 
 impl crate::Engine {
-    /// Walk a validated [`TreePath`] into the Tree. The leaf is created with `ResourceRole::User`;
-    /// non-leaf components are `ResourceRole::DescentScaffold` if freshly created (the existing
-    /// `ensure_root` / `ensure_child` preserve existing roles, so an already-User parent stays User).
+    /// Walk a validated [`TreePath`] into the Tree, each slot on it made where the Tree holds none.
     ///
     /// Returns `Materialized` iff every segment is **disk-observed** (the whole path is live on
     /// disk). Otherwise returns `Pending` with the deepest disk-observed ancestor as `prefix` and
@@ -130,18 +128,15 @@ impl crate::Engine {
     /// Counting those as pre-existing would short-circuit the descent and emit kernel `Watch`es for
     /// disk-absent paths plus a doomed cold Seed; the disk-honest predicate descends instead. The
     /// FS-root is observed by axiom — the kernel always `lstat`s `/` — so every absolute attach has
-    /// a prefix. Role plays no part in this decision: a `User` peer anchor or a `WatchRootParent`
-    /// counts only when it carries a real observation or watch; a never-observed scaffold never does.
+    /// a prefix.
     pub(crate) fn materialize_path(&mut self, path: &TreePath) -> MaterializeResult {
         // FS-root bootstrap. Unconditional: `ensure_root` is idempotent (returns the existing slot
-        // if a root at `/` already exists). The role is `DescentScaffold` on first creation; if a
-        // prior `User` attach at `/` already promoted the slot, the preserve-existing-role contract
-        // leaves it alone. Bootstrapping unconditionally guarantees every Profile's rewind chain
-        // terminates at this `/` slot — the kernel always `lstat`s `/` successfully on Unix, so a
-        // `Vanished` response from a `/` probe is impossible, making cascading parent destruction
-        // (`rm -rf /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for the cascade's
-        // bottom segment to reappear.
-        let mut prefix = self.tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::DescentScaffold);
+        // if a root at `/` already exists). Bootstrapping unconditionally guarantees every Profile's
+        // rewind chain terminates at this `/` slot — the kernel always `lstat`s `/` successfully on
+        // Unix, so a `Vanished` response from a `/` probe is impossible, making cascading parent
+        // destruction (`rm -rf /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for
+        // the cascade's bottom segment to reappear.
+        let mut prefix = self.tree.ensure_root(FS_ROOT_SEGMENT);
 
         // The prefix stops at the first segment not observed, whatever lies below it: observation
         // flows strictly downward through a chain, but a mid-chain slot whose kind was cleared since
@@ -155,7 +150,7 @@ impl crate::Engine {
             (prefix, below) = (child, rest);
         }
 
-        let anchor = self.tree.ensure_path(path, ResourceRole::User);
+        let anchor = self.tree.ensure_path(path);
         match DescentRemaining::from_vec(below.to_vec()) {
             None => MaterializeResult::Materialized(anchor),
             Some(remaining) => MaterializeResult::Pending { anchor, prefix, remaining },
@@ -402,12 +397,11 @@ impl crate::Engine {
         // the cold/triggered Seed split (the intermediate arm carries it forward unchanged).
         descent.note_observed_present();
 
-        // The next segment's slot: the one the Tree holds, its role as it stands, or a fresh
-        // `DescentScaffold` (the terminal arm may promote it to `User` via `promote_scaffold`).
+        // The next segment's slot: the one the Tree holds, or a fresh one.
         let segment = descent.remaining_segments().head();
         let child = self
             .tree
-            .ensure_child(prefix, segment, ResourceRole::DescentScaffold)
+            .ensure_child(prefix, segment)
             .expect("descent prefix held alive by the DescentPrefix contribution");
         self.tree.set_kind(child, kind);
 
