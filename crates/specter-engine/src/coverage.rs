@@ -42,9 +42,9 @@ use std::borrow::BorrowMut;
 ///   walker records such a Dir as `DirChild::Uncovered(fs_id)`, so the proof object folds only its
 ///   *identity* where the parent enumerated it — member churn inside it is invisible to every
 ///   verdict. A Dir at the `max_depth` rim and every `MatchChain` terminus Dir land here.
-/// - [`Self::Interior`] — the proof object observes the node's content: the anchor (depth 0,
-///   unconditionally), every covered Leaf (`leaf_hash` folds where the parent enumerated it — a
-///   leaf's interior *is* its content), and every covered Dir the shape descends into.
+/// - [`Self::Interior`] — the proof object observes the node's content: the anchor (depth 0, which
+///   every shape descends into), every covered Leaf (`leaf_hash` folds where the parent enumerated
+///   it — a leaf's interior *is* its content), and every covered Dir the shape descends into.
 ///
 /// Neither the pre-fire target nor the watch a commit asks for reads this classification: both read
 /// what the snapshot listed. The chain queries ([`nearest_covering_ancestor`] / [`chain_reaches`])
@@ -75,10 +75,8 @@ pub fn covers(profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut 
 /// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
 /// driving (the probe and the target clamp sort out what the slot really is).
 ///
-/// **Depth-0 (`target == profile.resource`).** Always [`CoverageClass::Interior`]. The anchor is
-/// part of the Profile's scope by construction — an `FsEvent` at the anchor reaches the anchor's
-/// Profile, so coverage at the anchor is unconditional. [`specter_core::ScanConfig::accepts`]
-/// bypasses every filter at depth 0 by the same rule.
+/// **Depth 0** (`target == profile.resource`) is the empty chain, which [`classify_chain`] classes
+/// [`CoverageClass::Interior`].
 ///
 /// **Descendants.** Build the cumulative relative path segment-by-segment from `profile.resource`
 /// to `target`, calling `accepts` at each prefix. Intermediate prefixes are typed
@@ -102,10 +100,6 @@ pub(crate) fn classify(
     profile: &Profile, target: ResourceId, tree: &Tree, scratch: &mut ScanPath,
 ) -> CoverageClass {
     let anchor = profile.resource();
-
-    if target == anchor {
-        return CoverageClass::Interior;
-    }
     let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
 
     // Walk target → ancestor chain to anchor, collecting segments in target-to-root order — the order
@@ -131,18 +125,15 @@ pub(crate) fn classify(
 /// Fold the admission predicate over one anchor → target segment chain, then refine the admitted
 /// case by the recursion edge — the classification kernel shared by [`classify`],
 /// [`covering_profiles`], and [`nearest_covering_ancestor`]. The chain is **target-to-root order**
-/// (the natural order an upward Tree walk collects; the fold iterates it reversed), and **non-empty**
-/// — depth 0 is each caller's own anchor arm, [`CoverageClass::Interior`] unconditionally.
+/// (the natural order an upward Tree walk collects; the fold iterates it reversed). The empty chain
+/// is the anchor itself: the fold reads no name, and every shape descends into depth 0, so it is
+/// [`CoverageClass::Interior`].
 ///
 /// Intermediate prefixes test as [`ResourceKind::Dir`] (the Tree invariant: a non-Dir parent has no
 /// children); the final prefix — the deepest segment, `segments[0]` — tests as `target_kind`.
 fn classify_chain(
     config: &ScanConfig, segments: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
 ) -> CoverageClass {
-    debug_assert!(
-        !segments.is_empty(),
-        "classify_chain: empty chain — depth 0 is the caller's anchor arm",
-    );
     // One incremental build into the caller-owned `scratch` (capacity retained across calls;
     // `clear()` per call so the cross-call residue is never observable). An early `return` mid-walk
     // leaves `scratch` dirty; the next entry's `clear()` is the reset.
@@ -274,13 +265,7 @@ pub(crate) fn covering_profiles(
             if matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Parked) {
                 continue;
             }
-            // Depth 0 — the event landed on this Profile's own anchor — is Interior by construction,
-            // mirroring `classify`'s `target == anchor` arm.
-            let class = if segments.is_empty() {
-                CoverageClass::Interior
-            } else {
-                classify_chain(profile.config(), &segments, target_kind, scratch)
-            };
+            let class = classify_chain(profile.config(), &segments, target_kind, scratch);
             if !matches!(class, CoverageClass::Outside) {
                 covering.push((id, class));
             }
