@@ -92,12 +92,11 @@ use std::time::Instant;
 /// walk-policy concern, not the engine's. See [`specter_core::DescentState::signal_retries`].
 const SIGNAL_PROBE_RETRY_BUDGET: u8 = 3;
 
-/// Result of `Engine::materialize_path`, and what an attach resolves its anchor to. Either the anchor
-/// is live (proceed with the normal immediate Seed-burst flow) or the deepest disk-observed prefix
-/// is an ancestor (descent registers; remaining components are tracked).
+/// Result of `Engine::materialize_path`. Either the anchor is live (proceed with the normal immediate
+/// Seed-burst flow) or the deepest disk-observed prefix is an ancestor (descent registers; remaining
+/// components are tracked).
 pub(crate) enum MaterializeResult {
-    /// The anchor is live: every segment of its path is disk-observed and the leaf `User`-rooted,
-    /// or it is a slot the caller holds ([`specter_core::SubAttachAnchor::Resource`]).
+    /// The anchor is live: every segment of its path is disk-observed and the leaf `User`-rooted.
     Materialized(ResourceId),
     /// Descent is needed: `anchor` is the path's leaf slot, `prefix` the deepest disk-observed
     /// ancestor, and `remaining` the segments below it; the engine registers `DescentState` keyed

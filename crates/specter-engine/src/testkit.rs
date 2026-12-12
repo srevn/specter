@@ -20,8 +20,8 @@ pub(crate) use dispatch::{
 pub use harness::{Disk, DiskWatcher, Harness, probe_response};
 
 use specter_core::{
-    ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubParameters, SubtreeScan, WatchFailure,
+    ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
+    SubParameters, SubtreeScan, WatchFailure,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,7 +52,7 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 pub fn anchor_request(name: &str, anchor: impl Into<PathBuf>) -> SubAttachRequest {
     SubAttachRequest {
         name: name.into(),
-        target: SubAttachTarget::At(SubAttachAnchor::Path(anchor.into())),
+        target: SubAttachTarget::Path(anchor.into()),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,

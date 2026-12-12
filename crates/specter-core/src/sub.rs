@@ -13,7 +13,7 @@
 
 use crate::burst::RunEnd;
 use crate::diagnostic::MintEntry;
-use crate::ids::{ProfileId, ResourceId, SubId};
+use crate::ids::{ProfileId, SubId};
 use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
 use crate::scan::{DISCOVERY_SETTLE, ProfileIdentity, SubtreeScan};
@@ -27,18 +27,6 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Where a Sub anchors.
-///
-/// `Resource` names a slot the caller has already materialised; the engine trusts it after an O(1)
-/// liveness check. `Path` names an absolute path the engine resolves at attach time — immediate when
-/// every component already exists, otherwise pending descent until the anchor materialises and a
-/// Seed burst establishes the baseline.
-#[derive(Clone, Debug)]
-pub enum SubAttachAnchor {
-    Resource(ResourceId),
-    Path(PathBuf),
-}
 
 /// What a `Spawn` reaction launches when its Profile settles: the program and its scope.
 ///
@@ -214,8 +202,8 @@ pub struct SubParameters {
 /// What a request is addressed to — the one sum a `[[watch]]` is.
 #[derive(Clone, Debug)]
 pub enum SubAttachTarget {
-    /// One anchor: the Sub fires there.
-    At(SubAttachAnchor),
+    /// One anchor, at an absolute path, on disk or not yet: the Sub fires there.
+    Path(PathBuf),
     /// Every match of a pattern: the Sub is a template, anchored at the pattern's literal prefix,
     /// that mints a Sub at each match.
     Pattern(Arc<PatternSpec>),
@@ -984,8 +972,8 @@ impl SubRegistry {
 mod tests {
     use super::{
         ActionProgram, ClassSet, EffectScope, MintEntry, MintNarration, MintSpec, MintState,
-        SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters,
-        SubRegistry, SubRegistryDiff, SubtreeScan,
+        SpawnSpec, Sub, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry,
+        SubRegistryDiff, SubtreeScan,
     };
     use crate::ids::{ProfileId, SubId};
     use crate::program::{ArgPart, ArgTemplate, Placeholder};
@@ -1339,7 +1327,7 @@ mod tests {
 
         let request = || SubAttachRequest {
             name: "a".into(),
-            target: SubAttachTarget::At(SubAttachAnchor::Path("/a".into())),
+            target: SubAttachTarget::Path("/a".into()),
             scan: SubtreeScan::builder().build(),
             max_settle: Duration::from_hours(1),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,

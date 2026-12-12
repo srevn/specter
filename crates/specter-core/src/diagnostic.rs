@@ -376,7 +376,7 @@ pub enum Diagnostic {
     /// degrades the entry to a fresh attach (the same effect a future operator-driven attach would
     /// have on a clean registry). This variant frames the *reason* for triage; the fallback attach
     /// emits its own lifecycle diagnostics ([`Self::SubAttached`] on success,
-    /// [`Self::AttachPathInvalid`] / [`Self::AttachResourceStale`] on failure) independently.
+    /// [`Self::AttachPathInvalid`] on failure) independently.
     ConfigDiffRebindFallbackAttach { name: CompactString },
     /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
     /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
@@ -521,16 +521,12 @@ pub enum Diagnostic {
         resource: ResourceId,
         failure: WatchFailure,
     },
-    /// A path-based attach request carried a path [`crate::Tree::parse_attach_path`] refuses. The
-    /// engine drops the attach; no Sub is registered. `path` is the offending request and `hint`
-    /// the refusal's [`crate::AttachPathError::hint`], so an operator submitting a hot-reload batch
-    /// can identify the bad entry without re-scanning the config.
+    /// An attach request named a path [`crate::Tree::parse_attach_path`] refuses, its anchor's or
+    /// its pattern's literal prefix. The engine drops the attach; no Sub is registered. `path` is
+    /// the offending request and `hint` the refusal's [`crate::AttachPathError::hint`], so an
+    /// operator submitting a hot-reload batch can identify the bad entry without re-scanning the
+    /// config.
     AttachPathInvalid { path: LossyPath, hint: CompactString },
-    /// A resource-anchored attach request named a [`ResourceId`] with no live Tree slot (reaped,
-    /// never-existed, or a default sentinel). The engine drops the attach and surfaces the offending
-    /// id rather than trusting the stale claim and panicking downstream — the resource-arm
-    /// counterpart to [`Self::AttachPathInvalid`].
-    AttachResourceStale { resource: ResourceId },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
     /// { .. }`) disagrees with the Profile's cached [`crate::Profile::kind`]. Structurally
     /// unreachable (the engine types each probe request to the Profile's kind and the walker's
@@ -757,7 +753,6 @@ tags!(Diagnostic {
     ProfileParked: "profile_parked",
     ProfileClaimPurged: "profile_claim_purged",
     AttachPathInvalid: "attach_path_invalid",
-    AttachResourceStale: "attach_resource_stale",
     AnchorKindMismatch: "anchor_kind_mismatch",
     SpliceCrossedUncovered: "splice_crossed_uncovered",
     EventAbsorbedByRun: "event_absorbed_by_run",

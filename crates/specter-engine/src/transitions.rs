@@ -6,7 +6,7 @@
 
 use crate::Engine;
 use crate::coverage::CoverageClass;
-use crate::engine::is_timer_referenced;
+use crate::engine::{admit_attach_target, is_timer_referenced};
 use crate::graft::{Commit, PriorView, claim_departed, graft};
 use crate::output::StepOutput;
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
@@ -731,11 +731,11 @@ impl Engine {
     ///    Sub never entered the registry; the engine degrades the entry to a fresh attach
     ///    ([`Diagnostic::ConfigDiffRebindFallbackAttach`] narrates the reason).
     /// 3. **Sub `modified_identity`** — target / scan / `max_settle` / events changed; the Sub must
-    ///    move to a different Profile partition. The attach's own gate
-    ///    ([`Self::admit_attach_target`]) is asked first; on success, the engine detaches the old
-    ///    Sub (if present) and attaches the new. A refused target leaves the old Sub in place —
-    ///    **structural rollback** at the composition layer: the gate captures nothing, the attach
-    ///    re-derives, so the state-mid-operation problem doesn't arise.
+    ///    move to a different Profile partition. The attach's own gate ([`admit_attach_target`]) is
+    ///    asked first; on success, the engine detaches the old Sub (if present) and attaches the
+    ///    new. A refused target leaves the old Sub in place — **structural rollback** at the
+    ///    composition layer: the gate captures nothing, the attach re-derives, so the
+    ///    state-mid-operation problem doesn't arise.
     /// 4. **Sub `added`** — `attach_sub` materialises the anchor and registers the Sub.
     ///
     /// **Ordering: removed → parameters → identity → added.** `removed` first frees name slots a
@@ -773,7 +773,7 @@ impl Engine {
             }
         }
         for request in diff.modified_identity {
-            if self.admit_attach_target(&request.target, out).is_none() {
+            if admit_attach_target(&request.target, out).is_none() {
                 continue;
             }
             if let Some(old) = self.subs.find_by_name(&request.name) {

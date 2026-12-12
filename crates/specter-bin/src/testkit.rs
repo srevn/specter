@@ -446,11 +446,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "path=/tmp/x\u{fffd}  hint=relative",
         ),
         (
-            Diagnostic::AttachResourceStale { resource: key(90) },
-            json!({"diag": "attach_resource_stale", "level": "warn", "resource": id(90)}),
-            "resource=4294967386",
-        ),
-        (
             Diagnostic::AnchorKindMismatch {
                 profile: key(91),
                 prior_kind: ResourceKind::Dir,

@@ -33,9 +33,9 @@ pub enum Input {
     /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no
     /// view and no watch is vouched for across them.
     SensorOverflow,
-    /// Attach a Sub. The engine resolves the request's anchor (path or resource), mints a fresh
-    /// Profile if `(anchor, config_hash)` doesn't already index one, registers the Sub, and starts
-    /// the Seed burst (immediate path) or descent (pending path).
+    /// Attach a Sub. The engine resolves the request's anchor, mints a fresh Profile if `(anchor,
+    /// config_hash)` doesn't already index one, registers the Sub, and starts the Seed burst
+    /// (immediate path) or descent (pending path).
     ///
     /// The minted [`SubId`] is owned by the engine's registry and resolved by name through its
     /// `by_name` index. A successful attach narrates [`specter_core::Diagnostic::SubAttached`]; a

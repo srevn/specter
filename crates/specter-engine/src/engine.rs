@@ -13,8 +13,8 @@ use specter_core::{
     AnchorClaim, BurstFinish, ClassSet, CorrelationId, DescentEntry, DescentState, DescentWitness,
     DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, MintEntry, MintSpec,
     ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState, ReapTrigger,
-    ResourceId, ResourceKind, ScanPath, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget,
-    SubId, SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath, Watcher,
+    ResourceId, ResourceKind, ScanPath, Sub, SubAttachRequest, SubAttachTarget, SubId,
+    SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -139,14 +139,13 @@ impl Engine {
         out
     }
 
-    /// Attach a Sub where its [`SubAttachTarget`] says: at an anchor — a caller-supplied `Resource`
-    /// slot or a `Path` the engine materialises — or, for a pattern, a template at the pattern's
-    /// literal prefix. Reuses an existing Profile when `(anchor, config_hash)` matches
-    /// ([`Self::join_profile`]); otherwise creates a fresh Profile and seeds it at its anchor
-    /// ([`Self::seed_at_anchor`]: the anchor's and its parent's claims, then a Seed burst whose
-    /// `Stable` verdict pins the baseline) — at once when the anchor is on disk, or at the terminus
-    /// of the pending descent it enters when it is not. Nothing but intent stands behind a request,
-    /// so its fresh anchor seeds cold and its descent enters unwitnessed.
+    /// Attach a Sub where its [`SubAttachTarget`] says: at the anchor its path names, or, for a
+    /// pattern, a template at the pattern's literal prefix. Reuses an existing Profile when `(anchor,
+    /// config_hash)` matches ([`Self::join_profile`]); otherwise creates a fresh Profile and seeds
+    /// it at its anchor ([`Self::seed_at_anchor`]: the anchor's and its parent's claims, then a Seed
+    /// burst whose `Stable` verdict pins the baseline) — at once when the anchor is on disk, or at
+    /// the terminus of the pending descent it enters when it is not. Nothing but intent stands behind
+    /// a request, so its fresh anchor seeds cold and its descent enters unwitnessed.
     ///
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
     /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
@@ -158,8 +157,8 @@ impl Engine {
     /// [`Self::on_config_diff`] can compose detaches and attaches into one [`StepOutput`]. A Sub a
     /// template mints enters through [`Self::mint_sub`] instead.
     ///
-    /// Total: a target the gate refuses ([`Self::admit_attach_target`]) attaches nothing, and the
-    /// gate's line says why.
+    /// Total: a target the gate refuses ([`admit_attach_target`]) attaches nothing, and the gate's
+    /// line says why.
     ///
     /// # Production invariants (the path an attach resolves)
     ///
@@ -191,12 +190,13 @@ impl Engine {
         &mut self, request: SubAttachRequest, now: Instant, out: &mut StepOutput,
     ) {
         let SubAttachRequest { name, target, scan, max_settle, events, parameters } = request;
-        let Some(resolved) = self.resolve_attach_target(&target, out) else {
+        let Some(path) = admit_attach_target(&target, out) else {
             return;
         };
+        let resolved = self.materialize_path(&path);
         let anchor = resolved.anchor();
         let (profile, origin) = match target {
-            SubAttachTarget::At(_) => {
+            SubAttachTarget::Path(_) => {
                 let (profile, origin) = find_or_create_profile(
                     &mut self.profiles,
                     &mut self.tree,
@@ -299,42 +299,6 @@ impl Engine {
             kind,
             entry,
         });
-    }
-
-    /// The one fallible boundary of an attach: what `target` names, admitted, or refused with its
-    /// line — [`Diagnostic::AttachResourceStale`] for a slot no longer live (a request crosses a
-    /// channel and holds no Tree borrow), [`Diagnostic::AttachPathInvalid`] for a path the Tree
-    /// cannot hold, an anchor's own or a pattern's literal prefix ([`admit_path`]).
-    ///
-    /// Reads only, so [`Self::on_config_diff`] asks it before the detach a refused attach would make
-    /// for nothing. The attach asks again after: that detach can reap the very slot a request names,
-    /// so nothing admitted is carried across it.
-    pub(crate) fn admit_attach_target(
-        &self, target: &SubAttachTarget, out: &mut StepOutput,
-    ) -> Option<AttachSite> {
-        match target {
-            SubAttachTarget::At(SubAttachAnchor::Resource(resource)) => {
-                if self.tree.get(*resource).is_some() {
-                    Some(AttachSite::Slot(*resource))
-                } else {
-                    out.diagnostics.push(Diagnostic::AttachResourceStale { resource: *resource });
-                    None
-                }
-            }
-            SubAttachTarget::At(SubAttachAnchor::Path(path)) => admit_path(path, out),
-            SubAttachTarget::Pattern(pattern) => admit_path(&pattern.literal_prefix_path(), out),
-        }
-    }
-
-    /// The anchor an attach stands on: its target admitted ([`Self::admit_attach_target`]), then a
-    /// held slot as it stands, and a path materialised or left pending its descent.
-    fn resolve_attach_target(
-        &mut self, target: &SubAttachTarget, out: &mut StepOutput,
-    ) -> Option<MaterializeResult> {
-        Some(match self.admit_attach_target(target, out)? {
-            AttachSite::Slot(resource) => MaterializeResult::Materialized(resource),
-            AttachSite::Path(path) => self.materialize_path(&path),
-        })
     }
 
     /// File `sub` and narrate [`Diagnostic::SubAttached`] — the one point a `SubId` enters the
@@ -778,19 +742,28 @@ pub(crate) fn is_timer_referenced(
     profiles.get(profile).and_then(|p| p.state().timer_token(kind)).is_some_and(|live| live == id)
 }
 
-/// The gate's one parse ([`Engine::admit_attach_target`]): `path` as a site the Tree can hold, or
-/// refused with [`Diagnostic::AttachPathInvalid`].
-fn admit_path(path: &Path, out: &mut StepOutput) -> Option<AttachSite> {
-    match Tree::parse_attach_path(path) {
-        Ok(parsed) => Some(AttachSite::Path(parsed)),
-        Err(error) => {
+/// The one fallible boundary of an attach: the path `target` names, an anchor's own or a pattern's
+/// literal prefix, as one the Tree can hold, or refused with its line.
+pub(crate) fn admit_attach_target(
+    target: &SubAttachTarget, out: &mut StepOutput,
+) -> Option<TreePath> {
+    match target {
+        SubAttachTarget::Path(path) => admit_path(path, out),
+        SubAttachTarget::Pattern(pattern) => admit_path(&pattern.literal_prefix_path(), out),
+    }
+}
+
+/// The gate's one parse ([`admit_attach_target`]): `path` as one the Tree can hold, or refused with
+/// [`Diagnostic::AttachPathInvalid`].
+fn admit_path(path: &Path, out: &mut StepOutput) -> Option<TreePath> {
+    Tree::parse_attach_path(path)
+        .inspect_err(|error| {
             out.diagnostics.push(Diagnostic::AttachPathInvalid {
                 path: path.into(),
                 hint: CompactString::const_new(error.hint()),
             });
-            None
-        }
-    }
+        })
+        .ok()
 }
 
 /// Find the Profile at `(anchor, identity.config_hash())`, classifying how a Sub joins it, or found
@@ -888,14 +861,6 @@ const fn appearance(kind: ResourceKind) -> FsEvent {
     })
 }
 
-/// What a target names once the attach's gate has admitted it ([`Engine::admit_attach_target`]).
-pub(crate) enum AttachSite {
-    /// A slot the caller holds, found live.
-    Slot(ResourceId),
-    /// A path the Tree can hold: an anchor's own, or a pattern's literal prefix.
-    Path(TreePath),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,7 +870,7 @@ mod tests {
     };
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
-        SubAttachAnchor, SubAttachRequest, SubId, SubRegistryDiff, TimerKind,
+        SubAttachRequest, SubId, SubRegistryDiff, TimerKind,
     };
     use std::time::Instant;
 
@@ -1027,46 +992,6 @@ mod tests {
         assert!(engine.next_deadline().is_none());
         assert_eq!(engine.correlations.upcoming(), ProbeCorrelation::from(1));
         assert_eq!(engine.effect_correlations.upcoming(), CorrelationId::from(1));
-    }
-
-    /// A `Resource` anchor naming a dead slot is re-gated at the boundary — graceful
-    /// `AttachResourceStale`, no panic, zero engine-state mutation.
-    #[test]
-    fn attach_with_stale_resource_emits_diagnostic_and_no_state() {
-        let mut engine = Engine::new();
-        let pre_tree_len = engine.tree.len();
-        let pre_profile_count = engine.profiles.len();
-
-        // `slotmap::new_key_type!` never mints the default key, so `ResourceId::default()` is
-        // permanently stale.
-        let stale = ResourceId::default();
-        let target = SubAttachTarget::At(SubAttachAnchor::Resource(stale));
-        let request = SubAttachRequest { target, ..anchor_request("stale", "/") };
-        let out = engine.dispatch(Input::AttachSub(request), Instant::now());
-
-        assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");
-        assert_eq!(engine.profiles.len(), pre_profile_count, "no Profile attached");
-        assert!(engine.subs.is_empty(), "no Sub recorded in registry");
-        assert!(out.watch_ops.is_empty(), "no watch ops emitted");
-        assert!(out.probe_ops().is_empty(), "no probe ops emitted");
-        assert!(out.effects().is_empty(), "no effects emitted");
-
-        let stale_count = out
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| {
-                matches!(
-                    diagnostic,
-                    specter_core::Diagnostic::AttachResourceStale { resource }
-                        if *resource == stale,
-                )
-            })
-            .count();
-        assert_eq!(
-            stale_count, 1,
-            "exactly one AttachResourceStale carrying the offending id; got {:?}",
-            out.diagnostics,
-        );
     }
 
     #[test]

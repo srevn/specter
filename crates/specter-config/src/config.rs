@@ -12,8 +12,7 @@ use crate::template;
 use compact_str::CompactString;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, ClassSet, EffectScope, ExecAction, GlobPattern,
-    PatternSpec, SpawnSpec, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters,
-    SubtreeScan,
+    PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubtreeScan,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -179,9 +178,7 @@ impl SubSpec {
         SubAttachRequest {
             name: self.name.clone(),
             target: match &self.target {
-                WatchTarget::Static(path) => {
-                    SubAttachTarget::At(SubAttachAnchor::Path(path.clone()))
-                }
+                WatchTarget::Static(path) => SubAttachTarget::Path(path.clone()),
                 WatchTarget::Dynamic(pattern) => SubAttachTarget::Pattern(Arc::clone(pattern)),
             },
             scan: self.scan.clone(),
@@ -1221,8 +1218,7 @@ fn parse_events_field(
 #[cfg(test)]
 mod tests {
     use super::{
-        Config, LogConfig, LogDestination, LogLevel, SubAttachAnchor, SubAttachTarget, SubSpec,
-        WatchTarget,
+        Config, LogConfig, LogDestination, LogLevel, SubAttachTarget, SubSpec, WatchTarget,
     };
     use crate::error::{ConfigError, IssueKind};
     use specter_core::program::SpawnBody;
@@ -1743,7 +1739,7 @@ mod tests {
         let config = Config::from_str(&minimal_toml("")).unwrap();
         let request = config.watches[0].to_attach_request();
         assert_eq!(request.name, "build");
-        let SubAttachTarget::At(SubAttachAnchor::Path(path)) = &request.target else {
+        let SubAttachTarget::Path(path) = &request.target else {
             panic!("a static watch's request is addressed to its path")
         };
         assert_eq!(

@@ -406,7 +406,6 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `absorb_armed` | info | `absorb` armed a window: the next change (`consume_on_first`), or each change until the window ends (`persist_until`), is taken in without running the watch. |
 | `anchor_kind_mismatch` | error | A read found the watched path a file where the daemon held a directory, or the reverse: a daemon fault, recovered by reading the path afresh. Report it. |
 | `attach_path_invalid` | error | A watch's path is not one the daemon can watch (`hint` says why); the watch is not attached. |
-| `attach_resource_stale` | warn | An attach named an entry the daemon no longer holds; dropped. |
 | `bound_not_as_read` | debug | A watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
 | `config_diff_rebind_fallback_attach` | info | A reload changed a watch the daemon did not hold (its attach had failed); it is attached afresh. |
 | `config_diff_unknown_sub` | info | A reload removed a watch the daemon did not hold (its attach had failed); nothing to detach. |

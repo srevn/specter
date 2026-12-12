@@ -533,7 +533,7 @@ mod tests {
         assert!(diff.modified_parameters.is_empty());
         assert_eq!(diff.modified_identity.len(), 1);
         assert_eq!(diff.modified_identity[0].name, "foo");
-        assert!(matches!(diff.modified_identity[0].target, SubAttachTarget::At(_)));
+        assert!(matches!(diff.modified_identity[0].target, SubAttachTarget::Path(_)));
     }
 
     /// Mixed reload: one static modify, one discovery add, one of each removed. Static and discovery

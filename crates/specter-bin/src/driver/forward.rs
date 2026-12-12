@@ -185,7 +185,6 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::ProfileParked { .. }
         | D::ProfileClaimPurged { .. }
         | D::AttachPathInvalid { .. }
-        | D::AttachResourceStale { .. }
         | D::AnchorKindMismatch { .. }
         | D::SpliceCrossedUncovered { .. }
         | D::EventAbsorbedByRun { .. }

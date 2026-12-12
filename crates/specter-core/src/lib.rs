@@ -73,8 +73,7 @@ pub use snapshot::{
 };
 pub use sub::{
     ClassSet, EffectScope, FireHistory, MintNarration, MintSpec, MintState, Reaction, RemovedSub,
-    SpawnSpec, Sub, SubAttachAnchor, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry,
-    SubRegistryDiff,
+    SpawnSpec, Sub, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry, SubRegistryDiff,
 };
 pub use tree::{AttachPathError, FS_ROOT_SEGMENT, Release, Tree, TreePath};
 pub use watcher::{Departure, FsEvent, WatchFailure, WatchOutcome, Watcher};

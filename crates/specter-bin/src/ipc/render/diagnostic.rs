@@ -149,8 +149,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "profile", profile)
         }
         Diagnostic::EventOnUnwatchedResource { resource }
-        | Diagnostic::EventNoConsumer { resource }
-        | Diagnostic::AttachResourceStale { resource } => field(out, styler, "resource", resource),
+        | Diagnostic::EventNoConsumer { resource } => field(out, styler, "resource", resource),
         Diagnostic::WatchOpRejected { resource, failure } => {
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))

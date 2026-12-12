@@ -57,9 +57,8 @@ use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, PatternSpec, Placeholder, ProbeCorrelation,
     ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProofAuthority,
-    ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest,
-    SubAttachTarget, SubParameters, SubRegistryDiff, Termination, TreeSnapshot, WatchFailure,
-    WatchOutcome,
+    ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubAttachTarget,
+    SubParameters, SubRegistryDiff, Termination, TreeSnapshot, WatchFailure, WatchOutcome,
 };
 use specter_engine::{Engine, Input, ProbeOp};
 use specter_sensor::testkit::EngineIn;
@@ -498,9 +497,7 @@ impl World {
 
     fn attach(&mut self, watch: &Watch) {
         let target = match &watch.target {
-            Target::Path(path) => {
-                SubAttachTarget::At(SubAttachAnchor::Path(self.root.0.join(path.as_str())))
-            }
+            Target::Path(path) => SubAttachTarget::Path(self.root.0.join(path.as_str())),
             Target::Pattern(glob) => {
                 let glob = self.root.0.join(glob.as_str());
                 let glob = glob.to_str().expect("the world's root is UTF-8");

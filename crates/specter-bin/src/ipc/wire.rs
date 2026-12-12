@@ -294,7 +294,6 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::PendingPathRetriesExhausted { .. }
         | Diagnostic::ProfileParked { .. }
         | Diagnostic::ProfileClaimPurged { .. }
-        | Diagnostic::AttachResourceStale { .. }
         | Diagnostic::SpliceCrossedUncovered { .. }
         | Diagnostic::QuiescenceCeilingUnreadable { .. }
         | Diagnostic::QuiescenceUnreadable { .. }
