@@ -1798,11 +1798,11 @@ mod tests {
 
         // Healthy anchored Idle ⇒ carrier-free steady state.
         {
-            let live = engine.profiles().get(profile).unwrap();
+            let live = engine.profiles.get(profile).unwrap();
             assert!(live.view().is_some() && matches!(live.state(), ProfileState::Idle));
         }
         assert_eq!(
-            engine.profiles().nonsteady(),
+            engine.profiles.nonsteady(),
             0,
             "a healthy anchored Idle Profile is excluded from the carrier count",
         );
@@ -1817,11 +1817,11 @@ mod tests {
         );
 
         {
-            let live = engine.profiles().get(profile).unwrap();
+            let live = engine.profiles.get(profile).unwrap();
             assert!(matches!(live.state(), ProfileState::Parked) && live.view().is_none());
         }
         assert_eq!(
-            engine.profiles().nonsteady(),
+            engine.profiles.nonsteady(),
             1,
             "the park's state edge recorded the carrier count (a zero here would \
              false-skip the recovery scan)",
@@ -1884,7 +1884,7 @@ mod tests {
         let (profile, sub) = (harness.watch("test-sub").profile(), harness.watch("test-sub").id());
         let mut engine = harness.into_engine();
         let walk = engine
-            .pending_probe_for(profile)
+            .probe_correlation(profile)
             .expect("fixture: a Seed's walk is in flight from its birth");
         let _ = engine.dispatch(Input::DetachSub(sub), Instant::now());
         assert!(
@@ -1899,7 +1899,7 @@ mod tests {
 
         assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
         assert!(
-            engine.pending_probe_for(profile).is_some_and(|read| read != walk),
+            engine.probe_correlation(profile).is_some_and(|read| read != walk),
             "the walk is replaced"
         );
         assert!(
@@ -2261,7 +2261,7 @@ mod tests {
         /// is the walker's breach, loud in a debug build.
         fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {
             let (engine, profile, sub, resource, now) = engine_with_root_sub();
-            let probe = engine.pending_probe_for(profile);
+            let probe = engine.probe_correlation(profile);
             (engine, sub, resource, now, Last { probe, effect: None })
         }
 

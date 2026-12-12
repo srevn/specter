@@ -13,13 +13,13 @@
 //!    projection: one `profiles` resolution yielding the gated correlation (the staleness identity)
 //!    *and* the routing class ([`ProfileProbeRoute`]) together, so a `ProbeResponse` resolves the
 //!    owner's state twice (gate, then the [`Engine::take_owner_probe`] disarm) instead of three
-//!    times. [`Engine::pending_probe_for`] stays the standalone *liveness* projection every launch
-//!    guard, double-arm backstop, and integration test reads — the gate is additive, not its
-//!    replacement. At most one probe per owner is structural: one owner is in one state variant,
-//!    which holds exactly one [`specter_core::ProbeSlot`]. The consume triad is layered:
-//!    `ProbeSlot::disarm` is the slot-level consume, [`Engine::take_owner_probe`] the state-level
-//!    disarm, [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke every
-//!    abandon site routes through.
+//!    times. [`Engine::probe_correlation`] stays the standalone *liveness* projection every launch
+//!    guard and double-arm backstop reads — the gate is additive, not its replacement. At most one
+//!    probe per owner is structural: one owner is in one state variant, which holds exactly one
+//!    [`specter_core::ProbeSlot`]. The consume triad is layered: `ProbeSlot::disarm` is the
+//!    slot-level consume, [`Engine::take_owner_probe`] the state-level disarm,
+//!    [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke every abandon site
+//!    routes through.
 //! 3. **Request emission.** [`Engine::emit_owner_probe`] is the sole [`ProbeOp::Probe`] construction
 //!    site — one choke that resolves the owner's state *once*, reads the correlation **back off the
 //!    armed slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no
@@ -233,12 +233,8 @@ impl Engine {
     /// correlation on a [`specter_core::ProbeSlot`] in exactly one state variant, so reading that
     /// variant's slot is the single source of truth. This is the staleness identity the response
     /// path gates on.
-    ///
-    /// `pub` (not `pub(crate)`) — the engine crate's `tests/` directory is an external crate from a
-    /// Rust visibility standpoint, and ~35 integration-test call sites depend on this for probe-state
-    /// assertions.
     #[must_use]
-    pub fn pending_probe_for(&self, owner: ProfileId) -> Option<ProbeCorrelation> {
+    pub(crate) fn probe_correlation(&self, owner: ProfileId) -> Option<ProbeCorrelation> {
         self.profiles.get(owner).and_then(|p| p.state().probe_correlation())
     }
 
@@ -247,11 +243,11 @@ impl Engine {
     ///
     /// Folds the staleness identity and the routing class into a single lookup. The correlation is
     /// read through the public state surface ([`specter_core::ProfileState::probe_correlation`] —
-    /// the same projection [`Self::pending_probe_for`] exposes, so the engine never reaches past
-    /// that surface into a carrier's slot), so a `ProbeResponse` resolves the Profile's state twice
-    /// (here, then the [`Self::take_owner_probe`] disarm) rather than three times. The route is
-    /// [`Copy`]; the caller gates on the correlation, disarms once, then dispatches on the route —
-    /// the disarm leaves the carrier variant intact, so the route stays valid through dispatch.
+    /// the same projection [`Self::probe_correlation`] reads, so the engine never reaches past that
+    /// surface into a carrier's slot), so a `ProbeResponse` resolves the Profile's state twice (here,
+    /// then the [`Self::take_owner_probe`] disarm) rather than three times. The route is [`Copy`];
+    /// the caller gates on the correlation, disarms once, then dispatches on the route — the disarm
+    /// leaves the carrier variant intact, so the route stays valid through dispatch.
     ///
     /// `Some((correlation, route))` iff the Profile is in a probe-bearing carrier with an armed slot;
     /// `None` otherwise — an absent `ProfileId`, a non-probe-bearing phase (`Idle` / `Batching` /
@@ -260,9 +256,9 @@ impl Engine {
     /// is, by the same case split, a routable carrier, so there is no armed-but-unroutable arm —
     /// that case folds structurally into this single `None`.
     ///
-    /// Distinct from [`Self::pending_probe_for`], the standalone *liveness* projection the launch
-    /// guards, double-arm backstops, and integration tests read; the gate is the response path's
-    /// additive fold, not a replacement.
+    /// Distinct from [`Self::probe_correlation`], the standalone *liveness* projection the launch
+    /// guards and double-arm backstops read; the gate is the response path's additive fold, not a
+    /// replacement.
     ///
     /// The emission-side twin is [`Self::probe_emission_request`] (driven by
     /// [`Self::emit_owner_probe`]): the same one-`profiles`-resolution shape, resolving the owner's
@@ -350,9 +346,7 @@ impl Engine {
     /// genuine mid-`step` orphan still panics during that step, long before any shutdown drain runs.
     ///
     /// Tests that freeze a Profile mid-flight reuse this for the *same* teardown before dropping a
-    /// local `Engine`, so a test models the real shutdown path, not a test-only fiction. `pub`
-    /// because the driver crate and the engine's external `tests/` crate are both out-of-crate
-    /// callers.
+    /// local `Engine`, so a test models the real shutdown path, not a test-only fiction.
     ///
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
@@ -438,9 +432,9 @@ impl Engine {
         let anchor = profile.resource();
 
         // Read the correlation BACK off the armed slot via the *same* pub projection
-        // `pending_probe_for` reads (`probe_correlation` is `pub(crate)` to `core`; the engine never
-        // reaches past the state surface into a carrier's private slot). `?` on an empty slot ⇒
-        // `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — its root
+        // `Self::probe_correlation` reads (each carrier's own is `pub(crate)` to `core`; the engine
+        // never reaches past the state surface into a carrier's private slot). `?` on an empty slot
+        // ⇒ `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — its root
         // and obligation — independently of the correlation just read. A `Some` correlation *implies*
         // a probe-bearing carrier (Batching / Draining / Awaiting / Idle hold no slot), so those
         // arms are structurally dead when the read-back succeeded; they fold to `None` exactly as

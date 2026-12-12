@@ -39,7 +39,7 @@ pub(crate) fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
 pub(crate) fn answer_probe(
     engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
-    let correlation = engine.pending_probe_for(profile).expect("a probe in flight");
+    let correlation = engine.probe_correlation(profile).expect("a probe in flight");
     engine
         .dispatch(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
 }
@@ -70,7 +70,7 @@ pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelati
 /// setup's sibling Profiles untouched.
 #[must_use]
 pub(crate) fn settle_timer(engine: &Engine, id: ProfileId) -> TimerId {
-    let profile = engine.profiles().get(id).unwrap();
+    let profile = engine.profiles.get(id).unwrap();
     match profile.pre_fire_burst().map(|burst| &burst.phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
         _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", profile.state()),
@@ -81,7 +81,7 @@ pub(crate) fn settle_timer(engine: &Engine, id: ProfileId) -> TimerId {
 /// the burst's bound deterministically.
 #[must_use]
 pub(crate) fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
-    let profile = engine.profiles().get(id).unwrap();
+    let profile = engine.profiles.get(id).unwrap();
     match profile.pre_fire_burst().map(|burst| burst.deadline) {
         Some(Deadline::Armed(timer)) => timer,
         _ => panic!(
@@ -113,7 +113,7 @@ pub(crate) fn seed_to_idle_with(
         "a fresh Seed never fires an Effect (single Authoritative pin)",
     );
     assert!(
-        matches!(engine.profiles().get(profile).unwrap().state(), ProfileState::Idle),
+        matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
         "one Authoritative Seed sample pins the baseline → Idle for {profile:?}",
     );
     at
@@ -144,13 +144,13 @@ pub(crate) fn conclude_with(
 ) -> StepOutput {
     let mut at = start;
     for _ in 0..4 {
-        if engine.pending_probe_for(profile).is_none() {
+        if engine.probe_correlation(profile).is_none() {
             at += SETTLE * 2;
             drain_due(engine, at);
         }
         let out = answer_probe(engine, profile, make_outcome(), at);
         let rested = matches!(
-            engine.profiles().get(profile).map(specter_core::Profile::state),
+            engine.profiles.get(profile).map(specter_core::Profile::state),
             Some(ProfileState::Active(ActiveBurst::PreFire(burst), _))
                 if matches!(burst.phase, PreFirePhase::Batching { .. })
         );

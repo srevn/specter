@@ -307,7 +307,7 @@ impl Engine {
             return;
         }
         debug_assert!(
-            self.pending_probe_for(profile).is_none(),
+            self.probe_correlation(profile).is_none(),
             "transition_to_batching with a probe in flight (profile = {profile:?})",
         );
         let Some(settle) = self.settle_floor(profile) else {
@@ -464,7 +464,7 @@ impl Engine {
         // correlation. Holds by representability (the gated prior phase, `Batching` / `Draining`,
         // carries no slot); the assert is the loud dev/CI backstop.
         debug_assert!(
-            self.pending_probe_for(id).is_none(),
+            self.probe_correlation(id).is_none(),
             "transition_to_verifying with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
              profile = {id:?})",
@@ -646,7 +646,7 @@ impl Engine {
             return;
         }
         debug_assert!(
-            self.pending_probe_for(profile).is_none(),
+            self.probe_correlation(profile).is_none(),
             "transition_to_rebasing with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
              profile = {profile:?})",
@@ -715,14 +715,14 @@ impl Engine {
         //    boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires frames
         //    downstream and is structurally bypassed by every test that pre-consumes the slot. The
         //    tripwire stays the release fail-stop; this makes the omission fail in unit tests on
-        //    the dev (kqueue) platform too. Deliberately the strong form: pending_probe_for also
+        //    the dev (kqueue) platform too. Deliberately the strong form: probe_correlation also
         //    covers a Pending Profile's descent slot, so this additionally forbids reaching here
         //    mid-descent armed — vacuous (no caller does) but free extra defense at the same
         //    boundary; narrowing to Active-only would add a phase branch for an unreachable case.
         //    Borrow-clean: the &self projection ends before the &mut get_mut, and a stale id yields
         //    None so the assert holds trivially ahead of the get_mut early-return.
         debug_assert!(
-            self.pending_probe_for(profile).is_none(),
+            self.probe_correlation(profile).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
              must consume it first (cancel_owner_probe on an anchor's loss; \
              take_owner_probe on a response path); profile = {profile:?}",
@@ -805,7 +805,7 @@ impl Engine {
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
     pub(crate) fn restart_or_finish(&mut self, id: ProfileId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
-            self.pending_probe_for(id).is_none(),
+            self.probe_correlation(id).is_none(),
             "restart_or_finish: probe slot still armed — the caller must consume it first \
              (take_owner_probe on a response path); profile = {id:?}",
         );
@@ -1155,7 +1155,7 @@ mod tests {
             Some(PreFirePhase::Verifying { .. })
         ));
         let correlation =
-            engine.pending_probe_for(profile).expect("Verifying probe in flight on the state slot");
+            engine.probe_correlation(profile).expect("Verifying probe in flight on the state slot");
 
         // Output: one Probe whose correlation matches.
         assert_eq!(first_probe_correlation(&out), Some(correlation));
@@ -1408,7 +1408,7 @@ mod tests {
         // Genuinely armed: NO `take_owner_probe` pre-consume. This is the whole point — the slot
         // reaches finish_burst_to_idle armed.
         assert!(
-            engine.pending_probe_for(profile).is_some(),
+            engine.probe_correlation(profile).is_some(),
             "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
         );
 
@@ -1440,7 +1440,7 @@ mod tests {
         // burst-end.
         let _ = engine.take_owner_probe(profile);
         assert!(
-            engine.pending_probe_for(profile).is_none(),
+            engine.probe_correlation(profile).is_none(),
             "slot consumed, mirroring on_probe_response"
         );
 

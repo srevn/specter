@@ -313,7 +313,7 @@ mod tests {
 
         // Pre-condition.
         let baseline = {
-            let live = engine.profiles().get(profile).expect("Profile lives");
+            let live = engine.profiles.get(profile).expect("Profile lives");
             assert_eq!(live.kind(), Some(ResourceKind::Dir));
             assert!(matches!(live.baseline(), Baseline::Snapshot(_)));
             assert!(live.view().is_some());
@@ -324,7 +324,7 @@ mod tests {
         let mut out = StepOutput::default();
         engine.discard_anchor_state(profile, &mut out);
 
-        let live = engine.profiles().get(profile).expect("Profile lives");
+        let live = engine.profiles.get(profile).expect("Profile lives");
         assert!(live.kind().is_none(), "kind cleared");
         assert_eq!(live.baseline(), &baseline, "baseline kept across the loss");
         assert!(live.view().is_none(), "view taken by descendant release");
@@ -334,20 +334,20 @@ mod tests {
     #[test]
     fn discard_anchor_state_preserves_watch_root_parent() {
         let (mut engine, profile, _, parent, _) = engine_with_materialised_profile(ClassSet::EMPTY);
-        assert_eq!(engine.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
+        assert_eq!(engine.profiles.get(profile).unwrap().watch_root_parent(), Some(parent));
 
         let mut out = StepOutput::default();
         engine.discard_anchor_state(profile, &mut out);
 
         assert_eq!(
-            engine.profiles().get(profile).unwrap().watch_root_parent(),
+            engine.profiles.get(profile).unwrap().watch_root_parent(),
             Some(parent),
             "recovery channel preserved across anchor loss",
         );
         // Parent's watch_demand still carries this Profile's STRUCTURE contribution —
         // discard_anchor_state never releases the `WatchRootParent` key.
         assert!(
-            engine.tree().get(parent).is_some_and(|r| r.watch_demand() >= 1),
+            engine.tree.get(parent).is_some_and(|r| r.watch_demand() >= 1),
             "parent watch_demand preserved",
         );
     }
@@ -360,7 +360,7 @@ mod tests {
         engine.discard_anchor_state(profile, &mut out);
 
         let after_first = {
-            let live = engine.profiles().get(profile).expect("Profile lives");
+            let live = engine.profiles.get(profile).expect("Profile lives");
             (
                 live.kind(),
                 matches!(live.baseline(), Baseline::Snapshot(_)),
@@ -373,7 +373,7 @@ mod tests {
         engine.discard_anchor_state(profile, &mut out2);
 
         let after_second = {
-            let live = engine.profiles().get(profile).expect("Profile lives");
+            let live = engine.profiles.get(profile).expect("Profile lives");
             (
                 live.kind(),
                 matches!(live.baseline(), Baseline::Snapshot(_)),
@@ -393,7 +393,7 @@ mod tests {
     fn discard_anchor_state_walks_descendants_and_releases_their_demand() {
         let (mut engine, profile, _, _, nested) = engine_with_materialised_profile(ClassSet::EMPTY);
         assert!(
-            engine.tree().get(nested).is_some_and(|r| r.watch_demand() >= 1),
+            engine.tree.get(nested).is_some_and(|r| r.watch_demand() >= 1),
             "the view's claim on nested",
         );
 
@@ -402,7 +402,7 @@ mod tests {
 
         // Child's contribution from this Profile released; the slot may even have been reaped if no
         // other claimers remain. Either way, its watch_demand drops to 0.
-        let child_demand = engine.tree().get(nested).map_or(0, Resource::watch_demand);
+        let child_demand = engine.tree.get(nested).map_or(0, Resource::watch_demand);
         assert_eq!(child_demand, 0, "descendant contribution released after discard_anchor_state");
     }
 
@@ -414,13 +414,13 @@ mod tests {
     #[test]
     fn anchor_claim_edges_are_mirrors_and_idempotent() {
         let (mut engine, profile, anchor, ..) = engine_with_materialised_profile(ClassSet::CONTENT);
-        let claim = |e: &Engine| e.profiles().get(profile).unwrap().anchor_claim();
+        let claim = |e: &Engine| e.profiles.get(profile).unwrap().anchor_claim();
         assert_eq!(claim(&engine), AnchorClaim::Held, "fixture materialised the anchor");
 
         let mut out = StepOutput::default();
         engine.release_anchor_claim(profile, &mut out);
         assert_eq!(claim(&engine), AnchorClaim::None, "release flips Held → None");
-        assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 0);
+        assert_eq!(engine.tree.get(anchor).unwrap().watch_demand(), 0);
 
         let mut out = StepOutput::default();
         engine.release_anchor_claim(profile, &mut out);
@@ -430,13 +430,13 @@ mod tests {
         let mut out = StepOutput::default();
         engine.install_anchor_claim(profile, &mut out);
         assert_eq!(claim(&engine), AnchorClaim::Held, "install flips None → Held");
-        let slot = engine.tree().get(anchor).unwrap();
+        let slot = engine.tree.get(anchor).unwrap();
         assert_eq!(slot.watch_demand(), 1, "install adds the contribution with the flag");
         assert_eq!(slot.events_union(), ClassSet::CONTENT, "at the Profile's mask");
 
         let mut out = StepOutput::default();
         engine.install_anchor_claim(profile, &mut out);
-        assert_eq!(engine.tree().get(anchor).unwrap().watch_demand(), 1);
+        assert_eq!(engine.tree.get(anchor).unwrap().watch_demand(), 1);
         assert!(out.watch_ops.is_empty(), "a second install emits nothing: {:?}", out.watch_ops);
     }
 
@@ -474,13 +474,13 @@ mod tests {
     #[test]
     fn watch_root_parent_claim_install_is_idempotent_across_recovery() {
         let (mut engine, profile, _, parent, _) = engine_with_materialised_profile(ClassSet::EMPTY);
-        assert_eq!(engine.profiles().get(profile).unwrap().watch_root_parent(), Some(parent));
-        assert_eq!(engine.tree().get(parent).unwrap().watch_demand(), 1);
+        assert_eq!(engine.profiles.get(profile).unwrap().watch_root_parent(), Some(parent));
+        assert_eq!(engine.tree.get(parent).unwrap().watch_demand(), 1);
 
         let mut out = StepOutput::default();
         engine.install_watch_root_parent_claim(profile, &mut out);
         assert_eq!(
-            engine.tree().get(parent).unwrap().watch_demand(),
+            engine.tree.get(parent).unwrap().watch_demand(),
             1,
             "no second bump on the cached parent",
         );

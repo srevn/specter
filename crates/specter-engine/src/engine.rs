@@ -671,30 +671,6 @@ impl Engine {
         out.diagnostics.push(Diagnostic::ProfileReaped { profile: id, via });
     }
 
-    /// The Tree, for a test to read; an answer reads a watch through [`Self::watch`].
-    #[must_use]
-    pub const fn tree(&self) -> &Tree {
-        &self.tree
-    }
-
-    /// The Tree, for a test to place slots in by hand. Use the dedicated refcount helpers to modify
-    /// `watch_demand` — direct mutation breaks the 0↔non-empty contributions-edge invariant.
-    pub const fn tree_mut(&mut self) -> &mut Tree {
-        &mut self.tree
-    }
-
-    /// The Profiles, for a test to read; an answer reads a watch through [`Self::watch`].
-    #[must_use]
-    pub const fn profiles(&self) -> &ProfileMap {
-        &self.profiles
-    }
-
-    /// The Subs, for a test to read; an answer reads a watch through [`Self::watch`].
-    #[must_use]
-    pub const fn subs(&self) -> &SubRegistry {
-        &self.subs
-    }
-
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's
     /// next wake. A timer no burst holds is no reason to wake, and is dropped on the way.
     #[must_use]

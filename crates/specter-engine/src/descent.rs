@@ -664,7 +664,7 @@ impl crate::Engine {
         // In-flight gate: one probe per owner. A probe already out covers the current prefix; the
         // caller decides what to do with the decline — `on_descent_event` latches the debt, the repay
         // hook leaves it to that probe (which postdates the signal).
-        if self.pending_probe_for(owner).is_some() {
+        if self.probe_correlation(owner).is_some() {
             return false;
         }
         // Liveness gate: an owner no longer descending has nothing to probe (a benign post-transition

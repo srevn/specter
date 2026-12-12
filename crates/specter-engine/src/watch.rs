@@ -576,7 +576,7 @@ mod tests {
     }
 
     fn label(engine: &Engine, profile: ProfileId) -> StateLabel {
-        engine.profiles().get(profile).expect("the watch's Profile").state().label()
+        engine.profiles.get(profile).expect("the watch's Profile").state().label()
     }
 
     fn not_as_read(out: &StepOutput) -> Vec<(ProfileId, ResourceId)> {
@@ -678,7 +678,7 @@ mod tests {
         let (parked, asker) = (harness.watch("parked").profile(), harness.watch("asker").profile());
         let now = harness.now();
         let mut engine = harness.into_engine();
-        let walking = engine.pending_probe_for(asker).expect("the descent walks at q");
+        let walking = engine.probe_correlation(asker).expect("the descent walks at q");
         let q = engine.descent_state(asker).map(DescentState::current_prefix).expect("at q");
 
         let placed = WatchOutcome::Placed(dir(4, 0));
@@ -686,7 +686,7 @@ mod tests {
         engine.on_watch_outcome(q, Some(ContribKey::DescentPrefix(asker)), placed, now, &mut out);
 
         assert_eq!(label(&engine, parked), StateLabel::Pending, "the park descends anew from q");
-        assert_eq!(engine.pending_probe_for(asker), Some(walking), "the asker's walk stands");
+        assert_eq!(engine.probe_correlation(asker), Some(walking), "the asker's walk stands");
         let _ = engine.dispatch(
             Input::ProbeResponse(ProbeResponse {
                 owner: asker,
@@ -695,7 +695,7 @@ mod tests {
             }),
             now,
         );
-        assert_eq!(engine.pending_probe_for(asker), None, "and no second walk is owed after it");
+        assert_eq!(engine.probe_correlation(asker), None, "and no second walk is owed after it");
         let _ = engine.cancel_all_probes();
     }
 
@@ -709,8 +709,8 @@ mod tests {
         harness.read("w");
         let (profile, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();
-        let w = engine.profiles().get(profile).expect("at rest").resource();
-        let root = engine.tree().ancestors(w).last().expect("w lies under /");
+        let w = engine.profiles.get(profile).expect("at rest").resource();
+        let root = engine.tree.ancestors(w).last().expect("w lies under /");
 
         let mut out = StepOutput::default();
         engine.on_watch_outcome(root, None, WatchOutcome::Failed(PRESSURE), now, &mut out);
