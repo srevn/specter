@@ -226,10 +226,12 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         target,
         "the dynamic pattern's literal prefix resolves to the link target",
     );
+    let SubAttachTarget::Path(path) = &config.watches[1].target else {
+        panic!("a literal path is a static target");
+    };
     assert_eq!(
-        config.watches[1].target,
-        SubAttachTarget::Path(target),
-        "the static sibling resolves to the same target — they compose",
+        path, &pattern.prefix,
+        "the static sibling resolves to the same target — they compose"
     );
 }
 

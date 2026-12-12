@@ -210,10 +210,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
-        Diagnostic::AttachPathInvalid { path, hint } => {
-            field(out, styler, "path", path)?;
-            field(out, styler, "hint", hint)
-        }
         Diagnostic::AnchorKindMismatch { profile, prior_kind, response_kind } => {
             field(out, styler, "profile", profile)?;
             field(out, styler, "prior_kind", prior_kind)?;

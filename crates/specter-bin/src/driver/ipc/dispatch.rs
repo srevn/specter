@@ -421,8 +421,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    [`specter_config::Config::find_active_watch`] returns `None` for both "entry has `enabled =
     ///    false`" AND "entry left the TOML entirely"; both surface the same
     ///    [`WireErrorCode::TomlDisabled`] to the operator. On a hit, a fresh [`Input::AttachSub`]
-    ///    step drives re-attach, and per-anchor outcomes (Pending descent, `AttachPathInvalid`)
-    ///    surface via diagnostic fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
+    ///    step drives re-attach, and per-anchor outcomes (a pending descent) surface via diagnostic
+    ///    fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
     ///
     /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`].
     fn on_enable(&mut self, token: Token, name: &str, now: Instant) -> ControlFlow<()> {

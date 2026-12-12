@@ -447,14 +447,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967366  claim=anchor  resource=4294967367  failure=unwatchable(errno=28)",
         ),
         (
-            Diagnostic::AttachPathInvalid { path: path(b"/tmp/x\xe9"), hint: "relative".into() },
-            json!({
-                "diag": "attach_path_invalid", "level": "error",
-                "path": "/tmp/x\u{fffd}", "hint": "relative",
-            }),
-            "path=/tmp/x\u{fffd}  hint=relative",
-        ),
-        (
             Diagnostic::AnchorKindMismatch {
                 profile: key(91),
                 prior_kind: ResourceKind::Dir,

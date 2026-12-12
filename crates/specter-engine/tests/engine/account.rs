@@ -222,7 +222,7 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
     for (name, events, entry) in
         [("both", ClassSet::SUBTREE_CHANGES, "/both/a"), ("dirs", ClassSet::STRUCTURE, "/dirs/d")]
     {
-        harness.attach(SubAttachRequest { events, ..anchor_request(name, format!("/{name}")) });
+        harness.attach(SubAttachRequest { events, ..anchor_request(name, &format!("/{name}")) });
         harness.refuse_next(entry, PRESSURE);
         harness.read(name);
     }

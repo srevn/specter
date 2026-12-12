@@ -75,10 +75,10 @@ fn pending_path_round_trips_via_lenient_canonicalization() {
     );
     let config = Config::from_str(&toml).unwrap();
     let canonical_temp_dir = temp_dir.path().canonicalize().unwrap();
-    assert_eq!(
-        config.watches[0].target,
-        SubAttachTarget::Path(canonical_temp_dir.join("missing").join("leaf.txt")),
-    );
+    let SubAttachTarget::Path(path) = &config.watches[0].target else {
+        panic!("a literal path is a static target");
+    };
+    assert_eq!(path.as_path(), canonical_temp_dir.join("missing").join("leaf.txt"));
 }
 
 #[test]

@@ -69,7 +69,7 @@ fn a_watch_on_the_root_watches_no_parent() {
 fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
     let mut harness = Harness::new(["/p/a/", "/p/b/"]);
     for name in ["a", "b"] {
-        harness.attach(anchor_request(name, format!("/p/{name}")));
+        harness.attach(anchor_request(name, &format!("/p/{name}")));
         harness.read(name);
     }
     let asked = harness.watcher().asks().len();

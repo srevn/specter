@@ -122,35 +122,9 @@ fn config_diff_modified_parameters_settle_change_moves_the_next_window() {
     assert_eq!(reads_in_ms, 200, "the window closes the new settle after its look");
 }
 
-/// An edit of a watch's identity whose request the attach refuses leaves the watch as it was: the
-/// refusal's line alone, the watch's number and tree standing, no watch asked for or let go. The
-/// attach's gate is asked before the removal the edit would make; no config the loader takes builds
-/// such a request.
-#[test]
-fn config_diff_modified_identity_validate_failure_leaves_old_watch_in_place() {
-    let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("A", "/src"));
-    harness.read("A");
-    let sub = harness.watch("A").id();
-    let asked = harness.watcher().asks().len();
-
-    let edit = harness.step(identity_edit(request("A", "relative/path")));
-
-    assert!(
-        matches!(edit.diagnostics.as_slice(), [Diagnostic::AttachPathInvalid { .. }]),
-        "the refusal's line alone: {:?}",
-        edit.diagnostics,
-    );
-    assert_eq!(harness.watch("A").id(), sub, "the watch stands");
-    assert_eq!(harness.watch("A").label(), StateLabel::Idle);
-    assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for");
-    assert_eq!(harness.watcher().held(), ["/", "/src"], "and none let go");
-}
-
 /// A reload resolves each name it carries against the watches it holds. A removal of a name no watch
 /// holds is said unknown and detaches nothing, by no number; an edit of the parameters of a name no
-/// watch holds attaches it, said so, so a watch whose earlier attach was refused is attached by a
-/// later reload rather than skipped for good.
+/// watch holds attaches it, said so.
 #[test]
 fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
     let mut harness = Harness::new([]);

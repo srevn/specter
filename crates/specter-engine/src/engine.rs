@@ -6,13 +6,13 @@ use crate::descent::MaterializeResult;
 use crate::input::Input;
 use crate::model::{
     AnchorClaim, BurstFinish, DescentState, DetachLifecycle, EntryNote, MintSpec, Profile,
-    ProfileIdentity, ProfileMap, ProfileState, Sub, SubRegistry, TimerKind, Tree, TreePath,
+    ProfileIdentity, ProfileMap, ProfileState, Sub, SubRegistry, TimerKind, Tree,
 };
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
-use compact_str::{CompactString, format_compact};
+use compact_str::format_compact;
 use specter_core::{
     ClassSet, CorrelationId, DescentEntry, DescentWitness, DetachReason, Diagnostic, FsEvent,
     MintEntry, ProbeCorrelation, ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath,
@@ -157,16 +157,14 @@ impl Engine {
     /// [`Self::on_config_diff`] can compose detaches and attaches into one [`StepOutput`]. A Sub a
     /// template mints enters through [`Self::mint_sub`] instead.
     ///
-    /// Total: a target the gate refuses ([`admit_attach_target`]) attaches nothing, and the gate's
-    /// line says why. Config lowering hands the engine only paths the gate admits
-    /// (`canonicalize_lenient`); the gate keeps the engine total for any other producer of an
-    /// [`Input`].
+    /// No path is refused: the target's is one the Tree holds, by its type
+    /// ([`specter_core::AttachPath`]).
     ///
     /// # Pipeline
     ///
-    /// 1. **The anchor.** The gate admits the target; a path then materialises, or awaits its descent
-    ///    ([`MaterializeResult`]). `find_or_create_profile` classifies the `(anchor, config_hash)`
-    ///    lookup into a [`ProfileOrigin`].
+    /// 1. **The anchor.** The target's path ([`SubAttachTarget::path`]) materialises, or awaits its
+    ///    descent ([`MaterializeResult`]). `find_or_create_profile` classifies the `(anchor,
+    ///    config_hash)` lookup into a [`ProfileOrigin`].
     /// 2. **Sub registration** ([`Self::register_sub`]).
     /// 3. **Per-origin bookkeeping.** A Profile that already stood takes the join; a fresh one seeds
     ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
@@ -175,10 +173,7 @@ impl Engine {
         &mut self, request: SubAttachRequest, now: Instant, out: &mut StepOutput,
     ) {
         let SubAttachRequest { name, target, scan, max_settle, events, parameters } = request;
-        let Some(path) = admit_attach_target(&target, out) else {
-            return;
-        };
-        let resolved = self.materialize_path(&path);
+        let resolved = self.materialize_path(target.path());
         let anchor = resolved.anchor();
         let (profile, origin) = match target {
             SubAttachTarget::Path(_) => {
@@ -698,30 +693,6 @@ pub(crate) fn is_timer_referenced(
     profiles: &ProfileMap, profile: ProfileId, kind: TimerKind, id: TimerId,
 ) -> bool {
     profiles.get(profile).and_then(|p| p.state().timer_token(kind)).is_some_and(|live| live == id)
-}
-
-/// The one fallible boundary of an attach: the path `target` names, an anchor's own or a pattern's
-/// prefix, as one the Tree can hold, or refused with its line.
-pub(crate) fn admit_attach_target(
-    target: &SubAttachTarget, out: &mut StepOutput,
-) -> Option<TreePath> {
-    match target {
-        SubAttachTarget::Path(path) => admit_path(path, out),
-        SubAttachTarget::Pattern(pattern) => admit_path(pattern.prefix.as_path(), out),
-    }
-}
-
-/// The gate's one parse ([`admit_attach_target`]): `path` as one the Tree can hold, or refused with
-/// [`Diagnostic::AttachPathInvalid`].
-fn admit_path(path: &Path, out: &mut StepOutput) -> Option<TreePath> {
-    Tree::parse_attach_path(path)
-        .inspect_err(|error| {
-            out.diagnostics.push(Diagnostic::AttachPathInvalid {
-                path: path.into(),
-                hint: CompactString::const_new(error.hint()),
-            });
-        })
-        .ok()
 }
 
 /// Find the Profile at `(anchor, identity.config_hash())`, classifying how a Sub joins it, or found

@@ -334,18 +334,12 @@ pub enum Diagnostic {
     /// from [`Self::EffectCompleteForUnknownSub`] — that variant fires on a stray completion arrival,
     /// not on a detach miss.
     DetachUnknownSub { sub: SubId },
-    /// A [`crate::SubRegistryDiff`]'s `removed` list named a watch the engine has no record of —
-    /// typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it never entered
-    /// the registry. Benign and informational: there is nothing to detach. The resolution shim emits
-    /// this rather than attempting a detach.
+    /// A [`crate::SubRegistryDiff`]'s `removed` list named a watch the engine has no record of: there
+    /// is nothing to detach.
     ConfigDiffUnknownSub { name: CompactString },
     /// A [`crate::SubRegistryDiff`]'s `modified_parameters` bucket named a watch the engine has no
-    /// record of — typically a name whose prior attach failed ([`Self::AttachPathInvalid`]) so it
-    /// never entered the registry. The dispatcher cannot rebind a Sub that does not exist, so it
-    /// degrades the entry to a fresh attach (the same effect a future operator-driven attach would
-    /// have on a clean registry). This variant frames the *reason* for triage; the fallback attach
-    /// emits its own lifecycle diagnostics ([`Self::SubAttached`] on success,
-    /// [`Self::AttachPathInvalid`] on failure) independently.
+    /// record of. No Sub is there to rebind, so the entry attaches afresh: this line says why, and
+    /// the attach says its own [`Self::SubAttached`].
     ConfigDiffRebindFallbackAttach { name: CompactString },
     /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
     /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
@@ -484,11 +478,6 @@ pub enum Diagnostic {
         resource: ResourceId,
         failure: WatchFailure,
     },
-    /// An attach request named a path the attach's gate refuses, its anchor's or its pattern's
-    /// literal prefix. The engine drops the attach; no Sub is registered. `path` is the offending
-    /// request and `hint` why the gate refused it, so an operator submitting a hot-reload batch can
-    /// identify the bad entry without re-scanning the config.
-    AttachPathInvalid { path: LossyPath, hint: CompactString },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
     /// { .. }`) disagrees with the kind the Profile holds of its anchor. Structurally unreachable
     /// (the engine types each probe request to the Profile's kind and the walker's outcome matches
@@ -711,7 +700,6 @@ tags!(Diagnostic {
     ProfileReaped: "profile_reaped",
     ProfileParked: "profile_parked",
     ProfileClaimPurged: "profile_claim_purged",
-    AttachPathInvalid: "attach_path_invalid",
     AnchorKindMismatch: "anchor_kind_mismatch",
     SpliceCrossedUncovered: "splice_crossed_uncovered",
     EventAbsorbedByRun: "event_absorbed_by_run",

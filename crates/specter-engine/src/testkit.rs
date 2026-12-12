@@ -26,10 +26,9 @@ pub(crate) use dispatch::{
 pub use harness::{Disk, DiskWatcher, Harness, probe_response};
 
 use specter_core::{
-    ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
+    AttachPath, ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
     SubParameters, SubtreeScan, WatchFailure,
 };
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// Debounce window every fixture uses.
@@ -54,10 +53,10 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 /// debounced at [`SETTLE`], and launches `/bin/true` (`empty_program`) for the subtree. A request
 /// is plain fields: a pin that needs another value writes it over this one.
 #[must_use]
-pub fn anchor_request(name: &str, anchor: impl Into<PathBuf>) -> SubAttachRequest {
+pub fn anchor_request(name: &str, anchor: &str) -> SubAttachRequest {
     SubAttachRequest {
         name: name.into(),
-        target: SubAttachTarget::Path(anchor.into()),
+        target: SubAttachTarget::Path(AttachPath::parse(anchor).expect("valid test path")),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,

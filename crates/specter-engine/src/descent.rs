@@ -72,7 +72,6 @@
 use crate::engine::SeedWitness;
 use crate::model::{
     ContribKey, DescentRemaining, DescentState, ProbeSlot, Profile, ProfileState, Resource,
-    TreePath,
 };
 use crate::output::StepOutput;
 use crate::probe::DescentOutcome;
@@ -80,8 +79,8 @@ use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
-    ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, ProbeFailure, ProfileId,
-    ResourceId, ResourceKind,
+    AttachPath, ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, ProbeFailure,
+    ProfileId, ResourceId, ResourceKind,
 };
 use std::time::Instant;
 
@@ -117,11 +116,11 @@ impl MaterializeResult {
 }
 
 impl crate::Engine {
-    /// Walk a validated [`TreePath`] into the Tree, each slot on it made where the Tree holds none.
+    /// Walk `path` into the Tree, each slot on it made where the Tree holds none.
     ///
     /// Returns `Materialized` iff every segment is **disk-observed** (the whole path is live on
     /// disk). Otherwise returns `Pending` with the deepest disk-observed ancestor as `prefix` and
-    /// the remaining components as the descent path.
+    /// the remaining segments as the descent path.
     ///
     /// "Deepest disk-observed ancestor" is the end of the run of slots from the FS-root down that
     /// each report [`Resource::is_disk_observed`] — classified by a real observation, or watched by
@@ -130,9 +129,8 @@ impl crate::Engine {
     /// chain is a run of such never-observed slots that exist in the Tree without existing on disk.
     /// Counting those as pre-existing would short-circuit the descent and emit kernel `Watch`es for
     /// disk-absent paths plus a doomed cold Seed; the disk-honest predicate descends instead. The
-    /// FS-root is observed by axiom — the kernel always `lstat`s `/` — so every absolute attach has
-    /// a prefix.
-    pub(crate) fn materialize_path(&mut self, path: &TreePath) -> MaterializeResult {
+    /// FS-root is observed by axiom — the kernel always `lstat`s `/` — so every attach has a prefix.
+    pub(crate) fn materialize_path(&mut self, path: &AttachPath) -> MaterializeResult {
         // FS-root bootstrap, unconditional: it guarantees every Profile's rewind chain terminates
         // at this `/` slot — the kernel always `lstat`s `/` successfully on Unix, so a `Vanished`
         // response from a `/` probe is impossible, making cascading parent destruction (`rm -rf
@@ -144,16 +142,17 @@ impl crate::Engine {
         // flows strictly downward through a chain, but a mid-chain slot whose kind was cleared since
         // (a symlink or a special file took its name) can leave a deeper observed slot stranded
         // behind it — re-descending through the gap re-observes it, which is the disk-honest choice.
-        let mut below = path.segments();
-        while let [segment, rest @ ..] = below
+        let mut below = path.segments().peekable();
+        while let Some(segment) = below.peek()
             && let Some(child) = self.tree.find(prefix, segment)
             && self.tree.get(child).is_some_and(Resource::is_disk_observed)
         {
-            (prefix, below) = (child, rest);
+            prefix = child;
+            below.next();
         }
 
         let anchor = self.tree.ensure_path(path);
-        match DescentRemaining::from_vec(below.to_vec()) {
+        match DescentRemaining::from_vec(below.map(CompactString::from).collect()) {
             None => MaterializeResult::Materialized(anchor),
             Some(remaining) => MaterializeResult::Pending { anchor, prefix, remaining },
         }

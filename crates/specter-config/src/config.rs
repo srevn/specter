@@ -1011,8 +1011,7 @@ fn validate_target(watch_index: usize, raw_path: &str) -> Result<SubAttachTarget
     if PatternSpec::is_dynamic(raw_path) {
         validate_dynamic_pattern(watch_index, raw_path).map(SubAttachTarget::Pattern)
     } else {
-        validate_static_path(watch_index, raw_path)
-            .map(|path| SubAttachTarget::Path(path.as_path().to_owned()))
+        validate_static_path(watch_index, raw_path).map(SubAttachTarget::Path)
     }
 }
 
@@ -1853,25 +1852,6 @@ mod tests {
         assert_eq!(watch.settle, Duration::from_millis(200));
         assert_eq!(watch.max_settle, Duration::from_hours(1));
         assert_eq!(watch.scan, SubtreeScan::builder().build());
-    }
-
-    #[test]
-    fn pending_path_validates_via_lenient_canonicalize() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let pending = temp_dir.path().join("does-not-exist").join("leaf");
-        let toml = format!(
-            "[[watch]]\nname = \"p\"\npath = \"{}\"\nactions = [{{ exec = [\"echo\"] }}]",
-            pending.display(),
-        );
-        let config = Config::from_str(&toml).unwrap();
-        let SubAttachTarget::Path(path) = &config.watches[0].target else {
-            panic!("a literal path is a static target, got {:?}", config.watches[0].target);
-        };
-        assert!(
-            path.ends_with(std::path::Path::new("does-not-exist/leaf")),
-            "got {}",
-            path.display(),
-        );
     }
 
     /// A path refused where it stands is said without an ancestor, however it is spelled: the fault

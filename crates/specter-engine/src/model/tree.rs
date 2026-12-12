@@ -20,67 +20,14 @@ pub(crate) use resource::{ContribKey, Resource};
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
-use specter_core::{ClassSet, ProfileId, ResourceId, ResourceKind};
+use specter_core::{AttachPath, ClassSet, ProfileId, ResourceId, ResourceKind};
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The root's name, and its path: each slot's path below it is its parent's with its segment pushed,
 /// so every slot's path is absolute ([`Tree::path_of`]).
 const FS_ROOT_SEGMENT: &str = "/";
-
-/// Why [`Tree::parse_attach_path`] refused a path.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum AttachPathError {
-    /// The path is not absolute ([`Path::is_absolute`]), an empty one included.
-    NonAbsolute,
-    /// At least one path segment is not valid UTF-8. The Tree's segment store is `&str`-keyed;
-    /// non-UTF-8 segments are unrepresentable.
-    NonUtf8,
-    /// A `Component::Normal` payload that is the empty string, which [`Path::components`] never
-    /// yields: no path reaches it.
-    EmptyComponent,
-    /// A `..` component, which the Tree's `(parent, segment)` identity cannot navigate: a caller
-    /// canonicalises before it attaches. A `.` is never one: [`Path::components`] drops each `.` of
-    /// an absolute path, so `/a/./b` parses as `/a/b`.
-    NonCanonical,
-    /// `Component::Prefix(_)` — a Windows path prefix (e.g. `C:`), which `Path::components` yields
-    /// only on Windows: no target the workspace builds reaches it.
-    WindowsPrefix,
-}
-
-impl AttachPathError {
-    /// Static operator-facing message paired with each rejection variant. A stable contract: the
-    /// engine's [`specter_core::Diagnostic::AttachPathInvalid`] hint quotes these strings verbatim.
-    #[must_use]
-    pub(crate) const fn hint(self) -> &'static str {
-        match self {
-            Self::NonAbsolute => "path must be absolute (engine requires fully-qualified paths)",
-            Self::NonUtf8 => "non-UTF-8 path segment (engine requires UTF-8)",
-            Self::EmptyComponent => "empty path segment",
-            Self::NonCanonical => "non-canonical attach path (`..`); canonicalize before attach",
-            Self::WindowsPrefix => "Windows path prefix not supported",
-        }
-    }
-}
-
-/// An attach path the Tree can hold: the segments below the filesystem root, root down.
-///
-/// [`Tree::parse_attach_path`] is its one producer — the field is private — so a reader takes each
-/// segment as a slot's name without checking it again: a non-empty UTF-8 name holding no separator,
-/// never `.` or `..`. `/` itself holds none.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct TreePath {
-    segments: Vec<CompactString>,
-}
-
-impl TreePath {
-    /// The segments below `/`, root down.
-    #[must_use]
-    pub(crate) fn segments(&self) -> &[CompactString] {
-        &self.segments
-    }
-}
 
 /// Why a claimed slot's watch is not taken to be on the object under its name.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -115,52 +62,10 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    /// Parse an absolute, UTF-8 attach path into a validated [`TreePath`]: its normal components.
-    /// `Component::RootDir` yields none: `/` is the root's slot ([`Tree::ensure_root`]), which every
-    /// path shares.
-    ///
-    /// **Why on [`Tree`].** The validated invariants — root-anchored, segment shape — are Tree-shape
-    /// invariants, not engine-lifecycle invariants. The parser lives next to the type that consumes
-    /// the result (`Tree::ensure_child`, `Tree::find`).
-    pub(crate) fn parse_attach_path(path: &Path) -> Result<TreePath, AttachPathError> {
-        if !path.is_absolute() {
-            return Err(AttachPathError::NonAbsolute);
-        }
-
-        // Single upfront UTF-8 check on the whole path. On Unix, `Path::to_str` returns `Some` iff
-        // every byte is valid UTF-8; a `Some` result means every `Component::Normal`'s byte-slice
-        // is also UTF-8. The loop body's `to_str().expect(...)` is sound under this precondition.
-        if path.to_str().is_none() {
-            return Err(AttachPathError::NonUtf8);
-        }
-
-        let mut segments: Vec<CompactString> = Vec::new();
-        for component in path.components() {
-            match component {
-                Component::RootDir => {}
-                Component::Normal(segment) => {
-                    let name = segment.to_str().expect("path UTF-8 verified above");
-                    if name.is_empty() {
-                        return Err(AttachPathError::EmptyComponent);
-                    }
-                    segments.push(CompactString::from(name));
-                }
-                Component::CurDir | Component::ParentDir => {
-                    return Err(AttachPathError::NonCanonical);
-                }
-                Component::Prefix(_) => {
-                    return Err(AttachPathError::WindowsPrefix);
-                }
-            }
-        }
-
-        Ok(TreePath { segments })
-    }
-
     /// Walk `path` down from the slot of `/`, ensuring each segment, and return its leaf's slot.
-    pub(crate) fn ensure_path(&mut self, path: &TreePath) -> ResourceId {
+    pub(crate) fn ensure_path(&mut self, path: &AttachPath) -> ResourceId {
         let mut current = self.ensure_root();
-        for segment in &path.segments {
+        for segment in path.segments() {
             current = self.ensure_child(current, segment).expect("a slot this walk ensured");
         }
         current
@@ -479,10 +384,10 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContribKey, Release, Tree, TreePath};
+    use super::{ContribKey, Release, Tree};
     use proptest::prelude::*;
-    use specter_core::{ClassSet, ProfileId, ResourceId};
-    use std::path::{Path, PathBuf};
+    use specter_core::{AttachPath, ClassSet, ProfileId, ResourceId};
+    use std::path::PathBuf;
 
     #[test]
     fn ensure_root_is_idempotent() {
@@ -896,8 +801,8 @@ mod tests {
         assert!(tree.path_of(id).is_none());
     }
 
-    fn tree_path(path: &str) -> TreePath {
-        Tree::parse_attach_path(Path::new(path)).expect("an absolute path")
+    fn tree_path(path: &str) -> AttachPath {
+        AttachPath::parse(path).expect("an absolute path")
     }
 
     #[test]
@@ -909,86 +814,5 @@ mod tests {
         let a = tree.parent(leaf).unwrap();
         let root = tree.parent(a).unwrap();
         assert!(tree.parent(root).is_none(), "`/` has no parent");
-    }
-
-    mod parse_attach_path {
-        use super::super::{AttachPathError, Tree};
-        use std::path::Path;
-
-        #[test]
-        fn deep_path_preserves_each_segment() {
-            let path =
-                Tree::parse_attach_path(Path::new("/var/log/myapp")).expect("absolute parses");
-            assert_eq!(path.segments(), ["var", "log", "myapp"]);
-        }
-
-        #[test]
-        fn root_only_path_holds_no_segment() {
-            let path = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
-            assert_eq!(path.segments(), [] as [&str; 0]);
-        }
-
-        #[test]
-        fn empty_is_non_absolute() {
-            assert_eq!(Tree::parse_attach_path(Path::new("")), Err(AttachPathError::NonAbsolute));
-        }
-
-        #[test]
-        fn relative_is_non_absolute() {
-            assert_eq!(
-                Tree::parse_attach_path(Path::new("foo")),
-                Err(AttachPathError::NonAbsolute),
-            );
-            assert_eq!(
-                Tree::parse_attach_path(Path::new("foo/bar")),
-                Err(AttachPathError::NonAbsolute),
-            );
-        }
-
-        #[test]
-        fn parent_dir_rejected() {
-            assert_eq!(
-                Tree::parse_attach_path(Path::new("/var/../log")),
-                Err(AttachPathError::NonCanonical),
-            );
-        }
-
-        #[test]
-        fn non_utf8_rejected() {
-            use std::ffi::OsStr;
-            use std::os::unix::ffi::OsStrExt;
-            use std::path::PathBuf;
-
-            let bad_segment = OsStr::from_bytes(&[0xFF, 0xFE]);
-            let mut path = PathBuf::from("/foo");
-            path.push(bad_segment);
-            path.push("bar");
-
-            assert_eq!(Tree::parse_attach_path(&path), Err(AttachPathError::NonUtf8));
-        }
-
-        #[test]
-        fn each_hint_names_its_condition() {
-            assert!(
-                AttachPathError::NonAbsolute.hint().contains("absolute"),
-                "NonAbsolute hint must include 'absolute'",
-            );
-            assert!(
-                AttachPathError::NonUtf8.hint().contains("non-UTF-8"),
-                "NonUtf8 hint must include 'non-UTF-8'",
-            );
-            assert!(
-                AttachPathError::EmptyComponent.hint().contains("empty"),
-                "EmptyComponent hint must include 'empty'",
-            );
-            assert!(
-                AttachPathError::NonCanonical.hint().contains("non-canonical"),
-                "NonCanonical hint must include 'non-canonical'",
-            );
-            assert!(
-                AttachPathError::WindowsPrefix.hint().contains("Windows"),
-                "WindowsPrefix hint must include 'Windows'",
-            );
-        }
     }
 }

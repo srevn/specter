@@ -8,12 +8,12 @@
 //!
 //! The surface is argv-only — no shell variant.
 
+use crate::path::AttachPath;
 use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
 use crate::scan::SubtreeScan;
 use crate::watcher::ClassSet;
 use compact_str::CompactString;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -85,11 +85,22 @@ pub struct SubParameters {
 /// What a request is addressed to — the one sum a `[[watch]]` is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SubAttachTarget {
-    /// One anchor, at an absolute path, on disk or not yet: the Sub fires there.
-    Path(PathBuf),
+    /// One anchor, at its path, on disk or not yet: the Sub fires there.
+    Path(AttachPath),
     /// Every match of a pattern: the Sub is a template, anchored at the pattern's prefix, that mints
     /// a Sub at each match.
     Pattern(PatternSpec),
+}
+
+impl SubAttachTarget {
+    /// Where the request attaches: the anchor's own path, or the pattern's prefix.
+    #[must_use]
+    pub const fn path(&self) -> &AttachPath {
+        match self {
+            Self::Path(path) => path,
+            Self::Pattern(pattern) => &pattern.prefix,
+        }
+    }
 }
 
 /// Public-API request to attach a Sub: its target, and a watch's knobs said once.
@@ -166,6 +177,7 @@ mod tests {
     use super::{
         EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistryDiff,
     };
+    use crate::path::AttachPath;
     use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
     use crate::scan::SubtreeScan;
     use crate::testkit::single_exec_program;
@@ -206,7 +218,7 @@ mod tests {
 
         let request = || SubAttachRequest {
             name: "a".into(),
-            target: SubAttachTarget::Path("/a".into()),
+            target: SubAttachTarget::Path(AttachPath::parse("/a").expect("absolute")),
             scan: SubtreeScan::builder().build(),
             max_settle: Duration::from_hours(1),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,

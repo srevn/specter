@@ -6,7 +6,7 @@
 
 use crate::Engine;
 use crate::coverage::CoverageClass;
-use crate::engine::{admit_attach_target, is_timer_referenced};
+use crate::engine::is_timer_referenced;
 use crate::graft::{Commit, PriorView, claim_departed, graft};
 use crate::model::{
     ActiveBurst, AwaitVerdict, BurstFinish, Deadline, DescentRemaining, EntryNote, PathScope,
@@ -719,26 +719,23 @@ impl Engine {
     /// and homes here against the engine's authoritative `by_name` index, never bin-side off the
     /// order-unguaranteed diagnostic stream.
     ///
-    /// # Four buckets, validate-then-act
+    /// # Four buckets
     ///
     /// The `modified` bucket is split into two semantically distinct transformations; the engine's
     /// response collapses to each arm's natural shape:
     ///
     /// 1. **Sub `removed`** — resolve the name. `Some` ⇒ `detach_sub` (reap the Profile if its last
-    ///    Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`] (a name whose
-    ///    prior attach failed and never entered the registry — nothing to detach).
+    ///    Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`]: nothing to
+    ///    detach.
     /// 2. **Sub `modified_parameters`** — target + identity unchanged; only the parameters differ.
     ///    Resolve the name; on `Some`, [`Self::rebind_sub`] rebinds the Sub in place via the
     ///    [`crate::model::SubRegistry::rebind`] edge, a template with the set it minted — no Profile
-    ///    churn, no kernel-watch flap, no baseline loss. On `None`, the prior attach failed and the
-    ///    Sub never entered the registry; the engine degrades the entry to a fresh attach
-    ///    ([`Diagnostic::ConfigDiffRebindFallbackAttach`] narrates the reason).
+    ///    churn, no kernel-watch flap, no baseline loss. On `None`, no Sub holds the name, and the
+    ///    engine degrades the entry to a fresh attach ([`Diagnostic::ConfigDiffRebindFallbackAttach`]
+    ///    narrates the reason).
     /// 3. **Sub `modified_identity`** — target / scan / `max_settle` / events changed; the Sub must
-    ///    move to a different Profile partition. The attach's own gate ([`admit_attach_target`]) is
-    ///    asked first; on success, the engine detaches the old Sub (if present) and attaches the
-    ///    new. A refused target leaves the old Sub in place — **structural rollback** at the
-    ///    composition layer: the gate captures nothing, the attach re-derives, so the
-    ///    state-mid-operation problem doesn't arise.
+    ///    move to a different Profile partition. The engine detaches the old Sub (if present) and
+    ///    attaches the new.
     /// 4. **Sub `added`** — `attach_sub` materialises the anchor and registers the Sub.
     ///
     /// **Ordering: removed → parameters → identity → added.** `removed` first frees name slots a
@@ -765,9 +762,9 @@ impl Engine {
             match self.subs.find_by_name(&request.name) {
                 Some(sub) => self.rebind_sub(sub, request.parameters, out),
                 None => {
-                    // Prior attach failed; the Sub never entered the registry. Params alone cannot
-                    // apply to a non-existent Sub — degrade to a fresh attach, narrating the *reason*
-                    // (the fallback attach emits its own lifecycle diagnostics).
+                    // No Sub holds the name. Params alone cannot apply to a non-existent Sub —
+                    // degrade to a fresh attach, narrating the *reason* (the fallback attach emits
+                    // its own lifecycle diagnostics).
                     out.diagnostics.push(Diagnostic::ConfigDiffRebindFallbackAttach {
                         name: request.name.clone(),
                     });
@@ -776,9 +773,6 @@ impl Engine {
             }
         }
         for request in diff.modified_identity {
-            if admit_attach_target(&request.target, out).is_none() {
-                continue;
-            }
             if let Some(old) = self.subs.find_by_name(&request.name) {
                 self.detach_sub(old, DetachReason::ConfigDiffIdentityChanged, out);
             }

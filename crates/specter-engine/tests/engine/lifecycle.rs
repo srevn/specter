@@ -1,6 +1,6 @@
-//! A watch's attach and its reads, over a stated disk: what an attach its gate refuses says, what
-//! the Seed's first read watches and says, what a read's answer commits before it is judged and names
-//! where it could not read, and the run a burst's deadline forces.
+//! A watch's attach and its reads, over a stated disk: what the Seed's first read watches and says,
+//! what a read's answer commits before it is judged and names where it could not read, and the run
+//! a burst's deadline forces.
 
 use super::{chains, path, request, undischarged, unreadable};
 use specter_core::{
@@ -13,26 +13,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// An attach whose path the gate refuses attaches nothing: its line, naming the path and why, is
-/// all its step says, and no watch takes the name, no tree is founded and the kernel is asked
-/// nothing.
-#[test]
-fn attach_with_relative_path_emits_diagnostic_and_no_state() {
-    let mut harness = Harness::new([]);
-
-    let refused = harness.step(Input::AttachSub(anchor_request("rel", "relative/path")));
-
-    let [Diagnostic::AttachPathInvalid { path: said, hint }] = refused.diagnostics.as_slice()
-    else {
-        panic!("the refusal's line alone: {:?}", refused.diagnostics)
-    };
-    assert_eq!(said, &path("relative/path"));
-    assert!(hint.contains("absolute"), "why: {hint}");
-    assert!(harness.engine().watch("rel").is_none(), "no watch takes the name");
-    assert_eq!(harness.engine().active_profile_count(), 0, "no tree is founded");
-    assert!(harness.watcher().asks().is_empty(), "the kernel is asked nothing");
-}
 
 /// A file anchor's Seed whose read finds nothing there says the read vanished.
 #[test]
@@ -119,7 +99,6 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
     let mut harness = Harness::new(["/w/"]);
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
-    let path = |path: &str| LossyPath::from(Path::new(path));
 
     harness.disk_mut().create("/w/a/");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));

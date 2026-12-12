@@ -39,9 +39,7 @@ pub enum Input {
     /// (immediate path) or descent (pending path).
     ///
     /// The minted [`SubId`] is owned by the engine's registry and resolved by name through its
-    /// `by_name` index. A successful attach narrates [`specter_core::Diagnostic::SubAttached`]; a
-    /// path rejection (`Tree::parse_attach_path` failure) narrates
-    /// [`specter_core::Diagnostic::AttachPathInvalid`] with no Sub registered.
+    /// `by_name` index. The attach narrates [`specter_core::Diagnostic::SubAttached`].
     AttachSub(SubAttachRequest),
     /// Detach a Sub. The engine drops it, and reaps a Profile left with none: at once, or, a burst
     /// in flight, at the burst's end ([`specter_core::ReapTrigger`]). A stale [`SubId`] yields a

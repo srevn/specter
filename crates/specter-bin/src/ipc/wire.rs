@@ -271,8 +271,7 @@ specter_core::words!(WireLevel {
 pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
     match diagnostic {
         // A violated invariant of the daemon's own.
-        Diagnostic::AttachPathInvalid { .. }
-        | Diagnostic::AnchorKindMismatch { .. }
+        Diagnostic::AnchorKindMismatch { .. }
         | Diagnostic::WalkerContractViolated { .. }
         | Diagnostic::WatchOpRejected { failure: WatchFailure::Invariant { .. }, .. } => {
             WireLevel::Error

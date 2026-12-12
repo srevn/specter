@@ -57,9 +57,7 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Read the config file again and apply what moved: `Err` where the loader refuses it —
     /// unreadable, not TOML, or invalid — logged here, the running config kept; `Ok` once the loader
-    /// took it, an unchanged file too, counted under `trigger`. `Ok` says the loader took the file,
-    /// not that the engine attached each watch it names: a request the engine refuses says so on
-    /// its own line, and the config crate lowers none it would refuse.
+    /// took it, an unchanged file too, counted under `trigger`.
     ///
     /// `Break` is a shutdown the apply's `forward` met; the probes the apply armed are drained before
     /// it returns, so a caller may drop the driver on it.
