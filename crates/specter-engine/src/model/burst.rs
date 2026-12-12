@@ -80,7 +80,7 @@ impl EntryNote {
     /// The chain a walk reads afresh for it: the listing that moved, the file that changed, the
     /// listing that held what left.
     #[must_use]
-    pub(crate) fn chain(&self) -> Arc<Path> {
+    fn chain(&self) -> Arc<Path> {
         match self {
             Self::Listing(path) | Self::File(path) => Arc::clone(path),
             Self::Gone(path) => listing_of(path),
@@ -129,7 +129,7 @@ impl PathSet {
     /// Add every path `other` holds, the two merged in order ([`BTreeSet::append`]): a path added
     /// alone is a search by its components, and ten thousand of them hold an engine step for
     /// milliseconds where a merge walks the two once.
-    pub(crate) fn union(&mut self, mut other: Self) {
+    fn union(&mut self, mut other: Self) {
         self.0.append(&mut other.0);
     }
 
@@ -200,7 +200,7 @@ impl EntryNotes {
 
     /// Whether a look is owed: a listing moved, or an entry left its name.
     #[must_use]
-    pub(crate) fn owes_look(&self) -> bool {
+    fn owes_look(&self) -> bool {
         !self.listings.is_empty() || !self.gone.is_empty()
     }
 
@@ -259,7 +259,7 @@ impl PathScope {
     }
 
     /// Add all `other` holds.
-    pub(crate) fn union(&mut self, other: Self) {
+    pub(super) fn union(&mut self, other: Self) {
         match other {
             Self::Paths(paths) => self.extend(paths),
             Self::Whole => *self = Self::Whole,
@@ -278,9 +278,8 @@ impl PathScope {
 /// reverse-race retro-latch [`PreFireBurst::latch_fold`], and read at verdict time via
 /// [`crate::model::ProfileState::is_fold_latched`].
 ///
-/// The newtype *is* the seal: the inner `bool` is private and the constructor, the mutator and the
-/// reader are the model's own, so no engine module's `&mut` flips the latch outside the retro-latch
-/// edge.
+/// The newtype *is* the seal: the inner `bool`, the constructor and the mutator are private to this
+/// file, so nothing but the retro-latch edge flips the latch.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FoldLatch(bool);
 
@@ -290,13 +289,13 @@ impl FoldLatch {
     /// the burst is born folding; the reverse race (operator arms *after* birth) is handled by
     /// [`Self::latch`].
     #[must_use]
-    pub(super) const fn born(consulted_live: bool) -> Self {
+    const fn born(consulted_live: bool) -> Self {
         Self(consulted_live)
     }
 
     /// Set the latch — monotone (set-only) and idempotent under re-arm. The sole in-life mutation,
     /// driven by the [`ActiveBurst::latch_fold`] cascade for the reverse race.
-    pub(super) const fn latch(&mut self) {
+    const fn latch(&mut self) {
         self.0 = true;
     }
 
@@ -1009,7 +1008,7 @@ impl PreFireBurst {
     /// engine's stale-timer filter; each layer only enumerates the kinds its data shape can actually
     /// carry, so the type-impossible pairs fold to `None` at the leaf without a wildcard fallthrough.
     #[must_use]
-    pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
+    const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match kind {
             TimerKind::Settle => match &self.phase {
                 PreFirePhase::Batching { timer, .. } => Some(*timer),
@@ -1106,7 +1105,7 @@ impl PreFireBurst {
     /// flips it once and a re-arm is a no-op. The sole in-life writer of `Self::fold_latched`;
     /// construction sets the field directly from the birth consult. Total `&mut self`, no phase gate
     /// — the latch's lifetime is the burst's lifetime.
-    pub(crate) const fn latch_fold(&mut self) {
+    pub(super) const fn latch_fold(&mut self) {
         self.fold_latched.latch();
     }
 
@@ -1183,7 +1182,7 @@ impl PostFireBurst {
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
-    pub(crate) const fn new(phase: PostFirePhase, residual: Residual) -> Self {
+    pub(super) const fn new(phase: PostFirePhase, residual: Residual) -> Self {
         Self {
             phase,
             failed: PathScope::Paths(PathSet::new()),
@@ -1251,7 +1250,7 @@ impl PostFireBurst {
     /// [`Run`] counts it, and what it failed over joins [`Self::failed`]; `Rebasing` awaits none,
     /// and a completion no run awaits joins nothing.
     #[must_use]
-    pub(crate) fn note_effect_completion(
+    fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         let (ended, failed) = failure.unzip();
@@ -1306,7 +1305,7 @@ impl ActiveBurst {
     /// Delegate to the pre-fire burst, which holds every timer a burst arms: [`Self::PostFire`] holds
     /// none, its run bounded by each command's own deadline and its read by its walk.
     #[must_use]
-    pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
+    pub(super) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
             Self::PreFire(burst) => burst.timer_token(kind),
             Self::PostFire(_) => None,
@@ -1316,7 +1315,7 @@ impl ActiveBurst {
     /// Delegate to the post-fire run; [`Self::PreFire`] carries no fire, folding to
     /// [`AwaitVerdict::Unawaited`] — same shape-fold as [`Self::timer_token`], no wildcard.
     #[must_use]
-    pub(crate) fn note_effect_completion(
+    pub(super) fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
@@ -1371,7 +1370,7 @@ impl ActiveBurst {
     /// on [`PreFireBurst`] only, so `PreFire ⇒ set` and `PostFire ⇒ no-op` (a post-fire burst has
     /// already crossed the fire boundary — there is no pre-fire consequence left to fold).
     /// Wildcard-free, so a future [`Self`] variant is a compile error, not a silent miss.
-    pub(crate) const fn latch_fold(&mut self) {
+    pub(super) const fn latch_fold(&mut self) {
         match self {
             Self::PreFire(burst) => burst.latch_fold(),
             Self::PostFire(_) => {}

@@ -390,7 +390,7 @@ impl Tree {
 
     /// Record `profile` at `id` under `config_hash`, where [`Self::find_profile`] finds it: a slot
     /// holds one Profile a hash, which a debug build asserts. Panics where `id` is no live slot.
-    pub(crate) fn attach_profile(&mut self, id: ResourceId, config_hash: u64, profile: ProfileId) {
+    pub(super) fn attach_profile(&mut self, id: ResourceId, config_hash: u64, profile: ProfileId) {
         debug_assert!(
             self.find_profile(id, config_hash).is_none(),
             "Tree::attach_profile called twice for one (resource, config_hash)",
@@ -403,7 +403,7 @@ impl Tree {
     }
 
     /// Forget `profile` at `id`; nothing where the slot is gone.
-    pub(crate) fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
+    pub(super) fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
         if let Some(resource) = self.resources.get_mut(id) {
             resource.profiles.retain(|&mut (_, anchored)| anchored != profile);
         }

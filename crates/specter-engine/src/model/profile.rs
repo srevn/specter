@@ -198,7 +198,7 @@ impl ProfileState {
     /// Returns `true` iff the state was [`Self::Active`]: the caller has established that it is (via
     /// [`Self::detach_lifecycle`]), and the `bool` lets it `debug_assert!` against a routing breach.
     #[must_use]
-    pub(crate) const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
+    const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
         if let Self::Active(_, finish) = self {
             *finish = BurstFinish::Reap { settle };
             true
@@ -213,7 +213,7 @@ impl ProfileState {
     /// [`specter_core::Diagnostic::ReapPendingCancelled`]; a normal join, Idle and Pending are
     /// `false`.
     #[must_use]
-    pub(crate) const fn clear_deferred_reap(&mut self) -> bool {
+    const fn clear_deferred_reap(&mut self) -> bool {
         if let Self::Active(_, finish @ BurstFinish::Reap { .. }) = self {
             *finish = BurstFinish::ReturnToIdle;
             true
@@ -247,7 +247,7 @@ impl ProfileState {
     /// to [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as
     /// [`Self::timer_token`].
     #[must_use]
-    pub(crate) fn note_effect_completion(
+    fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
@@ -285,7 +285,7 @@ impl ProfileState {
     /// ⇒` no-op — there is no burst whose terminal consequence the window could override, so an arm
     /// in those states only sets the window for the *next* burst's birth consult. Wildcard-free,
     /// same layered shape as [`Self::note_effect_completion`].
-    pub(crate) const fn latch_fold(&mut self) {
+    const fn latch_fold(&mut self) {
         match self {
             Self::Active(burst, _) => burst.latch_fold(),
             Self::Idle | Self::Parked | Self::Pending(_) => {}
@@ -355,7 +355,7 @@ impl ProfileState {
     }
 
     /// Mutable counterpart to [`Self::descent_state`].
-    pub(crate) const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
+    const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         match self {
             Self::Pending(d) => Some(d),
             Self::Idle | Self::Parked | Self::Active(_, _) => None,
@@ -389,7 +389,7 @@ impl ProfileState {
     /// variant intact — only the slot empties — so a route computed before this call stays valid
     /// after it.
     #[must_use]
-    pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
+    const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => match &mut burst.phase {
                 PreFirePhase::Verifying { slot, .. } => slot.disarm(),
@@ -797,7 +797,7 @@ impl DescentRemaining {
 
     /// Iterate the components in descent (logical) order. For test assertions and diagnostics only
     /// — production code uses [`head`](Self::head) / [`is_terminal`](Self::is_terminal).
-    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
         self.inner.iter().rev()
     }
 }
@@ -1591,7 +1591,7 @@ impl Profile {
     /// The live view's anchor-rooted hash — the hash-only complement of [`Self::view`] (no
     /// `TreeSnapshot` re-wrap). `Unclassified` and a view-less anchor both yield `None`.
     #[must_use]
-    pub(crate) fn view_hash(&self) -> Option<u128> {
+    fn view_hash(&self) -> Option<u128> {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
             AnchorClassification::File { view } => {

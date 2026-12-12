@@ -19,7 +19,7 @@ use std::time::Duration;
 ///
 /// Never a watch's own `settle`, which debounces its reaction: a `settle = "30s"` must not become
 /// thirty seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass.
-pub(crate) const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
+pub(super) const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
 /// A discovery Profile's ceiling: it bounds mint latency under sustained chain churn.
 const DISCOVERY_MAX_SETTLE: Duration = Duration::from_secs(2);
 // The order `Profile::new` asserts of every Profile: no settle above its ceiling.
@@ -85,7 +85,7 @@ impl ProfileIdentity {
     /// `exclude_globs`, the witness classes); consumers never take ownership through this. Not
     /// `const`: the read derefs through the `Arc`.
     #[must_use]
-    pub(crate) fn config(&self) -> &ScanConfig {
+    pub(super) fn config(&self) -> &ScanConfig {
         &self.config
     }
 
@@ -93,7 +93,7 @@ impl ProfileIdentity {
     /// onward as a refcount bump (the Profile's `config_shared`, and through it the probe wire).
     /// Every plain reader borrows through [`Self::config`] instead.
     #[must_use]
-    pub(crate) const fn config_shared(&self) -> &Arc<ScanConfig> {
+    pub(super) const fn config_shared(&self) -> &Arc<ScanConfig> {
         &self.config
     }
 

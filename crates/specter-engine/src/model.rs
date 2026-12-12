@@ -1,4 +1,9 @@
 //! What the engine keeps between steps.
+//!
+//! An item is as wide as its widest reader, or a signature that carries it: `pub(crate)` where
+//! another module of the engine reads it, `pub(super)` where only another file of the model does,
+//! private where its own file alone does. What the engine's edge carries is `pub`, and the crate's
+//! root exports it.
 
 mod burst;
 mod identity;

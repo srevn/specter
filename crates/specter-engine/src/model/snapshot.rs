@@ -36,7 +36,7 @@ impl TreeSnapshot {
 /// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
 /// the anchor's own leaf at its empty segment.
 #[must_use]
-pub(crate) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
+pub(super) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
     match (old, new) {
         (TreeSnapshot::Dir(old), TreeSnapshot::Dir(new)) => diff_dir_pair(old, new),
         (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(Some(old), new),

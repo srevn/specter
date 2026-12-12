@@ -252,7 +252,7 @@ impl Sub {
     /// A template comes from a request's [`specter_core::SubAttachTarget::Pattern`] alone, which
     /// seats it on the chain Profile its pattern names.
     #[must_use]
-    pub(crate) const fn is_template(&self) -> bool {
+    const fn is_template(&self) -> bool {
         matches!(self.reaction, Reaction::Mint { .. })
     }
 
