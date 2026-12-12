@@ -534,7 +534,7 @@ mod tests {
     use crate::resource::{ContribKey, ResourceRole};
     use crate::sub::ClassSet;
     use proptest::prelude::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn ensure_root_is_idempotent_on_segment() {
@@ -1118,83 +1118,84 @@ mod tests {
         assert!(tree.get(id).is_none());
     }
 
-    // ===== parse_attach_path =====
-    //
-    // The parser is the seam between user-supplied `PathBuf` (bin's TOML loader, hot-reload diff,
-    // test fixtures) and the Tree's `&str` segment world.
+    mod parse_attach_path {
+        use super::super::{AttachPathError, Tree};
+        use std::path::Path;
 
-    use super::AttachPathError;
-    use std::path::Path;
+        #[test]
+        fn deep_path_preserves_each_segment() {
+            let path =
+                Tree::parse_attach_path(Path::new("/var/log/myapp")).expect("absolute parses");
+            assert_eq!(path.segments(), ["var", "log", "myapp"]);
+        }
 
-    #[test]
-    fn parse_attach_path_deep_path_preserves_each_segment() {
-        let path = Tree::parse_attach_path(Path::new("/var/log/myapp")).expect("absolute parses");
-        assert_eq!(path.segments(), ["var", "log", "myapp"]);
-    }
+        #[test]
+        fn root_only_path_holds_no_segment() {
+            let path = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
+            assert_eq!(path.segments(), [] as [&str; 0]);
+        }
 
-    #[test]
-    fn parse_attach_path_root_only_path_holds_no_segment() {
-        let path = Tree::parse_attach_path(Path::new("/")).expect("root-only parses");
-        assert_eq!(path.segments(), [] as [&str; 0]);
-    }
+        #[test]
+        fn empty_is_non_absolute() {
+            assert_eq!(Tree::parse_attach_path(Path::new("")), Err(AttachPathError::NonAbsolute));
+        }
 
-    #[test]
-    fn parse_attach_path_empty_is_non_absolute() {
-        assert_eq!(Tree::parse_attach_path(Path::new("")), Err(AttachPathError::NonAbsolute));
-    }
+        #[test]
+        fn relative_is_non_absolute() {
+            assert_eq!(
+                Tree::parse_attach_path(Path::new("foo")),
+                Err(AttachPathError::NonAbsolute),
+            );
+            assert_eq!(
+                Tree::parse_attach_path(Path::new("foo/bar")),
+                Err(AttachPathError::NonAbsolute),
+            );
+        }
 
-    #[test]
-    fn parse_attach_path_relative_is_non_absolute() {
-        assert_eq!(Tree::parse_attach_path(Path::new("foo")), Err(AttachPathError::NonAbsolute));
-        assert_eq!(
-            Tree::parse_attach_path(Path::new("foo/bar")),
-            Err(AttachPathError::NonAbsolute),
-        );
-    }
+        #[test]
+        fn parent_dir_rejected() {
+            assert_eq!(
+                Tree::parse_attach_path(Path::new("/var/../log")),
+                Err(AttachPathError::NonCanonical),
+            );
+        }
 
-    #[test]
-    fn parse_attach_path_parent_dir_rejected() {
-        assert_eq!(
-            Tree::parse_attach_path(Path::new("/var/../log")),
-            Err(AttachPathError::NonCanonical),
-        );
-    }
+        #[test]
+        fn non_utf8_rejected() {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            use std::path::PathBuf;
 
-    #[test]
-    fn parse_attach_path_non_utf8_rejected() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        use std::path::PathBuf;
+            let bad_segment = OsStr::from_bytes(&[0xFF, 0xFE]);
+            let mut path = PathBuf::from("/foo");
+            path.push(bad_segment);
+            path.push("bar");
 
-        let bad_segment = OsStr::from_bytes(&[0xFF, 0xFE]);
-        let mut path = PathBuf::from("/foo");
-        path.push(bad_segment);
-        path.push("bar");
+            assert_eq!(Tree::parse_attach_path(&path), Err(AttachPathError::NonUtf8));
+        }
 
-        assert_eq!(Tree::parse_attach_path(&path), Err(AttachPathError::NonUtf8));
-    }
-
-    #[test]
-    fn each_attach_path_hint_names_its_condition() {
-        assert!(
-            AttachPathError::NonAbsolute.hint().contains("absolute"),
-            "NonAbsolute hint must include 'absolute'",
-        );
-        assert!(
-            AttachPathError::NonUtf8.hint().contains("non-UTF-8"),
-            "NonUtf8 hint must include 'non-UTF-8'",
-        );
-        assert!(
-            AttachPathError::EmptyComponent.hint().contains("empty"),
-            "EmptyComponent hint must include 'empty'",
-        );
-        assert!(
-            AttachPathError::NonCanonical.hint().contains("non-canonical"),
-            "NonCanonical hint must include 'non-canonical'",
-        );
-        assert!(
-            AttachPathError::WindowsPrefix.hint().contains("Windows"),
-            "WindowsPrefix hint must include 'Windows'",
-        );
+        #[test]
+        fn each_hint_names_its_condition() {
+            assert!(
+                AttachPathError::NonAbsolute.hint().contains("absolute"),
+                "NonAbsolute hint must include 'absolute'",
+            );
+            assert!(
+                AttachPathError::NonUtf8.hint().contains("non-UTF-8"),
+                "NonUtf8 hint must include 'non-UTF-8'",
+            );
+            assert!(
+                AttachPathError::EmptyComponent.hint().contains("empty"),
+                "EmptyComponent hint must include 'empty'",
+            );
+            assert!(
+                AttachPathError::NonCanonical.hint().contains("non-canonical"),
+                "NonCanonical hint must include 'non-canonical'",
+            );
+            assert!(
+                AttachPathError::WindowsPrefix.hint().contains("Windows"),
+                "WindowsPrefix hint must include 'Windows'",
+            );
+        }
     }
 }
