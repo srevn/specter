@@ -537,6 +537,17 @@ mod tests {
         rig_with(MockFsWatcher::new(), config, config_path)
     }
 
+    /// [`rig_for`] `config`, its watches attached as the daemon's start attaches them.
+    fn rig_started(config: Config, config_path: PathBuf) -> TestRig {
+        let mut rig = rig_for(config, config_path);
+        assert_eq!(
+            rig.driver.run_initial_attach(),
+            ControlFlow::Continue(()),
+            "the start meets no shutdown"
+        );
+        rig
+    }
+
     /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`. Every other
     /// kernel-side resource is freshly allocated per call: a bound `UnixListener`, a fresh
     /// `mio::Poll` (via [`Reactor::new`]), the Hub's `Registry` clone (via
@@ -824,8 +835,7 @@ settle    = "50ms"
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         assert!(rig.driver.engine.watch("build").is_some());
 
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
@@ -1113,8 +1123,7 @@ settle    = "50ms"
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
 
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
@@ -1315,8 +1324,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &config_text).unwrap();
         let initial = Config::from_str(&config_text).expect("test config");
 
-        let mut rig = rig_for(initial.clone(), config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial.clone(), config_path);
         let sub_before =
             rig.driver.engine.watch("build").expect("static Sub 'build' attached").id();
 
@@ -1361,8 +1369,7 @@ settle    = "100ms"
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         assert!(rig.driver.engine.watch("a").is_some());
         assert!(rig.driver.engine.watch("b").is_none());
 
@@ -1405,8 +1412,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         assert!(rig.driver.engine.watch("a").is_some());
         assert!(rig.driver.engine.watch("b").is_some());
 
@@ -1437,8 +1443,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         assert!(rig.driver.engine.watches().next().is_none());
 
         std::fs::write(&config_path, &new_text).unwrap();
@@ -1468,8 +1473,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         assert!(rig.driver.engine.watch("logs").is_some());
 
         std::fs::write(&config_path, &new_text).unwrap();
@@ -1574,8 +1578,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         let foo = rig.driver.engine.watch("foo").expect("static Sub 'foo' attached");
         assert!(matches!(foo.reaction(), WatchReaction::Spawn { .. }));
         let static_sub = foo.id();
@@ -1616,8 +1619,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &initial_text).unwrap();
         let initial = Config::from_str(&initial_text).expect("initial parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         let foo = rig.driver.engine.watch("foo").expect("template 'foo' attached");
         assert!(matches!(foo.reaction(), WatchReaction::Mint { .. }));
         let dynamic_sub = foo.id();
@@ -1669,8 +1671,7 @@ settle    = "100ms"
         std::fs::write(&config_path, &text_v1).unwrap();
         let initial = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
         assert_eq!(rig.driver.loader.config_metadata(), dummy_metadata());
 
         std::fs::write(&config_path, &text_v2).unwrap();
@@ -1702,8 +1703,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &config_text).unwrap();
         let initial = Config::from_str(&config_text).expect("v1 parses");
 
-        let mut rig = rig_for(initial.clone(), config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial.clone(), config_path.clone());
         let sub_before = rig.driver.engine.watch("build").expect("attached").id();
 
         std::fs::write(&config_path, &config_text).unwrap();
@@ -1880,9 +1880,8 @@ actions   = [{{ exec = ["true"] }}]
         let real_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
         let initial = Config::from_str(&config_text).expect("v1 parses");
 
-        let mut rig = rig_for(initial.clone(), config_path);
+        let mut rig = rig_started(initial.clone(), config_path);
         rig.driver.loader.rotate_metadata_only(real_metadata);
-        let _ = rig.driver.run_initial_attach();
         let sub_snapshot = rig.driver.engine.watch("build").expect("attached").id();
 
         let deadline = Instant::now();
@@ -1916,9 +1915,8 @@ actions   = [{{ exec = ["true"] }}]
         let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
         let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(config_v1, config_path.clone());
+        let mut rig = rig_started(config_v1, config_path.clone());
         rig.driver.loader.rotate_metadata_only(metadata_v1);
-        let _ = rig.driver.run_initial_attach();
         assert!(rig.driver.engine.watch("a").is_some());
         assert!(rig.driver.engine.watch("b").is_none());
 
@@ -2007,8 +2005,7 @@ actions   = [{{ exec = ["true"] }}]
         std::fs::write(&config_path, &text_v1).unwrap();
         let initial = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(initial, config_path.clone());
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(initial, config_path.clone());
 
         assert_eq!(rig.driver.driver_state.reload_count, 0);
         assert!(rig.driver.driver_state.last_reload.is_none());
@@ -2042,9 +2039,8 @@ actions   = [{{ exec = ["true"] }}]
         let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
         let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
 
-        let mut rig = rig_for(config_v1, config_path.clone());
+        let mut rig = rig_started(config_v1, config_path.clone());
         rig.driver.loader.rotate_metadata_only(metadata_v1);
-        let _ = rig.driver.run_initial_attach();
 
         assert_eq!(rig.driver.driver_state.reload_count, 0);
         assert!(rig.driver.driver_state.last_reload.is_none());
@@ -2560,8 +2556,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
 
         let expected_sub = rig.driver.engine.watch("build").expect("build attached").id();
 
@@ -2595,8 +2590,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
 
         let mut client = ipc_connect(&rig);
 
@@ -2658,8 +2652,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
 
         let mut client = ipc_connect(&rig);
         let _ = ipc_round_trip(&mut rig, &mut client, &WireRequest::Subscribe { name: None });
@@ -2873,8 +2866,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         let sub = rig.driver.engine.watch("build").expect("build attached").id();
 
         let mut client = ipc_connect(&rig);
@@ -3035,8 +3027,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         assert!(rig.driver.engine.watch("build").is_some());
 
         let mut client = ipc_connect(&rig);
@@ -3139,8 +3130,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_discovery(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         let logs = rig.driver.engine.watch("logs").expect("template attached");
         assert!(
             matches!(logs.reaction(), WatchReaction::Mint { .. }),
@@ -3182,8 +3172,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         let disable = WireRequest::Disable { name: CompactString::const_new("build") };
 
         let mut first = ipc_connect(&rig);
@@ -3205,8 +3194,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
 
         // Drive a real disable round-trip first so the override is recorded by the production path,
         // mirroring the lifecycle a disable→enable client sees.
@@ -3328,8 +3316,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         let absorbing = |rig: &TestRig| {
             let build = rig.driver.engine.watch("build").expect("build attached");
             build.absorb_windows(Instant::now()).next().is_some()
@@ -3359,8 +3346,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
 
@@ -3408,8 +3394,7 @@ actions    = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
-        let _ = rig.driver.run_initial_attach();
+        let mut rig = rig_started(config, config_path);
         let sub = rig.driver.engine.watch("build").expect("attached").id();
 
         let mut client = ipc_connect(&rig);
