@@ -298,7 +298,7 @@ mod tests {
         let engine = harness.into_engine();
         let anchor = engine.profiles.get(profile).expect("at rest").resource();
         let parent = engine.tree.parent(anchor).expect("/var/log lies under /var");
-        let nested = engine.tree.find(Some(anchor), "nested").expect("its view lists nested");
+        let nested = engine.tree.find(anchor, "nested").expect("its view lists nested");
         (engine, profile, anchor, parent, nested)
     }
 

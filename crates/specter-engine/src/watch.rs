@@ -552,8 +552,8 @@ mod tests {
     use specter_core::testkit::file_leaf;
     use specter_core::{
         ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
-        EntryStat, FS_ROOT_SEGMENT, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource,
-        ResourceId, Stamp, StateLabel, SubAttachRequest, Tree, TreeSnapshot, WatchOutcome,
+        EntryStat, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource, ResourceId, Stamp,
+        StateLabel, SubAttachRequest, Tree, TreeSnapshot, WatchOutcome,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
@@ -723,7 +723,7 @@ mod tests {
     /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let fs_root = tree.ensure_root();
         let anchor = tree.ensure_child(fs_root, "anchor").expect("a live /");
         (tree, anchor)
     }

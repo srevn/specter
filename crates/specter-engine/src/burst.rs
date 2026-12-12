@@ -920,7 +920,7 @@ fn listed_ancestor(
         let Some(next_frame) = frame.find_covered_dir(segment) else {
             break;
         };
-        let Some(next_resource) = tree.find(Some(resource), segment) else {
+        let Some(next_resource) = tree.find(resource, segment) else {
             break;
         };
         (resource, frame) = (next_resource, next_frame);
@@ -1027,7 +1027,7 @@ mod tests {
         let (engine, profile) =
             seeded("/root/", SubtreeScan::builder().build(), mask, proven(view));
         let root = engine.profiles.get(profile).expect("at rest").resource();
-        let child = |name| engine.tree.find(Some(root), name).expect("its view lists it");
+        let child = |name| engine.tree.find(root, name).expect("its view lists it");
         let (a, b) = (child("a"), child("b"));
         (engine, profile, root, a, b)
     }
@@ -1050,7 +1050,7 @@ mod tests {
             .map(|relative| {
                 relative
                     .split('/')
-                    .try_fold(root, |parent, name| engine.tree.find(Some(parent), name))
+                    .try_fold(root, |parent, name| engine.tree.find(parent, name))
                     .expect("its view's commit claimed it")
             })
             .collect();
@@ -2071,8 +2071,8 @@ mod tests {
         use crate::testkit::MAX_SETTLE;
         use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested, path_set};
         use specter_core::{
-            ClassSet, DirSnapshot, EntryKind, FS_ROOT_SEGMENT, PathScope, PathSet, Profile,
-            ProfileIdentity, ProofObligation, ResourceId, ResourceKind, SubtreeScan, Tree,
+            ClassSet, DirSnapshot, EntryKind, PathScope, PathSet, Profile, ProfileIdentity,
+            ProofObligation, ResourceId, ResourceKind, SubtreeScan, Tree,
         };
         use std::num::NonZeroU32;
         use std::sync::Arc;
@@ -2085,7 +2085,7 @@ mod tests {
             scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
         ) -> (Tree, Profile, ResourceId, Vec<ResourceId>) {
             let mut tree = Tree::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = tree.ensure_child(fs_root, "root").expect("a live /");
             tree.set_kind(root, ResourceKind::Dir);
             let slots = slots
@@ -2117,7 +2117,7 @@ mod tests {
         /// so as its first read kinds it: hands back the file's slot.
         fn profile_with_file_anchor() -> (Tree, Profile, ResourceId) {
             let mut tree = Tree::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let parent = tree.ensure_child(fs_root, "parentdir").expect("a live /");
             tree.set_kind(parent, ResourceKind::Dir);
             let file = tree.ensure_child(parent, "main.rs").expect("test live parent");

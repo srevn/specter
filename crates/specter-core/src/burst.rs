@@ -1483,7 +1483,7 @@ mod tests {
     #[test]
     fn timer_token_burst_deadline_lives_on_every_pre_fire_phase_until_reached() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("anchor");
+        let resource = tree.ensure_root();
         let sent = Instant::now();
         for phase in [
             PreFirePhase::Batching { reach: Reach::Close, timer: timer(1) },
@@ -1508,7 +1508,7 @@ mod tests {
     #[test]
     fn timer_token_settle_is_none_on_verifying_or_draining() {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("anchor");
+        let resource = tree.ensure_root();
         for phase in [
             PreFirePhase::Verifying {
                 reach: Reach::Close,

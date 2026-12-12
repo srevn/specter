@@ -158,23 +158,9 @@ impl Engine {
     /// template mints enters through [`Self::mint_sub`] instead.
     ///
     /// Total: a target the gate refuses ([`admit_attach_target`]) attaches nothing, and the gate's
-    /// line says why.
-    ///
-    /// # Production invariants (the path an attach resolves)
-    ///
-    /// 1. **Absolute paths only.** [`Tree::parse_attach_path`] is the gate's parse, of an anchor's
-    ///    own path or a pattern's literal prefix. Config lowering hands the engine only paths it
-    ///    admits (`canonicalize_lenient`); the gate keeps the engine total for any other producer
-    ///    of an [`Input`].
-    /// 2. **Single FS-root.** Every validated [`specter_core::TreePath`] lies under
-    ///    [`specter_core::FS_ROOT_SEGMENT`]; `materialize_path` lazily bootstraps a synthetic `/`
-    ///    slot before the pre-existence walk so every Profile's rewind chain terminates at this
-    ///    shared slot. The FS-root invariant is documented here rather than enforced at the Tree
-    ///    type level — unit tests for lower-level Tree functions (`coverage`, `watch`) still
-    ///    construct multi-root trees outside of the attach pipeline.
-    /// 3. **`Tree::path_of` gives absolute paths.** The FS-root's slot holds `/` as its path and
-    ///    each slot below it its parent's with its segment pushed, so the Sensor's `WatchOp::Watch
-    ///    { path }` always carries an absolute path for any Profile registered through this pipeline.
+    /// line says why. Config lowering hands the engine only paths the gate admits
+    /// (`canonicalize_lenient`); the gate keeps the engine total for any other producer of an
+    /// [`Input`].
     ///
     /// # Pipeline
     ///

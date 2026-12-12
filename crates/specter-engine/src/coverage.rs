@@ -310,9 +310,7 @@ fn chain_reaches(
 mod tests {
     use super::*;
     use crate::testkit::{MAX_SETTLE, NO_EVENTS};
-    use specter_core::{
-        FS_ROOT_SEGMENT, GlobPattern, ProfileIdentity, SubtreeScan, SubtreeScanBuilder,
-    };
+    use specter_core::{GlobPattern, ProfileIdentity, SubtreeScan, SubtreeScanBuilder};
     use std::num::NonZeroU32;
     use std::time::Duration;
 
@@ -488,7 +486,7 @@ mod tests {
             // it routes as a file.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile = profiles.attach(
                 &mut tree,
@@ -508,7 +506,7 @@ mod tests {
         fn returns_none_for_orphan_profile() {
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile =
                 profiles.attach(&mut tree, profile_at(root, SubtreeScan::builder().build()));
@@ -522,7 +520,7 @@ mod tests {
         fn walks_up_to_first_covering_ancestor() {
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
             let b = child(&mut tree, a, "b", ResourceKind::Dir);
@@ -554,7 +552,7 @@ mod tests {
             // ancestor).
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
             let b = child(&mut tree, a, "b", ResourceKind::Dir);
@@ -576,7 +574,7 @@ mod tests {
             // to the other.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let resource = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile_a = profiles.attach(
                 &mut tree,
@@ -603,7 +601,7 @@ mod tests {
             // Profile picks the smaller ProfileId.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
             // Two distinct Profiles at root, distinct config_hashes via differing max_settle (makes
@@ -632,7 +630,7 @@ mod tests {
             // Profile-less Resource `a` and resolves to `root_profile` two Resource-hops up.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
             let b = child(&mut tree, a, "b", ResourceKind::Dir);
@@ -658,7 +656,7 @@ mod tests {
         fn reads_the_names_from_the_ancestor_down() {
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
             let a_b = child(&mut tree, a, "b", ResourceKind::Dir);
@@ -741,7 +739,7 @@ mod tests {
             // whether `a` covers each Profile directly.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let a = child(&mut tree, fs_root, "a", ResourceKind::Dir);
             let mid = child(&mut tree, a, "mid", ResourceKind::Dir);
             let deep = child(&mut tree, mid, "deep", ResourceKind::Dir);
@@ -773,7 +771,7 @@ mod tests {
             // Sanity: with the deep Profile Idle the predicate is false.
             let mut profiles_idle = ProfileMap::new();
             let mut tree2 = Tree::new();
-            let fs_root2 = tree2.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root2 = tree2.ensure_root();
             let a2 = child(&mut tree2, fs_root2, "a", ResourceKind::Dir);
             let mid2 = child(&mut tree2, a2, "mid", ResourceKind::Dir);
             let deep2 = child(&mut tree2, mid2, "deep", ResourceKind::Dir);
@@ -800,7 +798,7 @@ mod tests {
             // predicate true for its sibling.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile_a = attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
             // A second, distinct Profile co-located at the same Resource: differing `recursive` ⇒
@@ -826,7 +824,7 @@ mod tests {
             // not, and a first suffices for the predicate.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let c1 = child(&mut tree, root, "c1", ResourceKind::Dir);
             let c2 = child(&mut tree, root, "c2", ResourceKind::Dir);
@@ -855,7 +853,7 @@ mod tests {
             let topo = |opened: Option<WindowOpening>| {
                 let mut tree = Tree::new();
                 let mut profiles = ProfileMap::new();
-                let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+                let fs_root = tree.ensure_root();
                 let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
                 let c = child(&mut tree, root, "c", ResourceKind::Dir);
                 let root_profile =
@@ -875,7 +873,7 @@ mod tests {
             // `profile_a`.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
-            let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+            let fs_root = tree.ensure_root();
             let a = child(&mut tree, fs_root, "a", ResourceKind::Dir);
             let mid = child(&mut tree, a, "mid", ResourceKind::Dir);
             let deep = child(&mut tree, mid, "deep", ResourceKind::Dir);

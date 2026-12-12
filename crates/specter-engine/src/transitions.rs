@@ -212,7 +212,8 @@ impl Engine {
     /// differing only in their entry.
     ///
     /// The early returns are structural no-recovery cases, not races: a reaped Profile has nothing
-    /// to recover, and an anchor with no segment name (the FS root) has no parent to descend from.
+    /// to recover, and a live one's anchor, held by its back-reference, has a name. `/` has no parent
+    /// to descend from, so both callers stop before an anchor there.
     fn enter_recovery_descent(
         &mut self, profile: ProfileId, parent: ResourceId, entry: DescentEntry,
         out: &mut StepOutput,

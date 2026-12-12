@@ -141,7 +141,7 @@ impl MatchSet {
                     self.resolve_level(tree, resource, entry_listing, prior, branch, depth - 1);
                 }
                 ChildEntry::Dir(DirChild::Denied(_)) => {
-                    self.denied.extend(tree.find(Some(resource), name));
+                    self.denied.extend(tree.find(resource, name));
                 }
                 // The walker lists neither above a terminus.
                 ChildEntry::Dir(DirChild::Uncovered(_)) | ChildEntry::Leaf(_) => {}
@@ -361,15 +361,14 @@ mod tests {
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
     use specter_core::{
-        EntryKind, FS_ROOT_SEGMENT, MintEntry, PriorDir, ResourceId, ResourceKind, Tree,
-        UnwatchableKind,
+        EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, Tree, UnwatchableKind,
     };
     use std::path::Path;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.
     fn anchored() -> (Tree, ResourceId) {
         let mut tree = Tree::new();
-        let root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let root = tree.ensure_root();
         let srv = tree.ensure_child(root, "srv").expect("live root");
         (tree, srv)
     }
@@ -389,7 +388,7 @@ mod tests {
 
         let set = MatchSet::resolve(&mut tree, srv, &snapshot, PriorDir::Unseen, 1);
 
-        let at = |name| tree.find(Some(srv), name).expect("resolved");
+        let at = |name| tree.find(srv, name).expect("resolved");
         assert_eq!(
             set.matched,
             [
@@ -403,7 +402,7 @@ mod tests {
             (Path::new("/srv"), "c", UnwatchableKind::Special),
         );
         assert_eq!(
-            (tree.find(Some(srv), "c"), tree.find(Some(srv), "d")),
+            (tree.find(srv, "c"), tree.find(srv, "d")),
             (None, None),
             "no slot is made for a match no watch can anchor",
         );
@@ -445,7 +444,7 @@ mod tests {
                 ),
             ),
         ]);
-        assert_eq!(tree.find(Some(srv), "x"), None, "premise: no slot for x");
+        assert_eq!(tree.find(srv, "x"), None, "premise: no slot for x");
 
         let set = MatchSet::resolve(
             &mut tree,
@@ -455,7 +454,7 @@ mod tests {
             3,
         );
 
-        let at = |path: &[&str]| path.iter().try_fold(srv, |dir, name| tree.find(Some(dir), name));
+        let at = |path: &[&str]| path.iter().try_fold(srv, |dir, name| tree.find(dir, name));
         let slot = |path: &[&str]| at(path).expect("resolved");
         let matched = |path: &[&str], kind, branch| Match { resource: slot(path), kind, branch };
         assert_eq!(

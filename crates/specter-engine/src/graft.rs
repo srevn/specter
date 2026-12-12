@@ -105,7 +105,7 @@ pub(crate) fn find_descendant(tree: &Tree, base: ResourceId, relative: &str) -> 
     segments.peek()?;
     let mut current = base;
     for segment in segments {
-        current = tree.find(Some(current), segment)?;
+        current = tree.find(current, segment)?;
     }
     Some(current)
 }
@@ -287,8 +287,8 @@ mod tests {
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
         ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
-        EntryKind, EntryRef, FS_ROOT_SEGMENT, FsIdentity, Profile, ProfileId, ProfileIdentity,
-        ProfileMap, ResourceId, ResourceKind, SubtreeScan, Tree, TreeSnapshot,
+        EntryKind, EntryRef, FsIdentity, Profile, ProfileId, ProfileIdentity, ProfileMap,
+        ResourceId, ResourceKind, SubtreeScan, Tree, TreeSnapshot,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -304,7 +304,7 @@ mod tests {
     fn anchor(events: ClassSet) -> (Tree, ProfileMap, ResourceId, ProfileId) {
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
         let profile = profiles.attach(
@@ -352,8 +352,8 @@ mod tests {
             &mut out,
         );
         assert_eq!(count_watch(&out), 1, "one Watch for the Dir creation");
-        assert!(tree.find(Some(root), "a.rs").is_some());
-        assert!(tree.find(Some(root), "sub").is_some());
+        assert!(tree.find(root, "a.rs").is_some());
+        assert!(tree.find(root, "sub").is_some());
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         // daemon's lifetime.
         let mut tree = Tree::new();
         let mut profiles = ProfileMap::new();
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
         let profile = profiles.attach(
@@ -637,7 +637,7 @@ mod tests {
             &mut tree,
             &mut out,
         );
-        assert_eq!(tree.find(Some(root), "f"), Some(f), "the other claim keeps the slot");
+        assert_eq!(tree.find(root, "f"), Some(f), "the other claim keeps the slot");
         assert_eq!(tree.get(f).and_then(specter_core::Resource::kind), None);
     }
 
@@ -723,7 +723,7 @@ mod tests {
         else {
             panic!("one watch given back, one taken: {:?}", second.watch_ops);
         };
-        assert_eq!((released, watched), (file, tree.find(Some(root), "r").expect("a slot")));
+        assert_eq!((released, watched), (file, tree.find(root, "r").expect("a slot")));
     }
 
     // ---------------------------------------------------------------------------
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn graft_watches_a_mount_point_for_its_departure_alone() {
         let (mut tree, mut profiles, root, structure) = anchor(ClassSet::STRUCTURE);
-        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT);
+        let fs_root = tree.ensure_root();
         let other = tree.ensure_child(fs_root, "other").expect("a live /");
         tree.set_kind(other, ResourceKind::Dir);
         let content = profiles.attach(
@@ -772,7 +772,7 @@ mod tests {
                 WatchOp::Unwatch { resource } => panic!("{resource:?} let go"),
             })
             .collect();
-        let slot = |anchor, name| tree.find(Some(anchor), name).expect("a slot the answer lists");
+        let slot = |anchor, name| tree.find(anchor, name).expect("a slot the answer lists");
         assert_eq!(
             watched,
             [
@@ -990,7 +990,7 @@ mod tests {
         // 1. Old File slot was reaped — its id is stale on a fresh lookup. `tree.find(root, "foo")`
         //    should now resolve to a NEW slot with a different id (generation increment).
         let new_foo = tree
-            .find(Some(root), "foo")
+            .find(root, "foo")
             .expect("graft must materialise a Tree slot at the post-graft target");
         assert_ne!(
             new_foo, prior_foo,
@@ -1022,9 +1022,8 @@ mod tests {
 
         // 5. The descendant `nested.rs` was materialised under the new Dir slot. Per-file Profile ⇒
         //    covered Leaf carries a watch contribution too.
-        let nested = tree
-            .find(Some(new_foo), "nested.rs")
-            .expect("descendant `nested.rs` must be materialised");
+        let nested =
+            tree.find(new_foo, "nested.rs").expect("descendant `nested.rs` must be materialised");
         let nested_watched = tree.get(nested).is_some_and(specter_core::Resource::is_claimed);
         assert!(
             nested_watched,

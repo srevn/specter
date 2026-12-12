@@ -77,8 +77,8 @@ use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
     ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
-    EntryKind, FS_ROOT_SEGMENT, ProbeFailure, ProbeSlot, Profile, ProfileId, ProfileState,
-    Resource, ResourceId, ResourceKind, TreePath,
+    EntryKind, ProbeFailure, ProbeSlot, Profile, ProfileId, ProfileState, Resource, ResourceId,
+    ResourceKind, TreePath,
 };
 use std::time::Instant;
 
@@ -130,13 +130,12 @@ impl crate::Engine {
     /// FS-root is observed by axiom — the kernel always `lstat`s `/` — so every absolute attach has
     /// a prefix.
     pub(crate) fn materialize_path(&mut self, path: &TreePath) -> MaterializeResult {
-        // FS-root bootstrap. Unconditional: `ensure_root` is idempotent (returns the existing slot
-        // if a root at `/` already exists). Bootstrapping unconditionally guarantees every Profile's
-        // rewind chain terminates at this `/` slot — the kernel always `lstat`s `/` successfully on
-        // Unix, so a `Vanished` response from a `/` probe is impossible, making cascading parent
-        // destruction (`rm -rf /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for
-        // the cascade's bottom segment to reappear.
-        let mut prefix = self.tree.ensure_root(FS_ROOT_SEGMENT);
+        // FS-root bootstrap, unconditional: it guarantees every Profile's rewind chain terminates
+        // at this `/` slot — the kernel always `lstat`s `/` successfully on Unix, so a `Vanished`
+        // response from a `/` probe is impossible, making cascading parent destruction (`rm -rf
+        // /a/b/c/d`) recoverable: the descent stays Pending at `/` waiting for the cascade's bottom
+        // segment to reappear.
+        let mut prefix = self.tree.ensure_root();
 
         // The prefix stops at the first segment not observed, whatever lies below it: observation
         // flows strictly downward through a chain, but a mid-chain slot whose kind was cleared since
@@ -144,7 +143,7 @@ impl crate::Engine {
         // behind it — re-descending through the gap re-observes it, which is the disk-honest choice.
         let mut below = path.segments();
         while let [segment, rest @ ..] = below
-            && let Some(child) = self.tree.find(Some(prefix), segment)
+            && let Some(child) = self.tree.find(prefix, segment)
             && self.tree.get(child).is_some_and(Resource::is_disk_observed)
         {
             (prefix, below) = (child, rest);
