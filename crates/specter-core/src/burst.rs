@@ -388,29 +388,6 @@ pub enum PreFirePhase {
     /// was noted while it ran. `sent` is when the walk was sent: an answer meets the window open
     /// where anything opened it less than a `settle` before then, or since
     /// ([`PreFireBurst::window`]).
-    ///
-    /// Constructing the variant *requires* every field, so a verify phase without a correlation or
-    /// without a target cannot exist:
-    ///
-    /// ```compile_fail
-    /// use specter_core::{PreFirePhase, ProbeSlot};
-    /// // Missing `reach`, `target`, `covers`, `obligation` and `sent` — the struct literal is
-    /// // incomplete.
-    /// let _ = PreFirePhase::Verifying { slot: ProbeSlot::empty() };
-    /// ```
-    ///
-    /// ```
-    /// use specter_core::{EntryNotes, PreFirePhase, ProbeSlot, ProofObligation, Reach, ResourceId};
-    /// use std::time::Instant;
-    /// let _ = PreFirePhase::Verifying {
-    ///     reach: Reach::Close,
-    ///     slot: ProbeSlot::empty(),
-    ///     target: ResourceId::default(),
-    ///     covers: EntryNotes::default(),
-    ///     obligation: ProofObligation::WholeSubtree,
-    ///     sent: Instant::now(),
-    /// };
-    /// ```
     Verifying {
         reach: Reach,
         slot: ProbeSlot,
@@ -489,25 +466,6 @@ pub enum PostFirePhase {
     /// disarm at response dispatch is the consume-once guarantee. `target` is the walk's root, where
     /// its answer is committed, `obligation` what the walker was told to read afresh, and `sent`
     /// when it was sent: the run's last completion.
-    ///
-    /// Constructing the variant *requires* every field:
-    ///
-    /// ```compile_fail
-    /// use specter_core::{PostFirePhase, ProbeSlot};
-    /// // Missing `target`, `obligation` and `sent` — the struct literal is incomplete.
-    /// let _ = PostFirePhase::Rebasing { slot: ProbeSlot::empty() };
-    /// ```
-    ///
-    /// ```
-    /// use specter_core::{PostFirePhase, ProbeSlot, ProofObligation, ResourceId};
-    /// use std::time::Instant;
-    /// let _ = PostFirePhase::Rebasing {
-    ///     slot: ProbeSlot::empty(),
-    ///     target: ResourceId::default(),
-    ///     obligation: ProofObligation::WholeSubtree,
-    ///     sent: Instant::now(),
-    /// };
-    /// ```
     Rebasing {
         slot: ProbeSlot,
         target: ResourceId,

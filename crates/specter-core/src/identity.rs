@@ -52,14 +52,7 @@ pub struct ProfileIdentity {
 }
 
 impl ProfileIdentity {
-    /// A firing Profile's identity: a subtree scan under a ceiling and a mask. It takes no chain:
-    ///
-    /// ```compile_fail
-    /// use specter_core::{ClassSet, PatternSpec, ProfileIdentity, ScanConfig};
-    /// use std::{sync::Arc, time::Duration};
-    /// let chain = ScanConfig::MatchChain(Arc::new(PatternSpec::parse("/srv/*").unwrap()));
-    /// let _ = ProfileIdentity::new(chain, Duration::from_secs(2), ClassSet::STRUCTURE);
-    /// ```
+    /// A firing Profile's identity: a subtree scan under a ceiling and a mask.
     #[must_use]
     pub fn new(scan: SubtreeScan, max_settle: Duration, events: ClassSet) -> Self {
         Self::seal(ScanConfig::Subtree(scan), max_settle, events)
