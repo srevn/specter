@@ -73,8 +73,8 @@ pub enum IssueKind {
     /// minted Subs. Distinct from [`Self::EmptyName`] (empty name) and [`Self::DuplicateName`].
     InvalidName,
     /// `path` of a dynamic `[[watch]]` failed `PatternSpec::parse` — any of `**`, `.`/`..`, empty
-    /// segment, non-absolute, Windows prefix, or a malformed glob segment. Detail carries the
-    /// rendered [`specter_core::PatternError`] message.
+    /// segment, non-absolute, or a malformed glob segment. Detail carries the rendered
+    /// [`specter_core::PatternError`] message.
     InvalidPattern,
     /// `actions[i].timeout` is set on an action variant that doesn't support a top-level timeout.
     /// Only `exec` accepts it: `pipe` stages and a conditional's predicate each set their own, not

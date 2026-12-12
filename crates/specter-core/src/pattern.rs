@@ -13,7 +13,6 @@
 //! - **Absolute only.** Patterns must begin with `/`.
 //! - **Globstar rejected.** `**` is unsupported.
 //! - **No empty / `.` / `..` segments.** `//foo`, `/./x`, `/../x` are all rejected at parse.
-//! - **No Windows prefix.** A `:` inside any segment fails parse.
 //!
 //! Brace expansion (`{a,b}`) stays as a *single* `Glob` component; globset compiles it natively.
 //! The parser does not enumerate brace alternatives.
@@ -72,8 +71,6 @@ pub enum PatternError {
     NonCanonical,
     /// Empty segment between `/`s (e.g., `//foo`, trailing `/`).
     EmptySegment,
-    /// Windows-style prefix detected (`:` inside a segment).
-    WindowsPrefix,
     /// Source is pure-literal — none of the `*`, `?`, `[`, `{` discriminators — so it is a static
     /// anchor, not a dynamic pattern. Callers route the static/dynamic split on
     /// [`PatternSpec::is_dynamic`] upstream, so this is a defense-in-depth signal for direct callers
@@ -94,7 +91,6 @@ impl fmt::Display for PatternError {
             Self::EmptySegment => {
                 f.write_str("empty path segment (consecutive `/` or trailing `/`)")
             }
-            Self::WindowsPrefix => f.write_str("Windows-style prefix (`:`) is not allowed"),
             Self::NotDynamic => f.write_str(
                 "pattern is pure-literal (no `*`, `?`, `[`, `{`); not a dynamic watch pattern",
             ),
@@ -310,9 +306,6 @@ impl PatternSpec {
             if segment == "." || segment == ".." {
                 return Err(PatternError::NonCanonical);
             }
-            if segment.contains(':') {
-                return Err(PatternError::WindowsPrefix);
-            }
             // `is_dynamic` is the canonical predicate for the same byte set; reusing it here keeps
             // the discriminator definition single-source.
             if Self::is_dynamic(segment) {
@@ -448,9 +441,12 @@ mod tests {
         assert_eq!(PatternSpec::parse("/var/../log/*"), Err(PatternError::NonCanonical));
     }
 
+    /// A colon is a byte of a name, before the first glob and after it.
     #[test]
-    fn parse_rejects_windows_prefix() {
-        assert_eq!(PatternSpec::parse("/c:/Users/*"), Err(PatternError::WindowsPrefix));
+    fn a_colon_is_a_byte_of_a_name() {
+        let pattern = PatternSpec::parse("/logs-10:30/*:log").expect("valid pattern");
+        assert_eq!(pattern.literal_prefix_path(), std::path::PathBuf::from("/logs-10:30"));
+        assert!(pattern.matches_at(1, "app:log"));
     }
 
     #[test]
@@ -593,7 +589,6 @@ mod tests {
             (PatternError::NonAbsolute, "absolute"),
             (PatternError::NonCanonical, "`.` and `..`"),
             (PatternError::EmptySegment, "empty path segment"),
-            (PatternError::WindowsPrefix, "Windows"),
             (PatternError::NotDynamic, "pure-literal"),
         ] {
             let message = error.to_string();

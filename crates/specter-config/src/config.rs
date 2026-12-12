@@ -875,8 +875,7 @@ fn validate_static_path(watch_index: usize, raw_path: &str) -> Result<PathBuf, V
 /// path's parse-then-resolve shape:
 ///
 /// 1. [`PatternSpec::parse`] (pure) enforces the structural invariants (absolute, no `**`, no
-///    `.`/`..`, no empty segments, no Windows prefix); a parse failure is
-///    [`IssueKind::InvalidPattern`].
+///    `.`/`..`, no empty segments); a parse failure is [`IssueKind::InvalidPattern`].
 /// 2. `canonicalize_lenient` resolves the literal prefix (I/O), and [`PatternSpec::reanchor`] splices
 ///    the resolved path back onto the pattern. A resolution fault is **fatal** — exactly like a
 ///    static path that cannot canonicalise.
