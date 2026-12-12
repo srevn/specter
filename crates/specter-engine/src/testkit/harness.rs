@@ -112,7 +112,10 @@ impl Harness {
 
     /// `request` attached, and its descent read from the disk a segment at a time: it stops where
     /// the anchor is found, its Seed's read in flight, where the disk lacks a segment, or at a
-    /// refusal. Panics where the request does not attach, naming the step's lines.
+    /// refusal. Panics where the request does not attach, naming the step's lines, and where a look
+    /// goes no deeper than the one before it: over a disk that stands still each finds its segment,
+    /// the anchor or nothing, so a look again at a depth already read is the engine's fault, where
+    /// it would read in a loop.
     pub fn attach(&mut self, request: SubAttachRequest) {
         let name = request.name.clone();
         let out = self.step(Input::AttachSub(request));
@@ -120,7 +123,11 @@ impl Harness {
             panic!("{name} did not attach: {:?}", out.diagnostics);
         };
         let owner = watch.profile();
-        while let Some(ProbeRequest::Descent { .. }) = self.reads.get(&owner) {
+        let mut deepest = 0;
+        while let Some(ProbeRequest::Descent { target_path, .. }) = self.reads.get(&owner) {
+            let depth = target_path.components().count();
+            assert!(depth > deepest, "{name}'s descent looks again at {}", target_path.display());
+            deepest = depth;
             self.read(&name);
         }
     }
