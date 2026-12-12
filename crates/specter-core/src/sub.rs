@@ -168,9 +168,9 @@ pub struct Sub {
     profile: ProfileId,
     /// What this Sub does when its Profile settles. Module-private: external consumers read through
     /// [`Self::reaction`] and the typed projections ([`Self::settle`] / [`Self::minted_by`] /
-    /// [`Self::is_template`] / [`Self::spawn_spec`] / [`Self::fire_history`] / [`Self::mint_spec`]
-    /// / [`Self::mint_state`]), and every mutation flows through its registry edge (fire history,
-    /// the template's state, rebind — the registry holds the sole `&mut Sub`).
+    /// [`Self::is_template`] / [`Self::spawn_spec`] / [`Self::mint_spec`]), and every mutation flows
+    /// through its registry edge (fire history, the template's state, rebind — the registry holds
+    /// the sole `&mut Sub`).
     reaction: Reaction,
 }
 
@@ -221,8 +221,8 @@ impl Sub {
         self.profile
     }
 
-    /// This Sub's reaction, for a reader of both variants; a reader of one takes its projection
-    /// ([`Self::spawn_spec`], [`Self::mint_spec`]), `None` for the other.
+    /// This Sub's reaction, whole; [`Self::spawn_spec`] and [`Self::mint_spec`] each project one
+    /// variant's field, `None` for the other.
     #[must_use]
     pub const fn reaction(&self) -> &Reaction {
         &self.reaction
@@ -267,30 +267,11 @@ impl Sub {
         }
     }
 
-    /// This Sub's fire history — `None` for a `Mint` Sub (discovery fires attachments, never
-    /// Effects).
-    #[must_use]
-    pub const fn fire_history(&self) -> Option<&FireHistory> {
-        match &self.reaction {
-            Reaction::Spawn { history, .. } => Some(history),
-            Reaction::Mint { .. } => None,
-        }
-    }
-
     /// What this template stamps onto each Sub it mints — `None` for a `Spawn` Sub.
     #[must_use]
     pub const fn mint_spec(&self) -> Option<&MintSpec> {
         match &self.reaction {
             Reaction::Mint { spec, .. } => Some(spec),
-            Reaction::Spawn { .. } => None,
-        }
-    }
-
-    /// This template's state — `None` for a `Spawn` Sub.
-    #[must_use]
-    pub const fn mint_state(&self) -> Option<&MintState> {
-        match &self.reaction {
-            Reaction::Mint { state, .. } => Some(state),
             Reaction::Spawn { .. } => None,
         }
     }
@@ -427,16 +408,6 @@ impl SubRegistry {
 
     pub fn iter(&self) -> impl Iterator<Item = (SubId, &Sub)> {
         self.subs.iter()
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.subs.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.subs.is_empty()
     }
 
     /// Resolve a user-facing `name` to its [`SubId`] in O(log N) via `by_name`. `None` if no Sub
@@ -582,7 +553,7 @@ impl SubRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{MintEntry, MintNarration, MintSpec, MintState, Sub, SubRegistry};
+    use super::{MintEntry, MintNarration, MintSpec, Reaction, Sub, SubRegistry};
     use crate::ids::{ProfileId, SubId};
     use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
     use crate::request::{EffectScope, SpawnSpec, SubParameters};
@@ -620,7 +591,9 @@ mod tests {
     #[test]
     fn fresh_sub_starts_unfired() {
         let sub = declared(ProfileId::default(), "build");
-        let history = sub.fire_history().expect("spawn reaction carries history");
+        let Reaction::Spawn { history, .. } = sub.reaction() else {
+            panic!("a declared Sub runs a program");
+        };
         assert!(history.last_fired_at.is_none(), "no fire timestamp");
         assert_eq!(history.fire_count, 0, "no cumulative fires");
     }
@@ -634,16 +607,20 @@ mod tests {
         let sub = reg.insert(declared(profile, "build"));
         let t0 = Instant::now();
         reg.record_fired(sub, NonZeroU32::MIN, t0);
-        let first_history = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
-        assert_eq!(first_history.fire_count, 1, "first fire bumps count by 1");
-        assert_eq!(first_history.last_fired_at, Some(t0), "first fire stamps timestamp");
+        let Some(Reaction::Spawn { history, .. }) = reg.get(sub).map(Sub::reaction) else {
+            panic!("the Sub is live and runs a program");
+        };
+        assert_eq!(history.fire_count, 1, "first fire bumps count by 1");
+        assert_eq!(history.last_fired_at, Some(t0), "first fire stamps timestamp");
 
         // A PerStableFile-style aggregation: count=3 adds to the running total, timestamp advances.
         let t1 = t0 + Duration::from_millis(10);
         reg.record_fired(sub, NonZeroU32::new(3).expect("three"), t1);
-        let second_history = reg.get(sub).and_then(Sub::fire_history).expect("Sub alive");
-        assert_eq!(second_history.fire_count, 4, "second fire aggregates: 1 + 3 = 4");
-        assert_eq!(second_history.last_fired_at, Some(t1), "timestamp advances");
+        let Some(Reaction::Spawn { history, .. }) = reg.get(sub).map(Sub::reaction) else {
+            panic!("the Sub is live and runs a program");
+        };
+        assert_eq!(history.fire_count, 4, "second fire aggregates: 1 + 3 = 4");
+        assert_eq!(history.last_fired_at, Some(t1), "timestamp advances");
 
         // Stale id is a silent no-op.
         let _ = reg.remove(sub).expect("removed");
@@ -706,7 +683,6 @@ mod tests {
         assert_eq!(at, want, "at(profile) agrees with the live key set");
 
         assert!(reg.get(b).is_none(), "removed key no longer resolves");
-        assert_eq!(reg.len(), 2);
     }
 
     #[test]
@@ -778,7 +754,6 @@ mod tests {
         assert!(removed.is_some());
         assert!(reg.get(sub).is_none());
         assert_eq!(reg.at(profile), []);
-        assert_eq!(reg.len(), 0);
     }
 
     /// The minted set follows the two edges: `insert` files a minted Sub under its template and
@@ -889,7 +864,9 @@ mod tests {
             )
             .expect("a live Sub rebinds");
 
-        let history = rebound.fire_history().expect("spawn reaction carries history");
+        let Reaction::Spawn { history, .. } = rebound.reaction() else {
+            panic!("the rebound Sub runs a program");
+        };
         assert_eq!(
             history.last_fired_at,
             Some(fired_at),
@@ -979,7 +956,10 @@ mod tests {
     fn close_enumeration_makes_a_miss_an_appearance_for_good() {
         let mut reg = SubRegistry::default();
         let sub = reg.insert(template(ProfileId::default(), "disc"));
-        let miss = |reg: &SubRegistry| reg.get(sub).unwrap().mint_state().unwrap().miss();
+        let miss = |reg: &SubRegistry| match reg.get(sub).map(Sub::reaction) {
+            Some(Reaction::Mint { state, .. }) => state.miss(),
+            _ => panic!("the template is live"),
+        };
         assert_eq!(miss(&reg), MintEntry::Enumerated);
         reg.close_enumeration(sub);
         assert_eq!(miss(&reg), MintEntry::Appeared);
@@ -1036,15 +1016,13 @@ mod tests {
             "the template stamps the new parameters from now on",
         );
         assert_eq!(identity(&reg), frozen, "its identity stands");
-        assert_eq!(
-            reg.get(disc).and_then(Sub::mint_state).map(MintState::miss),
-            Some(MintEntry::Appeared),
-            "its state stands",
-        );
-        assert_eq!(
-            reg.get(a).and_then(Sub::fire_history).map(|h| h.fire_count),
-            Some(1),
-            "a minted Sub's history stands",
-        );
+        let Some(Reaction::Mint { state, .. }) = reg.get(disc).map(Sub::reaction) else {
+            panic!("the template is live");
+        };
+        assert_eq!(state.miss(), MintEntry::Appeared, "its state stands");
+        let Some(Reaction::Spawn { history, .. }) = reg.get(a).map(Sub::reaction) else {
+            panic!("the minted Sub is live and runs a program");
+        };
+        assert_eq!(history.fire_count, 1, "a minted Sub's history stands");
     }
 }

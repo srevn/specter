@@ -792,7 +792,7 @@ mod tests {
                     .expect("parent is anchored, never stale");
             }
             prop_assert_eq!(tree.len(), base_len + segments.len());
-            prop_assert_eq!(tree.get(parent).unwrap().children().len(), segments.len());
+            prop_assert_eq!(tree.get(parent).unwrap().children.len(), segments.len());
 
             for segment in &segments {
                 let id = tree.find(parent, segment).expect("just created");
@@ -802,7 +802,7 @@ mod tests {
             // Every child slot released; the parent retained only by its contribution; the children
             // map fully drained.
             prop_assert_eq!(tree.len(), base_len);
-            prop_assert!(tree.get(parent).unwrap().children().is_empty());
+            prop_assert!(tree.get(parent).unwrap().children.is_empty());
         }
     }
 
@@ -831,7 +831,6 @@ mod tests {
         assert!(tree.get(leaf).is_none());
         assert!(tree.get(a).is_none(), "a cascaded — only the leaf held it");
         assert!(tree.get(root).is_none(), "the root cascaded — only a held it");
-        assert!(tree.is_empty());
     }
 
     /// The cascade stops at the first ancestor that still has any anchor — here, a sibling subtree.

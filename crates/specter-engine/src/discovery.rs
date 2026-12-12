@@ -365,7 +365,8 @@ mod tests {
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
     use specter_core::{
-        EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, Tree, UnwatchableKind,
+        EntryKind, MintEntry, PriorDir, Reaction, ResourceId, ResourceKind, Sub, Tree,
+        UnwatchableKind,
     };
     use std::path::Path;
 
@@ -506,8 +507,11 @@ mod tests {
             out.diagnostics,
         );
         assert_eq!(engine.subs.minted(sub).len(), 0, "nothing minted");
+        let Some(Reaction::Mint { state, .. }) = engine.subs.get(sub).map(Sub::reaction) else {
+            panic!("the template is live");
+        };
         assert_eq!(
-            engine.subs.get(sub).unwrap().mint_state().unwrap().miss(),
+            state.miss(),
             MintEntry::Enumerated,
             "an early-returned pass walked nothing — the enumeration stays open",
         );

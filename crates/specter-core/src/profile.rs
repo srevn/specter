@@ -1062,13 +1062,14 @@ pub struct Profile {
     /// lazy-expiry invariant lives here, not on the plain-data [`AbsorbWindow`]. Written only by
     /// [`Self::arm_absorb`] (set + retro-latch the in-flight burst) and [`Self::note_absorb_fold`]
     /// (consume-on-first); read live-gated via [`Self::absorb_window_if_live`] (and its boolean
-    /// [`Self::is_absorb_window_live`]), raw via [`Self::absorb_window`].
+    /// [`Self::is_absorb_window_live`]).
     absorb: Option<AbsorbWindow>,
     /// Count of folds this Profile has absorbed — the per-Profile mirror of per-Sub fire history
-    /// (`Sub::fire_count`). A fold is per-Profile *by construction* (every Sub on a Profile folds
-    /// together), so the count lives where its identity is and shares the window's lifetime (both
-    /// reset when a config-hash change rebuilds the Profile). Bumped by [`Self::note_absorb_fold`];
-    /// read via [`Self::absorb_count`] and projected per-Sub at the `show` boundary.
+    /// ([`crate::FireHistory::fire_count`]). A fold is per-Profile *by construction* (every Sub on
+    /// a Profile folds together), so the count lives where its identity is and shares the window's
+    /// lifetime (both reset when a config-hash change rebuilds the Profile). Bumped by
+    /// [`Self::note_absorb_fold`]; read via [`Self::absorb_count`] and projected per-Sub at the
+    /// `show` boundary.
     absorb_count: u64,
     /// Count of bursts something asked for quiet that concluded on the baseline, owing no run —
     /// `absorb_count`'s twin, the decision being the Profile's as a fold is. Bumped by
@@ -1765,15 +1766,6 @@ impl Profile {
         self.absorb_window_if_live(now).is_some()
     }
 
-    /// Borrow the armed window **without** live-gating — the raw, lossless accessor for tests and
-    /// inspection that must tell an inert-but-uncleared window apart from no window. Production
-    /// projection live-gates through [`Self::absorb_window_if_live`]; this exposes an expired window
-    /// too. `None` iff no window is currently armed.
-    #[must_use]
-    pub const fn absorb_window(&self) -> Option<&AbsorbWindow> {
-        self.absorb.as_ref()
-    }
-
     /// Count of folds this Profile has absorbed — projected per-Sub at the `show` boundary alongside
     /// the per-Sub fire counters.
     #[must_use]
@@ -2019,7 +2011,7 @@ mod tests {
         assert!(!profile.has_view());
         assert_eq!(profile.max_settle(), MAX_SETTLE);
         // Absorb state initialises empty: no window armed, zero folds.
-        assert!(profile.absorb_window().is_none(), "fresh Profile has no absorb window");
+        assert!(profile.absorb.is_none(), "fresh Profile has no absorb window");
         assert_eq!(profile.absorb_count(), 0, "fresh Profile has folded nothing");
     }
 
@@ -3039,15 +3031,15 @@ mod tests {
         assert!(!active.state().is_fold_latched(), "unlatched before arm");
         active.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         assert_eq!(
-            active.absorb_window(),
-            Some(&AbsorbWindow { expiry: base + SETTLE, mode: AbsorbMode::ConsumeOnFirst }),
+            active.absorb,
+            Some(AbsorbWindow { expiry: base + SETTLE, mode: AbsorbMode::ConsumeOnFirst }),
         );
         assert!(active.state().is_fold_latched(), "arm retro-latches the in-flight PreFire burst");
 
         // (ii) Idle: window stands for the next birth, nothing latches.
         let mut idle = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         idle.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
-        assert!(idle.absorb_window().is_some(), "window armed on Idle");
+        assert!(idle.absorb.is_some(), "window armed on Idle");
         assert!(
             !idle.state().is_fold_latched(),
             "Idle has no in-flight burst — nothing retro-latches",
@@ -3058,8 +3050,8 @@ mod tests {
         rearmed.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         rearmed.arm_absorb(base + MAX_SETTLE, AbsorbMode::PersistUntil);
         assert_eq!(
-            rearmed.absorb_window(),
-            Some(&AbsorbWindow { expiry: base + MAX_SETTLE, mode: AbsorbMode::PersistUntil }),
+            rearmed.absorb,
+            Some(AbsorbWindow { expiry: base + MAX_SETTLE, mode: AbsorbMode::PersistUntil }),
             "re-arm overwrites the window wholesale",
         );
     }
@@ -3077,14 +3069,14 @@ mod tests {
         consume.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         consume.note_absorb_fold();
         assert_eq!(consume.absorb_count(), 1);
-        assert!(consume.absorb_window().is_none(), "ConsumeOnFirst retires on the first fold");
+        assert!(consume.absorb.is_none(), "ConsumeOnFirst retires on the first fold");
 
         // PersistUntil: count bumps, window stands.
         let mut persist = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         persist.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         persist.note_absorb_fold();
         assert_eq!(persist.absorb_count(), 1);
-        assert!(persist.absorb_window().is_some(), "PersistUntil survives the fold");
+        assert!(persist.absorb.is_some(), "PersistUntil survives the fold");
 
         // No window: count still bumps unconditionally, stays None.
         let mut unarmed = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
@@ -3094,7 +3086,7 @@ mod tests {
             1,
             "the bump is unconditional — the fold happened even with no live window",
         );
-        assert!(unarmed.absorb_window().is_none());
+        assert!(unarmed.absorb.is_none());
     }
 
     /// A conclusion that owed no run counts where something asked its burst for quiet, and nowhere
@@ -3135,28 +3127,6 @@ mod tests {
             "at expiry ⇒ inert (now < expiry is strict)"
         );
         assert!(!profile.is_absorb_window_live(base + SETTLE + SETTLE), "beyond expiry ⇒ inert");
-    }
-
-    /// `absorb_window` borrows the armed window **without** live-gating — the contrast with
-    /// `is_absorb_window_live`. Arming with an already-past expiry leaves the window observably
-    /// `Some` for the projection surface, while the live gate reads `false`.
-    #[test]
-    fn absorb_window_does_not_live_gate() {
-        let resource = ResourceId::default();
-        let now = std::time::Instant::now();
-        let past = now.checked_sub(SETTLE).expect("monotonic clock past origin");
-
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.arm_absorb(past, AbsorbMode::PersistUntil);
-        assert_eq!(
-            profile.absorb_window(),
-            Some(&AbsorbWindow { expiry: past, mode: AbsorbMode::PersistUntil }),
-            "absorb_window borrows the armed window regardless of expiry",
-        );
-        assert!(
-            !profile.is_absorb_window_live(now),
-            "the same window is not live — the gate, not the borrow, applies expiry",
-        );
     }
 
     #[test]

@@ -939,18 +939,6 @@ mod tests {
     }
 
     #[test]
-    fn engine_default_constructible_has_empty_state() {
-        let mut engine = Engine::new();
-        assert!(engine.tree.is_empty());
-        assert!(engine.profiles.is_empty());
-        assert!(engine.subs.is_empty());
-        assert!(engine.timers.peek_top().is_none());
-        assert!(engine.next_deadline().is_none());
-        assert_eq!(engine.correlations.upcoming(), ProbeCorrelation::from(1));
-        assert_eq!(engine.effect_correlations.upcoming(), CorrelationId::from(1));
-    }
-
-    #[test]
     fn detach_unknown_sub_emits_dedicated_diagnostic() {
         let mut engine = Engine::new();
         let bogus = SubId::default();

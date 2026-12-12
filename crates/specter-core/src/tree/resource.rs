@@ -183,11 +183,6 @@ impl Resource {
         &self.path
     }
 
-    #[must_use]
-    pub const fn children(&self) -> &BTreeMap<CompactString, ResourceId> {
-        &self.children
-    }
-
     /// Probed kind of this slot. `None` means the slot has not yet been classified — a descent prefix
     /// placeholder, a freshly-`ensure`'d slot before the first probe response, or a slot whose name
     /// a symlink or a special file holds. Consumers must explicitly handle the unprobed case.
