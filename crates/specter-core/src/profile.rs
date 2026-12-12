@@ -422,7 +422,7 @@ impl ProfileState {
 ///
 /// At most one outstanding probe per descent is a representability property: the descent probe's
 /// liveness *and* identity live in `probe`, a single [`ProbeSlot`] on this payload. An armed slot
-/// is a probe in flight; an empty slot is descent awaiting the next structural event with nothing
+/// is a probe in flight; an idle slot is descent awaiting the next structural event with nothing
 /// out. One descent holds exactly one slot, so two simultaneous descent probes are unconstructable.
 #[derive(Debug)]
 pub struct DescentState {
@@ -435,7 +435,7 @@ pub struct DescentState {
     /// [`Self::remaining_segments`] / [`Self::remaining_segments_mut`].
     remaining_segments: DescentRemaining,
     /// The descent probe slot — a linear [`ProbeSlot`]. Armed while a probe is in flight at
-    /// `current_prefix` (carrying the correlation the response must echo); empty while descent awaits
+    /// `current_prefix` (carrying the correlation the response must echo); idle while descent awaits
     /// the next structural event. Module-private: the linear protocol is the only access path —
     /// [`Self::arm_probe`] (mint), [`Self::probe_correlation`] (read), [`Self::disarm_probe`]
     /// (consume). It cannot be cloned, so it is consumed where it lives.
@@ -683,7 +683,7 @@ impl DescentState {
     /// Arm the descent's single probe slot with a freshly-minted correlation — the **mint** edge of
     /// the descent's linear-probe protocol. The engine calls this when re-probing in place (forward
     /// advance, rewind, event re-trigger); fresh-descent entry instead constructs the slot armed
-    /// via [`Self::new`]. Asserts the slot was empty (the response handler or cancel path disarmed
+    /// via [`Self::new`]. Asserts the slot was idle (the response handler or cancel path disarmed
     /// it first) — a double-arm would orphan the prior correlation.
     pub fn arm_probe(&mut self, correlation: ProbeCorrelation) {
         self.probe.arm(correlation);
@@ -2246,7 +2246,7 @@ mod tests {
         let pending = ProfileState::Pending(DescentState::new(
             resource,
             DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         ));
         let _prior = profiles.transition_state(profile, pending).expect("known id transitions");
@@ -2586,7 +2586,7 @@ mod tests {
         let state = ProfileState::Pending(DescentState::new(
             ResourceId::default(),
             DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         ));
         for kind in [TimerKind::Settle, TimerKind::BurstDeadline] {
@@ -2630,14 +2630,14 @@ mod tests {
             ProfileState::Pending(DescentState::new(
                 resource,
                 DescentRemaining::from(CompactString::from("a")),
-                ProbeSlot::empty(),
+                ProbeSlot::default(),
                 DescentEntry::Attach,
             )),
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(unit_pre(
                     PreFirePhase::Verifying {
                         reach: Reach::Close,
-                        slot: ProbeSlot::empty(),
+                        slot: ProbeSlot::default(),
                         target: resource,
                         covers: EntryNotes::default(),
                         obligation: ProofObligation::WholeSubtree,
@@ -2730,7 +2730,7 @@ mod tests {
         let descent = DescentState::new(
             resource,
             DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         );
         let pending = ProfileState::Pending(descent);
@@ -2758,7 +2758,7 @@ mod tests {
             resource,
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
                 .expect("non-empty"),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         ));
 
@@ -2803,11 +2803,11 @@ mod tests {
         assert_eq!(armed_pending.probe_correlation(), None, "slot idled after take");
         assert_eq!(armed_pending.take_probe(), None, "second take is a None no-op");
 
-        // Pending + empty ⇒ no correlation, no consume.
+        // Pending + idle ⇒ no correlation, no consume.
         let mut idle_pending = ProfileState::Pending(DescentState::new(
             resource,
             DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         ));
         assert_eq!(idle_pending.probe_correlation(), None);
@@ -2836,7 +2836,7 @@ mod tests {
         ProfileState::Pending(DescentState::new(
             resource,
             DescentRemaining::from(CompactString::from("seg")),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         ))
     }
@@ -2903,7 +2903,7 @@ mod tests {
         let mut burst = unit_pre(
             PreFirePhase::Verifying {
                 reach: Reach::Close,
-                slot: ProbeSlot::empty(),
+                slot: ProbeSlot::default(),
                 target: resource,
                 covers,
                 obligation: ProofObligation::WholeSubtree,
@@ -3423,7 +3423,7 @@ mod tests {
             resource,
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
                 .expect("non-empty"),
-            ProbeSlot::empty(),
+            ProbeSlot::default(),
             DescentEntry::Attach,
         )));
         first

@@ -1436,7 +1436,7 @@ mod tests {
             PreFirePhase::Batching { reach: Reach::Close, timer: timer(1) },
             PreFirePhase::Verifying {
                 reach: Reach::Close,
-                slot: ProbeSlot::empty(),
+                slot: ProbeSlot::default(),
                 target: ResourceId::default(),
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
@@ -1457,7 +1457,7 @@ mod tests {
         for phase in [
             PreFirePhase::Verifying {
                 reach: Reach::Close,
-                slot: ProbeSlot::empty(),
+                slot: ProbeSlot::default(),
                 target: ResourceId::default(),
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,

@@ -4,7 +4,7 @@
 //! collapses two facts the engine otherwise tracks apart — "is a probe in flight for this carrier?"
 //! and "which correlation is it?" — into one `Option`:
 //!
-//! - **empty** ⇒ idle: no probe out.
+//! - **idle** ⇒ no probe out.
 //! - **armed** ⇒ in flight: holds the [`ProbeCorrelation`] the response must echo.
 //!
 //! [`ProbeSlot::disarm`] is the one consume primitive: it takes the slot idle and yields the prior
@@ -35,10 +35,6 @@ use crate::ids::ProbeCorrelation;
 /// [`Drop`] tripwire guards *destroy* (a slot reaching drop still armed orphans its correlation just
 /// the same — its response would stale-detect even though the engine asked for it, silently drifting
 /// a fire). The two are duals and both crash loudly, by one "surface in every build" discipline.
-///
-/// [`Default`] is [`Self::empty`] (the idle slot) — derived, since the sole field defaults to `None`.
-/// Load-bearing: every `#[derive(Default)]` on a carrier that holds a `ProbeSlot` must default it
-/// idle, or the carrier's first drop would trip the [`Drop`] tripwire on a never-armed slot.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ProbeSlot {
     inner: Option<ProbeCorrelation>,
@@ -90,12 +86,6 @@ impl Drop for ProbeSlot {
 }
 
 impl ProbeSlot {
-    /// An idle slot — no probe in flight.
-    #[must_use]
-    pub const fn empty() -> Self {
-        Self { inner: None }
-    }
-
     /// An armed slot carrying `correlation`.
     #[must_use]
     pub const fn armed(correlation: ProbeCorrelation) -> Self {
@@ -138,11 +128,10 @@ mod tests {
         ProbeCorrelation::from(number)
     }
 
-    /// `empty()` is idle: not armed, no correlation. An idle slot reaching drop is silent — the
-    /// linear protocol only fires the tripwire on an *armed* drop.
+    /// The default slot is idle: it holds no correlation.
     #[test]
-    fn empty_is_idle() {
-        let slot = ProbeSlot::empty();
+    fn default_is_idle() {
+        let slot = ProbeSlot::default();
         assert_eq!(slot.correlation(), None);
     }
 
@@ -160,7 +149,7 @@ mod tests {
     /// satisfy the linear protocol.
     #[test]
     fn arm_idle_slot_makes_it_armed() {
-        let mut slot = ProbeSlot::empty();
+        let mut slot = ProbeSlot::default();
         slot.arm(correlation(11));
         assert_eq!(slot.correlation(), Some(correlation(11)));
         let _ = slot.disarm();
@@ -186,7 +175,7 @@ mod tests {
     /// `disarm` on an idle slot is a clean `None`, slot stays idle.
     #[test]
     fn disarm_idle_slot_returns_none() {
-        let mut slot = ProbeSlot::empty();
+        let mut slot = ProbeSlot::default();
         assert_eq!(slot.disarm(), None);
         assert!(slot.correlation().is_none());
     }
@@ -200,16 +189,6 @@ mod tests {
         slot.arm(correlation(2));
         assert_eq!(slot.correlation(), Some(correlation(2)));
         let _ = slot.disarm();
-    }
-
-    /// `Default` is `empty()`. Load-bearing: any `#[derive(Default)]` on a carrier holding a
-    /// `ProbeSlot` must default it idle — an armed default would trip the Drop tripwire the moment
-    /// that carrier is dropped.
-    #[test]
-    fn default_is_empty() {
-        let slot = ProbeSlot::default();
-        assert_eq!(slot, ProbeSlot::empty());
-        assert!(slot.correlation().is_none());
     }
 
     /// Dropping an **armed** slot (not during an unwind) trips the linearity tripwire: it panics,
@@ -238,18 +217,18 @@ mod tests {
         );
     }
 
-    /// Dropping a **disarmed** slot is silent, and so is dropping an `empty()` slot — the tripwire
+    /// Dropping a **disarmed** slot is silent, and so is dropping one never armed — the tripwire
     /// fires only on an armed drop, so the normal consume-then-drop path never crashes.
     #[test]
-    fn drop_when_disarmed_or_empty_is_silent() {
+    fn drop_when_disarmed_or_never_armed_is_silent() {
         let quiet = catch_unwind(AssertUnwindSafe(|| {
             let mut disarmed = ProbeSlot::armed(correlation(8));
             let _ = disarmed.disarm();
             // `disarmed` drops here, idle → silent.
-            let _empty = ProbeSlot::empty();
-            // `_empty` drops here, never armed → silent.
+            let _never_armed = ProbeSlot::default();
+            // `_never_armed` drops here, idle → silent.
         }));
-        assert!(quiet.is_ok(), "an idle/empty slot reaching drop must not panic");
+        assert!(quiet.is_ok(), "an idle slot reaching drop must not panic");
     }
 
     /// The `!std::thread::panicking()` guard: an armed slot dropped *while a panic is already

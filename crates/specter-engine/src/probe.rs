@@ -401,7 +401,7 @@ impl Engine {
     /// Two passes under **one** `profiles` resolution:
     ///
     /// 1. **Classify + read back.** Match the owner's state; read the correlation *off the armed
-    ///    slot* (`?` ⇒ an empty slot returns `None` and nothing is emitted — the structural
+    ///    slot* (`?` ⇒ an idle slot returns `None` and nothing is emitted — the structural
     ///    armed-iff-emitted property), and resolve the target from the same match.
     /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
     ///    head segment; a proof walk kind-dispatches — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
@@ -428,13 +428,12 @@ impl Engine {
         let anchor = profile.resource();
 
         // Read the correlation BACK off the armed slot via the *same* pub projection
-        // `Self::probe_correlation` reads (each carrier's own is `pub(crate)` to `core`; the engine
-        // never reaches past the state surface into a carrier's private slot). `?` on an empty slot
-        // ⇒ `None` ⇒ no probe: armed-iff-emitted, structurally. Then classify the carrier — its root
-        // and obligation — independently of the correlation just read. A `Some` correlation *implies*
-        // a probe-bearing carrier (Batching / Draining / Awaiting / Idle hold no slot), so those
-        // arms are structurally dead when the read-back succeeded; they fold to `None` exactly as
-        // the response gate's twin arms do.
+        // `Self::probe_correlation` reads. `?` on an idle slot ⇒ `None` ⇒ no probe:
+        // armed-iff-emitted, structurally. Then classify the carrier — its root and obligation —
+        // independently of the correlation just read. A `Some` correlation *implies* a probe-bearing
+        // carrier (Batching / Draining / Awaiting / Idle hold no slot), so those arms are
+        // structurally dead when the read-back succeeded; they fold to `None` exactly as the response
+        // gate's twin arms do.
         let correlation = profile.state().probe_correlation()?;
         let carrier = match profile.state() {
             ProfileState::Pending(descent) => Carrier::Descent {

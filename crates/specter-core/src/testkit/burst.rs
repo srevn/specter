@@ -94,11 +94,11 @@ pub fn awaiting_post(run: Run) -> PostFireBurst {
     PostFireBurst::new(PostFirePhase::Awaiting(run), Residual::default())
 }
 
-/// A rebase in flight that no test answers: its slot empty, whole at a root none resolves.
+/// A rebase in flight that no test answers: its slot idle, whole at a root none resolves.
 #[must_use]
 pub fn rebasing() -> PostFirePhase {
     PostFirePhase::Rebasing {
-        slot: ProbeSlot::empty(),
+        slot: ProbeSlot::default(),
         target: ResourceId::default(),
         obligation: ProofObligation::WholeSubtree,
         sent: Instant::now(),
