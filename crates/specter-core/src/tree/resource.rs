@@ -26,7 +26,7 @@ use std::sync::Arc;
 /// from owner state — contribution attribution is **data**, not a derivation. The Tree's edges
 /// ([`crate::Tree::claim`], [`crate::Tree::release`]) write the map by key; there is no
 /// walk-the-registry recompute.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum ContribKey {
     /// Profile is anchored at this Resource — `Profile.anchor_claim == AnchorClaim::Held` AND
     /// `Profile.resource == resource`. Mask is `Profile.events`.

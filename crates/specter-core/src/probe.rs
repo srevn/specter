@@ -35,7 +35,7 @@ use crate::ids::ProbeCorrelation;
 /// [`Drop`] tripwire guards *destroy* (a slot reaching drop still armed orphans its correlation just
 /// the same — its response would stale-detect even though the engine asked for it, silently drifting
 /// a fire). The two are duals and both crash loudly, by one "surface in every build" discipline.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Default)]
 pub struct ProbeSlot {
     inner: Option<ProbeCorrelation>,
 }

@@ -71,7 +71,7 @@ impl AttachPathError {
 /// [`Tree::parse_attach_path`] is its one producer — the field is private — so a reader takes each
 /// segment as a slot's name without checking it again: a non-empty UTF-8 name holding no separator,
 /// never `.` or `..`. `/` itself holds none.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct TreePath {
     segments: Vec<CompactString>,
 }
@@ -96,7 +96,7 @@ enum UnboundReason {
 
 /// What the sensor is owed once a claim lets go of a slot's watch ([`Tree::release`]).
 #[must_use]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum Release {
     /// Nothing: the claim was not held, the union stands, or the slot is unbound.
     Unchanged,

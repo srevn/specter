@@ -62,7 +62,7 @@ impl MintSpec {
 /// Kept apart from [`SubParameters`]: parameters are what an edit replaces and a template stamps
 /// onto each Sub it mints, while each Sub keeps its own history through both — state and spec must
 /// not share a struct. It lives as long as its Sub.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct FireHistory {
     /// The engine's instant of this Sub's last Effect emission; `None` until the first.
     pub last_fired_at: Option<Instant>,
@@ -76,7 +76,7 @@ pub struct FireHistory {
 }
 
 /// A line a template makes once in its lifetime ([`SubRegistry::narrate_once`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub enum MintNarration {
     /// [`crate::Diagnostic::DiscoveryFanoutThreshold`]: its minted set grew past the warning
     /// threshold.

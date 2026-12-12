@@ -285,7 +285,7 @@ impl PathScope {
 /// The newtype *is* the seal: the inner `bool` is private and the constructor / mutator / reader
 /// are all `pub(crate)`, so the engine's blanket cat-a `&mut` cannot flip the latch outside the
 /// retro-latch edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct FoldLatch(bool);
 
 impl FoldLatch {
@@ -1384,10 +1384,9 @@ impl ActiveBurst {
 
 /// Which of a pre-fire burst's two timers a heap entry is, carried beside its [`TimerId`] onto its
 /// expiry: the kind routes the expiry, and the id says whether the burst still holds the timer.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum TimerKind {
     /// The read a resting burst waits for is due.
-    #[default]
     Settle,
     /// The burst's bound: the next answer that read is its last.
     BurstDeadline,

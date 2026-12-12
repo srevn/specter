@@ -33,10 +33,9 @@ use std::time::{Duration, Instant};
 /// It means something only while a burst runs, so it rides beside the burst in
 /// [`ProfileState::Active`], where no idle Profile can carry one, and holds across every phase of
 /// the burst and its fire.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum BurstFinish {
     /// The Profile rests at [`ProfileState::Idle`].
-    #[default]
     ReturnToIdle,
     /// The burst's last Sub left while it ran: the burst runs to its end, so the Draining sweep at
     /// its finish runs before the Profile leaves the map, and the Profile is then reaped, unless a
@@ -60,7 +59,7 @@ pub enum BurstFinish {
 ///
 /// Lives in core (not in the engine) because the classification is a projection over [`ProfileState`]
 /// — the state knows what its last-Sub-detached outcome must be.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum DetachLifecycle {
     /// Profile has no burst — reap synchronously.
     ReapNow,
@@ -86,11 +85,11 @@ pub enum DetachLifecycle {
 ///   slot carries no `watch_demand` from this Profile (the prefix carries the `+1`). See
 ///   `DescentState` invariants.
 /// - `Active(ActiveBurst, BurstFinish)`: anchor is materialized; a stability burst is in flight.
-///   The second payload is the post-burst directive ([`BurstFinish`]). Default
-///   ([`BurstFinish::ReturnToIdle`]) returns the Profile to Idle at burst-end; [`BurstFinish::Reap`]
-///   dispatches `reap_profile` instead. Carrying the reap directive on the `Active` payload (rather
-///   than a Profile-level boolean) structurally bans the illegal "reap-pending while Idle"
-///   combination.
+///   The second payload is the post-burst directive ([`BurstFinish`]). A burst launches with
+///   [`BurstFinish::ReturnToIdle`], which returns the Profile to Idle at burst-end;
+///   [`BurstFinish::Reap`] dispatches `reap_profile` instead. Carrying the reap directive on the
+///   `Active` payload (rather than a Profile-level boolean) structurally bans the illegal
+///   "reap-pending while Idle" combination.
 ///
 /// At most one outstanding probe per Profile is a **representability** property: the in-flight
 /// probe's liveness *and* identity live on the state itself, in the single [`ProbeSlot`] of whichever
@@ -100,9 +99,8 @@ pub enum DetachLifecycle {
 /// routes by state, gates on [`Self::probe_correlation`], and consumes by disarming that slot once
 /// via [`Self::take_probe`] — the structural consume-once guarantee, with no separate side-table to
 /// drift against.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub enum ProfileState {
-    #[default]
     Idle,
     /// Anchorless rest — awaiting recovery or operator action. Entered only through the engine's
     /// `park_profile` coordinator (the loss wrappers and the descent-prefix purge); exits only
@@ -116,9 +114,9 @@ pub enum ProfileState {
     /// via `start_seed_burst`.
     Pending(DescentState),
     /// Stability burst in flight, with a post-burst directive. See [`BurstFinish`] for the
-    /// directive's semantics; the default ([`BurstFinish::ReturnToIdle`]) is set at burst-launch
-    /// and the engine flips to [`BurstFinish::Reap`] via [`Self::mark_deferred_reap`] when the
-    /// Profile loses its last Sub mid-burst.
+    /// directive's semantics; a burst launches with [`BurstFinish::ReturnToIdle`], and the engine
+    /// flips it to [`BurstFinish::Reap`] via [`Self::mark_deferred_reap`] when the Profile loses
+    /// its last Sub mid-burst.
     Active(ActiveBurst, BurstFinish),
 }
 
@@ -737,7 +735,6 @@ impl DescentState {
 /// reversal is an internal detail: every accessor keeps its logical-order signature and semantics;
 /// [`iter`](Self::iter) and the [`Debug`] impl present descent order so diagnostics and tests are
 /// unaffected.
-#[derive(Eq, PartialEq)]
 pub struct DescentRemaining {
     /// Reversed: `inner.last()` is the logical head. Never empty.
     inner: Vec<CompactString>,
@@ -839,9 +836,8 @@ impl std::fmt::Debug for DescentRemaining {
 /// anchor_claim)` rather than from a third variant: every release helper treats Purged identically
 /// to None (no contribution to drop), so distinguishing them at the type level adds no dispatch
 /// information.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum AnchorClaim {
-    #[default]
     None,
     Held,
 }
