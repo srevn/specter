@@ -287,18 +287,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn kind_defaults_to_unknown() {
-        assert_eq!(ResourceKind::default(), ResourceKind::Unknown);
-    }
-
-    #[test]
-    fn effective_kind_collapses_unknown_to_file() {
-        assert_eq!(ResourceKind::Unknown.effective(), ResourceKind::File);
-        assert_eq!(ResourceKind::File.effective(), ResourceKind::File);
-        assert_eq!(ResourceKind::Dir.effective(), ResourceKind::Dir);
-    }
-
     /// Fresh `Resource` carries an empty contributions map ⇒ `events_union()` returns `EMPTY` and
     /// `watch_demand()` returns `0`.
     #[test]

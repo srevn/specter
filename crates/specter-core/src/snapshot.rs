@@ -1840,6 +1840,22 @@ mod tests {
         );
     }
 
+    mod resource_kind {
+        use super::super::ResourceKind;
+
+        #[test]
+        fn defaults_to_unknown() {
+            assert_eq!(ResourceKind::default(), ResourceKind::Unknown);
+        }
+
+        #[test]
+        fn effective_collapses_unknown_to_file() {
+            assert_eq!(ResourceKind::Unknown.effective(), ResourceKind::File);
+            assert_eq!(ResourceKind::File.effective(), ResourceKind::File);
+            assert_eq!(ResourceKind::Dir.effective(), ResourceKind::Dir);
+        }
+    }
+
     // ---------------------------------------------------------------------------
     // DirSnapshot::find_covered_dir
     // ---------------------------------------------------------------------------
