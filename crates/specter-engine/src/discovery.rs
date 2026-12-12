@@ -218,7 +218,7 @@ impl Engine {
         let Some(profile) = self.profiles.get(discovery) else {
             return;
         };
-        let Some(pattern) = profile.config().match_chain() else {
+        let Some(chain) = profile.config().match_chain() else {
             debug_assert!(
                 false,
                 "reconcile_matches: the classify pre-check admits only MatchChain-shaped \
@@ -239,7 +239,7 @@ impl Engine {
             root,
             // The seal that follows rebases the baseline onto `root`; until then it is the prior.
             PriorDir::root(profile.baseline_dir(), root.root_metadata().fs_id()),
-            pattern.terminus_depth(),
+            chain.terminus_depth(),
         );
         for &matched in &matches.matched {
             for &template in &templates {

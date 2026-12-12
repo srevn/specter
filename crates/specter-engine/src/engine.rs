@@ -140,7 +140,7 @@ impl Engine {
     }
 
     /// Attach a Sub where its [`SubAttachTarget`] says: at the anchor its path names, or, for a
-    /// pattern, a template at the pattern's literal prefix. Reuses an existing Profile when `(anchor,
+    /// pattern, a template at the pattern's prefix. Reuses an existing Profile when `(anchor,
     /// config_hash)` matches ([`Self::join_profile`]); otherwise creates a fresh Profile and seeds
     /// it at its anchor ([`Self::seed_at_anchor`]: the anchor's and its parent's claims, then a Seed
     /// burst whose `Stable` verdict pins the baseline) — at once when the anchor is on disk, or at
@@ -150,7 +150,7 @@ impl Engine {
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
     /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
     /// they are sealed into the template's [`MintSpec`], what it stamps onto each Sub it mints, while
-    /// its own Profile takes the pattern's identity ([`ProfileIdentity::discovery`]) and is founded
+    /// its own Profile takes the chain's identity ([`ProfileIdentity::discovery`]) and is founded
     /// at the discovery debounce.
     ///
     /// Sole public entry is [`Input::AttachSub`] via [`Self::step`]; `pub(crate)` so
@@ -196,7 +196,7 @@ impl Engine {
                     &mut self.profiles,
                     &mut self.tree,
                     anchor,
-                    &ProfileIdentity::discovery(pattern),
+                    &ProfileIdentity::discovery(pattern.chain),
                 );
                 let spec = MintSpec::new(scan, max_settle, events, parameters);
                 self.register_sub(Sub::template(profile, name, spec), out);
@@ -701,13 +701,13 @@ pub(crate) fn is_timer_referenced(
 }
 
 /// The one fallible boundary of an attach: the path `target` names, an anchor's own or a pattern's
-/// literal prefix, as one the Tree can hold, or refused with its line.
+/// prefix, as one the Tree can hold, or refused with its line.
 pub(crate) fn admit_attach_target(
     target: &SubAttachTarget, out: &mut StepOutput,
 ) -> Option<TreePath> {
     match target {
         SubAttachTarget::Path(path) => admit_path(path, out),
-        SubAttachTarget::Pattern(pattern) => admit_path(&pattern.literal_prefix_path(), out),
+        SubAttachTarget::Pattern(pattern) => admit_path(pattern.prefix.as_path(), out),
     }
 }
 

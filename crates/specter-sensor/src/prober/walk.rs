@@ -643,9 +643,9 @@ mod tests {
     #[test]
     fn should_recurse_device_gate_is_shape_policy() {
         let obligation = ProofObligation::WholeSubtree;
-        let chain_scan_config = ScanConfig::MatchChain(Arc::new(
-            PatternSpec::parse("/srv/*/data/*/log").expect("test pattern parses"),
-        ));
+        let chain_scan_config = ScanConfig::MatchChain(
+            PatternSpec::parse("/srv/*/data/*/log").expect("test pattern parses").chain,
+        );
         let chain = WalkContext {
             anchor_path: Path::new("/srv"),
             scan_config: &chain_scan_config,
@@ -2097,12 +2097,12 @@ mod tests {
     //
     // The positional shape probes membership, not content: chain dirs recurse (`Covered`), the
     // terminus stays unexplored (`Uncovered` dirs / plain `Leaf` files), and everything off the chain
-    // is filter-dropped. The pattern's literal prefix need not equal the test anchor path: the walker
-    // only consumes anchor-relative depths (`matches_at` / `terminus_depth`); anchor == literal
-    // prefix is the engine's attach-time contract, not a walker input.
+    // is filter-dropped. The scan holds the chain alone, read at anchor-relative depths (`matches_at`
+    // / `terminus_depth`): a test's pattern writes a prefix only to be parsed, whatever the test's
+    // anchor.
 
     fn chain_scan_config(pattern: &str) -> ScanConfig {
-        ScanConfig::MatchChain(Arc::new(PatternSpec::parse(pattern).expect("test pattern parses")))
+        ScanConfig::MatchChain(PatternSpec::parse(pattern).expect("test pattern parses").chain)
     }
 
     #[test]

@@ -1,80 +1,60 @@
-//! Path-pattern parsing for dynamic watches.
-//!
-//! `PatternSpec` carries the canonical source string alongside its decomposed `Vec<PatternComponent>`
-//! and the `literal_prefix_len` — the number of leading consecutive `Literal` segments (root
-//! included). For a parsed spec these two fields are a deterministic function of `source`, so
-//! equality routes through `source` alone. [`PatternSpec::reanchor`] re-sites the literal prefix
-//! onto a filesystem-resolved path and rebuilds `source` from the splice; the equality/identity
-//! contract survives (the decomposition stays consistent with the rebuilt `source`), but the
-//! round-trip does not — a re-anchored `source` is display / identity only and must never be fed
-//! back to [`PatternSpec::parse`].
-//!
-//! The parser screens a few invariants beyond glob compilation:
-//! - **Absolute only.** Patterns must begin with `/`.
-//! - **Globstar rejected.** `**` is unsupported.
-//! - **No empty / `.` / `..` segments.** `//foo`, `/./x`, `/../x` are all rejected at parse.
-//!
-//! Brace expansion (`{a,b}`) stays as a *single* `Glob` component; globset compiles it natively.
-//! The parser does not enumerate brace alternatives.
+//! A dynamic watch's path, parted where the segment holding its first glob character begins: the
+//! path its template attaches at, and the chain of names and globs it matches below.
 
+use crate::path::{AttachPath, AttachPathError};
 use crate::scan::{GlobError, GlobPattern};
 use compact_str::CompactString;
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
-/// Decomposed glob path pattern. `components.len() >= 2` post-parse — a synthetic `Literal("/")` at
-/// index 0 plus at least one segment.
+/// The characters that make a segment a glob, and a path that holds one a pattern.
+const GLOB_CHARACTERS: [char; 4] = ['*', '?', '[', '{'];
+
+/// A dynamic watch's path: where its template attaches, and what it matches below.
 ///
-/// Equality is over `source` only, and a chain's scan writes `source` alone into a digest
-/// ([`crate::ScanConfig::encode_into`]). For a parsed spec the `components` and `literal_prefix_len`
-/// fields are a deterministic function of `source` (the parser is pure), so two `PatternSpec`s with
-/// equal `source` have byte-equal decompositions. [`Self::reanchor`] rebuilds `source` from a
-/// resolved prefix while keeping the decomposition consistent with it, so the equality/identity
-/// contract holds across the whole (uniformly re-anchored) production population; what it gives up
-/// is the round-trip — a re-anchored `source` is display / identity only and must never be fed back
-/// through [`Self::parse`] (see the method's contract).
-#[derive(Clone, Debug)]
+/// Any prefix beside any chain is a pattern: [`Self::parse`] parts one written whole, and the config
+/// puts the prefix the filesystem resolves in place of the one written.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PatternSpec {
-    source: CompactString,
-    components: Vec<PatternComponent>,
-    /// Count of leading consecutive `Literal` components, root included. Always `>= 1` (the synthetic
-    /// root `/` is `Literal`) and strictly `<` the total component count: [`Self::parse`] rejects
-    /// pure-literal sources with [`PatternError::NotDynamic`], so every constructed `PatternSpec`
-    /// has at least one non-`Literal` component.
-    literal_prefix_len: usize,
+    /// Where a template of this pattern attaches: the segments before the first glob, read as a
+    /// static path is.
+    pub prefix: AttachPath,
+    /// Shared with the scan of the Profile that walks it.
+    pub chain: Arc<MatchChain>,
 }
 
-/// One segment of a parsed `PatternSpec`. `Literal` carries the raw segment name (or `/` for the
-/// synthetic root); `Glob` carries the compiled `globset::GlobMatcher` plus its source.
+/// What a pattern matches below its prefix: a component a level, each a name or a glob, the first a
+/// glob. A match ends [`Self::terminus_depth`] levels below the anchor.
+pub struct MatchChain {
+    /// The components as written, a `/` between them: the chain's identity, in equality and in the
+    /// scan's bytes. The components are a function of it.
+    source: CompactString,
+    components: Box<[PatternComponent]>,
+}
+
+/// One level of a [`MatchChain`]: the name an entry must have, or a glob its name must match.
 ///
-/// Brace patterns (`{a,b,c}`) compile to one `Glob` — globset matches alternatives natively. The
-/// parser never enumerates the alternation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum PatternComponent {
+/// A brace (`{a,b}`) is one glob, its alternatives matched by `globset`.
+enum PatternComponent {
     Literal(CompactString),
     Glob(GlobPattern),
 }
 
-/// Parse / classification errors. Surfaced through the config layer's `IssueKind::InvalidPattern`;
-/// never reaches the engine.
+/// Why [`PatternSpec::parse`] refuses a dynamic watch's path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PatternError {
-    /// `**` — recursive globbing is unsupported.
+    /// A `**`: a glob matches within one segment.
     GlobstarUnsupported,
-    /// `globset::Glob::new` rejected the segment.
+    /// `globset` refused a segment's glob.
     InvalidGlob { source: String, message: String },
-    /// Empty source string.
-    EmptyPattern,
-    /// Source did not begin with `/`.
+    /// It does not begin at `/`.
     NonAbsolute,
-    /// `.` or `..` segment.
+    /// A `..` anywhere, or a `.` in the chain, which no listed entry is named.
     NonCanonical,
-    /// Empty segment between `/`s (e.g., `//foo`, trailing `/`).
+    /// An empty segment in the chain: a `//`, or a trailing `/`, from the first glob on.
     EmptySegment,
-    /// Source is pure-literal — none of the `*`, `?`, `[`, `{` discriminators — so it is a static
-    /// anchor, not a dynamic pattern. Callers route the static/dynamic split on
-    /// [`PatternSpec::is_dynamic`] upstream, so this is a defense-in-depth signal for direct callers
-    /// that bypass that dispatch; production never reaches it.
+    /// It holds no glob character: a static path.
     NotDynamic,
 }
 
@@ -85,9 +65,10 @@ impl fmt::Display for PatternError {
             Self::InvalidGlob { source, message } => {
                 write!(f, "invalid glob segment `{source}`: {message}")
             }
-            Self::EmptyPattern => f.write_str("pattern must not be empty"),
             Self::NonAbsolute => f.write_str("pattern must be absolute (start with `/`)"),
-            Self::NonCanonical => f.write_str("`.` and `..` segments are not allowed"),
+            Self::NonCanonical => {
+                f.write_str("`..` segments are not allowed, nor `.` segments after the first glob")
+            }
             Self::EmptySegment => {
                 f.write_str("empty path segment (consecutive `/` or trailing `/`)")
             }
@@ -100,17 +81,9 @@ impl fmt::Display for PatternError {
 
 impl std::error::Error for PatternError {}
 
-/// `GlobPattern::compile` fails with [`GlobError`]; a malformed glob segment inside a dynamic pattern
-/// surfaces as [`PatternError::InvalidGlob`]. Naming the conversion keeps the cross-error coupling
-/// explicit and exhaustiveness-checked — a future `GlobError` variant forces a new arm here, where
-/// an inline single-arm `match` would have silently compiled through.
-///
-/// [`GlobError::Unreachable`] is folded into [`PatternError::InvalidGlob`] with `message = reason`:
-/// every shape `GlobPattern::compile` rejects as unreachable is *already* caught by
-/// [`PatternSpec::parse`]'s earlier gates (`EmptyPattern`, `EmptySegment`, `NonAbsolute`,
-/// `NonCanonical`, `GlobstarUnsupported`), so the arm is structurally unreachable from this
-/// conversion site — but the exhaustive match keeps the coupling from drifting if a future
-/// `GlobError` variant lands.
+/// A segment the chain compiles holds a glob character, so it is never empty, `.` or `..`, and holds
+/// no `/`: no pattern meets [`GlobError::Unreachable`], which folds into
+/// [`PatternError::InvalidGlob`] beside what `globset` refuses.
 impl From<GlobError> for PatternError {
     fn from(error: GlobError) -> Self {
         match error {
@@ -122,230 +95,103 @@ impl From<GlobError> for PatternError {
     }
 }
 
+/// The prefix's refusals, each the pattern's of the same name.
+impl From<AttachPathError> for PatternError {
+    fn from(error: AttachPathError) -> Self {
+        match error {
+            AttachPathError::NonAbsolute => Self::NonAbsolute,
+            AttachPathError::NonCanonical => Self::NonCanonical,
+        }
+    }
+}
+
 impl PatternSpec {
-    /// The canonical source string — the sole identity key (equality, and the `MatchChain` arm of
-    /// [`crate::ScanConfig::encode_into`]). Display / identity only: never feed it back to
-    /// [`Self::parse`]. A [`Self::reanchor`]ed source can carry a glob metacharacter inside a
-    /// now-literal prefix segment (a symlink target named `weird[x]`), which `parse` would
-    /// misclassify as a `Glob` and so corrupt `literal_prefix_len`. The one production `parse` caller
-    /// is the config validator on raw user input — keep it the only one.
+    /// Whether `source` is a pattern: whether it holds a glob character.
+    #[must_use]
+    pub fn is_dynamic(source: &str) -> bool {
+        source.contains(GLOB_CHARACTERS)
+    }
+
+    /// `source` parted where the segment holding its first glob character begins: the prefix before
+    /// it, read as a static path is, and the chain from it on.
+    pub fn parse(source: &str) -> Result<Self, PatternError> {
+        let first_glob = source.find(GLOB_CHARACTERS).ok_or(PatternError::NotDynamic)?;
+        // With no `/` before the first glob the prefix is empty, and so not absolute.
+        let (prefix, chain) =
+            source.split_at(source[..first_glob].rfind('/').map_or(0, |slash| slash + 1));
+        Ok(Self { prefix: AttachPath::parse(prefix)?, chain: Arc::new(MatchChain::parse(chain)?) })
+    }
+}
+
+impl MatchChain {
+    /// The chain `source` spells, a component a segment: a glob where the segment holds a glob
+    /// character, a name where it holds none. A segment no listed entry is named is refused where
+    /// it is written.
+    fn parse(source: &str) -> Result<Self, PatternError> {
+        let components = source
+            .split('/')
+            .map(|segment| match segment {
+                "" => Err(PatternError::EmptySegment),
+                "." | ".." => Err(PatternError::NonCanonical),
+                _ if segment.contains("**") => Err(PatternError::GlobstarUnsupported),
+                _ if segment.contains(GLOB_CHARACTERS) => {
+                    Ok(PatternComponent::Glob(GlobPattern::compile(segment)?))
+                }
+                _ => Ok(PatternComponent::Literal(segment.into())),
+            })
+            .collect::<Result<_, PatternError>>()?;
+        Ok(Self { source: source.into(), components })
+    }
+
+    /// The components as written, a `/` between them.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
     }
 
-    /// Re-site the leading literal-prefix run onto `canonical_prefix`, leaving the chain tail (every
-    /// component at or past `literal_prefix_len` — globs *and* any literal-after-glob segments)
-    /// byte-for-byte intact. Consuming; the caller rewraps the result for the `MatchChain` scan.
-    ///
-    /// This is the structural half of dynamic-anchor canonicalization. The config layer resolves
-    /// the literal prefix through `canonicalize_lenient` — the same symlink resolution every static
-    /// path gets — and hands the resolved path here, where each prefix component is replaced by its
-    /// canonical segment. Matching is positional and consults only the tail ([`Self::matches_at`]
-    /// indexes `literal_prefix_len + depth − 1`), so re-siting the anchor cannot change which termini
-    /// match; [`Self::literal_prefix_path`] on the result reconstructs `canonical_prefix` exactly,
-    /// so the discovery anchor *is* the resolved path with no second source.
-    ///
-    /// Each canonical segment is spliced as a `PatternComponent::Literal` **unconditionally**, never
-    /// re-classified through [`Self::is_dynamic`]: a symlink target may legitimately contain a glob
-    /// metacharacter (a directory literally named `weird[x]`), and re-parsing the rebuilt `source`
-    /// would misread it as a `Glob` and corrupt `literal_prefix_len`. The tail's first component is
-    /// a `Glob` (the parse invariant: `literal_prefix_len` counts *every* leading `Literal`), so
-    /// the result's leading-`Literal` run is exactly the canonical prefix and the `literal_prefix_len
-    /// < components.len()` invariant carries over from the non-empty tail.
-    ///
-    /// Precondition (caller-guaranteed): `canonical_prefix` is an absolute, UTF-8 path — it is the
-    /// output of `canonicalize_lenient`, whose UTF-8 enforcement and `..`/`.` resolution run before
-    /// this. The non-UTF-8 and non-`RootDir`/`Normal` arms are therefore unreachable; they are loud
-    /// in debug and degrade to the un-re-anchored spec rather than fabricate a corrupt anchor.
-    #[must_use]
-    pub fn reanchor(self, canonical_prefix: &Path) -> Self {
-        let old_prefix_len = self.literal_prefix_len;
-        let tail_len = self.components.len() - old_prefix_len;
-        let mut components = Vec::with_capacity(canonical_prefix.components().count() + tail_len);
-        let mut source = String::new();
-
-        for prefix_component in canonical_prefix.components() {
-            match prefix_component {
-                Component::RootDir => {
-                    components.push(PatternComponent::Literal(CompactString::from("/")));
-                    source.push('/');
-                }
-                Component::Normal(segment) => {
-                    let Some(segment) = segment.to_str() else {
-                        debug_assert!(false, "canonicalize_lenient guarantees a UTF-8 prefix");
-                        return self;
-                    };
-                    if !source.ends_with('/') {
-                        source.push('/');
-                    }
-                    components.push(PatternComponent::Literal(CompactString::from(segment)));
-                    source.push_str(segment);
-                }
-                // A canonical absolute path is `RootDir` then `Normal` segments only —
-                // `canonicalize_lenient` has resolved away every `.`/`..` and there is no Windows
-                // `Prefix` on the unix target. Listed exhaustively so a future `Component` variant
-                // is a compile error here, not a silent skip.
-                Component::Prefix(_) | Component::CurDir | Component::ParentDir => {
-                    debug_assert!(false, "canonical absolute path is RootDir | Normal only");
-                }
-            }
-        }
-
-        let literal_prefix_len = components.len();
-
-        for tail_component in &self.components[old_prefix_len..] {
-            let segment = match tail_component {
-                PatternComponent::Literal(s) => s.as_str(),
-                PatternComponent::Glob(g) => g.source(),
-            };
-            if !source.ends_with('/') {
-                source.push('/');
-            }
-            source.push_str(segment);
-            components.push(tail_component.clone());
-        }
-
-        Self { source: CompactString::from(source), components, literal_prefix_len }
-    }
-
-    /// The literal-prefix anchor path: `/` plus the leading consecutive `Literal` segments — where
-    /// a template for this pattern attaches. Total by the parse invariant
-    /// (`components[0..literal_prefix_len]` are all `Literal`, root included), so the fold is always
-    /// absolute; a `Glob` inside the prefix is an invariant breach (`debug_assert!`), skipped rather
-    /// than rendered in release.
-    #[must_use]
-    pub fn literal_prefix_path(&self) -> PathBuf {
-        let mut path = PathBuf::new();
-        for component in &self.components[..self.literal_prefix_len] {
-            match component {
-                PatternComponent::Literal(s) => path.push(s.as_str()),
-                PatternComponent::Glob(_) => {
-                    debug_assert!(false, "glob in literal prefix violates parse invariant");
-                }
-            }
-        }
-        path
-    }
-
-    /// Chain levels below the literal-prefix anchor — the anchor-relative depth at which a match
-    /// terminates. Always `>= 1`: [`Self::parse`] rejects pure-literal sources, so at least one
-    /// component sits past the literal prefix.
+    /// How many levels below the anchor a match ends: the chain's length.
     #[must_use]
     pub fn terminus_depth(&self) -> u32 {
-        u32::try_from(self.components.len() - self.literal_prefix_len).unwrap_or(u32::MAX)
+        u32::try_from(self.components.len()).unwrap_or(u32::MAX)
     }
 
-    /// True iff `segment` matches the positional component at anchor-relative `depth` (`1 ..=
-    /// terminus_depth`). Total: out-of-range depths return `false` — `0` included, since the anchor
-    /// *is* the literal prefix, not a chain position.
+    /// Whether `segment`, the name of an entry `depth` levels below the anchor, matches the chain's
+    /// component at that level: none does at the anchor's depth `0` or past the terminus.
     ///
-    /// `Literal` compares byte-equality against the bare segment. A literal component never carries
-    /// a glob discriminator (the parser routes those to `Glob`), but glob-special non-discriminator
-    /// bytes such as `\` stay literal here — never escape-interpreted. `Glob` runs the compiled
-    /// matcher against the bare segment, so brace alternation, `?`, and character classes apply
-    /// per-position.
+    /// A name compares by its bytes, a `\` among them never an escape; a glob runs its matcher.
     #[must_use]
     pub fn matches_at(&self, depth: u32, segment: &str) -> bool {
-        if depth == 0 || depth > self.terminus_depth() {
-            return false;
+        match depth.checked_sub(1).and_then(|level| self.components.get(level as usize)) {
+            Some(PatternComponent::Literal(name)) => name.as_str() == segment,
+            Some(PatternComponent::Glob(glob)) => glob.matches_path(Path::new(segment)),
+            None => false,
         }
-        // In range ⇒ the index lands in `literal_prefix_len ..= components.len() − 1` (`depth <=
-        // terminus_depth = len − lpl`), so the direct index cannot panic.
-        match &self.components[self.literal_prefix_len + depth as usize - 1] {
-            PatternComponent::Literal(literal) => literal.as_str() == segment,
-            PatternComponent::Glob(g) => g.matches_path(Path::new(segment)),
-        }
-    }
-
-    /// Validator dispatch gate: returns `true` iff `source` contains any of the four glob
-    /// discriminator characters: `*`, `?`, `[`, `{`. `{` is part of the set so brace patterns route
-    /// to the dynamic parser.
-    ///
-    /// `const fn` so the validator can fold the dispatch decision into a `const` context if needed;
-    /// the byte-by-byte scan avoids the non-const `Iterator::any` machinery.
-    #[must_use]
-    pub const fn is_dynamic(source: &str) -> bool {
-        let bytes = source.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            if matches!(bytes[index], b'*' | b'?' | b'[' | b'{') {
-                return true;
-            }
-            index += 1;
-        }
-        false
-    }
-
-    /// Parse `source` into a structurally-classified `PatternSpec`.
-    ///
-    /// A pure-literal `source` (none of the `*`, `?`, `[`, `{` discriminators) is rejected with
-    /// [`PatternError::NotDynamic`] — release-true, never a panic. Callers route the static/dynamic
-    /// split on [`Self::is_dynamic`] upstream, so `NotDynamic` is a defense-in-depth signal for
-    /// direct callers that bypass that dispatch. On `Ok`, the invariant `literal_prefix_len <
-    /// components.len()` is discharged by the parser itself, not by a release-stripped convention.
-    pub fn parse(source: &str) -> Result<Self, PatternError> {
-        if source.is_empty() {
-            return Err(PatternError::EmptyPattern);
-        }
-        if !source.starts_with('/') {
-            return Err(PatternError::NonAbsolute);
-        }
-        if source.contains("**") {
-            return Err(PatternError::GlobstarUnsupported);
-        }
-
-        let segments: Vec<&str> = source[1..].split('/').collect();
-        let mut components: Vec<PatternComponent> = Vec::with_capacity(segments.len() + 1);
-        components.push(PatternComponent::Literal(CompactString::from("/")));
-
-        for segment in segments {
-            if segment.is_empty() {
-                return Err(PatternError::EmptySegment);
-            }
-            if segment == "." || segment == ".." {
-                return Err(PatternError::NonCanonical);
-            }
-            // `is_dynamic` is the canonical predicate for the same byte set; reusing it here keeps
-            // the discriminator definition single-source.
-            if Self::is_dynamic(segment) {
-                components.push(PatternComponent::Glob(GlobPattern::compile(segment)?));
-            } else {
-                components.push(PatternComponent::Literal(CompactString::from(segment)));
-            }
-        }
-
-        let literal_prefix_len =
-            components.iter().take_while(|c| matches!(c, PatternComponent::Literal(_))).count();
-
-        // Pure-literal source ⇒ every component a `Literal` ⇒ the leading run spans the whole vec.
-        // Rejecting here upholds the `literal_prefix_len < components.len()` invariant callers rely
-        // on; `>=` faithfully negates that strict bound (`>` is structurally unreachable —
-        // `take_while().count() <= len`).
-        if literal_prefix_len >= components.len() {
-            return Err(PatternError::NotDynamic);
-        }
-
-        Ok(Self { source: CompactString::from(source), components, literal_prefix_len })
     }
 }
 
-impl PartialEq for PatternSpec {
+impl PartialEq for MatchChain {
     fn eq(&self, other: &Self) -> bool {
         self.source == other.source
     }
 }
 
-impl Eq for PatternSpec {}
+impl Eq for MatchChain {}
+
+impl fmt::Debug for MatchChain {
+    /// The chain as written: a derive prints each glob's compiled matcher.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("MatchChain").field(&self.source).finish()
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::{PatternComponent, PatternError, PatternSpec};
 
-    /// `is_dynamic` flips `true` for each of the four discriminator chars and stays `false` for plain
+    /// `is_dynamic` flips `true` for each of the four glob characters and stays `false` for plain
     /// absolute paths.
     #[test]
-    fn is_dynamic_flips_on_each_glob_discriminator() {
+    fn is_dynamic_flips_on_each_glob_character() {
         assert!(PatternSpec::is_dynamic("/srv/*/data"));
         assert!(PatternSpec::is_dynamic("/srv/?/data"));
         assert!(PatternSpec::is_dynamic("/srv/[a-z]/data"));
@@ -359,61 +205,29 @@ mod tests {
         assert!(!PatternSpec::is_dynamic(""));
     }
 
-    /// `parse` produces the synthetic root + segments and computes `literal_prefix_len` over the
-    /// leading consecutive `Literal`s.
+    /// The prefix is the segments before the first glob; the chain is each segment from there on, a
+    /// glob where it holds a glob character and a name where it holds none.
     #[test]
     fn parse_mixed_pattern_decomposes_components() {
-        let spec = PatternSpec::parse("/srv/staging/*/data/*/log").expect("valid pattern");
-        assert_eq!(spec.components.len(), 7);
+        let pattern = PatternSpec::parse("/srv/staging/*/data/*/log").expect("valid pattern");
+        assert_eq!(pattern.prefix.as_str(), "/srv/staging");
+        assert_eq!(pattern.chain.source(), "*/data/*/log");
         assert!(matches!(
-            spec.components[0],
-            PatternComponent::Literal(ref s) if s == "/",
+            &*pattern.chain.components,
+            [
+                PatternComponent::Glob(_),
+                PatternComponent::Literal(data),
+                PatternComponent::Glob(_),
+                PatternComponent::Literal(log),
+            ] if data == "data" && log == "log",
         ));
-        assert!(matches!(
-            spec.components[1],
-            PatternComponent::Literal(ref s) if s == "srv",
-        ));
-        assert!(matches!(
-            spec.components[2],
-            PatternComponent::Literal(ref s) if s == "staging",
-        ));
-        assert!(matches!(spec.components[3], PatternComponent::Glob(_)));
-        assert!(matches!(
-            spec.components[4],
-            PatternComponent::Literal(ref s) if s == "data",
-        ));
-        assert!(matches!(spec.components[5], PatternComponent::Glob(_)));
-        assert!(matches!(
-            spec.components[6],
-            PatternComponent::Literal(ref s) if s == "log",
-        ));
-        assert_eq!(spec.literal_prefix_len, 3);
     }
 
-    #[test]
-    fn parse_leading_glob_has_minimal_literal_prefix() {
-        // `/srv/*/site` ⇒ literal_prefix_len = 2.
-        let spec = PatternSpec::parse("/srv/*/site").expect("valid pattern");
-        assert_eq!(spec.literal_prefix_len, 2);
-    }
-
-    #[test]
-    fn parse_brace_expansion_stays_one_glob_component() {
-        // Brace expansion is one Glob component, not multiple. globset matches alternatives natively.
-        let spec = PatternSpec::parse("/var/log/{app,system}/access.log").expect("valid pattern");
-        assert_eq!(spec.components.len(), 5);
-        assert_eq!(spec.literal_prefix_len, 3);
-        assert!(matches!(spec.components[3], PatternComponent::Glob(_)));
-    }
-
-    #[test]
-    fn parse_rejects_empty() {
-        assert_eq!(PatternSpec::parse(""), Err(PatternError::EmptyPattern));
-    }
-
+    /// Without a `/` before its first glob a pattern is not absolute, whatever precedes the glob.
     #[test]
     fn parse_rejects_non_absolute() {
         assert_eq!(PatternSpec::parse("var/log/*"), Err(PatternError::NonAbsolute));
+        assert_eq!(PatternSpec::parse("*.log"), Err(PatternError::NonAbsolute));
     }
 
     #[test]
@@ -421,9 +235,12 @@ mod tests {
         assert_eq!(PatternSpec::parse("/var/log/**/x"), Err(PatternError::GlobstarUnsupported));
     }
 
+    /// The prefix is read as a static path is: a `//` and a `.` before the first glob are dropped.
     #[test]
-    fn parse_rejects_double_slash_as_empty_segment() {
-        assert_eq!(PatternSpec::parse("//var/log/*"), Err(PatternError::EmptySegment));
+    fn parse_reads_the_prefix_as_a_static_path() {
+        let pattern = PatternSpec::parse("//var/./log/*").expect("valid pattern");
+        assert_eq!(pattern.prefix.as_str(), "/var/log");
+        assert_eq!(pattern.chain.source(), "*");
     }
 
     #[test]
@@ -431,9 +248,10 @@ mod tests {
         assert_eq!(PatternSpec::parse("/var/log/*/"), Err(PatternError::EmptySegment));
     }
 
+    /// From the first glob on, a `.` is refused: no listed entry is named `.`.
     #[test]
-    fn parse_rejects_dot_segment() {
-        assert_eq!(PatternSpec::parse("/var/./log/*"), Err(PatternError::NonCanonical));
+    fn parse_rejects_dot_segment_in_the_chain() {
+        assert_eq!(PatternSpec::parse("/var/log/*/./x"), Err(PatternError::NonCanonical));
     }
 
     #[test]
@@ -445,8 +263,8 @@ mod tests {
     #[test]
     fn a_colon_is_a_byte_of_a_name() {
         let pattern = PatternSpec::parse("/logs-10:30/*:log").expect("valid pattern");
-        assert_eq!(pattern.literal_prefix_path(), std::path::PathBuf::from("/logs-10:30"));
-        assert!(pattern.matches_at(1, "app:log"));
+        assert_eq!(pattern.prefix.as_str(), "/logs-10:30");
+        assert!(pattern.chain.matches_at(1, "app:log"));
     }
 
     #[test]
@@ -458,110 +276,77 @@ mod tests {
         ));
     }
 
-    /// `/*` is the FS-root pattern. It parses to one literal segment (root) plus one glob, with
-    /// `literal_prefix_len = 1`.
+    /// `/*` is the FS-root pattern: its prefix is `/`, and its chain one glob.
     #[test]
     fn parse_accepts_root_glob_pattern() {
-        let spec = PatternSpec::parse("/*").expect("valid pattern");
-        assert_eq!(spec.components.len(), 2);
-        assert_eq!(spec.literal_prefix_len, 1);
-        assert!(matches!(
-            spec.components[0],
-            PatternComponent::Literal(ref s) if s == "/",
-        ));
-        assert!(matches!(spec.components[1], PatternComponent::Glob(_)));
+        let pattern = PatternSpec::parse("/*").expect("valid pattern");
+        assert_eq!(pattern.prefix.as_str(), "/");
+        assert!(matches!(*pattern.chain.components, [PatternComponent::Glob(_)]));
     }
 
-    /// Consecutive globs build a deeper chain. `literal_prefix_len` = 2; subsequent globs at idx 2,
-    /// 3, etc.
+    /// A pattern is its prefix and its chain: two parses of one path are equal, and two paths that
+    /// part in either are not.
     #[test]
-    fn parse_consecutive_globs_after_literal_prefix() {
-        let spec = PatternSpec::parse("/data/*/*/log").expect("valid pattern");
-        assert_eq!(spec.components.len(), 5);
-        assert_eq!(spec.literal_prefix_len, 2);
-        assert!(matches!(spec.components[2], PatternComponent::Glob(_)));
-        assert!(matches!(spec.components[3], PatternComponent::Glob(_)));
-        assert!(matches!(
-            spec.components[4],
-            PatternComponent::Literal(ref s) if s == "log",
-        ));
+    fn a_pattern_is_its_prefix_and_its_chain() {
+        let parse = |source| PatternSpec::parse(source).expect("valid pattern");
+        assert_eq!(parse("/srv/*/data"), parse("/srv/*/data"));
+        assert_ne!(parse("/srv/*/data"), parse("/srv/*/log"));
+        assert_ne!(parse("/srv/*/data"), parse("/var/*/data"));
     }
 
-    /// `PartialEq` routes through `source` only — equal source strings produce byte-equal
-    /// `PatternSpec`s.
-    #[test]
-    fn equality_routes_through_source() {
-        let first = PatternSpec::parse("/srv/*/data").expect("valid");
-        let second = PatternSpec::parse("/srv/*/data").expect("valid");
-        assert_eq!(first, second);
-    }
-
-    /// Post-condition contract: a pure-literal source (no glob discriminator) is rejected with
-    /// [`PatternError::NotDynamic`] — release-true, never a panic. The `literal_prefix_len <
-    /// components.len()` invariant is discharged by the parser, not a release-stripped
-    /// `debug_assert!`.
+    /// A source with no glob character is a static path, the empty one among them.
     #[test]
     fn parse_returns_not_dynamic_err() {
         assert_eq!(PatternSpec::parse("/var/log/myapp"), Err(PatternError::NotDynamic));
+        assert_eq!(PatternSpec::parse(""), Err(PatternError::NotDynamic));
     }
 
-    /// `literal_prefix_path` renders the leading `Literal` run as an absolute anchor path: the
-    /// synthetic root plus each literal segment for a nested prefix, and bare `/` for the `lpl = 1`
-    /// root pattern (the no-parent-edge anchor case).
+    /// A match ends as many levels below the anchor as the chain has components, pinned across the
+    /// three shapes of a chain: names between globs, one glob at the root, consecutive globs.
     #[test]
-    fn literal_prefix_path_renders_anchor_for_each_prefix_shape() {
-        let nested = PatternSpec::parse("/srv/staging/*/data/*/log").expect("valid pattern");
-        assert_eq!(nested.literal_prefix_path(), std::path::PathBuf::from("/srv/staging"));
-        let root = PatternSpec::parse("/*").expect("valid pattern");
-        assert_eq!(root.literal_prefix_path(), std::path::PathBuf::from("/"));
-    }
-
-    /// `terminus_depth` is the chain length below the literal-prefix anchor — pinned across the three
-    /// prefix shapes (mixed literal/glob, root-anchored `/*`, consecutive globs) so the `len − lpl`
-    /// arithmetic can't silently drift against the parser's decomposition.
-    #[test]
-    fn terminus_depth_measures_chain_below_literal_prefix() {
-        let mixed = PatternSpec::parse("/srv/staging/*/data/*/log").expect("valid pattern");
-        assert_eq!(mixed.terminus_depth(), 4);
-        let root = PatternSpec::parse("/*").expect("valid pattern");
-        assert_eq!(root.terminus_depth(), 1);
-        let consecutive = PatternSpec::parse("/data/*/*/log").expect("valid pattern");
-        assert_eq!(consecutive.terminus_depth(), 3);
+    fn terminus_depth_measures_the_chain() {
+        let depth =
+            |source| PatternSpec::parse(source).expect("valid pattern").chain.terminus_depth();
+        assert_eq!(depth("/srv/staging/*/data/*/log"), 4);
+        assert_eq!(depth("/*"), 1);
+        assert_eq!(depth("/data/*/*/log"), 3);
     }
 
     /// The `Literal` arm of `matches_at` is byte-equality, not glob matching. `\` is glob-special
-    /// but not a parse discriminator, so `a\b` stays a `Literal` component; a glob-interpreting arm
-    /// would escape it to match `ab`. Case and prefix mismatches pin plain equality.
+    /// but no glob character, so `a\b` stays a `Literal` component; a glob-interpreting arm would
+    /// escape it to match `ab`. Case and prefix mismatches pin plain equality.
     #[test]
     fn matches_at_literal_is_byte_equality_not_glob() {
-        let spec = PatternSpec::parse(r"/srv/*/a\b").expect("valid pattern");
+        let chain = PatternSpec::parse(r"/srv/*/a\b").expect("valid pattern").chain;
         // Depth 2 is the literal `a\b` component.
-        assert!(spec.matches_at(2, r"a\b"));
-        assert!(!spec.matches_at(2, "ab"), r"`\` must stay a literal byte, never a glob escape");
-        let plain = PatternSpec::parse("/srv/*/data").expect("valid pattern");
+        assert!(chain.matches_at(2, r"a\b"));
+        assert!(!chain.matches_at(2, "ab"), r"`\` must stay a literal byte, never a glob escape");
+        let plain = PatternSpec::parse("/srv/*/data").expect("valid pattern").chain;
         assert!(plain.matches_at(2, "data"));
         assert!(!plain.matches_at(2, "Data"));
         assert!(!plain.matches_at(2, "dat"));
         assert!(!plain.matches_at(2, "database"));
     }
 
-    /// The `Glob` arm runs the compiled matcher against the bare segment — one pin per discriminator
+    /// The `Glob` arm runs the compiled matcher against the bare segment — one pin per glob character
     /// (`*`, `?`, `[a-z]`, `{a,b}`; the brace alternation stays one component).
     #[test]
-    fn matches_at_glob_matches_per_discriminator() {
-        let star = PatternSpec::parse("/srv/app*").expect("valid pattern");
+    fn matches_at_glob_matches_per_glob_character() {
+        let chain = |source| PatternSpec::parse(source).expect("valid pattern").chain;
+
+        let star = chain("/srv/app*");
         assert!(star.matches_at(1, "app1"));
         assert!(!star.matches_at(1, "web1"));
 
-        let question = PatternSpec::parse("/srv/app?").expect("valid pattern");
+        let question = chain("/srv/app?");
         assert!(question.matches_at(1, "app1"));
         assert!(!question.matches_at(1, "app12"));
 
-        let class = PatternSpec::parse("/srv/vol[a-z]").expect("valid pattern");
+        let class = chain("/srv/vol[a-z]");
         assert!(class.matches_at(1, "vola"));
         assert!(!class.matches_at(1, "vol1"));
 
-        let brace = PatternSpec::parse("/srv/{app,web}").expect("valid pattern");
+        let brace = chain("/srv/{app,web}");
         assert!(brace.matches_at(1, "app"));
         assert!(brace.matches_at(1, "web"));
         assert!(!brace.matches_at(1, "db"));
@@ -571,11 +356,11 @@ mod tests {
     /// the terminus return `false` rather than panicking on index arithmetic.
     #[test]
     fn matches_at_out_of_range_depths_are_false() {
-        let spec = PatternSpec::parse("/srv/*/log").expect("valid pattern");
-        assert_eq!(spec.terminus_depth(), 2);
-        assert!(!spec.matches_at(0, "srv"));
-        assert!(!spec.matches_at(3, "log"));
-        assert!(!spec.matches_at(u32::MAX, "log"));
+        let chain = PatternSpec::parse("/srv/*/log").expect("valid pattern").chain;
+        assert_eq!(chain.terminus_depth(), 2);
+        assert!(!chain.matches_at(0, "srv"));
+        assert!(!chain.matches_at(3, "log"));
+        assert!(!chain.matches_at(u32::MAX, "log"));
     }
 
     /// `Display` produces human-readable, operator-friendly messages. The config validator routes
@@ -585,9 +370,8 @@ mod tests {
     fn pattern_error_display_is_human_readable() {
         for (error, needle) in [
             (PatternError::GlobstarUnsupported, "recursive glob"),
-            (PatternError::EmptyPattern, "must not be empty"),
             (PatternError::NonAbsolute, "absolute"),
-            (PatternError::NonCanonical, "`.` and `..`"),
+            (PatternError::NonCanonical, "`.` segments after the first glob"),
             (PatternError::EmptySegment, "empty path segment"),
             (PatternError::NotDynamic, "pure-literal"),
         ] {
@@ -604,82 +388,5 @@ mod tests {
         let message = invalid.to_string();
         assert!(message.contains("[bad"), "got `{message}`");
         assert!(message.contains("unbalanced"), "got `{message}`");
-    }
-
-    /// `reanchor` replaces the literal prefix with the resolved path and leaves the glob tail
-    /// untouched: `source`, the anchor, and the chain length all track the new prefix, while
-    /// positional matching (which reads only the tail) is unchanged.
-    #[test]
-    fn reanchor_resites_prefix_and_preserves_tail() {
-        let spec = PatternSpec::parse("/srv/*/log").expect("valid pattern");
-        let reanchored = spec.reanchor(std::path::Path::new("/private/srv"));
-
-        assert_eq!(reanchored.source(), "/private/srv/*/log");
-        assert_eq!(reanchored.literal_prefix_path(), std::path::PathBuf::from("/private/srv"));
-        // Chain length below the (new) anchor is unchanged — only the prefix moved.
-        assert_eq!(reanchored.terminus_depth(), 2);
-        assert!(reanchored.matches_at(1, "anything")); // depth-1 glob still matches any segment
-        assert!(reanchored.matches_at(2, "log"));
-        assert!(!reanchored.matches_at(2, "other"));
-        // The decomposition is consistent with the rebuilt source: prefix all-`Literal`, tail starts
-        // at the glob.
-        assert!(matches!(
-            reanchored.components[1],
-            PatternComponent::Literal(ref s) if s == "private",
-        ));
-        assert!(matches!(reanchored.components[3], PatternComponent::Glob(_)));
-    }
-
-    /// The single `if !source.ends_with('/')` separator rule absorbs the root case: re-anchoring
-    /// the `/*` root pattern onto `/` rebuilds `/*`, never `//*`.
-    #[test]
-    fn reanchor_root_prefix_has_no_double_slash() {
-        let spec = PatternSpec::parse("/*").expect("valid pattern");
-        let reanchored = spec.reanchor(std::path::Path::new("/"));
-        assert_eq!(reanchored.source(), "/*");
-        assert_eq!(reanchored.literal_prefix_path(), std::path::PathBuf::from("/"));
-        assert_eq!(reanchored.terminus_depth(), 1);
-    }
-
-    /// The glob-in-canonical-segment wrinkle: a resolved prefix segment that literally contains a
-    /// glob metacharacter (a real directory named `weird[x]`, reachable via a symlink target) is
-    /// spliced as a `Literal`, **not** re-parsed into a `Glob`. Re-parsing the rebuilt source would
-    /// misclassify it and shrink `literal_prefix_len`, mis-siting the anchor; the splice keeps the
-    /// anchor and terminus intact.
-    #[test]
-    fn reanchor_canonical_glob_metachar_segment_stays_literal() {
-        let spec = PatternSpec::parse("/link/*.log").expect("valid pattern");
-        let reanchored = spec.reanchor(std::path::Path::new("/weird[x]/real"));
-
-        assert_eq!(reanchored.source(), "/weird[x]/real/*.log");
-        // Anchor is the full canonical prefix — the `[x]` segment did not become a glob boundary.
-        assert_eq!(reanchored.literal_prefix_path(), std::path::PathBuf::from("/weird[x]/real"));
-        assert_eq!(reanchored.terminus_depth(), 1);
-        assert!(matches!(
-            reanchored.components[1],
-            PatternComponent::Literal(ref s) if s == "weird[x]",
-        ));
-        assert!(matches!(
-            reanchored.components[2],
-            PatternComponent::Literal(ref s) if s == "real",
-        ));
-        // The one tail component is still the glob; it matches `*.log` termini.
-        assert!(reanchored.matches_at(1, "access.log"));
-        assert!(!reanchored.matches_at(1, "access.txt"));
-    }
-
-    /// A literal segment *after* a glob lives in the tail (not the literal prefix), so `reanchor`
-    /// preserves it verbatim while re-siting only the leading prefix.
-    #[test]
-    fn reanchor_preserves_literal_after_glob_in_tail() {
-        let spec = PatternSpec::parse("/data/*/build/*/out").expect("valid pattern");
-        assert_eq!(spec.literal_prefix_len, 2);
-        let reanchored = spec.reanchor(std::path::Path::new("/mnt/data"));
-
-        assert_eq!(reanchored.source(), "/mnt/data/*/build/*/out");
-        assert_eq!(reanchored.literal_prefix_len, 3); // `/`, `mnt`, `data`
-        assert_eq!(reanchored.terminus_depth(), 4);
-        assert!(reanchored.matches_at(2, "build"));
-        assert!(reanchored.matches_at(4, "out"));
     }
 }

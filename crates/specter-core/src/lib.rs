@@ -14,6 +14,7 @@ mod diagnostic;
 mod diff;
 mod ids;
 mod inode;
+mod path;
 mod pattern;
 mod prober;
 mod request;
@@ -38,7 +39,8 @@ pub use effect::{
 };
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use inode::FsIdentity;
-pub use pattern::{PatternError, PatternSpec};
+pub use path::{AttachPath, AttachPathError};
+pub use pattern::{MatchChain, PatternError, PatternSpec};
 pub use prober::{
     NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,
     ProofObligation,

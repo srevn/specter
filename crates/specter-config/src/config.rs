@@ -11,8 +11,9 @@ use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use crate::template;
 use compact_str::CompactString;
 use specter_core::{
-    self as core, ActionProgram, ArgTemplate, ClassSet, EffectScope, ExecAction, GlobPattern,
-    PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubtreeScan,
+    self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
+    ExecAction, GlobPattern, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
+    SubParameters, SubtreeScan,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -824,134 +825,94 @@ fn validate_scope(
     }
 }
 
-/// Validate a static watch's `path`: lenient-canonicalisable, with one typed [`IssueKind`] per
-/// [`PathError`] variant. Returns `Ok(PathBuf)` on success; `Err(ValidationIssue)` carrying the
-/// operator-actionable category — single-issue by construction (one input, one possible failure mode
-/// per call).
-///
-/// Routes [`PathError`] → [`IssueKind`] symmetrically: structural and I/O failures each land in their
-/// own arm so operators can triage "permissions" from "typo in `..`" from "no such file" without
-/// inspecting the error detail string. No `is_absolute()` prefilter is needed —
-/// `canonicalize_lenient` enforces the rule itself and routes the failure through
-/// [`PathError::NonAbsolute`] here.
-fn validate_static_path(watch_index: usize, raw_path: &str) -> Result<PathBuf, ValidationIssue> {
-    canonicalize_lenient(Path::new(raw_path)).map_err(|error| {
-        let (kind, detail) = match &error {
-            PathError::NonAbsolute => {
+/// Validate a static watch's `path`: parsed, then resolved through the filesystem, each refusal with
+/// an [`IssueKind`] of its own, so an operator tells a typo from a permission without reading the
+/// detail.
+fn validate_static_path(watch_index: usize, raw_path: &str) -> Result<AttachPath, ValidationIssue> {
+    AttachPath::parse(raw_path)
+        .map_err(|error| match error {
+            AttachPathError::NonAbsolute if raw_path.is_empty() => {
+                (IssueKind::EmptyPath, "path must not be empty".to_owned())
+            }
+            AttachPathError::NonAbsolute => {
                 (IssueKind::NonAbsolute, format!("path `{raw_path}` must be absolute"))
             }
-            PathError::Empty => (IssueKind::EmptyPath, "path must not be empty".to_owned()),
-            PathError::ContainsParentDir => (
+            AttachPathError::NonCanonical => (
                 IssueKind::PathContainsParentDir,
                 format!(
                     "path `{raw_path}` must not contain `..` components — \
                      provide a literal absolute path",
                 ),
             ),
-            PathError::Inaccessible { at, source } => {
-                let at_display = at.display().to_string();
-                let detail = if at_display == raw_path {
-                    format!("path `{raw_path}` is inaccessible: {source}")
-                } else {
-                    format!("path `{raw_path}` is inaccessible at `{at_display}`: {source}")
-                };
-                (IssueKind::PathInaccessible, detail)
-            }
-            PathError::NonUtf8 { resolved } => (
-                IssueKind::NonUtf8Path,
-                format!(
-                    "path `{raw_path}` resolves to `{}`, which is not UTF-8: a watched path \
-                     must be",
-                    resolved.display(),
+        })
+        .and_then(|written| {
+            canonicalize_lenient(&written).map_err(|error| match error {
+                PathError::Inaccessible { at, source } => {
+                    let detail = if at == written.as_path() {
+                        format!("path `{raw_path}` is inaccessible: {source}")
+                    } else {
+                        format!(
+                            "path `{raw_path}` is inaccessible at `{}`: {source}",
+                            at.display(),
+                        )
+                    };
+                    (IssueKind::PathInaccessible, detail)
+                }
+                PathError::NonUtf8 { resolved } => (
+                    IssueKind::NonUtf8Path,
+                    format!(
+                        "path `{raw_path}` resolves to `{}`, which is not UTF-8: a watched path \
+                         must be",
+                        resolved.display(),
+                    ),
                 ),
-            ),
-        };
-        ValidationIssue::new(Some(watch_index), "path", kind, detail)
-    })
+            })
+        })
+        .map_err(|(kind, detail)| ValidationIssue::new(Some(watch_index), "path", kind, detail))
 }
 
-/// Validate a dynamic watch's `path` as a [`PatternSpec`], resolving its literal-prefix anchor
-/// through the same `canonicalize_lenient` every static path gets. Two stages mirror the static
-/// path's parse-then-resolve shape:
+/// Validate a dynamic watch's `path` as a [`PatternSpec`]: parsed, then its prefix resolved through
+/// the filesystem as a static path is, and refused with a static path's kinds where it cannot be.
 ///
-/// 1. [`PatternSpec::parse`] (pure) enforces the structural invariants (absolute, no `**`, no
-///    `.`/`..`, no empty segments); a parse failure is [`IssueKind::InvalidPattern`].
-/// 2. `canonicalize_lenient` resolves the literal prefix (I/O), and [`PatternSpec::reanchor`] splices
-///    the resolved path back onto the pattern. A resolution fault is **fatal** — exactly like a
-///    static path that cannot canonicalise.
-///
-/// The result's anchor and identity-bearing `source` are both symlink-free, so a dynamic and a static
-/// watch over one tree anchor the same Tree branch and the kernel's unconditional `O_NOFOLLOW` watch
-/// opens (anchor / watch-root parent / descent prefixes) land on real directories rather than
-/// ELOOP-ing on a symlinked prefix component.
+/// The prefix resolved, a dynamic and a static watch over one tree anchor at one slot, and no watch
+/// put with `O_NOFOLLOW` on the way to the anchor, the anchor's own among them, meets a link and
+/// refuses `ELOOP`.
 fn validate_dynamic_pattern(
     watch_index: usize, raw_path: &str,
 ) -> Result<PatternSpec, ValidationIssue> {
-    let pattern = PatternSpec::parse(raw_path).map_err(|error| {
-        ValidationIssue::new(
-            Some(watch_index),
-            "path",
-            IssueKind::InvalidPattern,
-            format!("`{raw_path}`: {error}"),
-        )
-    })?;
-    let prefix = pattern.literal_prefix_path();
-    let canonical = canonicalize_lenient(&prefix)
-        .map_err(|e| dynamic_prefix_issue(watch_index, raw_path, &prefix, &e))?;
-    Ok(pattern.reanchor(&canonical))
-}
-
-/// Map a literal-prefix `canonicalize_lenient` fault to a fatal [`ValidationIssue`].
-///
-/// Post-parse only `Inaccessible` and `NonUtf8` are reachable — [`PatternSpec::parse`] already
-/// guaranteed the prefix is absolute, non-empty, and `..`-free — so those two carry pattern-aware
-/// detail and reuse the static path's kinds ([`IssueKind::PathInaccessible`] /
-/// [`IssueKind::NonUtf8Path`]): a dynamic prefix that cannot be canonicalised fails to load,
-/// symmetrically with a static path that cannot. The structurally-unreachable trio is debug-loud
-/// and collapses to `PathInaccessible` carrying the rendered fault, rather than inventing a kind
-/// for a state the parser already excluded.
-fn dynamic_prefix_issue(
-    watch_index: usize, raw_path: &str, prefix: &Path, error: &PathError,
-) -> ValidationIssue {
-    let shown = prefix.display();
-    let (kind, detail) = match error {
-        PathError::Inaccessible { at, source } => {
-            let detail = if at.as_path() == prefix {
-                format!(
-                    "pattern `{raw_path}` cannot anchor: its literal prefix `{shown}` is \
-                     inaccessible: {source}"
-                )
-            } else {
-                format!(
-                    "pattern `{raw_path}` cannot anchor: its literal prefix `{shown}` is \
-                     inaccessible at `{}`: {source}",
-                    at.display(),
-                )
-            };
-            (IssueKind::PathInaccessible, detail)
-        }
-        PathError::NonUtf8 { resolved } => (
-            IssueKind::NonUtf8Path,
-            format!(
-                "pattern `{raw_path}` cannot anchor: its literal prefix `{shown}` resolves to \
-                 `{}`, which is not UTF-8",
-                resolved.display(),
-            ),
-        ),
-        // Unreachable after `PatternSpec::parse` (which rejected non-absolute / empty / `..`
-        // prefixes); surface the real fault rather than fabricate a kind, loud in debug.
-        PathError::NonAbsolute | PathError::Empty | PathError::ContainsParentDir => {
-            debug_assert!(false, "canonicalize fault unreachable after parse: {error:?}");
-            (
-                IssueKind::PathInaccessible,
-                format!(
-                    "pattern `{raw_path}` cannot anchor: literal prefix `{shown}` is invalid: \
-                     {error}"
-                ),
-            )
-        }
-    };
-    ValidationIssue::new(Some(watch_index), "path", kind, detail)
+    PatternSpec::parse(raw_path)
+        .map_err(|error| (IssueKind::InvalidPattern, format!("`{raw_path}`: {error}")))
+        .and_then(|pattern| {
+            let written = pattern.prefix.as_str();
+            canonicalize_lenient(&pattern.prefix)
+                .map_err(|error| match error {
+                    PathError::Inaccessible { at, source } => {
+                        let detail = if at == pattern.prefix.as_path() {
+                            format!(
+                                "pattern `{raw_path}` cannot anchor: its literal prefix \
+                                 `{written}` is inaccessible: {source}"
+                            )
+                        } else {
+                            format!(
+                                "pattern `{raw_path}` cannot anchor: its literal prefix \
+                                 `{written}` is inaccessible at `{}`: {source}",
+                                at.display(),
+                            )
+                        };
+                        (IssueKind::PathInaccessible, detail)
+                    }
+                    PathError::NonUtf8 { resolved } => (
+                        IssueKind::NonUtf8Path,
+                        format!(
+                            "pattern `{raw_path}` cannot anchor: its literal prefix `{written}` \
+                             resolves to `{}`, which is not UTF-8",
+                            resolved.display(),
+                        ),
+                    ),
+                })
+                .map(|prefix| PatternSpec { prefix, ..pattern })
+        })
+        .map_err(|(kind, detail)| ValidationIssue::new(Some(watch_index), "path", kind, detail))
 }
 
 /// Validate the `[[watch]]` block's scan-config knobs (`recursive`, `hidden`, `max_depth`, `pattern`,
@@ -1044,14 +1005,14 @@ fn validate_depth(
     }
 }
 
-/// Validate a `[[watch]]`'s `path` into its target: a glob discriminator (`*?[{`) makes it a pattern,
+/// Validate a `[[watch]]`'s `path` into its target: a glob character (`*?[{`) makes it a pattern,
 /// and then only the pattern's validator reads it.
 fn validate_target(watch_index: usize, raw_path: &str) -> Result<SubAttachTarget, ValidationIssue> {
     if PatternSpec::is_dynamic(raw_path) {
-        validate_dynamic_pattern(watch_index, raw_path)
-            .map(|pattern| SubAttachTarget::Pattern(Arc::new(pattern)))
+        validate_dynamic_pattern(watch_index, raw_path).map(SubAttachTarget::Pattern)
     } else {
-        validate_static_path(watch_index, raw_path).map(SubAttachTarget::Path)
+        validate_static_path(watch_index, raw_path)
+            .map(|path| SubAttachTarget::Path(path.as_path().to_owned()))
     }
 }
 
@@ -1914,10 +1875,8 @@ mod tests {
     }
 
     /// The glob-in-canonical-segment wrinkle, end to end: a real directory literally named `weird[x]`
-    /// reached through a symlink lowers its anchor onto `.../weird[x]` with the metacharacter segment
-    /// spliced as a `Literal` — never re-parsed into a `Glob` (which would shrink
-    /// `literal_prefix_len` and mis-site the anchor). Pins that the full canonicalise → `reanchor`
-    /// pipeline never feeds `source` back through `parse`.
+    /// reached through a symlink is the resolved prefix whole. A prefix is a path, never read as a
+    /// pattern, so the `[x]` cuts nothing off the anchor.
     #[test]
     fn dynamic_prefix_canonical_glob_metachar_segment_stays_literal() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -1934,15 +1893,11 @@ mod tests {
         let config = Config::from_str(&toml).unwrap();
         let watch = &config.watches[0];
 
-        let SubAttachTarget::Pattern(spec) = &watch.target else {
+        let SubAttachTarget::Pattern(pattern) = &watch.target else {
             panic!("a glob path is a dynamic target, got {:?}", watch.target);
         };
-        // Anchor resolved onto the real `weird[x]` directory — the `[x]` did not split the prefix:
-        // the segment is part of the literal-prefix anchor, and only `*.log` is below it.
-        assert_eq!(spec.literal_prefix_path(), weird);
-        assert_eq!(spec.terminus_depth(), 1);
-        assert!(spec.matches_at(1, "access.log"));
-        assert!(!spec.matches_at(1, "access.txt"));
+        assert_eq!(pattern.prefix.as_path(), weird);
+        assert_eq!(pattern.chain.source(), "*.log");
     }
 
     // ---- @-in-name rejection ----
@@ -1996,7 +1951,7 @@ mod tests {
         assert!(matches!(config.watches[0].target, SubAttachTarget::Path(_)));
     }
 
-    /// Path with `*` discriminator → dynamic dispatch → a target that carries the pattern.
+    /// Path with the glob character `*` → dynamic dispatch → a target that carries the pattern.
     #[test]
     fn glob_star_path_dispatches_to_dynamic() {
         let toml =
@@ -2005,10 +1960,10 @@ mod tests {
         assert_eq!(config.watches.len(), 1);
         let watch = &config.watches[0];
         assert_eq!(watch.name, "dyn");
-        let SubAttachTarget::Pattern(spec) = &watch.target else {
+        let SubAttachTarget::Pattern(pattern) = &watch.target else {
             panic!("a glob path is a dynamic target, got {:?}", watch.target);
         };
-        assert_eq!(spec.source(), "/srv/log/*");
+        assert_eq!((pattern.prefix.as_str(), pattern.chain.source()), ("/srv/log", "*"));
     }
 
     /// Path with `?` → dynamic.
@@ -2035,10 +1990,10 @@ mod tests {
         let toml = "[[watch]]\nname = \"dyn\"\npath = \"/srv/log/{app,system}/access.log\"\n\
                     actions = [{ exec = [\"echo\"] }]";
         let config = Config::from_str(toml).unwrap();
-        let SubAttachTarget::Pattern(spec) = &config.watches[0].target else {
+        let SubAttachTarget::Pattern(pattern) = &config.watches[0].target else {
             panic!("a glob path is a dynamic target, got {:?}", config.watches[0].target);
         };
-        assert_eq!(spec.literal_prefix_path(), Path::new("/srv/log"));
+        assert_eq!(pattern.prefix.as_str(), "/srv/log");
     }
 
     /// Mixed config — both kinds land in the one `watches` list in source order; the kind difference
@@ -2102,14 +2057,6 @@ mod tests {
         );
     }
 
-    /// Double-slash → empty segment via `PatternSpec` parser → `InvalidPattern`.
-    #[test]
-    fn double_slash_dynamic_path_rejected_as_invalid_pattern() {
-        let toml =
-            "[[watch]]\nname = \"d\"\npath = \"//var/log/*\"\nactions = [{ exec = [\"echo\"] }]";
-        assert_only_kind(toml, IssueKind::InvalidPattern);
-    }
-
     /// Malformed glob segment — unbalanced `[` — surfaces via the `PatternSpec` parser as
     /// `InvalidGlob`, which we re-cast to `IssueKind::InvalidPattern`.
     #[test]
@@ -2154,10 +2101,10 @@ mod tests {
         let config = Config::from_str(toml).unwrap();
         let watch = &config.watches[0];
 
-        let SubAttachTarget::Pattern(spec) = &watch.target else {
+        let SubAttachTarget::Pattern(pattern) = &watch.target else {
             panic!("a glob path is a dynamic target, got {:?}", watch.target);
         };
-        assert_eq!(spec.source(), "/srv/log/*");
+        assert_eq!((pattern.prefix.as_str(), pattern.chain.source()), ("/srv/log", "*"));
         assert_eq!(watch.scope, EffectScope::PerStableFile);
         assert_eq!(watch.settle, Duration::from_millis(300));
         assert_eq!(watch.max_settle, Duration::from_millis(1200));
@@ -2172,10 +2119,10 @@ mod tests {
         );
 
         let request = watch.to_attach_request();
-        let SubAttachTarget::Pattern(pattern) = &request.target else {
+        let SubAttachTarget::Pattern(lowered) = &request.target else {
             panic!("a dynamic watch's request is addressed to its pattern");
         };
-        assert!(Arc::ptr_eq(pattern, spec), "one parsed pattern, shared");
+        assert!(Arc::ptr_eq(&lowered.chain, &pattern.chain), "one parsed chain, shared");
         assert_eq!(
             (&request.scan, request.max_settle, request.events),
             (&watch.scan, watch.max_settle, watch.events)
@@ -2224,10 +2171,10 @@ mod tests {
     fn fs_root_glob_pattern_accepted() {
         let toml = "[[watch]]\nname = \"root\"\npath = \"/*\"\nactions = [{ exec = [\"echo\"] }]";
         let config = Config::from_str(toml).unwrap();
-        let SubAttachTarget::Pattern(spec) = &config.watches[0].target else {
+        let SubAttachTarget::Pattern(pattern) = &config.watches[0].target else {
             panic!("a glob path is a dynamic target, got {:?}", config.watches[0].target);
         };
-        assert_eq!(spec.literal_prefix_path(), Path::new("/"));
+        assert_eq!(pattern.prefix.as_str(), "/");
     }
 
     mod from_path_with_metadata {

@@ -11,7 +11,7 @@
 //! which reads `source` directly.
 
 use crate::hash::StableHasher;
-use crate::pattern::PatternSpec;
+use crate::pattern::MatchChain;
 use crate::snapshot::ResourceKind;
 use crate::watcher::ClassSet;
 use compact_str::CompactString;
@@ -191,16 +191,15 @@ impl From<SubtreeScan> for ScanConfig {
 pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
     Subtree(SubtreeScan),
-    /// Positional per-segment chain over a parsed absolute pattern, anchored at the pattern's literal
-    /// prefix. A dirent at anchor-relative depth `d` tests pattern component `literal_prefix_len +
-    /// d − 1` ([`PatternSpec::matches_at`]); coverage ends at the terminus depth
-    /// ([`PatternSpec::terminus_depth`]), where matched directories stay unexplored
+    /// A chain matched a level at a time below the anchor: an entry at depth `d` is tested by the
+    /// chain's component `d` ([`MatchChain::matches_at`]), and coverage ends at the terminus
+    /// ([`MatchChain::terminus_depth`]), where matched directories stay unexplored
     /// (`DirChild::Uncovered`) and matched files are ordinary leaves — the pruned walk observes chain
     /// membership, not subtree content.
     ///
-    /// `Arc`: one parsed pattern travels from a dynamic watch's target into its chain's identity,
-    /// each hop a refcount bump instead of a copy of the parsed components and their matchers.
-    MatchChain(Arc<PatternSpec>),
+    /// `Arc`: one parsed chain travels from a dynamic watch's target into its Profile's identity,
+    /// each hop a refcount bump instead of a copy of the components and their matchers.
+    MatchChain(Arc<MatchChain>),
 }
 
 impl ScanConfig {
@@ -226,9 +225,9 @@ impl ScanConfig {
 
     /// The kind-independent half of [`Self::accepts`]. For `Subtree`, folds the three gates that
     /// don't need a `ResourceKind`: `max_depth`, `hidden`, and `exclude`. For `MatchChain`, the
-    /// positional segment test — the name `relative` ends in against the pattern component at its
-    /// depth (the depth bound is [`PatternSpec::matches_at`]'s own totality: out-of-range depths
-    /// are `false`).
+    /// positional segment test — the name `relative` ends in against the chain's component at its
+    /// depth (the depth bound is [`MatchChain::matches_at`]'s own totality: out-of-range depths are
+    /// `false`).
     ///
     /// Exists for the walker, which doesn't know `is_dir` until after the per-dirent `lstat`. Calling
     /// [`Self::accepts`] there with a guessed kind would either skip a covered Dir (guess `File` +
@@ -265,7 +264,7 @@ impl ScanConfig {
             }
             // The positional test is the whole arm: `matches_at` already folds the depth bound
             // (beyond-terminus ⇒ false).
-            Self::MatchChain(spec) => spec.matches_at(relative.depth(), relative.name()),
+            Self::MatchChain(chain) => chain.matches_at(relative.depth(), relative.name()),
         }
     }
 
@@ -291,7 +290,7 @@ impl ScanConfig {
             Self::Subtree(SubtreeScan { pattern, .. }) => {
                 is_dir || pattern.as_ref().is_none_or(|g| g.matches_path(relative.as_path()))
             }
-            Self::MatchChain(spec) => is_dir || relative.depth() >= spec.terminus_depth(),
+            Self::MatchChain(chain) => is_dir || relative.depth() >= chain.terminus_depth(),
         }
     }
 
@@ -317,7 +316,7 @@ impl ScanConfig {
             Self::Subtree(SubtreeScan { max_depth, .. }) => {
                 max_depth.is_none_or(|max| child_depth < max.get()) && same_device
             }
-            Self::MatchChain(spec) => child_depth < spec.terminus_depth(),
+            Self::MatchChain(chain) => child_depth < chain.terminus_depth(),
         }
     }
 
@@ -331,13 +330,13 @@ impl ScanConfig {
         }
     }
 
-    /// The positional pattern iff this is the `MatchChain` shape: the discovery discriminant. Every
-    /// consumer that dispatches on the discovery shape, or reads its pattern, asks this projection,
-    /// so no variant destructure leaves this module.
+    /// The chain iff this is the `MatchChain` shape: the discovery discriminant. Every consumer that
+    /// dispatches on the discovery shape, or reads its chain, asks this projection, so no variant
+    /// destructure leaves this module.
     #[must_use]
-    pub const fn match_chain(&self) -> Option<&Arc<PatternSpec>> {
+    pub const fn match_chain(&self) -> Option<&Arc<MatchChain>> {
         match self {
-            Self::MatchChain(spec) => Some(spec),
+            Self::MatchChain(chain) => Some(chain),
             Self::Subtree(_) => None,
         }
     }
@@ -407,18 +406,11 @@ impl ScanConfig {
                 // Zero is no bound, so the bound's niche is the encoding of "unbounded".
                 hasher.put_u32(max_depth.map_or(0, NonZeroU32::get));
             }
-            // `source` is the complete identity encoding of the positional predicate: it spells the
-            // canonical literal prefix plus the glob tail, and equal source ⇒ byte-equal
-            // decomposition within the uniformly re-anchored production population (config lowering
-            // always canonicalises then `reanchor`s). Writing the string therefore writes the whole
-            // predicate. `source` isn't re-parsed and is not guaranteed to round-trip through
-            // `PatternSpec::parse` (a canonical prefix segment may carry a glob metacharacter); the
-            // redundant prefix half is harmless here because the Profile partition key's
-            // anchor-resource component independently separates distinct anchors — these bytes' job
-            // is to separate distinct *tails* under one anchor (`/a/*.log` vs `/a/*.txt`).
-            Self::MatchChain(spec) => {
+            // The chain's text is the whole of its predicate: its components are a function of it.
+            // Where the chain is matched from is the anchor's slot, the Profile key's other half.
+            Self::MatchChain(chain) => {
                 hasher.put_u8(1);
-                hasher.put_str(spec.source());
+                hasher.put_str(chain.source());
             }
         }
     }
@@ -544,20 +536,19 @@ fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        GlobError, GlobPattern, PatternSpec, ResourceKind, ScanConfig, ScanPath, SubtreeScan,
-    };
+    use super::{GlobError, GlobPattern, ResourceKind, ScanConfig, ScanPath, SubtreeScan};
     use crate::hash::hasher;
+    use crate::pattern::PatternSpec;
     use std::num::NonZeroU32;
     use std::path::Path;
-    use std::sync::Arc;
 
     fn glob(source: &str) -> GlobPattern {
         GlobPattern::compile(source).expect("test glob compiles")
     }
 
-    fn chain(source: &str) -> ScanConfig {
-        ScanConfig::MatchChain(Arc::new(PatternSpec::parse(source).expect("test pattern parses")))
+    /// The scan that walks the chain `pattern` matches below its prefix.
+    fn chain(pattern: &str) -> ScanConfig {
+        ScanConfig::MatchChain(PatternSpec::parse(pattern).expect("test pattern parses").chain)
     }
 
     /// Where the entry at `path` lies, each of its names pushed in turn; the anchor is `""`.
@@ -735,9 +726,8 @@ mod tests {
         assert_ne!(hash(SubtreeScan::builder().build()), hash(chain("/srv/*/log")));
     }
 
-    /// Two positional sources digest apart — `source` is `MatchChain`'s complete encoding (parse
-    /// purity: equal source ⇒ byte-equal decomposition), so distinct patterns must fork distinct
-    /// Profiles.
+    /// Two chains digest apart: a chain's text is its whole encoding, so distinct chains fork
+    /// distinct Profiles.
     #[test]
     fn hash_distinguishes_match_chain_sources() {
         assert_ne!(hash(chain("/srv/*/log")), hash(chain("/srv/*/data")));

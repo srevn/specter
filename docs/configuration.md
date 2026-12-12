@@ -208,10 +208,9 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
 ```
 
 - **The pattern.** Absolute; a glob matches within one segment, so `**` is
-  refused, as are `.` and `..` segments. The literal segments before the
-  first glob are the prefix the watch anchors at (`/srv` above), symlinks
-  resolved. A prefix that does not exist yet is waited for, as a pending
-  static path is.
+  refused, as is a `..` segment. The literal segments before the first glob
+  are the prefix the watch anchors at (`/srv` above), symlinks resolved. A
+  prefix that does not exist yet is waited for, as a pending static path is.
 - **What the knobs describe.** `actions`, `settle`, `max_settle`, `scope`,
   `events` and the scan knobs (`pattern`, `exclude`, `hidden`, `recursive`,
   `max_depth`) describe each match's watch, as they would a static watch at

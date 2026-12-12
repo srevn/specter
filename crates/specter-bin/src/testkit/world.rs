@@ -501,7 +501,7 @@ impl World {
             Target::Pattern(glob) => {
                 let glob = self.root.0.join(glob.as_str());
                 let glob = glob.to_str().expect("the world's root is UTF-8");
-                SubAttachTarget::Pattern(Arc::new(PatternSpec::parse(glob).expect("a pattern")))
+                SubAttachTarget::Pattern(PatternSpec::parse(glob).expect("a pattern"))
             }
         };
         let events = watch.events.unwrap_or(match watch.scope {

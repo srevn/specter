@@ -87,9 +87,9 @@ pub struct SubParameters {
 pub enum SubAttachTarget {
     /// One anchor, at an absolute path, on disk or not yet: the Sub fires there.
     Path(PathBuf),
-    /// Every match of a pattern: the Sub is a template, anchored at the pattern's literal prefix,
-    /// that mints a Sub at each match.
-    Pattern(Arc<PatternSpec>),
+    /// Every match of a pattern: the Sub is a template, anchored at the pattern's prefix, that mints
+    /// a Sub at each match.
+    Pattern(PatternSpec),
 }
 
 /// Public-API request to attach a Sub: its target, and a watch's knobs said once.

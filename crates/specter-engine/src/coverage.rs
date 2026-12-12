@@ -342,7 +342,6 @@ mod tests {
     mod classify_chain {
         use super::*;
         use specter_core::PatternSpec;
-        use std::sync::Arc;
 
         /// The class `config` gives the entry of `kind` at `relative` below its anchor (`""`, the
         /// anchor itself), its names handed as an ascent collects them: the target's first.
@@ -356,11 +355,9 @@ mod tests {
             builder.build().into()
         }
 
-        /// The chain `pattern` parses to, anchored at the pattern's literal prefix.
+        /// The scan that walks the chain `pattern` matches below its prefix.
         fn chain(pattern: &str) -> ScanConfig {
-            ScanConfig::MatchChain(Arc::new(
-                PatternSpec::parse(pattern).expect("test pattern parses"),
-            ))
+            ScanConfig::MatchChain(PatternSpec::parse(pattern).expect("test pattern parses").chain)
         }
 
         /// No name is read and every shape descends into depth 0, so the anchor is `Interior`

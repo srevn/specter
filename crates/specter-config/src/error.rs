@@ -27,23 +27,20 @@ pub enum IssueKind {
     /// `path` field is required iff the destination resolves to `File`. Distinct from
     /// [`Self::EmptyName`] and [`Self::EmptyPath`].
     EmptyLogPath,
-    /// `[[watch]] path` is empty. Maps from `PathError::Empty`. Distinct from [`Self::EmptyName`]
-    /// and [`Self::EmptyLogPath`] so operator-triage categories stay one-to-one with their fields.
+    /// `[[watch]] path` is empty. Distinct from [`Self::EmptyName`] and [`Self::EmptyLogPath`] so
+    /// operator-triage categories stay one-to-one with their fields.
     EmptyPath,
-    /// `[[watch]] path` contains a `..` component (anywhere). Maps from
-    /// `PathError::ContainsParentDir`. The operator must supply a literal absolute path without
-    /// parent-dir traversal — `..` segments would silently change filesystem semantics by collapsing
-    /// one symlink boundary.
+    /// `[[watch]] path` contains a `..` component (anywhere). The operator must supply a literal
+    /// absolute path without parent-dir traversal — `..` segments would silently change filesystem
+    /// semantics by collapsing one symlink boundary.
     PathContainsParentDir,
     /// `[[watch]] path` canonicalisation hit a non-`NotFound` `io::Error` — `PermissionDenied`
-    /// (EACCES), symlink loop (ELOOP), non-directory in path (ENOTDIR), EIO, etc. Maps from
-    /// `PathError::Inaccessible`. The detail line carries the cursor at fault and the underlying
-    /// error so operators can distinguish the failure class without reaching for `strace` / `dtruss`.
+    /// (EACCES), symlink loop (ELOOP), non-directory in path (ENOTDIR), EIO, etc. The detail line
+    /// names the ancestor at fault, where it is not the path itself, and the underlying error so
+    /// operators can distinguish the failure class without reaching for `strace` / `dtruss`.
     PathInaccessible,
-    /// `[[watch]] path` canonicalised to a buffer carrying non-UTF-8 segments — typically via symlink
-    /// resolution onto a non-UTF-8 byte path. Maps from `PathError::NonUtf8`. The attach's gate in
-    /// the engine would reject the path; surface up-front so the validator's contract ("ok ⇒ engine
-    /// accepts the path") holds.
+    /// `[[watch]] path` resolves through a link onto a name that is not UTF-8, which no watched path
+    /// holds.
     NonUtf8Path,
     /// `actions = []` — at least one entry required.
     EmptyActions,
@@ -72,9 +69,8 @@ pub enum IssueKind {
     /// contains `@`, which the engine reserves for the `<template_name>@<matched_path>` shape of
     /// minted Subs. Distinct from [`Self::EmptyName`] (empty name) and [`Self::DuplicateName`].
     InvalidName,
-    /// `path` of a dynamic `[[watch]]` failed `PatternSpec::parse` — any of `**`, `.`/`..`, empty
-    /// segment, non-absolute, or a malformed glob segment. Detail carries the rendered
-    /// [`specter_core::PatternError`] message.
+    /// `path` of a dynamic `[[watch]]` failed `PatternSpec::parse`; the detail carries the
+    /// [`specter_core::PatternError`] it says.
     InvalidPattern,
     /// `actions[i].timeout` is set on an action variant that doesn't support a top-level timeout.
     /// Only `exec` accepts it: `pipe` stages and a conditional's predicate each set their own, not

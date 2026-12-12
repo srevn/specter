@@ -222,7 +222,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         panic!("a glob path is a dynamic target");
     };
     assert_eq!(
-        pattern.literal_prefix_path(),
+        pattern.prefix.as_path(),
         target,
         "the dynamic pattern's literal prefix resolves to the link target",
     );

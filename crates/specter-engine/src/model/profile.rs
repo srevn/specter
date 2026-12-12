@@ -2071,7 +2071,7 @@ mod tests {
     fn unannounced_dispatches_on_scan_shape() {
         let resource = ResourceId::default();
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
-        let chain = Profile::new(resource, ProfileIdentity::discovery(Arc::new(pattern)), None);
+        let chain = Profile::new(resource, ProfileIdentity::discovery(pattern.chain), None);
         assert_eq!(
             chain.unannounced(),
             ClassSet::EMPTY,
@@ -2648,10 +2648,10 @@ mod tests {
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
-        let pattern = Arc::new(PatternSpec::parse("/srv/*/log").expect("test pattern parses"));
+        let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
         let subtree = || make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         let chain =
-            || Profile::new(resource, ProfileIdentity::discovery(Arc::clone(&pattern)), None);
+            || Profile::new(resource, ProfileIdentity::discovery(Arc::clone(&pattern.chain)), None);
         let asked = || PreFireBurst {
             opened: Some(WindowOpening {
                 at: Instant::now(),

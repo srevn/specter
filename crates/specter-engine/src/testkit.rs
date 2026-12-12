@@ -30,7 +30,6 @@ use specter_core::{
     SubParameters, SubtreeScan, WatchFailure,
 };
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Debounce window every fixture uses.
@@ -79,9 +78,7 @@ pub fn anchor_request(name: &str, anchor: impl Into<PathBuf>) -> SubAttachReques
 pub fn discovery_request(name: &str, pattern: &str) -> SubAttachRequest {
     SubAttachRequest {
         name: name.into(),
-        target: SubAttachTarget::Pattern(Arc::new(
-            PatternSpec::parse(pattern).expect("valid test pattern"),
-        )),
+        target: SubAttachTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,

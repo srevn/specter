@@ -441,10 +441,10 @@ mod tests {
 
         let diff = diff(&old, &new);
         assert_eq!(diff.modified_identity.len(), 1);
-        let SubAttachTarget::Pattern(spec) = &diff.modified_identity[0].target else {
+        let SubAttachTarget::Pattern(pattern) = &diff.modified_identity[0].target else {
             panic!("a dynamic watch's request is addressed to its pattern");
         };
-        assert_eq!(spec.source(), "/srv/log/*.json");
+        assert_eq!(pattern.chain.source(), "*.json");
     }
 
     /// A `settle`-only change on a dynamic watch lands in `modified_parameters`: it debounces the
@@ -479,8 +479,8 @@ mod tests {
         assert_eq!(diff.modified_identity[0].name, "logs");
     }
 
-    /// Identical dynamic blocks yield no diff — `PatternSpec` equality routes through `source`, so
-    /// re-parsing the same TOML is diff-invisible.
+    /// Identical dynamic blocks yield no diff: two parses of one pattern are equal, so re-parsing
+    /// the same TOML is diff-invisible.
     #[test]
     fn discovery_identical_configs_yield_empty_diff() {
         let blocks = [dynamic_block("logs", "/srv/log/*", "echo")];

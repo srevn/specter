@@ -7,11 +7,11 @@
 //! and folds beside it — the fold-completeness ratchet.
 //!
 //! An identity is built from either shape of scan: [`ProfileIdentity::new`] from a subtree scan,
-//! the identity of a Profile that fires, and [`ProfileIdentity::discovery`] from a pattern alone,
-//! whose mask and ceiling it fixes.
+//! the identity of a Profile that fires, and [`ProfileIdentity::discovery`] from a pattern's chain
+//! alone, whose mask and ceiling it fixes.
 
 use specter_core::hash::hasher;
-use specter_core::{ClassSet, PatternSpec, ScanConfig, SubtreeScan};
+use specter_core::{ClassSet, MatchChain, ScanConfig, SubtreeScan};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,13 +56,13 @@ impl ProfileIdentity {
         Self::seal(ScanConfig::Subtree(scan), max_settle, events)
     }
 
-    /// The identity of the Profile that walks `pattern`'s chain: its mask is the chain's witness
-    /// classes and its ceiling the discovery pair's, so one pattern is one Profile whatever the
+    /// The identity of the Profile that walks `chain`: its mask is the chain's witness classes and
+    /// its ceiling the discovery pair's, so one chain is one Profile at an anchor whatever the
     /// watches over it say, and settle-window silence witnesses its match set.
     #[must_use]
-    pub(crate) fn discovery(pattern: Arc<PatternSpec>) -> Self {
+    pub(crate) fn discovery(chain: Arc<MatchChain>) -> Self {
         Self::seal(
-            ScanConfig::MatchChain(pattern),
+            ScanConfig::MatchChain(chain),
             DISCOVERY_MAX_SETTLE,
             ClassSet::MEMBERSHIP_CHANGES,
         )
@@ -120,12 +120,13 @@ impl ProfileIdentity {
 #[cfg(test)]
 mod tests {
     use super::ProfileIdentity;
-    use specter_core::{ClassSet, PatternSpec, ScanConfig, SubtreeScan};
+    use specter_core::{ClassSet, MatchChain, PatternSpec, ScanConfig, SubtreeScan};
     use std::sync::Arc;
     use std::time::Duration;
 
-    fn pattern(source: &str) -> Arc<PatternSpec> {
-        Arc::new(PatternSpec::parse(source).expect("test pattern parses"))
+    /// The chain `pattern` matches below its prefix.
+    fn chain(pattern: &str) -> Arc<MatchChain> {
+        PatternSpec::parse(pattern).expect("test pattern parses").chain
     }
 
     const SETTLE: Duration = Duration::from_secs(6);
@@ -205,17 +206,17 @@ mod tests {
         );
     }
 
-    /// A chain's identity is its pattern alone: STRUCTURE, the classes that witness a match set,
-    /// under the discovery ceiling. Two parses of one pattern are one Profile.
+    /// A chain's identity is the chain alone: STRUCTURE, the classes that witness a match set, under
+    /// the discovery ceiling. Two parses of one chain are one Profile.
     #[test]
-    fn discovery_identity_is_the_pattern_under_its_own_mask_and_ceiling() {
-        let identity = ProfileIdentity::discovery(pattern("/srv/*/log"));
-        assert_eq!(identity.config(), &ScanConfig::MatchChain(pattern("/srv/*/log")));
+    fn discovery_identity_is_the_chain_under_its_own_mask_and_ceiling() {
+        let identity = ProfileIdentity::discovery(chain("/srv/*/log"));
+        assert_eq!(identity.config(), &ScanConfig::MatchChain(chain("/srv/*/log")));
         assert_eq!(identity.events(), ClassSet::STRUCTURE);
         assert_eq!(identity.max_settle(), Duration::from_secs(2));
         assert_eq!(
             identity.config_hash(),
-            ProfileIdentity::discovery(pattern("/srv/*/log")).config_hash(),
+            ProfileIdentity::discovery(chain("/srv/*/log")).config_hash(),
         );
     }
 
