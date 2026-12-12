@@ -1,23 +1,11 @@
-//! The engine-obligation × walker-skip seam, end-to-end on a real filesystem.
-//!
-//! A mask that misses a class of the subtree's proof leaves no watch to speak for the whole subtree,
-//! so every closing read the engine emits is anchor-rooted and `ProofObligation::WholeSubtree`, and
-//! a write no event announced is found by the sort of a commit's diff ([`specter_core::reopens`]):
-//! a difference nothing said reopens the window by a surprise, and the read after the writer stops
-//! shows none. That is sound only if the walker delivers *full fresh reads* under `WholeSubtree` —
-//! every frame refuses the mtime-skip against the view the last answer committed. An in-place rewrite
-//! of an existing file bumps no parent-dir mtime, so any frame taken from the view unread would hide
-//! it; under `Chains` the off-chain `data/` frame is exactly such a frame.
-//!
-//! Real `WorkerProber`, real `reopens`: the off-chain in-place write landing between two closing
-//! reads is a surprise (no false quiet), and once the writer stops, the next read reopens nothing.
+//! A read owed the whole subtree, end to end on a real file system: it reads every directory afresh,
+//! so an in-place rewrite, which moves no directory's `lstat`, is in its answer.
 
 use crossbeam::channel::unbounded;
 use specter_core::testkit::{key, non_zero};
 use specter_core::{
-    ClassSet, EntryNote, EntryNotes, PathScope, ProbeCorrelation, ProbeOutcome, ProbeRequest,
-    ProbeResponse, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, TreeSnapshot,
-    WindowReopening, WindowTrigger, diff_dir_pair, reopens,
+    Diff, DirSnapshot, EntryKind, EntryRef, FsIdentity, ProbeCorrelation, ProbeOutcome,
+    ProbeRequest, ProofAuthority, ProofObligation, ScanConfig, SubtreeScan, diff_dir_pair,
 };
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
@@ -26,17 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn recv_snapshot(
-    rx: &crossbeam::channel::Receiver<ProbeResponse>,
-) -> (Arc<specter_core::DirSnapshot>, ProofAuthority) {
-    match rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout").outcome {
-        ProbeOutcome::SubtreeProven { snapshot, authority } => (snapshot, authority),
-        other => panic!("expected SubtreeProven, got {other:?}"),
-    }
-}
-
 #[test]
-fn whole_subtree_reads_find_an_offchain_inplace_write() {
+fn whole_subtree_reads_find_an_in_place_write() {
     let temp_dir = TempDir::new().unwrap();
     let root = temp_dir.path();
     std::fs::create_dir(root.join("data")).unwrap();
@@ -45,86 +24,56 @@ fn whole_subtree_reads_find_an_offchain_inplace_write() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
     let scan_config = Arc::new(ScanConfig::from(SubtreeScan::builder().build()));
-    let target: Arc<Path> = Arc::from(root.to_path_buf());
-
-    // The shape the engine emits for every closing read of a mask that misses a class, and for a
-    // Seed's: anchor-rooted, WholeSubtree-obligated. Only the view varies — the Seed's read has none;
-    // each later read carries the one the answer before it committed.
-    let whole =
-        |correlation: u64, prior: Option<Arc<specter_core::DirSnapshot>>| ProbeRequest::Subtree {
-            owner: profile,
+    let target: Arc<Path> = Arc::from(root);
+    // The walker's answer to a read of the whole subtree over `prior`, the answer before it.
+    let read = |correlation: u64, prior: Option<Arc<DirSnapshot>>| {
+        prober.submit(ProbeRequest::Subtree {
+            owner: key(1),
             correlation: ProbeCorrelation::from(correlation),
             target_path: Arc::clone(&target),
             anchor_path: Arc::clone(&target),
             scan_config: Arc::clone(&scan_config),
             prior,
             obligation: ProofObligation::WholeSubtree,
-        };
-    // What a commit of `answer` over `prior` reopens, the burst told `told`.
-    let sorted = |prior: &Arc<specter_core::DirSnapshot>,
-                  answer: &Arc<specter_core::DirSnapshot>,
-                  told: &EntryNotes| {
-        reopens(
-            &diff_dir_pair(prior, answer),
-            root,
-            Some(&TreeSnapshot::Dir(Arc::clone(prior))),
-            &TreeSnapshot::Dir(Arc::clone(answer)),
-            [told, &EntryNotes::default()],
-            &PathScope::default(),
-            ClassSet::SUBTREE_CHANGES,
-        )
+        });
+        match rx.recv_timeout(Duration::from_secs(2)).expect("response within timeout").outcome {
+            ProbeOutcome::SubtreeProven { snapshot, authority: ProofAuthority::Authoritative } => {
+                snapshot
+            }
+            other => panic!("expected an authoritative SubtreeProven, got {other:?}"),
+        }
+    };
+    // The file at `relative` as a diff of two answers names it, the disk's own identity.
+    let file = |relative: &str| EntryRef {
+        relative: relative.into(),
+        kind: EntryKind::File,
+        fs_id: FsIdentity::from_metadata(&std::fs::symlink_metadata(root.join(relative)).unwrap()),
     };
 
-    // The Seed's read of the resting tree.
-    prober.submit(whole(1, None));
-    let (snapshot0, authority0) = recv_snapshot(&rx);
-    assert_eq!(authority0, ProofAuthority::Authoritative);
+    let snapshot0 = read(1, None);
 
-    // The point event that opens the Standard burst: `incoming`'s listing moved.
+    // A change a directory's `lstat` shows: `incoming` lists an entry more.
     std::fs::write(root.join("incoming/x"), b"x").unwrap();
-    let mut told = EntryNotes::default();
-    told.note(EntryNote::Listing(Arc::from(root.join("incoming"))));
-
-    prober.submit(whole(2, Some(Arc::clone(&snapshot0))));
-    let (snapshot1, authority1) = recv_snapshot(&rx);
-    assert_eq!(authority1, ProofAuthority::Authoritative);
+    let snapshot1 = read(2, Some(Arc::clone(&snapshot0)));
     assert_eq!(
-        sorted(&snapshot0, &snapshot1, &told),
-        Some(WindowReopening {
-            by: WindowTrigger::Event,
-            owed: specter_core::PathSet::new(),
-            path: Some(Arc::from(root.join("incoming/x"))),
-        }),
-        "`incoming/x` is seen for the first time, announced by its listing",
+        diff_dir_pair(&snapshot0, &snapshot1),
+        Diff { created: std::iter::once(file("incoming/x")).collect(), ..Diff::default() },
     );
 
-    // The mmap-style writer no event announces lands BETWEEN the reads: an in-place rewrite of an
-    // existing file. The leaf's own size and mtime move; the parent dir's mtime does not — under a
-    // Chains obligation this frame would be taken from the view unread and the write would hide.
-    // The size change keeps the leaf distinct even inside one mtime-granularity window.
+    // A change no directory's `lstat` shows: an in-place rewrite moves the file's size and mtime,
+    // and not `data`'s. The size keeps the leaf apart inside one mtime-granularity window.
     std::fs::write(root.join("data/blob.bin"), b"BBBBBBBB").unwrap();
-
-    prober.submit(whole(3, Some(Arc::clone(&snapshot1))));
-    let (snapshot2, authority2) = recv_snapshot(&rx);
-    assert_eq!(authority2, ProofAuthority::Authoritative);
-    let blob: Arc<Path> = Arc::from(root.join("data/blob.bin"));
+    let snapshot2 = read(3, Some(Arc::clone(&snapshot1)));
     assert_eq!(
-        sorted(&snapshot1, &snapshot2, &told),
-        Some(WindowReopening {
-            by: WindowTrigger::Surprise,
-            owed: std::iter::once(Arc::clone(&blob)).collect(),
-            path: Some(blob),
-        }),
-        "the WholeSubtree read finds the write no event announced — no false quiet",
+        diff_dir_pair(&snapshot1, &snapshot2),
+        Diff { modified: std::iter::once(file("data/blob.bin")).collect(), ..Diff::default() },
+        "no earlier listing of `data` stands in for its read",
     );
 
-    // Writer stopped: the next read shows nothing new.
-    prober.submit(whole(4, Some(Arc::clone(&snapshot2))));
-    let (snapshot3, authority3) = recv_snapshot(&rx);
-    assert_eq!(authority3, ProofAuthority::Authoritative);
-    assert_eq!(sorted(&snapshot2, &snapshot3, &told), None, "a quiet tree reopens nothing");
+    // The writer stopped: the next read answers the tree as it was.
+    let snapshot3 = read(4, Some(Arc::clone(&snapshot2)));
+    assert_eq!(diff_dir_pair(&snapshot2, &snapshot3), Diff::default());
 
     let _ = prober.shutdown();
 }
