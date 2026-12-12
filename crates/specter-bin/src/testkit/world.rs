@@ -585,10 +585,7 @@ impl World {
     }
 
     fn probe_op(&mut self, op: ProbeOp, notes: &mut Vec<String>) {
-        let owner = match &op {
-            ProbeOp::Probe { request } => request.owner(),
-            ProbeOp::Cancel { owner } => *owner,
-        };
+        let owner = op.owner();
         // An unread walk is the prober's to skip: a cancel clears its owner's expectation, and a
         // newer walk for the owner displaces it.
         for walk in self.unread.extract_if(.., |walk| walk.owner == owner) {
