@@ -126,14 +126,14 @@ fn classify_chain(
 /// It is not cached into a per-Profile `parent_profile` edge: a refcount keyed on a recomputable
 /// derivation cannot be kept balanced across mid-burst topology moves. The derivation stands alone:
 /// [`chain_reaches`] climbs it hop-by-hop and [`has_holding_descendant`] evaluates the reconfirm
-/// predicate fresh from it. `pub(crate)` — engine-internal; no cross-crate consumer.
+/// predicate fresh from it.
 ///
-/// Each `child → result` step is a strict Resource-ancestor move (the ascent starts at
-/// `child.resource`'s parent, and the same-Resource co-anchor case is excluded), so iterating it
-/// ([`chain_reaches`]) terminates structurally — a cycle is unrepresentable, with no self-edge
-/// assertion needed.
+/// Each `child → result` step is a strict Resource-ancestor move: the ascent starts at
+/// `child.resource`'s parent, so neither `child` nor a Profile co-anchored with it is a candidate,
+/// and iterating it ([`chain_reaches`]) terminates structurally — a cycle is unrepresentable, with
+/// no self-edge assertion needed.
 #[must_use]
-pub(crate) fn nearest_covering_ancestor(
+fn nearest_covering_ancestor(
     tree: &Tree, profiles: &ProfileMap, child: ProfileId, scratch: &mut ScanPath,
 ) -> Option<ProfileId> {
     let anchor = profiles.get(child)?.resource();
@@ -148,7 +148,6 @@ pub(crate) fn nearest_covering_ancestor(
         segments.push(tree.name(current)?);
         let nearest = tree
             .profiles(parent)
-            .filter(|&id| id != child)
             .filter(|&id| {
                 profiles.get(id).is_some_and(|profile| {
                     !matches!(
@@ -575,8 +574,9 @@ mod tests {
         }
 
         #[test]
-        fn excludes_self() {
-            // Two co-located Profiles at the anchor; resolution for one must not return itself.
+        fn co_anchors_are_not_each_others_ancestor() {
+            // Two Profiles co-anchored at one slot: the ascent starts above it, so neither resolves
+            // to the other.
             let mut tree = Tree::new();
             let mut profiles = ProfileMap::new();
             let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
