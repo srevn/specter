@@ -466,8 +466,8 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
         EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-        ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubId,
-        SubParameters, SubRef, TreeSnapshot, WatchFailure, WatchOutcome,
+        ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubId, SubParameters,
+        SubRef, TreeSnapshot, WatchFailure, WatchOutcome,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request, probe_response};
     use specter_engine::{Engine, Input, StepOutput, Watch, WatchReaction};
@@ -647,7 +647,6 @@ settle    = "50ms"
 
     /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
     fn request(name: &str, anchor: &str) -> SubAttachRequest {
-        let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
         SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
     }
 

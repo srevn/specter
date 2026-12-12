@@ -4,21 +4,15 @@
 //! Seed its anchor's arrival opens runs where a look saw the anchor absent first, and pins where
 //! every look found its segment at once.
 
-use super::path;
+use super::{path, request};
 use specter_core::{
     ClassSet, Departure, DescentEntry, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
     EntryKind, ForcedWindow, FsEvent, ProbeFailure, ProbeOutcome, ProbeRequest, StateLabel,
-    SubAttachAnchor, SubAttachRequest, UnwatchableKind, WatchState, WindowAccount, WindowTrigger,
+    UnwatchableKind, WatchState, WindowAccount, WindowTrigger,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS};
 use specter_engine::{Input, WatchReaction};
-use std::path::{Path, PathBuf};
-
-/// The fixtures' watch `name` on `anchor`, hearing `events`.
-fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
-    SubAttachRequest { events, ..anchor_request(name, anchor) }
-}
+use std::path::Path;
 
 /// A file that appears after its watch attached is witnessed: the descent's look found it absent,
 /// and the look its parent's change sends finds it, so the Seed born there owes its appearance a

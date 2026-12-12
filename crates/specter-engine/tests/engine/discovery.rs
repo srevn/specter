@@ -3,14 +3,13 @@
 //! appearance where the match came under watch, and reaps each one a listing says is gone. A match's
 //! watch runs as any watch does; it outlives its match's loss, which its own descent recovers.
 
-use super::{detached, path, undischarged};
+use super::{detached, path, request, undischarged};
 use specter_core::testkit::{empty_program, target_path};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
     ProfileId, ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateLabel,
-    SubAttachAnchor, SubAttachRequest, SubId, SubRef, SubtreeScan, TreeSnapshot, UnwatchableKind,
-    WatchState,
+    SubAttachRequest, SubId, SubRef, SubtreeScan, TreeSnapshot, UnwatchableKind, WatchState,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, anchor_request, discovery_request,
@@ -957,8 +956,7 @@ fn a_file_appearing_onto_a_running_watch_is_noted_as_a_file() {
     harness.advance(Duration::ZERO);
     harness.read("disc");
     // An operator's watch on `o` runs on a write before the dynamic watch's burst closes.
-    let anchor = SubAttachAnchor::Path(PathBuf::from("/data/o"));
-    harness.attach(watch(anchor_request("operator", anchor)));
+    harness.attach(watch(anchor_request("operator", "/data/o")));
     harness.read("operator");
     harness.disk_mut().write("/data/o", 5);
     harness.inject("/data/o", FsEvent::Changed(ClassSet::CONTENT));
@@ -987,8 +985,7 @@ fn a_file_appearing_onto_a_running_watch_is_noted_as_a_file() {
 #[test]
 fn mid_burst_discovery_descendant_does_not_drain_covering_watch() {
     let mut harness = Harness::new(["/srv/apps/a/log/"]);
-    let outer = SubAttachAnchor::Path(PathBuf::from("/srv"));
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", outer) });
+    harness.attach(request("outer", "/srv", DEFAULT_EVENTS));
     harness.read("outer");
     harness.attach(discovery_request("disc", "/srv/apps/*/log"));
     harness.read("disc");
@@ -1014,8 +1011,7 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_watch() {
 #[test]
 fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let mut harness = Harness::new(["/srv/apps/a/log/"]);
-    let outer = SubAttachAnchor::Path(PathBuf::from("/srv"));
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", outer) });
+    harness.attach(request("outer", "/srv", DEFAULT_EVENTS));
     harness.read("outer");
     // The matches hear their tree's listings, so a change in one wakes it.
     let template =
@@ -1249,8 +1245,7 @@ fn a_mixed_tree_at_a_match_survives_its_loss_without_remint() {
     harness.read("disc@/data/x");
     let match_watch = harness.watch("disc@/data/x").id();
     // The identity `discovery_request` mints under.
-    let anchor = SubAttachAnchor::Path(PathBuf::from("/data/x"));
-    harness.attach(anchor_request("co-resident", anchor));
+    harness.attach(anchor_request("co-resident", "/data/x"));
     let tree = harness.watch("disc@/data/x").profile();
     assert_eq!(harness.watch("co-resident").profile(), tree, "premise: it joins the match's tree");
 
@@ -1406,8 +1401,7 @@ fn descent_vanish_preserves_co_resident_discovery_watch() {
     let mut harness = Harness::new(["/data/"]);
     harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
-    let anchor = SubAttachAnchor::Path(PathBuf::from("/data/missing/deep"));
-    harness.step(Input::AttachSub(anchor_request("deep", anchor)));
+    harness.step(Input::AttachSub(anchor_request("deep", "/data/missing/deep")));
     // Its descent starts at the dynamic watch's anchor, the deepest of its path the engine holds.
     let looking =
         WatchState::Pending { awaits: "missing".into(), under: path("/data"), unwatchable: None };

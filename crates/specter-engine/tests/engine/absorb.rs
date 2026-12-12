@@ -2,20 +2,19 @@
 //! view taken as the baseline, said and counted — once for a window of no duration and until it
 //! lapses for one of a duration; a burst that would run nothing leaves it standing.
 
+use super::request;
 use specter_core::{
     AbsorbMode, AbsorbWindow, Baseline, ClassSet, Diagnostic, EffectCompletion, EffectOutcome,
-    FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest,
+    FsEvent, StateLabel,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use specter_engine::{Input, StepOutput, WatchReaction};
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// `w` on `/w`, hearing its tree's listings and its files' content, at rest.
 fn watching() -> Harness {
     let mut harness = Harness::new(["/w/"]);
-    let anchor = SubAttachAnchor::Path(PathBuf::from("/w"));
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     harness
 }

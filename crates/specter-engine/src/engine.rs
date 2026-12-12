@@ -911,7 +911,6 @@ mod tests {
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
         SubAttachAnchor, SubAttachRequest, SubId, SubRegistryDiff, TimerKind,
     };
-    use std::path::PathBuf;
     use std::time::Instant;
 
     // Compile-time `Send + Sync` check on `Engine`. The bin loop parks `Engine` on its own thread;
@@ -973,12 +972,11 @@ mod tests {
     #[test]
     fn step_output_is_sorted() {
         let mut harness = Harness::new(["/root/a/", "/root/b/"]);
-        let anchor = |path: &str| SubAttachAnchor::Path(PathBuf::from(path));
-        harness.attach(anchor_request("inner", anchor("/root/b")));
+        harness.attach(anchor_request("inner", "/root/b"));
         harness.read("inner");
         harness.attach(SubAttachRequest {
             events: DEFAULT_EVENTS,
-            ..anchor_request("outer", anchor("/root"))
+            ..anchor_request("outer", "/root")
         });
         let seed = harness.request("outer").clone();
         let outcome = harness.disk().probe(&seed);
@@ -1004,8 +1002,7 @@ mod tests {
     #[test]
     fn the_heap_is_read_past_the_timers_no_burst_holds() {
         let mut harness = Harness::new(["/w/a"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/w"));
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         let stale = harness.now() + MAX_SETTLE;
         harness.read("w");
         harness.advance(SETTLE);
@@ -1046,7 +1043,8 @@ mod tests {
         // `slotmap::new_key_type!` never mints the default key, so `ResourceId::default()` is
         // permanently stale.
         let stale = ResourceId::default();
-        let request = crate::testkit::anchor_request("stale", SubAttachAnchor::Resource(stale));
+        let target = SubAttachTarget::At(SubAttachAnchor::Resource(stale));
+        let request = SubAttachRequest { target, ..anchor_request("stale", "/") };
         let out = engine.step(Input::AttachSub(request), Instant::now());
 
         assert_eq!(engine.tree.len(), pre_tree_len, "no Tree slots created");

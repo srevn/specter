@@ -1,8 +1,8 @@
 //! A cold Seed pins its baseline on its first read, even on a structure-only mask.
 
-use specter_core::{Baseline, ClassSet, SubAttachAnchor, SubAttachRequest, WatchState};
-use specter_engine::testkit::{Harness, anchor_request};
-use std::path::PathBuf;
+use super::request;
+use specter_core::{Baseline, ClassSet, WatchState};
+use specter_engine::testkit::Harness;
 
 /// The cold-Seed bypass — the cold-attach latency win preserved on the worst-case mask. A
 /// `STRUCTURE`-only watch leaves `content` unannounced, so every closing read of a burst on it reads
@@ -12,11 +12,7 @@ use std::path::PathBuf;
 #[test]
 fn cold_seed_on_structure_only_pins_on_one_read() {
     let mut harness = Harness::new(["/src/a"]);
-    let anchor = SubAttachAnchor::Path(PathBuf::from("/src"));
-    harness.attach(SubAttachRequest {
-        events: ClassSet::STRUCTURE,
-        ..anchor_request("build", anchor)
-    });
+    harness.attach(request("build", "/src", ClassSet::STRUCTURE));
     assert_eq!(
         harness.watch("build").unwatched().unannounced,
         ClassSet::CONTENT,

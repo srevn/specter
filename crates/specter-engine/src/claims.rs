@@ -286,9 +286,8 @@ mod tests {
     use crate::watch::WatchOp;
     use specter_core::{
         AnchorClaim, Baseline, ClassSet, Profile, ProfileId, Resource, ResourceId, ResourceKind,
-        SubAttachAnchor, SubAttachRequest,
+        SubAttachRequest,
     };
-    use std::path::PathBuf;
     use std::time::Duration;
 
     /// `watch` on `/var/log`, hearing `events`, at rest over its one directory `nested`, the engine
@@ -298,8 +297,7 @@ mod tests {
         events: ClassSet,
     ) -> (Engine, ProfileId, ResourceId, ResourceId, ResourceId) {
         let mut harness = Harness::new(["/var/log/nested/"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/var/log"));
-        harness.attach(SubAttachRequest { events, ..anchor_request("watch", anchor) });
+        harness.attach(SubAttachRequest { events, ..anchor_request("watch", "/var/log") });
         harness.read("watch");
         let profile = harness.watch("watch").profile();
         let engine = harness.into_engine();
@@ -450,11 +448,10 @@ mod tests {
         let mut harness = Harness::new(["/src/"]);
         // Q's bound gives it a Profile of its own on the same anchor.
         for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-            let anchor = SubAttachAnchor::Path(PathBuf::from("/src"));
             harness.attach(SubAttachRequest {
                 events: ClassSet::CONTENT,
                 max_settle,
-                ..anchor_request(name, anchor)
+                ..anchor_request(name, "/src")
             });
             harness.read(name);
         }
@@ -497,8 +494,7 @@ mod tests {
     #[should_panic(expected = "ProbeSlot dropped while armed")]
     fn release_descent_prefix_claim_without_cancel_trips_probeslot_drop() {
         let mut harness = Harness::new(["/foo/"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/foo/bar"));
-        harness.step(Input::AttachSub(anchor_request("guard", anchor)));
+        harness.step(Input::AttachSub(anchor_request("guard", "/foo/bar")));
         // `/` lists `foo`: the descent's look at `/foo` in flight.
         harness.read("guard");
         let profile = harness.watch("guard").profile();

@@ -522,10 +522,7 @@ mod tests {
     use super::{DescentOutcome, ProbeOp, ProofOutcome, WalkerContractViolation};
     use crate::testkit::{Harness, anchor_request};
     use specter_core::testkit::{dir_snapshot, file_leaf};
-    use specter_core::{
-        EntryKind, ProbeFailure, ProbeOutcome, ProfileId, ProofAuthority, SubAttachAnchor,
-    };
-    use std::path::PathBuf;
+    use specter_core::{EntryKind, ProbeFailure, ProbeOutcome, ProfileId, ProofAuthority};
 
     /// The proof-route parse (`Verifying` / `Rebasing`) accepts the four quiescence shapes one-to-one
     /// and rejects the structural `SegmentObserved` — the single walker-contract violation the typed
@@ -595,7 +592,7 @@ mod tests {
     fn cancel_all_probes_returns_sealed_output() {
         let mut harness = Harness::new(["/src/", "/dist/"]);
         for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
-            harness.attach(anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor))));
+            harness.attach(anchor_request(name, anchor));
         }
         let profiles =
             [harness.watch("build_src").profile(), harness.watch("build_dist").profile()];

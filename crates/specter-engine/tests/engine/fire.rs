@@ -8,21 +8,20 @@ use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure,
     ProbeOutcome, ProbeRequest, ReapTrigger, Rename, ResourceKind, RunEnd, Sample, ScopeAccount,
-    SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
-    TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
+    SpawnSpec, StateLabel, SubAttachRequest, SubParameters, SubRef, Termination, TreeSnapshot,
+    WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
 };
 use specter_engine::{Input, StepOutput, WatchReaction};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
     SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 

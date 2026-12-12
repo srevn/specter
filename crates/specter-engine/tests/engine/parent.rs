@@ -2,15 +2,9 @@
 //! anchor's own removal or rename is heard, whatever the watch's mask, and any other change there
 //! reaches no watch; one watch for every watch under it.
 
-use specter_core::{ClassSet, Diagnostic, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest};
+use specter_core::{ClassSet, Diagnostic, FsEvent, StateLabel};
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, NO_EVENTS, anchor_request};
-use std::path::PathBuf;
-
-/// The fixtures' watch `name` on `anchor`.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
-}
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
 /// nothing, and lets both go when it detaches. The watch its descent held on `/p` is the parent's
@@ -18,7 +12,7 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 #[test]
 fn a_watch_watches_its_anchors_parent_until_it_detaches() {
     let mut harness = Harness::new(["/p/src/"]);
-    harness.attach(request("watch", "/p/src"));
+    harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
     let watcher = harness.watcher();
     assert_eq!(watcher.asks(), ["/", "/p", "/p/src"], "each asked for once");
@@ -35,7 +29,7 @@ fn a_watch_watches_its_anchors_parent_until_it_detaches() {
 #[test]
 fn an_entry_made_beside_the_anchor_reaches_no_watch() {
     let mut harness = Harness::new(["/p/src/"]);
-    harness.attach(request("watch", "/p/src"));
+    harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
     harness.disk_mut().create("/p/other/");
 
@@ -62,7 +56,7 @@ fn an_entry_made_beside_the_anchor_reaches_no_watch() {
 #[test]
 fn a_watch_on_the_root_watches_no_parent() {
     let mut harness = Harness::new([]);
-    harness.attach(request("watch", "/"));
+    harness.attach(anchor_request("watch", "/"));
     harness.read("watch");
 
     assert_eq!(harness.watcher().held(), ["/"]);
@@ -75,7 +69,7 @@ fn a_watch_on_the_root_watches_no_parent() {
 fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
     let mut harness = Harness::new(["/p/a/", "/p/b/"]);
     for name in ["a", "b"] {
-        harness.attach(request(name, &format!("/p/{name}")));
+        harness.attach(anchor_request(name, format!("/p/{name}")));
         harness.read(name);
     }
     let asked = harness.watcher().asks().len();
@@ -94,7 +88,7 @@ fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
 fn a_parents_own_watch_narrows_back_when_the_watch_under_it_detaches() {
     let mut harness = Harness::new(["/p/src/"]);
     for (name, anchor) in [("outer", "/p"), ("inner", "/p/src")] {
-        harness.attach(request(name, anchor));
+        harness.attach(anchor_request(name, anchor));
         harness.read(name);
     }
     assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE));

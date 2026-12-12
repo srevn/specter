@@ -3,26 +3,18 @@
 //! where what returned differs from the baseline the loss kept. A read rooted below the anchor that
 //! finds its root gone or denied loses nothing.
 
-use super::{path, unreadable};
+use super::{path, request, unreadable};
 use specter_core::testkit::target_path;
 use specter_core::{
     Baseline, ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateLabel, SubAttachAnchor,
-    SubAttachRequest, TreeSnapshot, WatchState,
+    ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateLabel, TreeSnapshot,
+    WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, anchor_request, probe_response,
-};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, probe_response};
 use std::path::{Path, PathBuf};
 use std::slice;
 use std::time::Duration;
-
-/// The fixtures' watch `name` on `anchor`, hearing `events`.
-fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
-    SubAttachRequest { events, ..anchor_request(name, anchor) }
-}
 
 /// An anchor whose own watch finds nothing at its name is lost, whether its Seed has read or not:
 /// its claim would otherwise rest on no watch. Here the look that found it is answered as the disk

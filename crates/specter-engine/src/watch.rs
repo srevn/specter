@@ -554,10 +554,10 @@ mod tests {
     use specter_core::{
         ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
         EntryStat, FS_ROOT_SEGMENT, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource,
-        ResourceId, ResourceRole, Stamp, StateLabel, SubAttachAnchor, SubAttachRequest, Tree,
-        TreeSnapshot, WatchOutcome,
+        ResourceId, ResourceRole, Stamp, StateLabel, SubAttachRequest, Tree, TreeSnapshot,
+        WatchOutcome,
     };
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// A regular file's stat, as the fixtures' leaves are read: size `size`, mtime the epoch.
@@ -574,11 +574,6 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(secs),
             FsIdentity::synthetic(inode, 0),
         ))
-    }
-
-    /// The fixtures' watch `name` on `anchor`.
-    fn request(name: &str, anchor: &str) -> SubAttachRequest {
-        anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
     }
 
     fn label(engine: &Engine, profile: ProfileId) -> StateLabel {
@@ -637,7 +632,7 @@ mod tests {
     #[test]
     fn a_placed_watch_compares_a_file_anchors_own_read() {
         let mut harness = Harness::new(["/w/f"]);
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("f", "/w/f") });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("f", "/w/f") });
         harness.read("f");
         let (profile, now) = (harness.watch("f").profile(), harness.now());
         let mut engine = harness.into_engine();
@@ -674,10 +669,10 @@ mod tests {
     fn a_placed_watch_has_what_waits_at_its_slot_look_again_but_the_asker() {
         let mut harness = Harness::new(["/q/a/"]);
         harness.refuse_next("/q/a", PRESSURE);
-        harness.attach(request("parked", "/q/a"));
+        harness.attach(anchor_request("parked", "/q/a"));
         assert_eq!(harness.watch("parked").label(), StateLabel::Parked);
         // The park's descent kinded `/q`: the asker's begins there, its look in flight.
-        harness.step(Input::AttachSub(request("asker", "/q/b/c")));
+        harness.step(Input::AttachSub(anchor_request("asker", "/q/b/c")));
         let (parked, asker) = (harness.watch("parked").profile(), harness.watch("asker").profile());
         let now = harness.now();
         let mut engine = harness.into_engine();
@@ -707,7 +702,7 @@ mod tests {
     #[test]
     fn a_refusal_at_a_slot_no_claim_holds_is_said_and_moves_nothing() {
         let mut harness = Harness::new(["/p/w/"]);
-        harness.attach(request("w", "/p/w"));
+        harness.attach(anchor_request("w", "/p/w"));
         harness.read("w");
         let (profile, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();
@@ -786,7 +781,7 @@ mod tests {
         #[test]
         fn the_round_ends_where_no_watch_finds_anything() {
             let mut harness = Harness::new(["/x/y/"]);
-            harness.attach(request("a", "/x/y/a"));
+            harness.attach(anchor_request("a", "/x/y/a"));
             let (profile, now) = (harness.watch("a").profile(), harness.now());
             let mut engine = harness.into_engine();
             let y =
@@ -811,7 +806,7 @@ mod tests {
             let mut harness = Harness::new(["/w/a/"]);
             harness.step(Input::AttachSub(SubAttachRequest {
                 events: DEFAULT_EVENTS,
-                ..request("a", "/w/a")
+                ..anchor_request("a", "/w/a")
             }));
             // `/` lists `w`: the descent's look at `/w` in flight.
             harness.read("a");

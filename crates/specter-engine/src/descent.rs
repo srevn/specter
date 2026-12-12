@@ -739,16 +739,14 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::testkit::{Harness, anchor_request};
-    use specter_core::{Profile, ProfileId, Resource, ResourceKind, SubAttachAnchor};
-    use std::path::PathBuf;
+    use specter_core::{Profile, ProfileId, Resource, ResourceKind};
 
     /// The terminus caches the anchor's kind from the entry its look found, on the anchor's slot
     /// and on the Profile, whose next read's shape it decides: a file found is stat'ed, never walked.
     #[test]
     fn descent_materialization_caches_profile_kind() {
         let mut harness = Harness::new(["/foo/bar"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/foo/bar"));
-        harness.step(Input::AttachSub(anchor_request("guard", anchor)));
+        harness.step(Input::AttachSub(anchor_request("guard", "/foo/bar")));
         // `/` lists `foo`: the descent's look at `/foo` in flight.
         harness.read("guard");
         let profile = harness.watch("guard").profile();

@@ -3,22 +3,15 @@
 //! whatever comes and goes between them, and its own deadline runs it past the hold. Two trees on
 //! one anchor share its watch, and each reads a change there itself.
 
-use super::{chains, read_ms, reads_whole};
+use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
-    ClassSet, EffectCompletion, EffectOutcome, FsEvent, StateLabel, SubAttachAnchor,
-    SubAttachRequest, SubtreeScan,
+    ClassSet, EffectCompletion, EffectOutcome, FsEvent, StateLabel, SubAttachRequest, SubtreeScan,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
-
-/// The fixtures' watch `name` on `anchor`, hearing `events`.
-fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
-    SubAttachRequest { events, ..anchor_request(name, anchor) }
-}
 
 /// `parent` on `/src` draining for `child` on `/src/mid/foo`, both hearing their tree's listings
 /// and their files' content: an entry made in the child's anchor wakes both, each looks where its

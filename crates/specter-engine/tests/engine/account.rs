@@ -4,9 +4,9 @@ use super::path;
 use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
-    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachAnchor,
-    SubAttachRequest, SubParameters, SubRegistryDiff, UnwatchableKind, UnwatchedAccount,
-    WatchState, WindowAccount, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachRequest,
+    SubParameters, SubRegistryDiff, UnwatchableKind, UnwatchedAccount, WatchState, WindowAccount,
+    WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, discovery_request,
@@ -14,14 +14,14 @@ use specter_engine::testkit::{
 use specter_engine::{Input, WatchReaction};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// The watch `w` on `/w` as a config lowers it, settling at `settle`: it hears its tree's listings
 /// and its files' content, and is forced at an hour.
 fn request(settle: Duration) -> SubAttachRequest {
-    let request = anchor_request("w", SubAttachAnchor::Path(PathBuf::from("/w")));
+    let request = anchor_request("w", "/w");
     SubAttachRequest {
         max_settle: Duration::from_hours(1),
         events: DEFAULT_EVENTS,
@@ -180,7 +180,6 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
     for (name, anchor, events) in
         [("outer", "/src", ClassSet::METADATA), ("inner", "/src/in", ClassSet::CONTENT)]
     {
-        let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
         harness.attach(SubAttachRequest { events, ..anchor_request(name, anchor) });
         harness.read(name);
     }
@@ -223,8 +222,7 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
     for (name, events, entry) in
         [("both", ClassSet::SUBTREE_CHANGES, "/both/a"), ("dirs", ClassSet::STRUCTURE, "/dirs/d")]
     {
-        let anchor = SubAttachAnchor::Path(PathBuf::from(format!("/{name}")));
-        harness.attach(SubAttachRequest { events, ..anchor_request(name, anchor) });
+        harness.attach(SubAttachRequest { events, ..anchor_request(name, format!("/{name}")) });
         harness.refuse_next(entry, PRESSURE);
         harness.read(name);
     }

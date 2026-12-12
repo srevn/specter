@@ -6,16 +6,14 @@
 use super::path;
 use specter_core::{
     ClassSet, DescentEntry, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome,
-    ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
+    ReapTrigger, StateLabel, SubAttachRequest, WatchState,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing its files' content.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
     SubAttachRequest { events: ClassSet::CONTENT, ..anchor_request(name, anchor) }
 }
 

@@ -2,14 +2,13 @@
 //! so that the region it named cannot stand on a stale baseline once the obstruction heals. It rides
 //! the next burst's read, never a poll: the park keeps the abandon's intent to stop reading.
 
-use super::{chains, undischarged};
+use super::{chains, request, undischarged};
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, LossyPath, StateLabel, SubAttachAnchor, SubAttachRequest,
-    TreeSnapshot, WatchState, WindowAccount,
+    ClassSet, Diagnostic, FsEvent, LossyPath, StateLabel, TreeSnapshot, WatchState, WindowAccount,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, anchor_request};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE};
 use specter_engine::{Input, StepOutput};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// `test` on `/src`, hearing both classes of its subtree's proof, its burst over a write to `a`
@@ -17,8 +16,7 @@ use std::time::Duration;
 /// read. The harness, and the step whose answer abandoned it.
 fn abandoned() -> (Harness, StepOutput) {
     let mut harness = Harness::new(["/src/a", "/src/b"]);
-    let anchor = SubAttachAnchor::Path(PathBuf::from("/src"));
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("test", anchor) });
+    harness.attach(request("test", "/src", DEFAULT_EVENTS));
     harness.read("test");
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));

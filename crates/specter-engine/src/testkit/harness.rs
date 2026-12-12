@@ -659,8 +659,8 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 mod tests {
     use super::{Disk, DiskWatcher, Harness, Object};
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
-    use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest, WatchOutcome};
-    use std::path::{Path, PathBuf};
+    use specter_core::{ClassSet, FsEvent, SubAttachRequest, WatchOutcome};
+    use std::path::Path;
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
     #[test]
@@ -700,8 +700,7 @@ mod tests {
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
         let mut harness = Harness::new(["/w/a"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/w"));
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", anchor) });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         harness.read("w");
         harness
     }

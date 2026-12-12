@@ -2,22 +2,18 @@
 //! anchor or descent leaned on it parked, the claims the park gives back put after the rest of the
 //! round the refusal came in, and a view's claim kept.
 
+use super::request;
 use compact_str::CompactString;
 use specter_core::{
     ClaimKind, ClassSet, Diagnostic, FsEvent, LossyPath, ProbeOutcome, ProfileId, ReapTrigger,
-    StateLabel, SubAttachAnchor, SubAttachRequest, WatchState,
+    StateLabel, SubAttachRequest, WatchState,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
 };
 use specter_engine::{Input, StepOutput};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
-
-/// The fixtures' watch `name` on `anchor`.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
-}
 
 /// The Profiles whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
 fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<ProfileId> {
@@ -43,7 +39,7 @@ fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<ProfileId> {
 #[test]
 fn anchor_claim_purged_then_detach_no_panic() {
     let mut harness = Harness::new(["/src/b/"]);
-    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("build", "/src") });
+    harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     let profile = harness.watch("build").profile();
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/b"]);
@@ -70,7 +66,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
         harness.attach(SubAttachRequest {
             events: ClassSet::CONTENT,
             max_settle,
-            ..request(name, "/src")
+            ..anchor_request(name, "/src")
         });
         harness.read(name);
     }
@@ -104,7 +100,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
 #[test]
 fn watch_root_parent_claim_purged_then_reap_no_panic() {
     let mut harness = Harness::new(["/var/log/"]);
-    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("watch", "/var/log") });
+    harness.attach(request("watch", "/var/log", ClassSet::CONTENT));
     harness.read("watch");
     let profile = harness.watch("watch").profile();
     assert_eq!(harness.watcher().held(), ["/var", "/var/log"]);
@@ -131,7 +127,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
 #[test]
 fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     let mut harness = Harness::new(["/foo/"]);
-    harness.step(Input::AttachSub(request("watch", "/foo/bar")));
+    harness.step(Input::AttachSub(anchor_request("watch", "/foo/bar")));
     harness.read("watch");
     // Its descent waits at `/foo` for `bar`, its read in flight.
     let late = harness.request("watch").clone();
@@ -156,9 +152,9 @@ fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
 #[test]
 fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     let mut harness = Harness::new(["/p/w/"]);
-    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request("inner", "/p/w") });
+    harness.attach(request("inner", "/p/w", ClassSet::CONTENT));
     harness.read("inner");
-    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("outer", "/p") });
+    harness.attach(request("outer", "/p", ClassSet::STRUCTURE));
     let inner = harness.watch("inner").profile();
 
     // The outer watch's first read claims `w`, widening its watch: the kernel refuses the widening.
@@ -170,7 +166,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "from rest");
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the refused ask, and no narrowing");
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
-    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("late", "/p/w") });
+    harness.attach(request("late", "/p/w", ClassSet::STRUCTURE));
     assert_eq!(harness.watcher().asks().last(), Some(&Path::new("/p/w")), "the next claim asks");
 }
 
@@ -182,9 +178,9 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
 fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
     let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
     let mut harness = Harness::new(["/p/w/f"]);
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("inner", "/p/w") });
+    harness.attach(request("inner", "/p/w", DEFAULT_EVENTS));
     harness.read("inner");
-    harness.attach(SubAttachRequest { events: outer_mask, ..request("outer", "/p") });
+    harness.attach(request("outer", "/p", outer_mask));
     harness.refuse_next("/p/w", PRESSURE);
     let asked = harness.watcher().asks().len();
 

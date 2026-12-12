@@ -23,6 +23,7 @@ use specter_core::{
     ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachAnchor, SubAttachRequest,
     SubAttachTarget, SubParameters, SubtreeScan, WatchFailure,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,10 +49,10 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 /// debounced at [`SETTLE`], and launches `/bin/true` (`empty_program`) for the subtree. A request
 /// is plain fields: a pin that needs another value writes it over this one.
 #[must_use]
-pub fn anchor_request(name: &str, anchor: SubAttachAnchor) -> SubAttachRequest {
+pub fn anchor_request(name: &str, anchor: impl Into<PathBuf>) -> SubAttachRequest {
     SubAttachRequest {
         name: name.into(),
-        target: SubAttachTarget::At(anchor),
+        target: SubAttachTarget::At(SubAttachAnchor::Path(anchor.into())),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,

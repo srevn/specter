@@ -3,12 +3,11 @@
 //! its end takes the Profile back from its reap.
 
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, ReapTrigger, StateLabel, SubAttachAnchor, SubAttachRequest,
-    SubParameters, WatchState,
+    ClassSet, Diagnostic, FsEvent, ReapTrigger, StateLabel, SubAttachRequest, SubParameters,
+    WatchState,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// Watches with one request's identity share one Profile. Across any order of attaches and detaches
@@ -18,7 +17,7 @@ use std::time::Duration;
 fn watches_sharing_a_profile_are_counted_and_the_last_detach_reaps_it() {
     let mut harness = Harness::new(["/src/"]);
     let attach = |harness: &mut Harness, name: &str| {
-        harness.attach(anchor_request(name, SubAttachAnchor::Path(PathBuf::from("/src"))));
+        harness.attach(anchor_request(name, "/src"));
     };
     attach(&mut harness, "A");
     harness.read("A");
@@ -54,7 +53,7 @@ fn watches_sharing_a_profile_are_counted_and_the_last_detach_reaps_it() {
 #[test]
 fn a_watch_joining_a_burst_its_last_watch_left_revives_its_profile() {
     let settling = |name: &str, settle: Duration| {
-        let request = anchor_request(name, SubAttachAnchor::Path(PathBuf::from("/anchor")));
+        let request = anchor_request(name, "/anchor");
         let parameters = SubParameters { settle, ..request.parameters.clone() };
         SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request }
     };

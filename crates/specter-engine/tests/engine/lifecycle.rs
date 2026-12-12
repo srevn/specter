@@ -2,23 +2,18 @@
 //! the Seed's first read watches and says, what a read's answer commits before it is judged and names
 //! where it could not read, and the run a burst's deadline forces.
 
-use super::{chains, path, undischarged, unreadable};
+use super::{chains, path, request, undischarged, unreadable};
 use specter_core::{
     ClassSet, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachAnchor, SubAttachRequest,
-    TreeSnapshot, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachRequest, TreeSnapshot,
+    WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// The fixtures' watch `name` on `anchor`.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    anchor_request(name, SubAttachAnchor::Path(PathBuf::from(anchor)))
-}
 
 /// An attach whose path the gate refuses attaches nothing: its line, naming the path and why, is
 /// all its step says, and no watch takes the name, no tree is founded and the kernel is asked
@@ -27,7 +22,7 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 fn attach_with_relative_path_emits_diagnostic_and_no_state() {
     let mut harness = Harness::new([]);
 
-    let refused = harness.step(Input::AttachSub(request("rel", "relative/path")));
+    let refused = harness.step(Input::AttachSub(anchor_request("rel", "relative/path")));
 
     let [Diagnostic::AttachPathInvalid { path: said, hint }] = refused.diagnostics.as_slice()
     else {
@@ -44,7 +39,7 @@ fn attach_with_relative_path_emits_diagnostic_and_no_state() {
 #[test]
 fn vanished_during_seed_diagnoses() {
     let mut harness = Harness::new(["/log.txt"]);
-    harness.attach(request("fmt", "/log.txt"));
+    harness.attach(anchor_request("fmt", "/log.txt"));
     assert_eq!(harness.watch("fmt").label(), StateLabel::Verifying, "a Seed reads at its birth");
 
     harness.disk_mut().remove("/log.txt");
@@ -61,7 +56,7 @@ fn vanished_during_seed_diagnoses() {
 #[test]
 fn failed_during_seed_diagnoses() {
     let mut harness = Harness::new(["/log.txt"]);
-    harness.attach(request("fmt", "/log.txt"));
+    harness.attach(anchor_request("fmt", "/log.txt"));
     let denied = ProbeFailure::Denied { errno: 13 };
 
     let failed = harness.answer("fmt", ProbeOutcome::Failed(denied));
@@ -75,7 +70,7 @@ fn failed_during_seed_diagnoses() {
 #[test]
 fn seed_burst_descendants_watched_via_first_probe() {
     let mut harness = Harness::new(["/src/foo.rs", "/src/bar/"]);
-    harness.attach(request("build", "/src"));
+    harness.attach(anchor_request("build", "/src"));
     let asked = harness.watcher().asks().len();
 
     harness.read("build");
@@ -89,7 +84,7 @@ fn seed_burst_descendants_watched_via_first_probe() {
 #[test]
 fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
     let mut harness = Harness::new(["/w/"]);
-    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("w", "/w") });
+    harness.attach(request("w", "/w", ClassSet::STRUCTURE));
     harness.read("w");
     let listed = |harness: &Harness| -> Vec<String> {
         let Some(TreeSnapshot::Dir(view)) = harness.watch("w").view() else { panic!("a listing") };
@@ -123,7 +118,7 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
 #[test]
 fn an_unread_directory_is_named_once_until_a_full_read() {
     let mut harness = Harness::new(["/w/"]);
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("w", "/w") });
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     let path = |path: &str| LossyPath::from(Path::new(path));
 
@@ -170,7 +165,7 @@ fn force_fire_emits_effect_with_forced_true() {
     harness.attach(SubAttachRequest {
         events: DEFAULT_EVENTS,
         max_settle,
-        ..request("build", "/src")
+        ..anchor_request("build", "/src")
     });
     harness.read("build");
 
@@ -209,7 +204,7 @@ fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
     harness.attach(SubAttachRequest {
         events: DEFAULT_EVENTS,
         max_settle: SETTLE / 2,
-        ..request("build", "/src")
+        ..anchor_request("build", "/src")
     });
     harness.read("build");
     harness.disk_mut().create("/src/draft");

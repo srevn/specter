@@ -3,20 +3,15 @@
 //! not read rests the next read a `settle` on — neither backs off — so a storm's burst converges a
 //! `settle` after the storm stops, unforced.
 
-use super::{path, read_ms, undischarged};
-use specter_core::{
-    ClassSet, FsEvent, StateLabel, SubAttachAnchor, SubAttachRequest, WatchState, WindowAccount,
-    WindowTrigger,
-};
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
-use std::path::PathBuf;
+use super::{path, read_ms, request, undischarged};
+use specter_core::{ClassSet, FsEvent, StateLabel, WatchState, WindowAccount, WindowTrigger};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::time::Duration;
 
 /// `build` on `/src`, hearing its files' content alone, at rest over `paths`.
 fn watching<const N: usize>(paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    let request = anchor_request("build", SubAttachAnchor::Path(PathBuf::from("/src")));
-    harness.attach(SubAttachRequest { events: ClassSet::CONTENT, ..request });
+    harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     harness
 }
@@ -48,8 +43,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
 #[test]
 fn an_event_during_a_walk_keeps_the_walk() {
     let mut harness = Harness::new(["/src/a.rs"]);
-    let request = anchor_request("build", SubAttachAnchor::Path(PathBuf::from("/src")));
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+    harness.attach(request("build", "/src", DEFAULT_EVENTS));
     let seed = harness.request("build").correlation();
     harness.disk_mut().create("/src/b.rs");
 

@@ -980,12 +980,11 @@ mod tests {
         ChildEntry, ClassSet, Deadline, Departure, DirSnapshot, EntryKind, EntryNote, FsEvent,
         FsIdentity, LeafEntry, PathScope, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest,
         Profile, ProfileId, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
-        SubAttachAnchor, SubAttachRequest, SubtreeScan, TimerKind, WindowOpening, WindowReopening,
-        WindowTrigger,
+        SubAttachRequest, SubtreeScan, TimerKind, WindowOpening, WindowReopening, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -1001,7 +1000,7 @@ mod tests {
         anchor: &str, scan: SubtreeScan, events: ClassSet, seed: ProbeOutcome,
     ) -> (Engine, ProfileId) {
         let mut harness = Harness::new([anchor]);
-        let path = SubAttachAnchor::Path(PathBuf::from(anchor.trim_end_matches('/')));
+        let path = anchor.trim_end_matches('/');
         harness.attach(SubAttachRequest { scan, events, ..anchor_request("w", path) });
         let (profile, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();

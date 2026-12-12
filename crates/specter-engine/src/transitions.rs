@@ -1521,9 +1521,8 @@ mod tests {
         AnchorClaim, Baseline, BurstFinish, ClassSet, CorrelationId, Departure, Diagnostic, Effect,
         EffectCompletion, EffectKey, EffectOutcome, EntryKind, FsEvent, PathScope, ProbeFailure,
         ProbeOutcome, ProbeResponse, ProfileState, ProofAuthority, ResourceId, ResourceKind,
-        StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, TreeSnapshot,
+        StateLabel, SubAttachRequest, SubParameters, TreeSnapshot,
     };
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -1534,8 +1533,7 @@ mod tests {
     fn engine_with_root_sub()
     -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
         let mut harness = Harness::new([]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/"));
-        let request = anchor_request("test-sub", anchor);
+        let request = anchor_request("test-sub", "/");
         harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
         let watch = harness.watch("test-sub");
         let (profile, sub, now) = (watch.profile(), watch.id(), harness.now());
@@ -1548,8 +1546,7 @@ mod tests {
     /// read in flight.
     fn seeding() -> Harness {
         let mut harness = Harness::new(["/anchor/a"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
-        let request = anchor_request("test-sub", anchor);
+        let request = anchor_request("test-sub", "/anchor");
         harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
         harness
     }
@@ -1626,8 +1623,7 @@ mod tests {
     fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
         let mut engine = Engine::new();
         let now = Instant::now();
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/foo/bar"));
-        let _ = engine.step(Input::AttachSub(anchor_request("guard", anchor)), now);
+        let _ = engine.step(Input::AttachSub(anchor_request("guard", "/foo/bar")), now);
         let profile = engine.watch("guard").expect("attached").profile();
         assert!(
             matches!(
@@ -1681,8 +1677,7 @@ mod tests {
     #[should_panic(expected = "walker contract violated")]
     fn kind_mismatched_response_routes_through_lose_anchor_debug() {
         let mut harness = Harness::new(["/anchor"]);
-        let anchor = SubAttachAnchor::Path(PathBuf::from("/anchor"));
-        let request = anchor_request("test-sub", anchor);
+        let request = anchor_request("test-sub", "/anchor");
         harness.attach(SubAttachRequest { events: ClassSet::METADATA, ..request });
         harness.read("test-sub");
         // A chmod opens a burst, whose closing read stats the file.
@@ -1843,7 +1838,7 @@ mod tests {
     #[test]
     fn fs_event_for_unwatched_resource_emits_diagnostic() {
         let mut harness = Harness::new(["/p/w/"]);
-        harness.attach(anchor_request("w", SubAttachAnchor::Path(PathBuf::from("/p/w"))));
+        harness.attach(anchor_request("w", "/p/w"));
         harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
         let profile = harness.watch("w").profile();
         let anchor = harness.engine().profiles.get(profile).expect("parked").resource();
@@ -1921,7 +1916,7 @@ mod tests {
     fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
         let mut harness = Harness::new(["/anchor/"]);
         for (name, millis) in [("fast", 50), ("slow", 200)] {
-            let request = anchor_request(name, SubAttachAnchor::Path(PathBuf::from("/anchor")));
+            let request = anchor_request(name, "/anchor");
             let settle = Duration::from_millis(millis);
             let parameters = SubParameters { settle, ..request.parameters };
             harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });

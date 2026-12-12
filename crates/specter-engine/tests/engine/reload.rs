@@ -8,21 +8,19 @@ use compact_str::CompactString;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, ReapTrigger, SpawnSpec, StateLabel, SubAttachAnchor,
-    SubAttachRequest, SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchState,
+    EffectScope, FsEvent, MintEntry, ReapTrigger, SpawnSpec, StateLabel, SubAttachRequest,
+    SubParameters, SubRef, SubRegistryDiff, SubtreeScan, Termination, WatchState,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, PRESSURE, SETTLE, anchor_request, discovery_request, probe_response,
 };
 use specter_engine::{Input, Watch};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
     SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 

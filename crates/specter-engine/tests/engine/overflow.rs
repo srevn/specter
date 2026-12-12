@@ -5,17 +5,16 @@
 
 use super::{chains, path, reads_whole};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, ProbeRequest, StateLabel, SubAttachAnchor,
-    SubAttachRequest, WatchFailure, WatchState,
+    ClassSet, Departure, Diagnostic, FsEvent, ProbeRequest, StateLabel, SubAttachRequest,
+    WatchFailure, WatchState,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Input, StepOutput};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
 fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    let anchor = SubAttachAnchor::Path(PathBuf::from(anchor));
     SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 

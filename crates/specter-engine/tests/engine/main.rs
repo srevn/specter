@@ -23,17 +23,22 @@ mod seed;
 
 use specter_core::testkit::target_path;
 use specter_core::{
-    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, LossyPath, ProbeOutcome,
-    ProbeRequest, ProofAuthority, ProofObligation, SubRef, WatchState,
+    ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirSnapshot, LossyPath, ProbeOutcome,
+    ProbeRequest, ProofAuthority, ProofObligation, SubAttachRequest, SubRef, WatchState,
 };
 use specter_engine::StepOutput;
-use specter_engine::testkit::Harness;
+use specter_engine::testkit::{Harness, anchor_request};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 fn path(path: &str) -> LossyPath {
     LossyPath::from(Path::new(path))
+}
+
+/// The fixtures' watch `name` on `anchor`, hearing `events`.
+fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
+    SubAttachRequest { events, ..anchor_request(name, anchor) }
 }
 
 /// The chains `name`'s read in flight reads afresh. Panics where it reads the whole subtree, or none
