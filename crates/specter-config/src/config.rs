@@ -1874,6 +1874,27 @@ mod tests {
         );
     }
 
+    /// A path refused where it stands is said without an ancestor, however it is spelled: the fault
+    /// is told from an ancestor's by the parsed path, never by the bytes written.
+    #[test]
+    fn a_path_refused_whole_names_no_ancestor_however_written() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file = temp_dir.path().join("regular-file");
+        std::fs::write(&file, b"x").unwrap();
+        // Below a regular file: `ENOTDIR` for the whole path, not `NotFound`.
+        let written = format!("{}/missing/", file.display());
+        let toml = format!(
+            "[[watch]]\nname = \"a\"\npath = \"{written}\"\nactions = [{{ exec = [\"echo\"] }}]"
+        );
+        let errors = validation_errors(Config::from_str(&toml).unwrap_err());
+        assert_eq!(errors[0].kind, IssueKind::PathInaccessible);
+        assert!(
+            errors[0].detail.starts_with(&format!("path `{written}` is inaccessible: ")),
+            "got {}",
+            errors[0].detail,
+        );
+    }
+
     /// The glob-in-canonical-segment wrinkle, end to end: a real directory literally named `weird[x]`
     /// reached through a symlink is the resolved prefix whole. A prefix is a path, never read as a
     /// pattern, so the `[x]` cuts nothing off the anchor.
