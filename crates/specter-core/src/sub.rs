@@ -110,15 +110,12 @@ impl MintSpec {
 /// Per-Sub run history — what a Sub's own runs leave for the operator to read; `Default` is "never
 /// run". Whether a burst runs is its Profile's to decide, by the baseline: nothing here decides.
 ///
-/// Lives on the `Spawn` reaction variant, not in [`SubParameters`]: parameters are what an edit
-/// replaces and a template stamps onto each Sub it mints, while each Sub keeps its own history
-/// through both — state and spec must not share a struct. Written only through
-/// [`SubRegistry::record_fired`] and [`SubRegistry::record_ended`] (the registry holds the sole `&mut
-/// Sub`); its lifetime *is* the slotmap entry's.
+/// Kept apart from [`SubParameters`]: parameters are what an edit replaces and a template stamps
+/// onto each Sub it mints, while each Sub keeps its own history through both — state and spec must
+/// not share a struct. It lives as long as its Sub.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FireHistory {
-    /// Engine instant of this Sub's last Effect emission; `None` until the first. Rendered by the
-    /// operator-facing `list` through the bin's `start_instant`/`start_wall` reference pair.
+    /// The engine's instant of this Sub's last Effect emission; `None` until the first.
     pub last_fired_at: Option<Instant>,
     /// Cumulative Effect emissions across this Sub's lifetime — `SubtreeRoot` increments by 1 per
     /// fire, `PerStableFile` by the per-file count of the emission pass. Saturating.

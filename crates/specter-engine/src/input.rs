@@ -42,15 +42,14 @@ pub enum Input {
     /// path rejection (`Tree::parse_attach_path` failure) narrates
     /// [`specter_core::Diagnostic::AttachPathInvalid`] with no Sub registered.
     AttachSub(SubAttachRequest),
-    /// Detach a Sub. The engine drops the Sub from the registry and either reaps the Profile
-    /// (Idle/Pending: immediate, once no Subs remain) or marks it for deferred-reap (Active:
-    /// [`specter_core::BurstFinish::Reap`]). Stale [`SubId`] yields a
+    /// Detach a Sub. The engine drops it, and reaps a Profile left with none: at once, or, a burst
+    /// in flight, at the burst's end ([`specter_core::ReapTrigger`]). A stale [`SubId`] yields a
     /// [`specter_core::Diagnostic::DetachUnknownSub`].
     DetachSub(SubId),
-    /// Arm the operator `absorb` window on each Profile `sub`'s watch fires on
-    /// ([`specter_core::SubRegistry::firing_profiles`]): its next fireable burst, or the one in
-    /// flight, advances the baseline silently instead of firing — an expected replication folded
-    /// into the settled reference, not echoed ([`specter_core::Diagnostic::AbsorbArmed`] per window,
+    /// Arm the operator `absorb` window on each Profile `sub`'s watch fires on, its own or, a dynamic
+    /// watch's, each of its matches': its next fireable burst, or the one in flight, advances the
+    /// baseline silently instead of firing — an expected replication folded into the settled
+    /// reference, not echoed ([`specter_core::Diagnostic::AbsorbArmed`] per window,
     /// [`specter_core::Diagnostic::QuiescenceAbsorbed`] per fold). A window is per Profile: every
     /// Sub on it folds together. A stale `sub` arms nothing.
     ///

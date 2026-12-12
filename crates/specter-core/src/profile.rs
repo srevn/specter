@@ -851,10 +851,10 @@ pub enum AnchorClaim {
 /// measured against what it left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Baseline {
-    /// Never read: the watch attached over a tree that was there. Its first view is the baseline
-    /// ([`Profile::install_view_dir`]), so a view implies a baseline.
+    /// Never read: the watch attached over a tree that was there. Its first view is the baseline,
+    /// so a view implies a baseline.
     Unset,
-    /// The anchor was seen to appear ([`Profile::note_appeared`]): all its view holds is new.
+    /// The anchor was seen to appear: all its view holds is new.
     Absent,
     /// The tree the last Ok run, or pin, left.
     Snapshot(TreeSnapshot),
@@ -993,20 +993,11 @@ struct TreeContributions {
 /// Operator `absorb` window — the per-Profile record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
-/// Distinct from the per-burst fold decision (`PreFireBurst::fold_latched`), which is frozen at burst
-/// birth and dies with the burst: the window is the *intent*, the latch is one burst's *frozen
-/// verdict* of that intent.
-///
-/// **Plain data.** The lazy-expiry invariant — "a window past its `expiry` is absent" — is enforced
-/// by [`Profile`] keeping its `Profile::absorb` field private and live-gating every projection
-/// through [`Profile::absorb_window_if_live`] (the lone owner of the `now < expiry` rule, behind
-/// both the boolean [`Profile::is_absorb_window_live`] consult and the `show` surface). There is
-/// deliberately no `&mut` clear on the inert read: it would break the shared immutable borrow the
-/// birth consult takes, and an inert window is harmless (`*_live` is `false`, `show` hides it). No
-/// [`crate::TimerId`] backs it — an un-consumed window needs no wake-up to go inert.
+/// Plain data: a window past its `expiry` is inert, and lent only while live. No timer backs it —
+/// an un-consumed window needs no wake-up to go inert.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct AbsorbWindow {
-    /// Wall-clock instant at or past which the window reads inert.
+    /// The instant at or past which the window is inert.
     pub expiry: Instant,
     /// Retirement discipline — see [`AbsorbMode`].
     pub mode: AbsorbMode,
@@ -1152,8 +1143,8 @@ impl Profile {
     }
 
     /// Install `snapshot` as the Dir view, classifying an unclassified anchor — the sole writer of
-    /// a Dir view. A first view, over a baseline never set, is the baseline too: what the watch
-    /// attached over is never run on.
+    /// a Dir view. A first view, over a baseline never set ([`Baseline::Unset`]), is the baseline
+    /// too: what the watch attached over is never run on.
     ///
     /// A `File`-kinded Profile receiving a Dir view is a dispatcher routing breach: the certifier's
     /// kind guard routes it through `lose_anchor` (which clears to `Unclassified`) before any commit,
@@ -1208,8 +1199,9 @@ impl Profile {
         self.baseline.rebase(view, &kept, base);
     }
 
-    /// The anchor was seen to appear: a baseline never set is absence, so all the anchor holds is
-    /// new. Any other stands: an anchor that returns is measured against what it left.
+    /// The anchor was seen to appear: a baseline never set is absence ([`Baseline::Absent`]), so
+    /// all the anchor holds is new. Any other stands: an anchor that returns is measured against
+    /// what it left.
     pub fn note_appeared(&mut self) {
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Absent;

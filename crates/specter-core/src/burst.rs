@@ -374,8 +374,8 @@ pub struct PreFireBurst {
 /// over the live tree ([`crate::Profile::holds_ancestors`]), swept at every `finish_burst_to_idle`.
 #[derive(Debug)]
 pub enum PreFirePhase {
-    /// No walk in flight: the burst rests for a read of `reach` until `timer`, armed at the instant
-    /// [`PreFireBurst::rest`] gave as it began to rest.
+    /// No walk in flight: the burst rests for a read of `reach` until `timer`, its
+    /// [`TimerKind::Settle`], armed at the instant [`PreFireBurst::rest`] gave as it began to rest.
     Batching { reach: Reach, timer: TimerId },
     /// A walk in flight.
     ///
@@ -672,8 +672,8 @@ pub enum Window {
     Open(WindowTrigger),
 }
 
-/// A burst's bound, armed at its birth `max_settle` on. Reached, the next answer that read is the
-/// burst's last, whatever arrives.
+/// A burst's bound, its [`TimerKind::BurstDeadline`], armed at its birth `max_settle` on. Reached,
+/// the next answer that read is the burst's last, whatever arrives.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Deadline {
     Armed(TimerId),
@@ -1423,23 +1423,14 @@ impl ActiveBurst {
     }
 }
 
-/// Discriminator for a scheduled timer's role within a pre-fire burst's lifecycle.
-///
-/// `Settle` — the timer a pre-fire burst rests on in [`PreFirePhase::Batching`], armed at its next
-/// read, a look or its closing read ([`PreFireBurst::rest`]). Expiry reads, or re-arms where the
-/// read moved later. `BurstDeadline` — the burst's bound, armed at its birth and held by
-/// [`Deadline::Armed`]. Expiry reaches the deadline and dispatches by current phase. Once the burst
-/// crosses [`PreFireBurst::into_post_fire`] no field holds it, and a stale fire is filtered out by
-/// the [`ActiveBurst::timer_token`] projection (the engine's stale-drain consumes the projection
-/// through [`crate::ProfileState::timer_token`]).
-///
-/// Carried alongside [`TimerId`] on the engine's heap entry and on its expiry, so dispatch routes
-/// directly on the kind without re-deriving from Profile state. The [`TimerId`] continues to act as
-/// the lazy-invalidation epoch — `kind` only narrows the validation slot, it does not replace it.
+/// Which of a pre-fire burst's two timers a heap entry is, carried beside its [`TimerId`] onto its
+/// expiry: the kind routes the expiry, and the id says whether the burst still holds the timer.
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum TimerKind {
+    /// The read a resting burst waits for is due.
     #[default]
     Settle,
+    /// The burst's bound: the next answer that read is its last.
     BurstDeadline,
 }
 

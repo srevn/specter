@@ -26,7 +26,7 @@ impl Engine {
         self.subs.iter().filter_map(|(id, _)| Watch::new(self, id))
     }
 
-    /// How many Profiles are at work ([`specter_core::ProfileMap::active_count`]).
+    /// How many Profiles are at work: in a burst, or descending to their anchor.
     #[must_use]
     pub fn active_profile_count(&self) -> usize {
         self.profiles.active_count()
@@ -175,7 +175,7 @@ impl<'e> Watch<'e> {
     }
 
     /// The `absorb` windows live at `now` on the trees it fires on: its own, or, a dynamic watch's,
-    /// each of its matches' ([`specter_core::SubRegistry::firing_profiles`]), in that order.
+    /// each of its matches', in their ids' order.
     pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
         let profiles = &self.engine.profiles;
         self.engine

@@ -336,17 +336,13 @@ impl Engine {
     /// owner that had one outstanding. Returns the sealed [`StepOutput`] the caller forwards to the
     /// prober.
     ///
-    /// This is the **graceful-shutdown probe drain**. The linear [`specter_core::ProbeSlot`] `Drop`
-    /// tripwire fires if the `Engine` is dropped with a probe still armed, and a normal shutdown
-    /// routinely coincides with one in flight (every settle / verify / rebase / descent window).
-    /// The driver calls this once when a tick resolves to shutdown, before the engine is torn down;
-    /// every consume routes through the crate-private `cancel_owner_probe` — the same
-    /// disarm-then-`Cancel` choke every internal abandon site uses — so the slot is consumed (not
-    /// forgotten, not leaked) and a graceful exit is silent. The guard stays fully effective: a
-    /// genuine mid-`step` orphan still panics during that step, long before any shutdown drain runs.
-    ///
-    /// Tests that freeze a Profile mid-flight reuse this for the *same* teardown before dropping a
-    /// local `Engine`, so a test models the real shutdown path, not a test-only fiction.
+    /// This is the **graceful-shutdown probe drain**, called before the engine is dropped: a read
+    /// in flight panics where the `Engine` is dropped with it, and a normal shutdown routinely
+    /// coincides with one (every settle / verify / rebase / descent window). Every consume routes
+    /// through the crate-private `cancel_owner_probe` — the same disarm-then-`Cancel` choke every
+    /// internal abandon site uses — so the read is consumed (not forgotten, not leaked) and a
+    /// graceful exit is silent. The guard stays fully effective: a genuine mid-`step` orphan still
+    /// panics during that step, long before any shutdown drain runs.
     ///
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
