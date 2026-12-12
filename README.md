@@ -100,8 +100,8 @@ command keeps its output.
 
 ```
 crates/
-  specter-core      # types, snapshot, diff, traits — pure
-  specter-engine    # Engine::step — pure, depends only on core
+  specter-core      # what the actors share: ids, snapshot, diff, traits — pure
+  specter-engine    # Engine::step and its model — pure, depends only on core
   specter-sensor    # kqueue/inotify watcher + worker prober pool
   specter-actuator  # subprocess pool, a queue a watch, env vars
   specter-config    # TOML + CLI parse / validate / diff

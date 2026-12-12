@@ -1,13 +1,13 @@
 //! A walk's answer committed to its Profile's view, and the claims of the entries under the walk's
 //! target brought to that view.
 
+use crate::model::{Baseline, ContribKey, Profile, ProfileMap, Tree, TreeSnapshot};
 use crate::output::StepOutput;
 use crate::watch::{claim_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
-    Baseline, ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind,
-    Profile, ProfileId, ProfileMap, ResourceId, ResourceKind, Tree, TreeSnapshot, diff_dir_pair,
-    splice,
+    ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind, ProfileId,
+    ResourceId, ResourceKind, diff_dir_pair, splice,
 };
 use std::sync::Arc;
 
@@ -238,7 +238,7 @@ pub(crate) fn claim_departed(
 /// ([`splice`]); bring the claims under `target` to the view — the entries it dropped release theirs
 /// ([`release_deleted`]), those it added claim theirs as it lists them ([`claim_created`]), and those
 /// it still shows that the Tree holds departed ask again ([`claim_departed`]); and install the view
-/// ([`specter_core::Profile::install_view_dir`]).
+/// ([`crate::model::Profile::install_view_dir`]).
 ///
 /// Returns what it committed; `None` where the view holds no place for it, which changes nothing.
 #[must_use]
@@ -279,6 +279,7 @@ pub(crate) fn graft(
 #[cfg(test)]
 mod tests {
     use super::{PriorView, claim_created, find_descendant, graft, release_deleted};
+    use crate::model::{ContribKey, Profile, ProfileIdentity, ProfileMap, Tree, TreeSnapshot};
     use crate::output::StepOutput;
     use crate::testkit::MAX_SETTLE;
     use crate::watch::WatchOp;
@@ -286,9 +287,8 @@ mod tests {
     use smallvec::smallvec;
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
-        ChildEntry, ClassSet, ContribKey, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
-        EntryKind, EntryRef, FsIdentity, Profile, ProfileId, ProfileIdentity, ProfileMap,
-        ResourceId, ResourceKind, SubtreeScan, Tree, TreeSnapshot,
+        ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind,
+        EntryRef, FsIdentity, ProfileId, ResourceId, ResourceKind, SubtreeScan,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -425,7 +425,7 @@ mod tests {
             .created
             .iter()
             .zip(&slots)
-            .filter(|&(_, &slot)| tree.get(slot).is_some_and(specter_core::Resource::is_claimed))
+            .filter(|&(_, &slot)| tree.get(slot).is_some_and(crate::model::Resource::is_claimed))
             .map(|(entry, _)| entry.relative.as_str())
             .collect();
         assert_eq!(claimed, ["d", "d/e", "d/e/f", "d/g", "d.txt", "d2", "d2/h"]);
@@ -448,7 +448,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             sub_dir,
-            specter_core::ContribKey::Descendant(profile),
+            crate::model::ContribKey::Descendant(profile),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
         );
@@ -477,7 +477,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             leaf,
-            specter_core::ContribKey::Descendant(profile),
+            crate::model::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -525,7 +525,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             leaf,
-            specter_core::ContribKey::Descendant(profile),
+            crate::model::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -567,7 +567,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             foo,
-            specter_core::ContribKey::Descendant(profile),
+            crate::model::ContribKey::Descendant(profile),
             ClassSet::STRUCTURE,
             &mut StepOutput::default(),
         );
@@ -611,7 +611,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             f,
-            specter_core::ContribKey::Anchor(specter_core::ProfileId::default()),
+            crate::model::ContribKey::Anchor(specter_core::ProfileId::default()),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -638,7 +638,7 @@ mod tests {
             &mut out,
         );
         assert_eq!(tree.find(root, "f"), Some(f), "the other claim keeps the slot");
-        assert_eq!(tree.get(f).and_then(specter_core::Resource::kind), None);
+        assert_eq!(tree.get(f).and_then(crate::model::Resource::kind), None);
     }
 
     // ---------------------------------------------------------------------------
@@ -953,7 +953,7 @@ mod tests {
         crate::watch::claim_watch(
             &mut tree,
             prior_foo,
-            specter_core::ContribKey::Descendant(profile),
+            crate::model::ContribKey::Descendant(profile),
             ClassSet::CONTENT,
             &mut StepOutput::default(),
         );
@@ -1001,12 +1001,12 @@ mod tests {
         // 2. New slot's kind is Dir.
         let kind = tree
             .get(new_foo)
-            .and_then(specter_core::Resource::kind)
+            .and_then(crate::model::Resource::kind)
             .expect("post-graft slot must have a recorded kind");
         assert_eq!(kind, ResourceKind::Dir, "new slot must be re-typed to Dir");
 
         // 3. New slot carries the Profile's descendant contribution.
-        let has_contribution = tree.get(new_foo).is_some_and(specter_core::Resource::is_claimed);
+        let has_contribution = tree.get(new_foo).is_some_and(crate::model::Resource::is_claimed);
         assert!(
             has_contribution,
             "new Dir slot must carry the Profile's descendant contribution \
@@ -1024,7 +1024,7 @@ mod tests {
         //    covered Leaf carries a watch contribution too.
         let nested =
             tree.find(new_foo, "nested.rs").expect("descendant `nested.rs` must be materialised");
-        let nested_watched = tree.get(nested).is_some_and(specter_core::Resource::is_claimed);
+        let nested_watched = tree.get(nested).is_some_and(crate::model::Resource::is_claimed);
         assert!(
             nested_watched,
             "covered descendant of the new Dir must carry its own watch \

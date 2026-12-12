@@ -1,12 +1,13 @@
 //! Bursts built by hand in a chosen phase, with the runs and paths they carry, for tests of the
 //! carriers themselves.
 
-use crate::testkit::key;
-use crate::{
-    CorrelationId, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
-    ProbeSlot, ProofObligation, ResourceId, Run, SubRef, SubRun, TimerId,
+use crate::model::{
+    EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Run,
+    SubRun,
 };
 use smallvec::smallvec;
+use specter_core::testkit::key;
+use specter_core::{CorrelationId, ProofObligation, ResourceId, SubRef, TimerId};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,32 +15,32 @@ use std::time::{Duration, Instant};
 
 /// The timer `number`.
 #[must_use]
-pub fn timer(number: u64) -> TimerId {
+pub(crate) fn timer(number: u64) -> TimerId {
     TimerId::from(number)
 }
 
 /// The watch `w<number>`, declared.
 #[must_use]
-pub fn sub_ref(number: u64) -> SubRef {
+pub(crate) fn sub_ref(number: u64) -> SubRef {
     SubRef { id: key(number), name: format!("w{number}").into(), minted_by: None }
 }
 
 /// Sub `number`'s share of the `len` Effects whose correlations follow on from `first`.
 #[must_use]
-pub fn share(number: u64, first: u64, len: u32) -> SubRun {
+pub(crate) fn share(number: u64, first: u64, len: u32) -> SubRun {
     let len = NonZeroU32::new(len).expect("a share holds an Effect");
     SubRun::new(sub_ref(number), CorrelationId::from(first), len)
 }
 
 /// The run of `len` Effects whose correlations follow on from `first`, all one Sub's.
 #[must_use]
-pub fn run(first: u64, len: u32) -> Run {
+pub(crate) fn run(first: u64, len: u32) -> Run {
     Run::new(smallvec![share(1, first, len)]).expect("a run holds a share")
 }
 
 /// What `set` holds, in its order.
 #[must_use]
-pub fn held(set: &PathSet) -> Vec<&Path> {
+pub(crate) fn held(set: &PathSet) -> Vec<&Path> {
     set.iter().map(AsRef::as_ref).collect()
 }
 
@@ -48,10 +49,10 @@ pub fn held(set: &PathSet) -> Vec<&Path> {
 ///
 /// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
 /// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
-/// inert in release (the same discipline as [`dir_snapshot`](crate::testkit::dir_snapshot)'s
+/// inert in release (the same discipline as [`dir_snapshot`](specter_core::testkit::dir_snapshot)'s
 /// single-component-name check).
 #[must_use]
-pub fn path_set(paths: &[&str]) -> PathSet {
+pub(crate) fn path_set(paths: &[&str]) -> PathSet {
     paths
         .iter()
         .map(|path| {
@@ -67,7 +68,7 @@ pub fn path_set(paths: &[&str]) -> PathSet {
 
 /// A Standard burst told nothing, resting for its close on `timer`.
 #[must_use]
-pub fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
+pub(crate) fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
     PreFireBurst::new(
         deadline,
         EntryNotes::default(),
@@ -82,7 +83,7 @@ pub fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
 
 /// A burst told nothing on `deadline`, in `phase`.
 #[must_use]
-pub fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
+pub(crate) fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
     let mut burst = batching_burst(deadline, deadline);
     burst.phase = phase;
     burst
@@ -90,7 +91,7 @@ pub fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
 
 /// A rebase in flight that no test answers: its slot idle, whole at a root none resolves.
 #[must_use]
-pub fn rebasing() -> PostFirePhase {
+pub(crate) fn rebasing() -> PostFirePhase {
     PostFirePhase::Rebasing {
         slot: ProbeSlot::default(),
         target: ResourceId::default(),

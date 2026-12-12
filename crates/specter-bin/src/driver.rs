@@ -74,12 +74,13 @@ pub enum TickOutcome {
 /// call sites free of `<DefaultWatcher>` boilerplate (inference fills the type from the `Reactor<W>`
 /// passed to [`Self::new`]).
 ///
-/// **Field order is the drop order.** [`Engine`] FIRST so the probe tripwire (`specter_core::probe`)
-/// runs against a fully-armed engine until [`Self::begin_shutdown`] has drained it. [`ipc::Hub`]
-/// drops BEFORE [`reactor::Reactor`] so its explicit `Drop` impl can deregister the listener + every
-/// live conn stream against the still-live Poll selector; [`reactor::Reactor`] drops LAST so the
-/// mio reactor fds (watcher, signal pipe, waker) outlive every channel-sender clone the driver holds
-/// — a stray send-to-disconnected from a midway drop can't fire on a partially-torn-down reactor.
+/// **Field order is the drop order.** [`Engine`] FIRST so the probe tripwire
+/// (`specter_engine::model::probe`) runs against a fully-armed engine until [`Self::begin_shutdown`]
+/// has drained it. [`ipc::Hub`] drops BEFORE [`reactor::Reactor`] so its explicit `Drop` impl can
+/// deregister the listener + every live conn stream against the still-live Poll selector;
+/// [`reactor::Reactor`] drops LAST so the mio reactor fds (watcher, signal pipe, waker) outlive every
+/// channel-sender clone the driver holds — a stray send-to-disconnected from a midway drop can't
+/// fire on a partially-torn-down reactor.
 ///
 /// **Shutdown is co-owned with the actuator.** [`Self::run`] exits only when (a) `effect_complete_rx`
 /// observes [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator thread exited — clean
@@ -263,9 +264,9 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Loop wrapping [`Self::tick`] until shutdown.
     ///
-    /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence (`specter_core::probe`)
-    /// depends on a mid-`step` panic being fatal — catching it here would let the daemon carry on
-    /// with a probe-bearing state torn down mid-flight.
+    /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
+    /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching it here
+    /// would let the daemon carry on with a probe-bearing state torn down mid-flight.
     pub fn run(&mut self) {
         while self.tick() == TickOutcome::Continue {}
     }
@@ -466,10 +467,10 @@ mod tests {
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
         EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
         ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubId, SubParameters,
-        SubRef, TreeSnapshot, WatchFailure, WatchOutcome,
+        SubRef, WatchFailure, WatchOutcome,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request, probe_response};
-    use specter_engine::{Engine, Input, StepOutput, Watch, WatchReaction};
+    use specter_engine::{Engine, Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
@@ -2101,7 +2102,7 @@ actions   = [{{ exec = ["true"] }}]
     /// [`EngineDriver::reload`] (`Startup`) call. Initial-attach observes an empty engine and
     /// attaches each Sub directly. A subsequent `reload(Startup)` then sees an engine in sync with
     /// the loader — the diff's `added` bucket attaches new entries cleanly, never colliding in
-    /// [`specter_core::SubRegistry::insert`]'s `by_name` index.
+    /// `SubRegistry::insert`'s `by_name` index.
     ///
     /// Reversing the order would attach the diff's `added` Subs against an empty engine, rotate the
     /// loader to the post-TOCTOU config, and then `run_initial_attach` would walk the rotated loader

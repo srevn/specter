@@ -10,19 +10,17 @@
 //! same `ResourceId`. Recreation at a slot something still holds reuses the id; a reaped slot mints
 //! a fresh id on the next `ensure_root` / `ensure_child`.
 //!
-//! The public API is `&str`-keyed; segment lookups are allocation-free (`CompactString:
-//! Borrow<str>`), and a segment string is materialised only when a slot is actually created.
+//! Its API is `&str`-keyed; segment lookups are allocation-free (`CompactString: Borrow<str>`), and
+//! a segment string is materialised only when a slot is actually created.
 
 mod resource;
 
-pub use resource::{ContribKey, Resource};
+pub(crate) use resource::{ContribKey, Resource};
 
-use crate::ids::{ProfileId, ResourceId};
-use crate::snapshot::ResourceKind;
-use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
+use specter_core::{ClassSet, ProfileId, ResourceId, ResourceKind};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +31,7 @@ const FS_ROOT_SEGMENT: &str = "/";
 
 /// Why [`Tree::parse_attach_path`] refused a path.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum AttachPathError {
+pub(crate) enum AttachPathError {
     /// The path is not absolute ([`Path::is_absolute`]), an empty one included.
     NonAbsolute,
     /// At least one path segment is not valid UTF-8. The Tree's segment store is `&str`-keyed;
@@ -53,9 +51,9 @@ pub enum AttachPathError {
 
 impl AttachPathError {
     /// Static operator-facing message paired with each rejection variant. A stable contract: the
-    /// engine's [`crate::Diagnostic::AttachPathInvalid`] hint quotes these strings verbatim.
+    /// engine's [`specter_core::Diagnostic::AttachPathInvalid`] hint quotes these strings verbatim.
     #[must_use]
-    pub const fn hint(self) -> &'static str {
+    pub(crate) const fn hint(self) -> &'static str {
         match self {
             Self::NonAbsolute => "path must be absolute (engine requires fully-qualified paths)",
             Self::NonUtf8 => "non-UTF-8 path segment (engine requires UTF-8)",
@@ -72,14 +70,14 @@ impl AttachPathError {
 /// segment as a slot's name without checking it again: a non-empty UTF-8 name holding no separator,
 /// never `.` or `..`. `/` itself holds none.
 #[derive(Debug, Eq, PartialEq)]
-pub struct TreePath {
+pub(crate) struct TreePath {
     segments: Vec<CompactString>,
 }
 
 impl TreePath {
     /// The segments below `/`, root down.
     #[must_use]
-    pub fn segments(&self) -> &[CompactString] {
+    pub(crate) fn segments(&self) -> &[CompactString] {
         &self.segments
     }
 }
@@ -97,7 +95,7 @@ enum UnboundReason {
 /// What the sensor is owed once a claim lets go of a slot's watch ([`Tree::release`]).
 #[must_use]
 #[derive(Debug, Eq, PartialEq)]
-pub enum Release {
+pub(crate) enum Release {
     /// Nothing: the claim was not held, the union stands, or the slot is unbound.
     Unchanged,
     /// The union narrowed on a bound slot: the watch is asked for with it.
@@ -107,7 +105,7 @@ pub enum Release {
 }
 
 #[derive(Debug, Default)]
-pub struct Tree {
+pub(crate) struct Tree {
     resources: SlotMap<ResourceId, Resource>,
     /// The slot of `/`, every other slot's ancestor: `None` while the Tree holds no slot.
     root: Option<ResourceId>,
@@ -123,9 +121,8 @@ impl Tree {
     ///
     /// **Why on [`Tree`].** The validated invariants — root-anchored, segment shape — are Tree-shape
     /// invariants, not engine-lifecycle invariants. The parser lives next to the type that consumes
-    /// the result (`Tree::ensure_child`, `Tree::find`) so a future core-side path constructor can
-    /// produce `TreePath`s without borrowing engine code.
-    pub fn parse_attach_path(path: &Path) -> Result<TreePath, AttachPathError> {
+    /// the result (`Tree::ensure_child`, `Tree::find`).
+    pub(crate) fn parse_attach_path(path: &Path) -> Result<TreePath, AttachPathError> {
         if !path.is_absolute() {
             return Err(AttachPathError::NonAbsolute);
         }
@@ -161,7 +158,7 @@ impl Tree {
     }
 
     /// Walk `path` down from the slot of `/`, ensuring each segment, and return its leaf's slot.
-    pub fn ensure_path(&mut self, path: &TreePath) -> ResourceId {
+    pub(crate) fn ensure_path(&mut self, path: &TreePath) -> ResourceId {
         let mut current = self.ensure_root();
         for segment in &path.segments {
             current = self.ensure_child(current, segment).expect("a slot this walk ensured");
@@ -171,7 +168,7 @@ impl Tree {
 
     /// Set the probed kind on the slot, from a read that has just observed its inode and classified
     /// it. No-op for stale `id`.
-    pub fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
+    pub(crate) fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
         if let Some(resource) = self.resources.get_mut(id) {
             resource.kind = kind;
         }
@@ -189,7 +186,7 @@ impl Tree {
     }
 
     /// The slot of `/`, made where the Tree holds none.
-    pub fn ensure_root(&mut self) -> ResourceId {
+    pub(crate) fn ensure_root(&mut self) -> ResourceId {
         *self.root.get_or_insert_with(|| {
             let segment = CompactString::const_new(FS_ROOT_SEGMENT);
             let path = Arc::from(Path::new(FS_ROOT_SEGMENT));
@@ -205,7 +202,7 @@ impl Tree {
     /// both run before any segment string is materialised, so a faulted or idempotent call neither
     /// allocates nor mutates the Tree.
     #[must_use]
-    pub fn ensure_child(&mut self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
+    pub(crate) fn ensure_child(&mut self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
         let parent_resource = self.resources.get(parent)?;
         if let Some(child) = parent_resource.children.get(segment).copied() {
             return Some(child);
@@ -225,7 +222,7 @@ impl Tree {
     /// created, or created and since reaped. The lookup is allocation-free: `segment: &str` keys
     /// the `BTreeMap<CompactString, _>` directly via `CompactString: Borrow<str>`.
     #[must_use]
-    pub fn find(&self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
+    pub(crate) fn find(&self, parent: ResourceId, segment: &str) -> Option<ResourceId> {
         self.resources.get(parent)?.children.get(segment).copied()
     }
 
@@ -236,7 +233,9 @@ impl Tree {
     /// refuses its watch, or an overflow loses word of it ([`Self::depart`], [`Self::refuse`],
     /// [`Self::reask`]). A stale `id` owes nothing.
     #[must_use]
-    pub fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> Option<ClassSet> {
+    pub(crate) fn claim(
+        &mut self, id: ResourceId, key: ContribKey, mask: ClassSet,
+    ) -> Option<ClassSet> {
         let resource = self.resources.get_mut(id)?;
         // The union a bound watch was registered for: none where the slot held no claim or was
         // unbound, its mark going with this claim, which then asks.
@@ -248,7 +247,7 @@ impl Tree {
     }
 
     /// `key` lets go of `id`'s watch. A key `id` does not hold, or a stale `id`, owes nothing.
-    pub fn release(&mut self, id: ResourceId, key: ContribKey) -> Release {
+    pub(crate) fn release(&mut self, id: ResourceId, key: ContribKey) -> Release {
         let Some(resource) = self.resources.get_mut(id) else {
             return Release::Unchanged;
         };
@@ -273,14 +272,14 @@ impl Tree {
     /// The object at `id` left its name: a bound slot is unbound by it. A refused slot stays refused:
     /// its kept watch reporting the old object's departure says nothing of the object the sensor
     /// would not watch.
-    pub fn depart(&mut self, id: ResourceId) {
+    pub(crate) fn depart(&mut self, id: ResourceId) {
         if self.resources.get(id).is_some_and(Resource::is_claimed) {
             self.unbound.entry(id).or_insert(UnboundReason::Departed);
         }
     }
 
     /// The sensor refused `id`'s watch: the slot is unbound by it, a departed one included.
-    pub fn refuse(&mut self, id: ResourceId) {
+    pub(crate) fn refuse(&mut self, id: ResourceId) {
         if self.resources.get(id).is_some_and(Resource::is_claimed) {
             self.unbound.insert(id, UnboundReason::Refused);
         }
@@ -292,7 +291,7 @@ impl Tree {
     /// first is unbound instead, and the commit that still shows its entry asks again, after its
     /// read. A stale or unbound `id` owes nothing.
     #[must_use]
-    pub fn reask(&mut self, id: ResourceId) -> Option<ClassSet> {
+    pub(crate) fn reask(&mut self, id: ResourceId) -> Option<ClassSet> {
         let resource = self
             .resources
             .get(id)
@@ -306,18 +305,18 @@ impl Tree {
 
     /// The claimed slots whose object left its name, or an overflow lost word of it
     /// ([`Self::reask`]), and that no ask has bound since.
-    pub fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
+    pub(crate) fn departed(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.unbound.iter().filter_map(|(&id, &why)| (why == UnboundReason::Departed).then_some(id))
     }
 
     /// The claimed slots whose watch is not taken to be on the object under their name, whatever
     /// the reason: no watch speaks for what such a slot's entry does.
-    pub fn unbound(&self) -> impl Iterator<Item = ResourceId> + '_ {
+    pub(crate) fn unbound(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.unbound.keys().copied()
     }
 
     /// The claimed slots whose watch is taken to be on the object under their name.
-    pub fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
+    pub(crate) fn bound(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.resources.iter().filter_map(|(id, resource)| {
             (resource.is_claimed() && !self.unbound.contains_key(&id)).then_some(id)
         })
@@ -338,7 +337,7 @@ impl Tree {
     /// **Cascade stop conditions.** The walk halts as soon as it encounters a parent that still has
     /// anchors (the normal case — a sibling child, a co-resident Profile, or another contribution
     /// keeps it alive) or has reaped the root.
-    pub fn try_reap(&mut self, id: ResourceId) -> bool {
+    pub(crate) fn try_reap(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self.resources.get(id) else {
             return false;
         };
@@ -379,19 +378,19 @@ impl Tree {
     }
 
     #[must_use]
-    pub fn parent(&self, id: ResourceId) -> Option<ResourceId> {
+    pub(crate) fn parent(&self, id: ResourceId) -> Option<ResourceId> {
         self.resources.get(id)?.parent
     }
 
     /// Iterator over strict ancestors (excludes `id` itself). Yields parent, grandparent, ..., up
     /// to the root.
-    pub fn ancestors(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
+    pub(crate) fn ancestors(&self, id: ResourceId) -> impl Iterator<Item = ResourceId> + '_ {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
     /// Record `profile` at `id` under `config_hash`, where [`Self::find_profile`] finds it: a slot
     /// holds one Profile a hash, which a debug build asserts. Panics where `id` is no live slot.
-    pub fn attach_profile(&mut self, id: ResourceId, config_hash: u64, profile: ProfileId) {
+    pub(crate) fn attach_profile(&mut self, id: ResourceId, config_hash: u64, profile: ProfileId) {
         debug_assert!(
             self.find_profile(id, config_hash).is_none(),
             "Tree::attach_profile called twice for one (resource, config_hash)",
@@ -404,14 +403,14 @@ impl Tree {
     }
 
     /// Forget `profile` at `id`; nothing where the slot is gone.
-    pub fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
+    pub(crate) fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
         if let Some(resource) = self.resources.get_mut(id) {
             resource.profiles.retain(|&mut (_, anchored)| anchored != profile);
         }
     }
 
     /// The Profiles anchored at `id`, in attach order.
-    pub fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
+    pub(crate) fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
         self.resources
             .get(id)
             .into_iter()
@@ -421,7 +420,7 @@ impl Tree {
     /// The Profile anchored at `id` under `config_hash`: a Profile is one per `(resource,
     /// config_hash)`. `None` where the slot holds none under that hash, or is gone.
     #[must_use]
-    pub fn find_profile(&self, id: ResourceId, config_hash: u64) -> Option<ProfileId> {
+    pub(crate) fn find_profile(&self, id: ResourceId, config_hash: u64) -> Option<ProfileId> {
         let (_, profile) =
             self.resources.get(id)?.profiles.iter().find(|(hash, _)| *hash == config_hash)?;
         Some(*profile)
@@ -433,14 +432,14 @@ impl Tree {
     /// self` Tree mutation or a reap of `id` — the borrow checker enforces this, so a
     /// name-then-mutate misuse is a compile error rather than a runtime hazard.
     #[must_use]
-    pub fn name(&self, id: ResourceId) -> Option<&str> {
+    pub(crate) fn name(&self, id: ResourceId) -> Option<&str> {
         Some(self.resources.get(id)?.segment.as_str())
     }
 
     /// The names that lead from `ancestor` down to `id`, `id`'s own last: none where `id` is
     /// `ancestor`, and `None` where `id` lies outside it or is gone.
     #[must_use]
-    pub fn names_between(
+    pub(crate) fn names_between(
         &self, ancestor: ResourceId, id: ResourceId,
     ) -> Option<SmallVec<[&str; 8]>> {
         let mut names = SmallVec::new();
@@ -463,32 +462,26 @@ impl Tree {
     /// has no Resource and therefore no path — hence `None`. The empty-path-as-`Vanished` wire
     /// sentinel is an engine-boundary concern, not this accessor's.
     #[must_use]
-    pub fn path_of(&self, id: ResourceId) -> Option<Arc<Path>> {
+    pub(crate) fn path_of(&self, id: ResourceId) -> Option<Arc<Path>> {
         self.resources.get(id).map(|resource| Arc::clone(&resource.path))
     }
 
     #[must_use]
-    pub fn get(&self, id: ResourceId) -> Option<&Resource> {
+    pub(crate) fn get(&self, id: ResourceId) -> Option<&Resource> {
         self.resources.get(id)
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.resources.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.resources.is_empty()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ContribKey, Release, Tree, TreePath};
-    use crate::ids::{ProfileId, ResourceId};
-    use crate::watcher::ClassSet;
     use proptest::prelude::*;
+    use specter_core::{ClassSet, ProfileId, ResourceId};
     use std::path::{Path, PathBuf};
 
     #[test]

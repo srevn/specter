@@ -2,7 +2,8 @@
 //! eagerly, only invalidated on pop.
 
 use crate::counter::MonotonicCounter;
-use specter_core::{ProfileId, TimerId, TimerKind};
+use crate::model::TimerKind;
+use specter_core::{ProfileId, TimerId};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::time::Instant;
@@ -104,9 +105,10 @@ impl TimerHeap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::TimerKind;
     use proptest::prelude::*;
+    use specter_core::ProfileId;
     use specter_core::testkit::key;
-    use specter_core::{ProfileId, TimerKind};
     use std::time::{Duration, Instant};
 
     #[test]

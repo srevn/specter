@@ -1,17 +1,23 @@
 //! The engine's test fixtures: [`Harness`], the engine over one stated disk, the requests a test
-//! attaches by, and the drivers of the pure step (`dispatch`).
+//! attaches by, the drivers of the pure step (`dispatch`), and the bursts built by hand (`burst`).
 //!
-//! Gated behind the `testkit` feature; the drivers, behind the crate's own test build too, are its
-//! unit tests' alone.
+//! Gated behind the `testkit` feature; the drivers and the bursts, behind the crate's own test build
+//! too, are its unit tests' alone.
 //!
 //! Discipline: a fn drives the engine and returns what its caller reads next; it asserts only what
 //! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
 //! test's claim stay at the call site — the harness drives, the test proves.
 
 #[cfg(test)]
+mod burst;
+#[cfg(test)]
 mod dispatch;
 pub mod harness;
 
+#[cfg(test)]
+pub(crate) use burst::{
+    batching_burst, held, path_set, rebasing, run, share, sub_ref, timer, unit_pre,
+};
 #[cfg(test)]
 pub(crate) use dispatch::{
     answer_probe, conclude_with, deadline_timer, drain_due, first_probe_correlation,

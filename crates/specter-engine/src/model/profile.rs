@@ -5,24 +5,21 @@
 //! one per `(resource, config_hash)`, the pair its anchor's slot records ([`Tree::find_profile`]):
 //! `ProfileMap::attach` and `ProfileMap::detach` are that record's only writers.
 
-use crate::account::StateLabel;
-use crate::burst::{
+use crate::model::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
     Residual, TimerKind,
 };
-use crate::diagnostic::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
-use crate::diff::Diff;
-use crate::effect::Termination;
-use crate::identity::ProfileIdentity;
-use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
-use crate::probe::ProbeSlot;
-use crate::scan::ScanConfig;
-use crate::snapshot::{ResourceKind, UnwatchableKind};
-use crate::tree::Tree;
-use crate::view::TreeSnapshot;
-use crate::watcher::ClassSet;
+use crate::model::identity::ProfileIdentity;
+use crate::model::probe::ProbeSlot;
+use crate::model::snapshot::TreeSnapshot;
+use crate::model::tree::Tree;
 use compact_str::CompactString;
 use slotmap::SlotMap;
+use specter_core::{
+    AbsorbMode, ClassSet, CorrelationId, DescentEntry, DescentWitness, Diff, ProbeCorrelation,
+    ProfileId, ProfileStateDiscriminant, ResourceId, ResourceKind, ScanConfig, StateLabel,
+    Termination, TimerId, UnwatchableKind,
+};
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +31,7 @@ use std::time::{Duration, Instant};
 /// [`ProfileState::Active`], where no idle Profile can carry one, and holds across every phase of
 /// the burst and its fire.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum BurstFinish {
+pub(crate) enum BurstFinish {
     /// The Profile rests at [`ProfileState::Idle`].
     ReturnToIdle,
     /// The burst's last Sub left while it ran: the burst runs to its end, so the Draining sweep at
@@ -57,10 +54,10 @@ pub enum BurstFinish {
 ///   (via [`ProfileState::mark_deferred_reap`]) so `finish_burst_to_idle` routes through
 ///   `reap_profile` once the burst converges.
 ///
-/// Lives in core (not in the engine) because the classification is a projection over [`ProfileState`]
-/// — the state knows what its last-Sub-detached outcome must be.
+/// Declared beside [`ProfileState`] because the classification is a projection over it — the state
+/// knows what its last-Sub-detached outcome must be.
 #[derive(Debug)]
-pub enum DetachLifecycle {
+pub(crate) enum DetachLifecycle {
     /// Profile has no burst — reap synchronously.
     ReapNow,
     /// Profile has an Active burst — mark for reap, drain runs first.
@@ -100,7 +97,7 @@ pub enum DetachLifecycle {
 /// via [`Self::take_probe`] — the structural consume-once guarantee, with no separate side-table to
 /// drift against.
 #[derive(Debug)]
-pub enum ProfileState {
+pub(crate) enum ProfileState {
     Idle,
     /// Anchorless rest — awaiting recovery or operator action. Entered only through the engine's
     /// `park_profile` coordinator (the loss wrappers and the descent-prefix purge); exits only
@@ -134,7 +131,7 @@ impl ProfileState {
     /// for both. Readers that need to distinguish call [`Self::burst_finish`]; readers that need
     /// the *phase* (operator display vs routing) call [`Self::label`].
     #[must_use]
-    pub const fn discriminant(&self) -> ProfileStateDiscriminant {
+    pub(crate) const fn discriminant(&self) -> ProfileStateDiscriminant {
         match self {
             Self::Idle => ProfileStateDiscriminant::Idle,
             Self::Parked => ProfileStateDiscriminant::Parked,
@@ -154,7 +151,7 @@ impl ProfileState {
     /// [`BurstFinish`] is collapsed (a zombie burst displays the same label as a live one — the
     /// directive is operationally irrelevant to the phase name).
     #[must_use]
-    pub const fn label(&self) -> StateLabel {
+    pub(crate) const fn label(&self) -> StateLabel {
         match self {
             Self::Idle => StateLabel::Idle,
             Self::Parked => StateLabel::Parked,
@@ -174,7 +171,7 @@ impl ProfileState {
     /// Read the burst-finish directive. `Some(_)` only when the Profile is in an Active burst; `None`
     /// for Idle, Parked, and Pending (where the directive is structurally meaningless).
     #[must_use]
-    pub const fn burst_finish(&self) -> Option<BurstFinish> {
+    pub(crate) const fn burst_finish(&self) -> Option<BurstFinish> {
         match self {
             Self::Active(_, finish) => Some(*finish),
             Self::Idle | Self::Parked | Self::Pending(_) => None,
@@ -188,7 +185,7 @@ impl ProfileState {
     /// Lives on [`ProfileState`] because the choice is a pure projection over the variant — the
     /// engine has no other input that influences the decision.
     #[must_use]
-    pub const fn detach_lifecycle(&self) -> DetachLifecycle {
+    pub(crate) const fn detach_lifecycle(&self) -> DetachLifecycle {
         match self {
             // A parked Profile reaps synchronously alongside Idle / Pending: detaching the last Sub
             // ends the park (and its nonsteady pin) — there is no burst to drain.
@@ -201,7 +198,7 @@ impl ProfileState {
     /// Returns `true` iff the state was [`Self::Active`]: the caller has established that it is (via
     /// [`Self::detach_lifecycle`]), and the `bool` lets it `debug_assert!` against a routing breach.
     #[must_use]
-    pub const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
+    pub(crate) const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
         if let Self::Active(_, finish) = self {
             *finish = BurstFinish::Reap { settle };
             true
@@ -213,9 +210,10 @@ impl ProfileState {
     /// Flip an Active burst's [`BurstFinish`] back from [`BurstFinish::Reap`] to
     /// [`BurstFinish::ReturnToIdle`]: a Sub joined the zombie, whose floor is its Subs' again.
     /// Returns `true` iff a zombie was revived, so a revival alone narrates
-    /// [`crate::Diagnostic::ReapPendingCancelled`]; a normal join, Idle and Pending are `false`.
+    /// [`specter_core::Diagnostic::ReapPendingCancelled`]; a normal join, Idle and Pending are
+    /// `false`.
     #[must_use]
-    pub const fn clear_deferred_reap(&mut self) -> bool {
+    pub(crate) const fn clear_deferred_reap(&mut self) -> bool {
         if let Self::Active(_, finish @ BurstFinish::Reap { .. }) = self {
             *finish = BurstFinish::ReturnToIdle;
             true
@@ -238,7 +236,7 @@ impl ProfileState {
     /// timer from a stale heap orphan (cancelled because the Profile's burst was reset between
     /// `schedule` and pop).
     #[must_use]
-    pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
+    pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
             Self::Active(burst, _) => burst.timer_token(kind),
             Self::Idle | Self::Parked | Self::Pending(_) => None,
@@ -249,7 +247,7 @@ impl ProfileState {
     /// to [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as
     /// [`Self::timer_token`].
     #[must_use]
-    pub fn note_effect_completion(
+    pub(crate) fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
@@ -287,7 +285,7 @@ impl ProfileState {
     /// ⇒` no-op — there is no burst whose terminal consequence the window could override, so an arm
     /// in those states only sets the window for the *next* burst's birth consult. Wildcard-free,
     /// same layered shape as [`Self::note_effect_completion`].
-    pub const fn latch_fold(&mut self) {
+    pub(crate) const fn latch_fold(&mut self) {
         match self {
             Self::Active(burst, _) => burst.latch_fold(),
             Self::Idle | Self::Parked | Self::Pending(_) => {}
@@ -300,7 +298,7 @@ impl ProfileState {
     /// false. `Idle`, `Parked`, and `Pending` are structurally not-Draining; the post-fire arm and
     /// the other pre-fire phases (Batching, Verifying) also return `false`.
     #[must_use]
-    pub const fn is_draining(&self) -> bool {
+    pub(crate) const fn is_draining(&self) -> bool {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => {
                 matches!(burst.phase, PreFirePhase::Draining)
@@ -315,7 +313,7 @@ impl ProfileState {
     /// True iff the state holds a burst past its conclusion: one held in `Draining`, which concluded
     /// and holds its fire back, or one past its fire.
     #[must_use]
-    pub const fn has_concluded(&self) -> bool {
+    pub(crate) const fn has_concluded(&self) -> bool {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => {
                 matches!(burst.phase, PreFirePhase::Draining)
@@ -335,7 +333,7 @@ impl ProfileState {
     /// (`Engine::conclude`) only ever resolves this on `Active(PreFire(Verifying))`, a probe response
     /// having just arrived. Wildcard-free: a future variant is a compile error, not a silent `false`.
     #[must_use]
-    pub const fn is_fold_latched(&self) -> bool {
+    pub(crate) const fn is_fold_latched(&self) -> bool {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => burst.fold_latched.is_latched(),
             Self::Idle
@@ -349,7 +347,7 @@ impl ProfileState {
     /// [`Self::Idle`], [`Self::Parked`], and [`Self::Active`] — the descent payload only lives in
     /// the `Pending` variant.
     #[must_use]
-    pub const fn descent_state(&self) -> Option<&DescentState> {
+    pub(crate) const fn descent_state(&self) -> Option<&DescentState> {
         match self {
             Self::Pending(d) => Some(d),
             Self::Idle | Self::Parked | Self::Active(_, _) => None,
@@ -357,7 +355,7 @@ impl ProfileState {
     }
 
     /// Mutable counterpart to [`Self::descent_state`].
-    pub const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
+    pub(crate) const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         match self {
             Self::Pending(d) => Some(d),
             Self::Idle | Self::Parked | Self::Active(_, _) => None,
@@ -369,7 +367,7 @@ impl ProfileState {
     /// `Active(PreFire(Verifying))`, an `Active(PostFire(Rebasing))` — answer from their armed slot;
     /// every other state (including a disarmed slot) yields `None`.
     #[must_use]
-    pub const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
+    pub(crate) const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Verifying { slot, .. } => slot.correlation(),
@@ -391,7 +389,7 @@ impl ProfileState {
     /// variant intact — only the slot empties — so a route computed before this call stays valid
     /// after it.
     #[must_use]
-    pub const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
+    pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => match &mut burst.phase {
                 PreFirePhase::Verifying { slot, .. } => slot.disarm(),
@@ -423,7 +421,7 @@ impl ProfileState {
 /// is a probe in flight; an idle slot is descent awaiting the next structural event with nothing
 /// out. One descent holds exactly one slot, so two simultaneous descent probes are unconstructable.
 #[derive(Debug)]
-pub struct DescentState {
+pub(crate) struct DescentState {
     /// Deepest existing ancestor currently Watched. The Profile contributes `+1` to this Resource's
     /// `watch_demand`. Module-private: read via [`Self::current_prefix`], moved via
     /// [`Self::advance_to`].
@@ -492,14 +490,14 @@ pub struct DescentState {
     /// outstanding (or has just failed), having already spent `n` of its retry budget.
     ///
     /// **Why a budget.** If a signal-bearing probe fails for want of a resource (an EMFILE-class
-    /// [`ProbeFailure::Pressure`](crate::ProbeFailure::Pressure) the walk couldn't observe past),
-    /// dropping it wedges the descent: the awaited segment's own creation was the signal, and the
-    /// kernel never re-announces an entry that already exists. The engine re-latches `reprobe_owed`
-    /// so the response dispatch emits a fresh postdating probe — bounded by a small budget so a
-    /// *persistently*-failing prefix cannot spin a tight re-probe loop. The count rides here on
-    /// [`DescentState`] because the repay that re-arms the next probe runs before that probe's fate
-    /// is known; the failure being dispatched is always the *previous* probe's, so the signal-bearing
-    /// fact and its spent budget must outlive a single dispatch.
+    /// [`ProbeFailure::Pressure`](specter_core::ProbeFailure::Pressure) the walk couldn't observe
+    /// past), dropping it wedges the descent: the awaited segment's own creation was the signal,
+    /// and the kernel never re-announces an entry that already exists. The engine re-latches
+    /// `reprobe_owed` so the response dispatch emits a fresh postdating probe — bounded by a small
+    /// budget so a *persistently*-failing prefix cannot spin a tight re-probe loop. The count rides
+    /// here on [`DescentState`] because the repay that re-arms the next probe runs before that
+    /// probe's fate is known; the failure being dispatched is always the *previous* probe's, so the
+    /// signal-bearing fact and its spent budget must outlive a single dispatch.
     ///
     /// Cleared on **either** terminal fate — a successful observation (the signal's effect is seen)
     /// or the budget being spent (the chain gives up). Both reset to `None`, so a later prefix event
@@ -526,7 +524,7 @@ impl DescentState {
     /// been there all along; and a park's trigger may be churn outside its scope, or no observation
     /// at all.
     #[must_use]
-    pub const fn new(
+    pub(crate) const fn new(
         current_prefix: ResourceId, remaining_segments: DescentRemaining, probe: ProbeSlot,
         entry: DescentEntry,
     ) -> Self {
@@ -546,15 +544,15 @@ impl DescentState {
     }
 
     /// The deepest currently-Watched ancestor on the descent path. Carries this Profile's `+1
-    /// STRUCTURE` [`crate::ContribKey::DescentPrefix`] contribution.
+    /// STRUCTURE` [`crate::model::ContribKey::DescentPrefix`] contribution.
     #[must_use]
-    pub const fn current_prefix(&self) -> ResourceId {
+    pub(crate) const fn current_prefix(&self) -> ResourceId {
         self.current_prefix
     }
 
     /// Read-only handle to the remaining-path-component chain.
     #[must_use]
-    pub const fn remaining_segments(&self) -> &DescentRemaining {
+    pub(crate) const fn remaining_segments(&self) -> &DescentRemaining {
         &self.remaining_segments
     }
 
@@ -562,25 +560,25 @@ impl DescentState {
     /// dispatcher (`engine::descent::advance_descent` consumes the head via
     /// [`DescentRemaining::advance`]) and the rewind path (`dispatch_descent_vanished` re-injects
     /// the prefix's segment via [`DescentRemaining::prepend`]).
-    pub const fn remaining_segments_mut(&mut self) -> &mut DescentRemaining {
+    pub(crate) const fn remaining_segments_mut(&mut self) -> &mut DescentRemaining {
         &mut self.remaining_segments
     }
 
     /// Why the descent began.
     #[must_use]
-    pub const fn entry(&self) -> DescentEntry {
+    pub(crate) const fn entry(&self) -> DescentEntry {
         self.entry
     }
 
     /// What the descent has observed of its anchor's appearance — see the field doc.
     #[must_use]
-    pub const fn witness(&self) -> DescentWitness {
+    pub(crate) const fn witness(&self) -> DescentWitness {
         self.witness
     }
 
     /// What the last look found at the anchor's own name that no watch is put on.
     #[must_use]
-    pub const fn unwatchable(&self) -> Option<UnwatchableKind> {
+    pub(crate) const fn unwatchable(&self) -> Option<UnwatchableKind> {
         self.unwatchable
     }
 
@@ -589,7 +587,7 @@ impl DescentState {
     /// or the prefix itself vanished. An absent intermediate segment implies the anchor absent (a
     /// path cannot complete through a missing directory), so one observation serves every descent
     /// depth. An appearance already witnessed stays witnessed.
-    pub const fn note_observed_absent(&mut self, unwatchable: Option<UnwatchableKind>) {
+    pub(crate) const fn note_observed_absent(&mut self, unwatchable: Option<UnwatchableKind>) {
         self.unwatchable = unwatchable;
         if matches!(self.witness, DescentWitness::Unobserved) {
             self.witness = DescentWitness::Absent;
@@ -601,7 +599,7 @@ impl DescentState {
     /// (or overflow reseed) triggered the probe. Otherwise it changes nothing: a first observation
     /// finding the segment present cannot tell it from a segment there all along, and claiming an
     /// appearance there would fire on attach-over-existing (restart-safe doctrine).
-    pub const fn note_observed_present(&mut self) {
+    pub(crate) const fn note_observed_present(&mut self) {
         if matches!(self.witness, DescentWitness::Absent) {
             self.witness = DescentWitness::Appeared;
         }
@@ -613,7 +611,7 @@ impl DescentState {
     /// cannot witness the signal's change. Idempotent — any number of mid-flight signals collapse
     /// to one owed re-probe (the consume is `bool`-valued). See the field doc for why the debt is
     /// latched rather than the signal dropped.
-    pub const fn note_reprobe_owed(&mut self) {
+    pub(crate) const fn note_reprobe_owed(&mut self) {
         self.reprobe_owed = true;
     }
 
@@ -623,7 +621,7 @@ impl DescentState {
     /// a descent that re-armed inline (advance / rewind already postdate the signal) drops the debt
     /// without a redundant re-probe.
     #[must_use]
-    pub const fn take_reprobe_owed(&mut self) -> bool {
+    pub(crate) const fn take_reprobe_owed(&mut self) -> bool {
         let owed = self.reprobe_owed;
         self.reprobe_owed = false;
         owed
@@ -635,7 +633,7 @@ impl DescentState {
     /// count: a repay re-emission while the budget is mid-spend (`Some(n)`) preserves `n` — only a
     /// fresh emission from `None` starts a new budget at `Some(0)`. See the [`Self::signal_retries`]
     /// field doc.
-    pub const fn mark_signal_probe(&mut self) {
+    pub(crate) const fn mark_signal_probe(&mut self) {
         if self.signal_retries.is_none() {
             self.signal_retries = Some(0);
         }
@@ -645,7 +643,7 @@ impl DescentState {
     /// probe is not signal-bearing. The engine compares it against its retry ceiling to decide
     /// between a bounded re-latch and giving up.
     #[must_use]
-    pub const fn signal_retries(&self) -> Option<u8> {
+    pub(crate) const fn signal_retries(&self) -> Option<u8> {
         self.signal_retries
     }
 
@@ -653,7 +651,7 @@ impl DescentState {
     /// `reprobe_owed` for a signal-bearing probe that failed for want of a resource. No-op when not
     /// signal-bearing (the engine only reaches here under a `Some` budget; the guard is pure
     /// defense). Saturating — the engine's ceiling stops the chain long before `u8` overflow.
-    pub const fn bump_signal_retry(&mut self) {
+    pub(crate) const fn bump_signal_retry(&mut self) {
         if let Some(retries) = self.signal_retries {
             self.signal_retries = Some(retries.saturating_add(1));
         }
@@ -662,7 +660,7 @@ impl DescentState {
     /// Clear the signal-bearing marker and its spent budget — the outstanding signal-bearing probe
     /// reached a terminal fate (it observed, so the signal's effect is seen; or its retries were
     /// spent and the chain gave up). The next signal-bearing emission earns a fresh `Some(0)`.
-    pub const fn clear_signal_probe(&mut self) {
+    pub(crate) const fn clear_signal_probe(&mut self) {
         self.signal_retries = None;
     }
 
@@ -674,7 +672,7 @@ impl DescentState {
     /// Pairs with the engine's `claim_watch` / `release_watch` calls that maintain the `+1 STRUCTURE`
     /// contribution at the new and old prefixes respectively; the typed mutator pins that the field
     /// only moves under refcount-aware control.
-    pub const fn advance_to(&mut self, new_prefix: ResourceId) {
+    pub(crate) const fn advance_to(&mut self, new_prefix: ResourceId) {
         self.current_prefix = new_prefix;
     }
 
@@ -683,13 +681,13 @@ impl DescentState {
     /// advance, rewind, event re-trigger); fresh-descent entry instead constructs the slot armed
     /// via [`Self::new`]. Asserts the slot was idle (the response handler or cancel path disarmed
     /// it first) — a double-arm would orphan the prior correlation.
-    pub fn arm_probe(&mut self, correlation: ProbeCorrelation) {
+    pub(crate) fn arm_probe(&mut self, correlation: ProbeCorrelation) {
         self.probe.arm(correlation);
     }
 
     /// Identity of the descent's in-flight probe, or `None` if idle — the **read** edge of the
-    /// linear-probe protocol. [`crate::ProfileState::probe_correlation`] delegates here for its
-    /// descent carrier rather than reaching the private slot.
+    /// linear-probe protocol. [`crate::model::ProfileState::probe_correlation`] delegates here for
+    /// its descent carrier rather than reaching the private slot.
     #[must_use]
     const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
         self.probe.correlation()
@@ -699,9 +697,9 @@ impl DescentState {
     /// already idle) — the **consume** edge of the linear-probe protocol, dual of
     /// [`Self::arm_probe`].
     ///
-    /// Crate-internal by design. The engine-facing "single consume per owner" law remains the `pub`
-    /// [`crate::ProfileState::take_probe`], which delegates its descent arm here, so the consume
-    /// routes through the typed protocol instead of a raw field and `probe` stays module-private.
+    /// The engine's one consume per owner is [`Profile::take_probe`], through
+    /// [`ProfileState::take_probe`], which delegates its descent arm here, so the consume routes
+    /// through the typed protocol instead of a raw field and `probe` stays module-private.
     /// Routing-once is unaffected — the engine still sees exactly one consume entry point per owner.
     #[must_use]
     const fn disarm_probe(&mut self) -> Option<ProbeCorrelation> {
@@ -735,7 +733,7 @@ impl DescentState {
 /// reversal is an internal detail: every accessor keeps its logical-order signature and semantics;
 /// [`iter`](Self::iter) and the [`Debug`] impl present descent order so diagnostics and tests are
 /// unaffected.
-pub struct DescentRemaining {
+pub(crate) struct DescentRemaining {
     /// Reversed: `inner.last()` is the logical head. Never empty.
     inner: Vec<CompactString>,
 }
@@ -745,7 +743,7 @@ impl DescentRemaining {
     /// left to descend — preserving the non-empty invariant. The one-time reverse into storage order
     /// is O(depth) on the cold descent-registration path.
     #[must_use]
-    pub fn from_vec(mut segments: Vec<CompactString>) -> Option<Self> {
+    pub(crate) fn from_vec(mut segments: Vec<CompactString>) -> Option<Self> {
         if segments.is_empty() {
             return None;
         }
@@ -755,7 +753,7 @@ impl DescentRemaining {
 
     /// First (next-to-consume) segment. Always present by invariant.
     #[must_use]
-    pub fn head(&self) -> &CompactString {
+    pub(crate) fn head(&self) -> &CompactString {
         // Index the tail (the logical head under the reversed representation) rather than
         // `last().unwrap()` to encode the invariant at the access site — a future maintainer can't
         // weaken `head` to a defensive `Option` without also adjusting the type's construction
@@ -766,7 +764,7 @@ impl DescentRemaining {
     /// True iff only the head remains. The descent dispatcher's terminal arm consumes the head via
     /// anchor materialization on this edge and never calls [`Self::advance`].
     #[must_use]
-    pub const fn is_terminal(&self) -> bool {
+    pub(crate) const fn is_terminal(&self) -> bool {
         self.inner.len() == 1
     }
 
@@ -778,7 +776,7 @@ impl DescentRemaining {
     /// [`is_terminal`](Self::is_terminal) — `dispatch_descent_ok` routes the terminal edge through
     /// anchor materialization, which replaces the `Pending` lifecycle before this method would ever
     /// be reachable on a single-element remaining.
-    pub fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         debug_assert!(
             self.inner.len() >= 2,
             "DescentRemaining::advance called at terminal — caller must \
@@ -793,13 +791,13 @@ impl DescentRemaining {
     /// `Vec`'s tail). Used by `dispatch_descent_vanished`'s rewind branch, where a `Vanished`
     /// response on `current_prefix` shifts the descent up one level and the vanished prefix's own
     /// segment becomes the next-to-consume component on the way back down.
-    pub fn prepend(&mut self, segment: CompactString) {
+    pub(crate) fn prepend(&mut self, segment: CompactString) {
         self.inner.push(segment);
     }
 
     /// Iterate the components in descent (logical) order. For test assertions and diagnostics only
     /// — production code uses [`head`](Self::head) / [`is_terminal`](Self::is_terminal).
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
         self.inner.iter().rev()
     }
 }
@@ -837,7 +835,7 @@ impl std::fmt::Debug for DescentRemaining {
 /// to None (no contribution to drop), so distinguishing them at the type level adds no dispatch
 /// information.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum AnchorClaim {
+pub(crate) enum AnchorClaim {
     None,
     Held,
 }
@@ -861,7 +859,8 @@ pub enum Baseline {
 impl Baseline {
     /// Become `view`, but for `kept`: each path there keeps the state this baseline holds, and the
     /// whole subtree kept leaves it as it is. A file anchor's leaf is kept or not, whole; a
-    /// directory's paths are put back by [`crate::keeping`], over this baseline's listing of it.
+    /// directory's paths are put back by [`specter_core::keeping`], over this baseline's listing of
+    /// it.
     fn rebase(&mut self, view: TreeSnapshot, kept: &PathScope, base: &Path) {
         let PathScope::Paths(kept) = kept else {
             return;
@@ -883,12 +882,7 @@ impl Baseline {
                     Self::Snapshot(TreeSnapshot::Dir(prior)) => Some(prior),
                     Self::Snapshot(TreeSnapshot::File(_)) | Self::Absent | Self::Unset => None,
                 };
-                match crate::snapshot::keeping(
-                    &listing,
-                    prior,
-                    kept.iter().map(AsRef::as_ref),
-                    base,
-                ) {
+                match specter_core::keeping(&listing, prior, kept.iter().map(AsRef::as_ref), base) {
                     Some(listing) => TreeSnapshot::Dir(listing),
                     None => return,
                 }
@@ -916,10 +910,10 @@ enum AnchorClassification {
     /// Kind not yet known, or cleared at anchor loss.
     Unclassified,
     File {
-        view: Option<crate::snapshot::LeafEntry>,
+        view: Option<specter_core::LeafEntry>,
     },
     Dir {
-        view: Option<Arc<crate::snapshot::DirSnapshot>>,
+        view: Option<Arc<specter_core::DirSnapshot>>,
     },
 }
 
@@ -941,10 +935,10 @@ struct ProfileConfig {
 
 impl ProfileConfig {
     /// Derive both caches from a frozen [`ProfileIdentity`]: `exclude_strings` projects
-    /// [`ScanConfig::exclude_globs`](crate::ScanConfig::exclude_globs) in the builder-canonical order
-    /// (already sorted by source, so no re-sort; the empty slice for shapes that carry no excludes);
-    /// `has_per_file_fds` is true iff the event mask carries CONTENT or METADATA (covered regular
-    /// files then need their own FDs).
+    /// [`ScanConfig::exclude_globs`](specter_core::ScanConfig::exclude_globs) in the
+    /// builder-canonical order (already sorted by source, so no re-sort; the empty slice for shapes
+    /// that carry no excludes); `has_per_file_fds` is true iff the event mask carries CONTENT or
+    /// METADATA (covered regular files then need their own FDs).
     fn new(identity: ProfileIdentity) -> Self {
         let has_per_file_fds = identity.events().intersects(ClassSet::CONTENT | ClassSet::METADATA);
         let exclude_strings: Arc<[CompactString]> = identity
@@ -1004,20 +998,20 @@ pub struct AbsorbWindow {
 /// One stability state machine per `(Resource, ProfileIdentity)`, decomposed into single-concern
 /// substructures.
 ///
-/// Every concern is module-private, exposing a typed accessor / transition API — the cross-crate
-/// write surface is `Profile`'s `pub fn`s, never a field assignment. The substructures that own a
-/// cross-field invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification`
-/// (the kind ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The
-/// burst state machine needs no such wrapper: it is the plain module-private [`ProfileState`] field
-/// `state`, read via [`Self::state`] and transitioned through the map that counts its edges
+/// Every concern is module-private, exposing a typed accessor / transition API — the engine writes
+/// through `Profile`'s methods, never a field assignment. The substructures that own a cross-field
+/// invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification` (the kind
+/// ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The burst state
+/// machine needs no such wrapper: it is the plain module-private [`ProfileState`] field `state`,
+/// read via [`Self::state`] and transitioned through the map that counts its edges
 /// ([`ProfileMap::transition_state`], [`ProfileMap::map_state`]) / the typed-move accessors — its
 /// variants (`Idle | Parked | Pending | Active`) and their payloads (`DescentState`, the
 /// `ActiveBurst` split) are themselves the single source of every burst invariant. What releases a
 /// `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over the live tree), not a cached
-/// counter. A Sub's runs are counted on the Sub ([`crate::FireHistory`]); what a burst decides for
-/// every Sub of the Profile — a fold, a conclusion that owed no run — is counted here.
+/// counter. A Sub's runs are counted on the Sub ([`crate::model::FireHistory`]); what a burst decides
+/// for every Sub of the Profile — a fold, a conclusion that owed no run — is counted here.
 #[derive(Debug)]
-pub struct Profile {
+pub(crate) struct Profile {
     /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
     /// config_hash)` partition key.
     ///
@@ -1061,9 +1055,9 @@ pub struct Profile {
     /// [`Self::is_absorb_window_live`]).
     absorb: Option<AbsorbWindow>,
     /// Count of folds this Profile has absorbed — the per-Profile mirror of per-Sub fire history
-    /// ([`crate::FireHistory::fire_count`]). A fold is per-Profile *by construction* (every Sub on
-    /// a Profile folds together), so the count lives where its identity is and shares the window's
-    /// lifetime (both reset when a config-hash change rebuilds the Profile). Bumped by
+    /// ([`crate::model::FireHistory::fire_count`]). A fold is per-Profile *by construction* (every
+    /// Sub on a Profile folds together), so the count lives where its identity is and shares the
+    /// window's lifetime (both reset when a config-hash change rebuilds the Profile). Bumped by
     /// [`Self::note_absorb_fold`]; read via [`Self::absorb_count`] and projected per-Sub at the
     /// `show` boundary.
     absorb_count: u64,
@@ -1110,7 +1104,7 @@ impl Profile {
     /// `Unclassified` (the same shape as `None`) in release rather than panicking or constructing
     /// an illegal state.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         resource: ResourceId, identity: ProfileIdentity, kind: Option<ResourceKind>,
     ) -> Self {
         let anchor = match kind {
@@ -1150,7 +1144,7 @@ impl Profile {
     /// kind guard routes it through `lose_anchor` (which clears to `Unclassified`) before any commit,
     /// so the case is dead; `debug_assert!` flags a future bypass, and release builds re-classify
     /// rather than construct an illegal pair.
-    pub fn install_view_dir(&mut self, snapshot: Arc<crate::snapshot::DirSnapshot>) {
+    pub(crate) fn install_view_dir(&mut self, snapshot: Arc<specter_core::DirSnapshot>) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::File { .. }),
             "install_view_dir: kind mismatch (File-kinded Profile received a Dir view — \
@@ -1164,7 +1158,7 @@ impl Profile {
 
     /// Install `leaf` as the File view — the file twin of [`Self::install_view_dir`], a first view
     /// pinning as the baseline, a `Dir`-kinded Profile the dead dispatcher breach.
-    pub fn install_view_file(&mut self, leaf: crate::snapshot::LeafEntry) {
+    pub(crate) fn install_view_file(&mut self, leaf: specter_core::LeafEntry) {
         debug_assert!(
             !matches!(self.anchor, AnchorClassification::Dir { .. }),
             "install_view_file: kind mismatch (Dir-kinded Profile received a File view — \
@@ -1184,7 +1178,7 @@ impl Profile {
     ///
     /// The anchor holds a view wherever it is called, and it is never called on a looping arm: an
     /// anchor's return keeps what it is measured against until a burst concludes.
-    pub fn rebase_baseline(&mut self, base: &Path) {
+    pub(crate) fn rebase_baseline(&mut self, base: &Path) {
         let kept = match &self.state {
             ProfileState::Active(ActiveBurst::PostFire(burst), _) => burst.kept(),
             ProfileState::Active(ActiveBurst::PreFire(_), _)
@@ -1202,7 +1196,7 @@ impl Profile {
     /// The anchor was seen to appear: a baseline never set is absence ([`Baseline::Absent`]), so
     /// all the anchor holds is new. Any other stands: an anchor that returns is measured against
     /// what it left.
-    pub fn note_appeared(&mut self) {
+    pub(crate) fn note_appeared(&mut self) {
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Absent;
         }
@@ -1211,7 +1205,7 @@ impl Profile {
     /// Clear the anchor's classification at its loss: the kind and the view go, and the baseline
     /// stands, for the return to be measured against. Idempotent. Inverse of the classification
     /// [`ProfileMap::materialize_anchor`] writes.
-    pub fn clear_anchor_classification(&mut self) {
+    pub(crate) fn clear_anchor_classification(&mut self) {
         self.anchor = AnchorClassification::Unclassified;
     }
 
@@ -1269,7 +1263,7 @@ impl Profile {
     /// - `Parked ⇒ Unclassified ∧ ¬AnchorClaim::Held` — the mirror pair: a park is anchorless rest,
     ///   entered only after `discard_anchor_state` (or from a `Pending` descent, where the pair
     ///   already held), so a classified or claim-holding park is a coordinator regression.
-    pub fn debug_assert_anchor_coherent(&self) {
+    pub(crate) fn debug_assert_anchor_coherent(&self) {
         if matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked) {
             debug_assert!(
                 matches!(self.anchor, AnchorClassification::Unclassified),
@@ -1315,13 +1309,13 @@ impl Profile {
     /// Install the anchor claim — the one writer of [`AnchorClaim::Held`]. Idempotent against `Held`.
     /// Production caller: `Engine::install_anchor_claim`, which writes the claim's Tree contribution
     /// with it.
-    pub const fn install_anchor_claim_held(&mut self) {
+    pub(crate) const fn install_anchor_claim_held(&mut self) {
         self.contributions.anchor_claim = AnchorClaim::Held;
     }
 
     /// Release the anchor claim. Idempotent against `None`. Production caller:
     /// `Engine::release_anchor_claim`, which wraps this with the Tree-side `release_watch`.
-    pub const fn release_anchor_claim_now(&mut self) {
+    pub(crate) const fn release_anchor_claim_now(&mut self) {
         self.contributions.anchor_claim = AnchorClaim::None;
     }
 
@@ -1330,21 +1324,21 @@ impl Profile {
     /// field; `Engine::install_watch_root_parent_claim` uses it for its idempotence check,
     /// `classify_event_carriers` for the anchor-recovery channel.
     #[must_use]
-    pub const fn watch_root_parent(&self) -> Option<ResourceId> {
+    pub(crate) const fn watch_root_parent(&self) -> Option<ResourceId> {
         self.contributions.watch_root_parent
     }
 
     /// Cache the watch-root parent id. The single write seam, wrapped by
     /// `Engine::install_watch_root_parent_claim` (which also installs the Tree-side contribution).
     /// Plain set — idempotence is the engine wrapper's concern, not duplicated here.
-    pub const fn set_watch_root_parent(&mut self, parent: ResourceId) {
+    pub(crate) const fn set_watch_root_parent(&mut self, parent: ResourceId) {
         self.contributions.watch_root_parent = Some(parent);
     }
 
     /// Take the cached watch-root parent, clearing it — the symmetric deferred-release primitive
     /// (`Engine::release_watch_root_parent_claim` keys the `release_watch` removal off the returned
     /// id). Idempotent: a second call returns `None`.
-    pub const fn take_watch_root_parent(&mut self) -> Option<ResourceId> {
+    pub(crate) const fn take_watch_root_parent(&mut self) -> Option<ResourceId> {
         self.contributions.watch_root_parent.take()
     }
 
@@ -1353,7 +1347,7 @@ impl Profile {
     /// the engine's pre-fire dispatch reads (the [`PreFirePhase::Verifying`] target, the window a
     /// conclusion counts by) route through this instead of re-matching `state()` inline.
     #[must_use]
-    pub const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
+    pub(crate) const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.state {
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => Some(burst),
             _ => None,
@@ -1365,7 +1359,7 @@ impl Profile {
     /// [`ProfileMap::transition_state`]). Sole production caller surface: `burst.rs` named helpers
     /// — the single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
     /// [`Self::post_fire_burst_mut`].
-    pub const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
+    pub(crate) const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
         match &mut self.state {
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => Some(burst),
             _ => None,
@@ -1375,7 +1369,7 @@ impl Profile {
     /// Borrow the post-fire burst payload iff `state == Active(PostFire(_), _)` — the `&self` mirror
     /// of [`Self::post_fire_burst_mut`], symmetric with [`Self::pre_fire_burst`].
     #[must_use]
-    pub const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
+    pub(crate) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
         match &self.state {
             ProfileState::Active(ActiveBurst::PostFire(burst), _) => Some(burst),
             _ => None,
@@ -1383,7 +1377,7 @@ impl Profile {
     }
 
     /// Symmetric with [`Self::pre_fire_burst_mut`] for the post-fire payload.
-    pub const fn post_fire_burst_mut(&mut self) -> Option<&mut PostFireBurst> {
+    pub(crate) const fn post_fire_burst_mut(&mut self) -> Option<&mut PostFireBurst> {
         match &mut self.state {
             ProfileState::Active(ActiveBurst::PostFire(burst), _) => Some(burst),
             _ => None,
@@ -1394,7 +1388,7 @@ impl Profile {
     /// (`discriminant`, `burst_finish`, `detach_lifecycle`, `timer_token`, `is_draining`,
     /// `descent_state`) routes through this.
     #[must_use]
-    pub const fn state(&self) -> &ProfileState {
+    pub(crate) const fn state(&self) -> &ProfileState {
         &self.state
     }
 
@@ -1409,7 +1403,7 @@ impl Profile {
     /// settles — is swept by nothing: an ancestor already draining for it is released at that burst's
     /// end, as while it held.
     #[must_use]
-    pub fn holds_ancestors(&self) -> bool {
+    pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
             ProfileState::Active(ActiveBurst::PostFire(_), _) => true,
             ProfileState::Active(ActiveBurst::PreFire(burst), BurstFinish::ReturnToIdle) => {
@@ -1425,14 +1419,14 @@ impl Profile {
     }
 
     #[must_use]
-    pub const fn anchor_claim(&self) -> AnchorClaim {
+    pub(crate) const fn anchor_claim(&self) -> AnchorClaim {
         self.contributions.anchor_claim
     }
 
     /// Anchor kind discriminant — the sum's variant projected back to the engine's
     /// `Option<ResourceKind>` shape. `Unclassified ⇒ None`; `File ⇒ Some(File)`; `Dir ⇒ Some(Dir)`.
     #[must_use]
-    pub const fn kind(&self) -> Option<ResourceKind> {
+    pub(crate) const fn kind(&self) -> Option<ResourceKind> {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
             AnchorClassification::File { .. } => Some(ResourceKind::File),
@@ -1443,7 +1437,7 @@ impl Profile {
     /// The Profile's user-declared event-class mask. Invariant for the Profile's lifetime (folds
     /// into `config_hash`). Stable read seam over the frozen identity.
     #[must_use]
-    pub const fn events(&self) -> ClassSet {
+    pub(crate) const fn events(&self) -> ClassSet {
         self.config.identity.events()
     }
 
@@ -1452,7 +1446,7 @@ impl Profile {
     /// destructure the shape. Not `const`: the read derefs through the identity's `Arc`. The probe
     /// wire takes the sharing handle via [`Self::config_shared`] instead.
     #[must_use]
-    pub fn config(&self) -> &ScanConfig {
+    pub(crate) fn config(&self) -> &ScanConfig {
         self.config.identity.config()
     }
 
@@ -1460,7 +1454,7 @@ impl Profile {
     /// ships the config cross-thread on `ProbeRequest::Subtree` as a refcount bump. Every in-engine
     /// reader borrows through [`Self::config`] instead.
     #[must_use]
-    pub const fn config_shared(&self) -> &Arc<ScanConfig> {
+    pub(crate) const fn config_shared(&self) -> &Arc<ScanConfig> {
         self.config.identity.config_shared()
     }
 
@@ -1468,7 +1462,7 @@ impl Profile {
     /// partition key. Write-once at [`Self::new`]; see the field rustdoc for the load-bearing
     /// invariant.
     #[must_use]
-    pub const fn resource(&self) -> ResourceId {
+    pub(crate) const fn resource(&self) -> ResourceId {
         self.resource
     }
 
@@ -1483,7 +1477,7 @@ impl Profile {
     /// `config_hash`; invariant for the Profile's lifetime, in deliberate contrast to the mutable
     /// `settle`).
     #[must_use]
-    pub const fn max_settle(&self) -> Duration {
+    pub(crate) const fn max_settle(&self) -> Duration {
         self.config.identity.max_settle()
     }
 
@@ -1491,7 +1485,7 @@ impl Profile {
     /// Invariant for the Profile's lifetime — the reconciler reads it to decide per-file watch
     /// installation.
     #[must_use]
-    pub const fn has_per_file_fds(&self) -> bool {
+    pub(crate) const fn has_per_file_fds(&self) -> bool {
         self.config.has_per_file_fds
     }
 
@@ -1501,27 +1495,27 @@ impl Profile {
     /// The composition of the two frozen identity halves; it holds no shape knowledge itself. Not
     /// `const`: reads the shape through [`Self::config`]'s `Arc` deref.
     #[must_use]
-    pub fn unannounced(&self) -> ClassSet {
+    pub(crate) fn unannounced(&self) -> ClassSet {
         self.config().proof_classes() - self.events()
     }
 
     /// The substitution-side projection of `ScanConfig.exclude` (source strings, builder-canonical
     /// order). Returned by reference so the effect emitter `Arc::clone`s it rather than rebuilding.
     #[must_use]
-    pub const fn exclude_strings(&self) -> &Arc<[CompactString]> {
+    pub(crate) const fn exclude_strings(&self) -> &Arc<[CompactString]> {
         &self.config.exclude_strings
     }
 
     /// The baseline ([`Baseline`]).
     #[must_use]
-    pub const fn baseline(&self) -> &Baseline {
+    pub(crate) const fn baseline(&self) -> &Baseline {
         &self.baseline
     }
 
     /// Borrow the baseline's listing where it is a directory's — discovery's prior, symmetric with
     /// [`Self::view_dir`].
     #[must_use]
-    pub const fn baseline_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
+    pub(crate) const fn baseline_dir(&self) -> Option<&Arc<specter_core::DirSnapshot>> {
         match &self.baseline {
             Baseline::Snapshot(TreeSnapshot::Dir(listing)) => Some(listing),
             Baseline::Snapshot(TreeSnapshot::File(_)) | Baseline::Absent | Baseline::Unset => None,
@@ -1531,7 +1525,7 @@ impl Profile {
     /// Whether the view differs from the baseline: from absence always, from a tree by hash. A view
     /// implies a baseline, a first view pinning it; with no view nothing differs.
     #[must_use]
-    pub fn differs(&self) -> bool {
+    pub(crate) fn differs(&self) -> bool {
         match &self.baseline {
             Baseline::Absent => self.has_view(),
             Baseline::Snapshot(tree) => {
@@ -1541,20 +1535,21 @@ impl Profile {
         }
     }
 
-    /// The view's diff against the baseline: against a tree, [`crate::diff_tree`]'s; against absence,
-    /// every entry the view holds, created. A Profile with no view has nothing to diff.
+    /// The view's diff against the baseline: against a tree, [`crate::model::snapshot::diff_tree`]'s;
+    /// against absence, every entry the view holds, created. A Profile with no view has nothing to
+    /// diff.
     #[must_use]
-    pub fn net_diff(&self) -> Diff {
+    pub(crate) fn net_diff(&self) -> Diff {
         let Some(view) = self.view() else {
             return Diff::default();
         };
         match (&self.baseline, &view) {
-            (Baseline::Snapshot(tree), view) => crate::view::diff_tree(tree, view),
+            (Baseline::Snapshot(tree), view) => crate::model::snapshot::diff_tree(tree, view),
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::Dir(listing)) => {
                 Diff::all_created(listing)
             }
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::File(leaf)) => {
-                crate::snapshot::diff_leaf(None, leaf)
+                specter_core::diff_leaf(None, leaf)
             }
         }
     }
@@ -1564,7 +1559,7 @@ impl Profile {
     /// only need the inner `Arc` should prefer [`Self::view_dir`] (no re-wrap); presence-only readers
     /// [`Self::has_view`]; hash-only readers [`Self::view_hash`].
     #[must_use]
-    pub fn view(&self) -> Option<TreeSnapshot> {
+    pub(crate) fn view(&self) -> Option<TreeSnapshot> {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
             AnchorClassification::File { view } => view.clone().map(TreeSnapshot::File),
@@ -1576,7 +1571,7 @@ impl Profile {
     /// `Arc::clone`, not an owned `TreeSnapshot` re-wrap. `None` for File-kinded, Unclassified, or
     /// view-less anchors.
     #[must_use]
-    pub const fn view_dir(&self) -> Option<&Arc<crate::snapshot::DirSnapshot>> {
+    pub(crate) const fn view_dir(&self) -> Option<&Arc<specter_core::DirSnapshot>> {
         match &self.anchor {
             AnchorClassification::Dir { view: Some(listing) } => Some(listing),
             _ => None,
@@ -1586,7 +1581,7 @@ impl Profile {
     /// Borrow the live File view — the [`Self::view_dir`] of a file anchor. `None` for Dir-kinded,
     /// Unclassified, or view-less anchors.
     #[must_use]
-    pub const fn view_file(&self) -> Option<&crate::snapshot::LeafEntry> {
+    pub(crate) const fn view_file(&self) -> Option<&specter_core::LeafEntry> {
         match &self.anchor {
             AnchorClassification::File { view: Some(leaf) } => Some(leaf),
             _ => None,
@@ -1596,11 +1591,11 @@ impl Profile {
     /// The live view's anchor-rooted hash — the hash-only complement of [`Self::view`] (no
     /// `TreeSnapshot` re-wrap). `Unclassified` and a view-less anchor both yield `None`.
     #[must_use]
-    pub fn view_hash(&self) -> Option<u128> {
+    pub(crate) fn view_hash(&self) -> Option<u128> {
         match &self.anchor {
             AnchorClassification::Unclassified => None,
             AnchorClassification::File { view } => {
-                view.as_ref().map(crate::snapshot::LeafEntry::leaf_hash)
+                view.as_ref().map(specter_core::LeafEntry::leaf_hash)
             }
             AnchorClassification::Dir { view } => view.as_ref().map(|listing| listing.dir_hash()),
         }
@@ -1610,7 +1605,7 @@ impl Profile {
     /// check for readers that branch on "has the anchor been read yet?" rather than consuming the
     /// snapshot.
     #[must_use]
-    pub const fn has_view(&self) -> bool {
+    pub(crate) const fn has_view(&self) -> bool {
         matches!(
             &self.anchor,
             AnchorClassification::File { view: Some(_) }
@@ -1636,12 +1631,12 @@ impl Profile {
     /// whose `Pending → Idle` move is a genuine `true → false` counting edge). [`ProfileMap::attach`]
     /// / [`ProfileMap::detach`] derive the membership edges from the predicate directly.
     #[must_use]
-    pub const fn is_nonsteady(&self) -> bool {
+    pub(crate) const fn is_nonsteady(&self) -> bool {
         matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked)
     }
 
     /// Mutable descent payload — thin delegator to [`ProfileState::descent_state_mut`].
-    pub const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
+    pub(crate) const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         self.state.descent_state_mut()
     }
 
@@ -1649,29 +1644,29 @@ impl Profile {
     /// [`ProfileState::take_probe`], joining the in-place state-mutator family beside
     /// [`Self::descent_state_mut`] / [`Self::mark_deferred_reap`].
     #[must_use]
-    pub const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
+    pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         self.state.take_probe()
     }
 
     /// Mark the Active burst its last Sub left, `settle` being that Sub's. `true` iff the mark landed
     /// (Active). Delegates to [`ProfileState::mark_deferred_reap`].
     #[must_use]
-    pub const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
+    pub(crate) const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
         self.state.mark_deferred_reap(settle)
     }
 
     /// Revive a zombie burst (`Reap → ReturnToIdle`). `true` iff a zombie was revived. Delegates to
     /// [`ProfileState::clear_deferred_reap`].
     #[must_use]
-    pub const fn clear_deferred_reap(&mut self) -> bool {
+    pub(crate) const fn clear_deferred_reap(&mut self) -> bool {
         self.state.clear_deferred_reap()
     }
 
     /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
     /// exited Ok, toward the run the Profile awaits — pure delegation through the state machine to
-    /// the [`PostFireBurst`] whose [`crate::Run`] is the count's one writer.
+    /// the [`PostFireBurst`] whose [`crate::model::Run`] is the count's one writer.
     #[must_use]
-    pub fn note_effect_completion(
+    pub(crate) fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         self.state.note_effect_completion(correlation, failure)
@@ -1681,22 +1676,22 @@ impl Profile {
     /// parked; outside an active burst there is none. The cat-(b) edge of the verdict terminals that
     /// read nothing (`Abandon`, a rebase that could not read): the next pre-fire burst drains it
     /// ([`Self::take_standing_obligation`]) and re-proves it.
-    pub fn park_burst_evidence(&mut self) {
+    pub(crate) fn park_burst_evidence(&mut self) {
         let evidence = self.state.take_burst_evidence();
         self.standing_obligation.union(evidence);
     }
 
-    /// Take what the live burst leaves the burst it restarts ([`crate::Residual`]); outside an active
-    /// burst there is none. The edge of the end of a burst a walk or a conclusion ended, which
-    /// restarts from it or finishes, so the emptied burst feeds no other read.
+    /// Take what the live burst leaves the burst it restarts ([`crate::model::burst::Residual`]);
+    /// outside an active burst there is none. The edge of the end of a burst a walk or a conclusion
+    /// ended, which restarts from it or finishes, so the emptied burst feeds no other read.
     #[must_use]
-    pub fn take_burst_residual(&mut self) -> Residual {
+    pub(crate) fn take_burst_residual(&mut self) -> Residual {
         self.state.take_burst_residual()
     }
 
     /// What owes a fresh read before the next fire — see the field doc.
     #[must_use]
-    pub const fn standing_obligation(&self) -> &PathScope {
+    pub(crate) const fn standing_obligation(&self) -> &PathScope {
         &self.standing_obligation
     }
 
@@ -1707,7 +1702,7 @@ impl Profile {
     /// before it concludes — a genuinely cold attach has nothing parked by construction (fresh
     /// Profile).
     #[must_use]
-    pub fn take_standing_obligation(&mut self) -> PathScope {
+    pub(crate) fn take_standing_obligation(&mut self) -> PathScope {
         std::mem::take(&mut self.standing_obligation)
     }
 
@@ -1722,7 +1717,7 @@ impl Profile {
     /// **Last-writer-wins, idempotent latch.** A re-arm overwrites the window wholesale and re-drives
     /// the set-only latch; a burst born under the prior window stays latched and folds per the
     /// *current* window's mode at fold time ([`Self::note_absorb_fold`] reads the live mode).
-    pub const fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
+    pub(crate) const fn arm_absorb(&mut self, expiry: Instant, mode: AbsorbMode) {
         self.absorb = Some(AbsorbWindow { expiry, mode });
         self.state.latch_fold();
     }
@@ -1736,7 +1731,7 @@ impl Profile {
     /// folds). The consume guards on a live `ConsumeOnFirst` window and reads the **current** mode,
     /// so a burst born under an old mode retires per the operator's latest intent. Saturating, to
     /// bound at `u64::MAX` rather than wrap.
-    pub const fn note_absorb_fold(&mut self) {
+    pub(crate) const fn note_absorb_fold(&mut self) {
         self.absorb_count = self.absorb_count.saturating_add(1);
         if matches!(self.absorb, Some(AbsorbWindow { mode: AbsorbMode::ConsumeOnFirst, .. })) {
             self.absorb = None;
@@ -1746,11 +1741,10 @@ impl Profile {
     /// Borrow the armed window **iff it is live** at `now` (`now < expiry`) — the lone owner of the
     /// liveness predicate. Both the burst-birth consult ([`Self::is_absorb_window_live`]) and the
     /// `show` projection derive from this, so `now < expiry` is written in exactly one place, not
-    /// re-implemented at the projection site across the crate boundary. An expired window reads
-    /// `None` without being cleared — lazy expiry, no `&mut`, so the read composes inside the shared
-    /// immutable birth borrow.
+    /// re-implemented at the projection site. An expired window reads `None` without being cleared
+    /// — lazy expiry, no `&mut`, so the read composes inside the shared immutable birth borrow.
     #[must_use]
-    pub fn absorb_window_if_live(&self, now: Instant) -> Option<&AbsorbWindow> {
+    pub(crate) fn absorb_window_if_live(&self, now: Instant) -> Option<&AbsorbWindow> {
         self.absorb.as_ref().filter(|w| now < w.expiry)
     }
 
@@ -1758,21 +1752,21 @@ impl Profile {
     /// [`Self::absorb_window_if_live`]. The single read that freezes `PreFireBurst::fold_latched`
     /// at construction.
     #[must_use]
-    pub fn is_absorb_window_live(&self, now: Instant) -> bool {
+    pub(crate) fn is_absorb_window_live(&self, now: Instant) -> bool {
         self.absorb_window_if_live(now).is_some()
     }
 
     /// Count of folds this Profile has absorbed — projected per-Sub at the `show` boundary alongside
     /// the per-Sub fire counters.
     #[must_use]
-    pub const fn absorb_count(&self) -> u64 {
+    pub(crate) const fn absorb_count(&self) -> u64 {
         self.absorb_count
     }
 
     /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
     /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin,
     /// a reseed over an unchanged tree and a join asked nothing, and count nothing.
-    pub fn note_suppressed(&mut self) {
+    pub(crate) fn note_suppressed(&mut self) {
         if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some()) {
             self.suppressed_count = self.suppressed_count.saturating_add(1);
         }
@@ -1781,7 +1775,7 @@ impl Profile {
     /// Count of bursts that something asked for quiet and that owed no run — projected per-Sub at
     /// the `list` and `show` boundaries, as [`Self::absorb_count`] is.
     #[must_use]
-    pub const fn suppressed_count(&self) -> u64 {
+    pub(crate) const fn suppressed_count(&self) -> u64 {
         self.suppressed_count
     }
 
@@ -1792,7 +1786,7 @@ impl Profile {
     /// `Unclassified` has no snapshot, both short-circuit to `None`. Not subsumed by
     /// [`Self::clear_anchor_classification`]: it runs first and is also called standalone from the
     /// `dispatch_*_vanished/failed` + `reap_profile` sites.
-    pub fn take_view(&mut self) -> Option<TreeSnapshot> {
+    pub(crate) fn take_view(&mut self) -> Option<TreeSnapshot> {
         match &mut self.anchor {
             AnchorClassification::Dir { view } => view.take().map(TreeSnapshot::Dir),
             AnchorClassification::File { view } => view.take().map(TreeSnapshot::File),
@@ -1802,7 +1796,7 @@ impl Profile {
 }
 
 #[derive(Debug, Default)]
-pub struct ProfileMap {
+pub(crate) struct ProfileMap {
     profiles: SlotMap<ProfileId, Profile>,
     /// Live count of Profiles satisfying [`Profile::is_nonsteady`] — the O(1) carrier gate the engine
     /// reads before the O(P) `classify_event_carriers` scan. `is_nonsteady` is a pure `state`
@@ -1824,7 +1818,7 @@ impl ProfileMap {
     ///
     /// Panics if `profile.resource` is stale (no live Tree slot). The Engine must construct the
     /// Resource before attaching a Profile to it.
-    pub fn attach(&mut self, tree: &mut Tree, profile: Profile) -> ProfileId {
+    pub(crate) fn attach(&mut self, tree: &mut Tree, profile: Profile) -> ProfileId {
         let resource = profile.resource;
         let config_hash = profile.config_hash();
         // Derived from the actual birth state, not assumed: a fresh `Profile::new` is `Idle`, outside
@@ -1842,7 +1836,7 @@ impl ProfileMap {
     /// Remove a Profile and its anchor slot's record of it ([`Tree::detach_profile`]). The caller
     /// is responsible for any subsequent `tree.try_reap(resource)` once it confirms no other anchors
     /// remain.
-    pub fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
+    pub(crate) fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
         let profile = self.profiles.remove(id)?;
         if profile.is_nonsteady() {
             self.nonsteady = self.nonsteady.saturating_sub(1);
@@ -1856,7 +1850,7 @@ impl ProfileMap {
     /// a steady `Active` burst or a healthy anchored `Idle`), so the scan is provably empty and
     /// skipped.
     #[must_use]
-    pub const fn nonsteady(&self) -> usize {
+    pub(crate) const fn nonsteady(&self) -> usize {
         self.nonsteady
     }
 
@@ -1876,7 +1870,9 @@ impl ProfileMap {
     /// Install `new` as `id`'s state, counting the edge into [`Self::nonsteady`]: the **push**
     /// writer, beside the **transform** [`Self::map_state`]. Returns the prior state; `None` for a
     /// stale id.
-    pub fn transition_state(&mut self, id: ProfileId, new: ProfileState) -> Option<ProfileState> {
+    pub(crate) fn transition_state(
+        &mut self, id: ProfileId, new: ProfileState,
+    ) -> Option<ProfileState> {
         let profile = self.profiles.get_mut(id)?;
         let before = profile.is_nonsteady();
         let prior = profile.transition_state(new);
@@ -1888,7 +1884,7 @@ impl ProfileMap {
     /// Transform `id`'s state, counting the edge into [`Self::nonsteady`]: `transform` consumes the
     /// prior and returns the new state beside an auxiliary `R`, which is handed back; `None` for a
     /// stale id.
-    pub fn map_state<R>(
+    pub(crate) fn map_state<R>(
         &mut self, id: ProfileId, transform: impl FnOnce(ProfileState) -> (ProfileState, R),
     ) -> Option<R> {
         let profile = self.profiles.get_mut(id)?;
@@ -1902,7 +1898,7 @@ impl ProfileMap {
     /// Install a descent-materialised anchor on `id` — `Pending → (Idle, classified)` in one
     /// two-field write — counting its edge into [`Self::nonsteady`]: `Pending` is counted and `Idle`
     /// is not. Nothing for a stale id.
-    pub fn materialize_anchor(&mut self, id: ProfileId, kind: ResourceKind) {
+    pub(crate) fn materialize_anchor(&mut self, id: ProfileId, kind: ResourceKind) {
         let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
@@ -1913,26 +1909,21 @@ impl ProfileMap {
     }
 
     #[must_use]
-    pub fn get(&self, id: ProfileId) -> Option<&Profile> {
+    pub(crate) fn get(&self, id: ProfileId) -> Option<&Profile> {
         self.profiles.get(id)
     }
 
-    pub fn get_mut(&mut self, id: ProfileId) -> Option<&mut Profile> {
+    pub(crate) fn get_mut(&mut self, id: ProfileId) -> Option<&mut Profile> {
         self.profiles.get_mut(id)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (ProfileId, &Profile)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (ProfileId, &Profile)> {
         self.profiles.iter()
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.profiles.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.profiles.is_empty()
     }
 
     /// Count of Profiles doing something right now (`Pending ∨ Active`) — the operator-facing "in
@@ -1948,7 +1939,7 @@ impl ProfileMap {
     /// request, human latency tolerance). A cached counter would belong on [`ProfileMap`] itself,
     /// not on the projection helper that consumes it.
     #[must_use]
-    pub fn active_count(&self) -> usize {
+    pub(crate) fn active_count(&self) -> usize {
         self.iter()
             .filter(|(_, profile)| {
                 matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Active(_, _))
@@ -1963,17 +1954,14 @@ mod tests {
         AnchorClassification, Baseline, ClassSet, DescentEntry, DescentRemaining, DescentState,
         Profile, ProfileIdentity, ProfileMap, ProfileState,
     };
-    use crate::ids::{ProfileId, ResourceId};
-    use crate::inode::FsIdentity;
-    use crate::pattern::PatternSpec;
-    use crate::probe::ProbeSlot;
-    use crate::scan::{GlobPattern, SubtreeScan};
-    use crate::snapshot::EntryKind;
-    use crate::snapshot::ResourceKind;
-    use crate::snapshot::{ChildEntry, DirMetadata, DirSnapshot, LeafEntry};
-    use crate::tree::Tree;
-    use crate::view::TreeSnapshot;
+    use crate::model::probe::ProbeSlot;
+    use crate::model::snapshot::TreeSnapshot;
+    use crate::model::tree::Tree;
     use compact_str::CompactString;
+    use specter_core::{
+        ChildEntry, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern, LeafEntry,
+        PatternSpec, ProfileId, ResourceId, ResourceKind, SubtreeScan,
+    };
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -2434,7 +2422,7 @@ mod tests {
 
         assert_eq!(
             profile.kind(),
-            Some(crate::snapshot::ResourceKind::Dir),
+            Some(specter_core::ResourceKind::Dir),
             "kind is the sum discriminant after the graft",
         );
         assert!(profile.view_dir().is_some(), "Dir view borrowable");
@@ -2448,7 +2436,7 @@ mod tests {
 
         profile.install_view_file(empty_leaf_entry());
 
-        assert_eq!(profile.kind(), Some(crate::snapshot::ResourceKind::File));
+        assert_eq!(profile.kind(), Some(specter_core::ResourceKind::File));
         assert!(matches!(profile.view(), Some(TreeSnapshot::File(_))));
         assert!(profile.view_dir().is_none(), "File has no Dir borrow");
     }
@@ -2545,14 +2533,12 @@ mod tests {
     // -----------------------------------------------------------------------
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
-    use crate::burst::{
+    use crate::model::burst::{
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
         PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, WindowOpening,
     };
-    use crate::diagnostic::WindowTrigger;
-    use crate::ids::{CorrelationId, ProbeCorrelation};
-    use crate::prober::ProofObligation;
     use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
+    use specter_core::{CorrelationId, ProbeCorrelation, ProofObligation, WindowTrigger};
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -3095,9 +3081,9 @@ mod tests {
         profile.note_suppressed();
         assert_eq!(profile.suppressed_count(), 0, "nothing asked a cold read for quiet");
 
-        let asked = crate::burst::WindowOpening {
+        let asked = crate::model::burst::WindowOpening {
             at: Instant::now(),
-            by: crate::diagnostic::WindowTrigger::Event,
+            by: specter_core::WindowTrigger::Event,
             path: None,
         };
         profile.pre_fire_burst_mut().expect("a pre-fire burst").opened = Some(asked);
@@ -3262,7 +3248,7 @@ mod tests {
         assert_eq!(profile.baseline(), &kept, "the return is no first read");
         assert!(profile.differs());
         let diff = profile.net_diff();
-        let relative_paths = |entries: &[crate::diff::EntryRef]| -> Vec<CompactString> {
+        let relative_paths = |entries: &[specter_core::EntryRef]| -> Vec<CompactString> {
             entries.iter().map(|e| e.relative.clone()).collect()
         };
         assert_eq!(

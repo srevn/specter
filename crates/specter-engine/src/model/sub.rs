@@ -5,16 +5,12 @@
 //! watched tree settles. At rest the reaction is a two-variant sum ([`Reaction`]): `Spawn` runs the
 //! parameters its request gave it, `Mint` mints a Sub per matched chain terminus (discovery).
 
-use crate::burst::RunEnd;
-use crate::diagnostic::MintEntry;
-use crate::identity::{DISCOVERY_SETTLE, ProfileIdentity};
-use crate::ids::{ProfileId, SubId};
-use crate::request::{SpawnSpec, SubParameters};
-use crate::scan::SubtreeScan;
-use crate::watcher::ClassSet;
+use crate::model::burst::RunEnd;
+use crate::model::identity::{DISCOVERY_SETTLE, ProfileIdentity};
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
+use specter_core::{ClassSet, MintEntry, ProfileId, SpawnSpec, SubId, SubParameters, SubtreeScan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -28,7 +24,7 @@ use std::time::{Duration, Instant};
 /// the template's lifetime, and an edit of it replaces the template, where an edit of the parameters
 /// rebinds them ([`SubRegistry::rebind`]).
 #[derive(Debug)]
-pub struct MintSpec {
+pub(crate) struct MintSpec {
     identity: ProfileIdentity,
     parameters: SubParameters,
 }
@@ -37,7 +33,7 @@ impl MintSpec {
     /// The spec a template stamps: its minted Profiles' identity, from `scan` under `max_settle`
     /// and `events`, and the parameters each Sub it mints runs.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: SubParameters,
     ) -> Self {
         Self { identity: ProfileIdentity::new(scan, max_settle, events), parameters }
@@ -45,13 +41,13 @@ impl MintSpec {
 
     /// The identity of the Profile each minted Sub fires on.
     #[must_use]
-    pub const fn identity(&self) -> &ProfileIdentity {
+    pub(crate) const fn identity(&self) -> &ProfileIdentity {
         &self.identity
     }
 
     /// The parameters each minted Sub runs.
     #[must_use]
-    pub const fn parameters(&self) -> &SubParameters {
+    pub(crate) const fn parameters(&self) -> &SubParameters {
         &self.parameters
     }
 }
@@ -77,11 +73,12 @@ pub struct FireHistory {
 
 /// A line a template makes once in its lifetime ([`SubRegistry::narrate_once`]).
 #[derive(Clone, Copy, Debug)]
-pub enum MintNarration {
-    /// [`crate::Diagnostic::DiscoveryFanoutThreshold`]: its minted set grew past the warning
+pub(crate) enum MintNarration {
+    /// [`specter_core::Diagnostic::DiscoveryFanoutThreshold`]: its minted set grew past the warning
     /// threshold.
     FanoutThreshold,
-    /// [`crate::Diagnostic::DiscoveryUnsupportedAnchorKind`]: a match whose kind can anchor no watch.
+    /// [`specter_core::Diagnostic::DiscoveryUnsupportedAnchorKind`]: a match whose kind can anchor
+    /// no watch.
     UnsupportedAnchorKind,
 }
 
@@ -97,7 +94,7 @@ impl MintNarration {
 /// It lives as long as the template's slotmap entry and changes only through the registry's edges
 /// ([`SubRegistry::close_enumeration`], [`SubRegistry::narrate_once`]).
 #[derive(Debug)]
-pub struct MintState {
+pub(crate) struct MintState {
     /// How a terminus the template has not minted enters its set, in a branch the daemon had read:
     /// `Enumerated` until the template holds a certified set — a completed pass's, or the empty one
     /// of a prefix seen absent — and `Appeared` ever after. It never reopens: the minted set it is
@@ -116,7 +113,7 @@ impl MintState {
     /// How a terminus this template has not minted enters its set, where the daemon had read the
     /// branch it sits in.
     #[must_use]
-    pub const fn miss(&self) -> MintEntry {
+    pub(crate) const fn miss(&self) -> MintEntry {
         self.miss
     }
 }
@@ -129,7 +126,7 @@ impl MintState {
 /// has no `scope`, `program`, or fire history of its own (the minted Subs' reaction lives on its
 /// spec; the mint never fires an Effect).
 #[derive(Debug)]
-pub enum Reaction {
+pub(crate) enum Reaction {
     Spawn {
         parameters: SubParameters,
         /// The template that minted this Sub — written by [`Sub::minted`] alone; `None` for a Sub a
@@ -155,8 +152,8 @@ impl Reaction {
 }
 
 #[derive(Debug)]
-pub struct Sub {
-    pub name: CompactString,
+pub(crate) struct Sub {
+    pub(crate) name: CompactString,
     /// The Profile this Sub attaches to — the join axis of the per-Sub fire bookkeeping onto a
     /// `(Resource, ScanConfig)` partition.
     ///
@@ -164,7 +161,7 @@ pub struct Sub {
     /// (the secondary index by `ProfileId`), break the `Sub`-to-`Profile` lifetime presupposition
     /// every dispatcher reads, and silently re-target fire history. The invariant is held by
     /// encapsulation — module-private with no setter — matching the discipline on
-    /// [`crate::Profile::resource`] (the same write-once join axis on the Profile side).
+    /// [`crate::model::Profile::resource`] (the same write-once join axis on the Profile side).
     profile: ProfileId,
     /// What this Sub does when its Profile settles. Module-private: external consumers read through
     /// [`Self::reaction`] and the typed projections ([`Self::settle`] / [`Self::minted_by`] /
@@ -178,7 +175,9 @@ impl Sub {
     /// A Sub a request declared at one anchor: it runs `parameters`, and starts never fired. The
     /// slotmap key is the Sub's identity authority — there is no `id` field.
     #[must_use]
-    pub fn declared(profile: ProfileId, name: CompactString, parameters: SubParameters) -> Self {
+    pub(crate) fn declared(
+        profile: ProfileId, name: CompactString, parameters: SubParameters,
+    ) -> Self {
         Self {
             name,
             profile,
@@ -192,7 +191,7 @@ impl Sub {
 
     /// A template a request declared for a pattern: it mints under `spec`, its enumeration open.
     #[must_use]
-    pub const fn template(profile: ProfileId, name: CompactString, spec: MintSpec) -> Self {
+    pub(crate) const fn template(profile: ProfileId, name: CompactString, spec: MintSpec) -> Self {
         Self { name, profile, reaction: Reaction::Mint { spec, state: MintState::new() } }
     }
 
@@ -200,7 +199,7 @@ impl Sub {
     /// The one constructor that names a template, so a Sub's provenance is the engine's mint entry's
     /// to write, never a request's.
     #[must_use]
-    pub fn minted(
+    pub(crate) fn minted(
         profile: ProfileId, name: CompactString, template: SubId, spec: &MintSpec,
     ) -> Self {
         Self {
@@ -217,21 +216,21 @@ impl Sub {
     /// The Profile this Sub attaches to. Write-once at construction; see the field rustdoc for the
     /// load-bearing invariant.
     #[must_use]
-    pub const fn profile(&self) -> ProfileId {
+    pub(crate) const fn profile(&self) -> ProfileId {
         self.profile
     }
 
     /// This Sub's reaction, whole; [`Self::spawn_spec`] and [`Self::mint_spec`] each project one
     /// variant's field, `None` for the other.
     #[must_use]
-    pub const fn reaction(&self) -> &Reaction {
+    pub(crate) const fn reaction(&self) -> &Reaction {
         &self.reaction
     }
 
     /// This Sub's debounce: its parameters', or — a template's reaction being its Profile's walk —
     /// the discovery debounce ([`DISCOVERY_SETTLE`]).
     #[must_use]
-    pub const fn settle(&self) -> Duration {
+    pub(crate) const fn settle(&self) -> Duration {
         match &self.reaction {
             Reaction::Spawn { parameters, .. } => parameters.settle,
             Reaction::Mint { .. } => DISCOVERY_SETTLE,
@@ -242,7 +241,7 @@ impl Sub {
     /// templates included. Written once, at [`Self::minted`]: the registry files the Sub under it,
     /// in its template's minted set ([`SubRegistry::minted`]).
     #[must_use]
-    pub const fn minted_by(&self) -> Option<SubId> {
+    pub(crate) const fn minted_by(&self) -> Option<SubId> {
         match &self.reaction {
             Reaction::Spawn { minted_by, .. } => *minted_by,
             Reaction::Mint { .. } => None,
@@ -250,17 +249,17 @@ impl Sub {
     }
 
     /// Whether this Sub is a discovery template — its reaction is minting Subs, never firing Effects.
-    /// A template comes from a request's [`crate::SubAttachTarget::Pattern`] alone, which seats it
-    /// on the chain Profile its pattern names.
+    /// A template comes from a request's [`specter_core::SubAttachTarget::Pattern`] alone, which
+    /// seats it on the chain Profile its pattern names.
     #[must_use]
-    pub const fn is_template(&self) -> bool {
+    pub(crate) const fn is_template(&self) -> bool {
         matches!(self.reaction, Reaction::Mint { .. })
     }
 
     /// The spawn payload when this Sub's reaction is `Spawn` — `None` for a `Mint` Sub, which has
     /// no program or scope of its own.
     #[must_use]
-    pub const fn spawn_spec(&self) -> Option<&SpawnSpec> {
+    pub(crate) const fn spawn_spec(&self) -> Option<&SpawnSpec> {
         match &self.reaction {
             Reaction::Spawn { parameters, .. } => Some(&parameters.spawn),
             Reaction::Mint { .. } => None,
@@ -269,7 +268,7 @@ impl Sub {
 
     /// What this template stamps onto each Sub it mints — `None` for a `Spawn` Sub.
     #[must_use]
-    pub const fn mint_spec(&self) -> Option<&MintSpec> {
+    pub(crate) const fn mint_spec(&self) -> Option<&MintSpec> {
         match &self.reaction {
             Reaction::Mint { spec, .. } => Some(spec),
             Reaction::Spawn { .. } => None,
@@ -303,7 +302,7 @@ impl Sub {
 /// `by_profile` and keeps firing on its Profile's verdicts until that Profile is reaped — it is
 /// merely unreachable by name. Containment bounds the damage; it does not erase the duplicate.
 #[derive(Debug, Default)]
-pub struct SubRegistry {
+pub(crate) struct SubRegistry {
     subs: SlotMap<SubId, Sub>,
     by_profile: BTreeMap<ProfileId, SmallVec<[SubId; 2]>>,
     by_name: BTreeMap<CompactString, SubId>,
@@ -313,17 +312,17 @@ pub struct SubRegistry {
 /// What [`SubRegistry::remove`] took out: the Sub, and what it minted.
 #[derive(Debug)]
 #[must_use = "a removed template hands back the Subs it minted; the caller owes their detach"]
-pub struct RemovedSub {
-    pub sub: Sub,
+pub(crate) struct RemovedSub {
+    pub(crate) sub: Sub,
     /// The Subs that name `sub` their template ([`Sub::minted_by`]), in id order — still registered,
     /// their template gone. Empty for any Sub that minted nothing.
-    pub orphans: BTreeSet<SubId>,
+    pub(crate) orphans: BTreeSet<SubId>,
 }
 
 impl SubRegistry {
     /// Insert a Sub and file it in every index; the returned slotmap [`SubId`] is its identity
     /// authority (the Sub carries no `id` field).
-    pub fn insert(&mut self, sub: Sub) -> SubId {
+    pub(crate) fn insert(&mut self, sub: Sub) -> SubId {
         let profile = sub.profile;
         let name = sub.name.clone();
         let template = sub.minted_by();
@@ -344,7 +343,7 @@ impl SubRegistry {
     /// with its minted set: the members stay registered and come back as [`RemovedSub::orphans`],
     /// whose detach the caller owes.
     #[must_use]
-    pub fn remove(&mut self, id: SubId) -> Option<RemovedSub> {
+    pub(crate) fn remove(&mut self, id: SubId) -> Option<RemovedSub> {
         let sub = self.subs.remove(id)?;
         if let Some(subs) = self.by_profile.get_mut(&sub.profile) {
             subs.retain(|other| *other != id);
@@ -369,18 +368,18 @@ impl SubRegistry {
     }
 
     #[must_use]
-    pub fn get(&self, id: SubId) -> Option<&Sub> {
+    pub(crate) fn get(&self, id: SubId) -> Option<&Sub> {
         self.subs.get(id)
     }
 
     /// Subs attached to `profile`, in insertion order. Empty slice if none.
     #[must_use]
-    pub fn at(&self, profile: ProfileId) -> &[SubId] {
+    pub(crate) fn at(&self, profile: ProfileId) -> &[SubId] {
         self.by_profile.get(&profile).map_or(&[], |v| v.as_slice())
     }
 
     /// The Subs `template` minted, in id order; empty for a Sub that minted nothing.
-    pub fn minted(&self, template: SubId) -> impl ExactSizeIterator<Item = SubId> {
+    pub(crate) fn minted(&self, template: SubId) -> impl ExactSizeIterator<Item = SubId> {
         self.by_template.get(&template).map_or_default(BTreeSet::iter).copied()
     }
 
@@ -388,7 +387,7 @@ impl SubRegistry {
     /// mint dedup. Another Sub sharing the Profile, an operator's or another template's, is no
     /// answer.
     #[must_use]
-    pub fn minted_at(&self, template: SubId, profile: ProfileId) -> Option<SubId> {
+    pub(crate) fn minted_at(&self, template: SubId, profile: ProfileId) -> Option<SubId> {
         self.at(profile)
             .iter()
             .copied()
@@ -398,7 +397,7 @@ impl SubRegistry {
     /// The Profiles `id`'s watch fires on, in the minted Subs' id order: a firing Sub's own; for a
     /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted sits
     /// on — one per Sub, by the mint dedup ([`Self::minted_at`]). Empty for a stale id.
-    pub fn firing_profiles(&self, id: SubId) -> impl Iterator<Item = ProfileId> {
+    pub(crate) fn firing_profiles(&self, id: SubId) -> impl Iterator<Item = ProfileId> {
         let own = self.subs.get(id).filter(|s| !s.is_template());
         let minted = self
             .minted(id)
@@ -406,7 +405,7 @@ impl SubRegistry {
         own.into_iter().chain(minted).map(Sub::profile)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (SubId, &Sub)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (SubId, &Sub)> {
         self.subs.iter()
     }
 
@@ -421,7 +420,7 @@ impl SubRegistry {
     /// Load-bearing: the engine's hot-reload shim resolves every `removed`/`modified` name through
     /// here.
     #[must_use]
-    pub fn find_by_name(&self, name: &str) -> Option<SubId> {
+    pub(crate) fn find_by_name(&self, name: &str) -> Option<SubId> {
         self.by_name.get(name).copied()
     }
 
@@ -467,7 +466,7 @@ impl SubRegistry {
     /// Called at most once per Sub per emission pass. `count` is `1` for a `SubtreeRoot` emission
     /// and the per-file count for a `PerStableFile` emission. A stale `SubId` is a silent no-op —
     /// the counter already died with the slotmap entry.
-    pub fn record_fired(&mut self, id: SubId, count: NonZeroU32, now: Instant) {
+    pub(crate) fn record_fired(&mut self, id: SubId, count: NonZeroU32, now: Instant) {
         if let Some(history) = self.spawn_history_mut(id, "record_fired") {
             history.fire_count = history.fire_count.saturating_add(u64::from(count.get()));
             history.last_fired_at = Some(now);
@@ -476,16 +475,16 @@ impl SubRegistry {
 
     /// Record that `id`'s run ended as `end` at `now`: [`FireHistory::last_run`]. A stale `SubId`
     /// is a silent no-op, as at [`Self::record_fired`]: a Sub detached mid-run keeps no history.
-    pub fn record_ended(&mut self, id: SubId, end: RunEnd, now: Instant) {
+    pub(crate) fn record_ended(&mut self, id: SubId, end: RunEnd, now: Instant) {
         if let Some(history) = self.spawn_history_mut(id, "record_ended") {
             history.last_run = Some((now, end));
         }
     }
 
     /// Replace `id`'s parameters in place, and those of every Sub it minted — the
-    /// `modified_parameters` arm of hot-reload's [`crate::SubRegistryDiff`] split. A template's edit
-    /// reaches its minted set in the one edge, so no Sub of the set runs parameters its template no
-    /// longer holds.
+    /// `modified_parameters` arm of hot-reload's [`specter_core::SubRegistryDiff`] split. A
+    /// template's edit reaches its minted set in the one edge, so no Sub of the set runs parameters
+    /// its template no longer holds.
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
@@ -501,7 +500,7 @@ impl SubRegistry {
     ///
     /// Returns the Sub, rebound; `None` for a stale id.
     #[must_use]
-    pub fn rebind(&mut self, id: SubId, parameters: SubParameters) -> Option<&Sub> {
+    pub(crate) fn rebind(&mut self, id: SubId, parameters: SubParameters) -> Option<&Sub> {
         for &minted in self.by_template.get(&id).into_iter().flatten() {
             self.subs
                 .get_mut(minted)
@@ -520,7 +519,7 @@ impl SubRegistry {
     /// slotmap in lockstep, so an id one holds and the other does not is a breach of this registry's
     /// own invariant, and a floor folded past it would be silently too high.
     #[must_use]
-    pub fn settle_floor(&self, profile: ProfileId) -> Option<Duration> {
+    pub(crate) fn settle_floor(&self, profile: ProfileId) -> Option<Duration> {
         self.at(profile)
             .iter()
             .map(|&id| {
@@ -532,7 +531,7 @@ impl SubRegistry {
     /// Whether `template` makes `what` now: `true` the first time, `false` ever after — the check
     /// and the record are one edge, so a line is made once per template lifetime by construction. A
     /// stale id is `false`.
-    pub fn narrate_once(&mut self, template: SubId, what: MintNarration) -> bool {
+    pub(crate) fn narrate_once(&mut self, template: SubId, what: MintNarration) -> bool {
         self.mint_state_mut(template, "narrate_once").is_some_and(|state| {
             let first = state.narrated & what.bit() == 0;
             state.narrated |= what.bit();
@@ -544,7 +543,7 @@ impl SubRegistry {
     /// appearance ([`MintState::miss`]). Idempotent. A set is certified by a pass that walked a
     /// certified snapshot, or by a prefix seen absent — the empty set; a pass that walked nothing
     /// established none.
-    pub fn close_enumeration(&mut self, template: SubId) {
+    pub(crate) fn close_enumeration(&mut self, template: SubId) {
         if let Some(state) = self.mint_state_mut(template, "close_enumeration") {
             state.miss = MintEntry::Appeared;
         }
@@ -554,12 +553,11 @@ impl SubRegistry {
 #[cfg(test)]
 mod tests {
     use super::{MintEntry, MintNarration, MintSpec, Reaction, Sub, SubRegistry};
-    use crate::ids::{ProfileId, SubId};
-    use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
-    use crate::request::{EffectScope, SpawnSpec, SubParameters};
-    use crate::scan::SubtreeScan;
-    use crate::testkit::{key, single_exec_program};
-    use crate::watcher::ClassSet;
+    use specter_core::testkit::{key, single_exec_program};
+    use specter_core::{
+        ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, Placeholder, ProfileId,
+        SpawnSpec, SubId, SubParameters, SubtreeScan,
+    };
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, Instant};

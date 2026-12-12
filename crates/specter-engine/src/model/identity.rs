@@ -10,10 +10,8 @@
 //! the identity of a Profile that fires, and [`ProfileIdentity::discovery`] from a pattern alone,
 //! whose mask and ceiling it fixes.
 
-use crate::hash::hasher;
-use crate::pattern::PatternSpec;
-use crate::scan::{ScanConfig, SubtreeScan};
-use crate::watcher::ClassSet;
+use specter_core::hash::hasher;
+use specter_core::{ClassSet, PatternSpec, ScanConfig, SubtreeScan};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +19,7 @@ use std::time::Duration;
 ///
 /// Never a watch's own `settle`, which debounces its reaction: a `settle = "30s"` must not become
 /// thirty seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass.
-pub const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
+pub(crate) const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
 /// A discovery Profile's ceiling: it bounds mint latency under sustained chain churn.
 const DISCOVERY_MAX_SETTLE: Duration = Duration::from_secs(2);
 // The order `Profile::new` asserts of every Profile: no settle above its ceiling.
@@ -43,7 +41,7 @@ const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nan
 /// as a refcount bump, never a deep copy; the other fields are `Copy`, so `ProfileIdentity: Clone`
 /// is cheap by construction.
 #[derive(Clone, Debug)]
-pub struct ProfileIdentity {
+pub(crate) struct ProfileIdentity {
     config: Arc<ScanConfig>,
     max_settle: Duration,
     events: ClassSet,
@@ -54,7 +52,7 @@ pub struct ProfileIdentity {
 impl ProfileIdentity {
     /// A firing Profile's identity: a subtree scan under a ceiling and a mask.
     #[must_use]
-    pub fn new(scan: SubtreeScan, max_settle: Duration, events: ClassSet) -> Self {
+    pub(crate) fn new(scan: SubtreeScan, max_settle: Duration, events: ClassSet) -> Self {
         Self::seal(ScanConfig::Subtree(scan), max_settle, events)
     }
 
@@ -62,7 +60,7 @@ impl ProfileIdentity {
     /// classes and its ceiling the discovery pair's, so one pattern is one Profile whatever the
     /// watches over it say, and settle-window silence witnesses its match set.
     #[must_use]
-    pub fn discovery(pattern: Arc<PatternSpec>) -> Self {
+    pub(crate) fn discovery(pattern: Arc<PatternSpec>) -> Self {
         Self::seal(
             ScanConfig::MatchChain(pattern),
             DISCOVERY_MAX_SETTLE,
@@ -87,7 +85,7 @@ impl ProfileIdentity {
     /// `exclude_globs`, the witness classes); consumers never take ownership through this. Not
     /// `const`: the read derefs through the `Arc`.
     #[must_use]
-    pub fn config(&self) -> &ScanConfig {
+    pub(crate) fn config(&self) -> &ScanConfig {
         &self.config
     }
 
@@ -95,26 +93,26 @@ impl ProfileIdentity {
     /// onward as a refcount bump (the Profile's `config_shared`, and through it the probe wire).
     /// Every plain reader borrows through [`Self::config`] instead.
     #[must_use]
-    pub const fn config_shared(&self) -> &Arc<ScanConfig> {
+    pub(crate) const fn config_shared(&self) -> &Arc<ScanConfig> {
         &self.config
     }
 
     /// The settle-deadline ceiling axis (folds into [`Self::config_hash`]).
     #[must_use]
-    pub const fn max_settle(&self) -> Duration {
+    pub(crate) const fn max_settle(&self) -> Duration {
         self.max_settle
     }
 
     /// The user-declared event-class mask axis (folds into [`Self::config_hash`]).
     #[must_use]
-    pub const fn events(&self) -> ClassSet {
+    pub(crate) const fn events(&self) -> ClassSet {
         self.events
     }
 
     /// Canonical hash of this identity — the single public hashing route for Profile partitioning.
     /// A field read: the fold ran once, when the identity was built.
     #[must_use]
-    pub const fn config_hash(&self) -> u64 {
+    pub(crate) const fn config_hash(&self) -> u64 {
         self.hash
     }
 }
@@ -122,9 +120,7 @@ impl ProfileIdentity {
 #[cfg(test)]
 mod tests {
     use super::ProfileIdentity;
-    use crate::pattern::PatternSpec;
-    use crate::scan::{ScanConfig, SubtreeScan};
-    use crate::watcher::ClassSet;
+    use specter_core::{ClassSet, PatternSpec, ScanConfig, SubtreeScan};
     use std::sync::Arc;
     use std::time::Duration;
 

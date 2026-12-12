@@ -1,8 +1,9 @@
 //! The input a step consumes.
 
+use crate::model::TimerKind;
 use specter_core::{
     EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest, SubId,
-    SubRegistryDiff, TimerId, TimerKind,
+    SubRegistryDiff, TimerId,
 };
 use std::time::Duration;
 

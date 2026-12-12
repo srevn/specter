@@ -4,7 +4,6 @@
 //! `unsafe_code = forbid` from `specter-core` — the fixtures here are pure too.
 
 pub mod builders;
-pub mod burst;
 pub mod effect;
 pub mod prober;
 pub mod program;
@@ -14,7 +13,6 @@ pub use builders::{
     dir_snapshot_nested_at, empty_program, file_leaf, key, leaf, non_zero, proven,
     segment_observed, uncovered,
 };
-pub use burst::{batching_burst, held, path_set, rebasing, run, share, sub_ref, timer, unit_pre};
 pub use effect::effect;
 pub use prober::target_path;
 pub use program::{predicate_then_program, single_exec_program};

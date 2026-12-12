@@ -28,7 +28,7 @@ pub(super) use status::status;
 
 use std::time::Instant;
 
-use specter_core::RunEnd;
+use specter_engine::RunEnd;
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::WireLastRun;
@@ -52,8 +52,8 @@ pub(super) fn project_wall(driver_state: &DriverState, at: Instant) -> WireTime 
     )
 }
 
-/// Project how a Sub's last run ended, at `at` ([`specter_core::FireHistory::last_run`]), onto the
-/// wire: the `list` row's and the `show` detail block's `last_run`.
+/// Project how a Sub's last run ended, at `at` ([`specter_engine::FireHistory::last_run`]), onto
+/// the wire: the `list` row's and the `show` detail block's `last_run`.
 pub(super) fn project_last_run(
     driver_state: &DriverState, (at, end): (Instant, RunEnd),
 ) -> WireLastRun {

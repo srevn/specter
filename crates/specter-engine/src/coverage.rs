@@ -23,11 +23,9 @@
 //! every candidate Profile against its suffix ([`classify_chain`]), rather than re-walking target →
 //! anchor per candidate.
 
+use crate::model::{Profile, ProfileMap, ProfileState, Resource, Tree};
 use smallvec::SmallVec;
-use specter_core::{
-    Profile, ProfileId, ProfileMap, ProfileState, Resource, ResourceId, ResourceKind, ScanConfig,
-    ScanPath, Tree,
-};
+use specter_core::{ProfileId, ResourceId, ResourceKind, ScanConfig, ScanPath};
 use std::borrow::BorrowMut;
 
 /// Where a target sits relative to a Profile's **proof object** — the `(path, attribute)` cells that
@@ -175,7 +173,7 @@ fn nearest_covering_ancestor(
 ///
 /// **Pending and Parked Profiles are filtered at the source — load-bearing routing policy, not
 /// belt-and-braces.** Neither holds an anchor-side `watch_demand` of its own (a Pending descent's
-/// prefix carries it via [`specter_core::ContribKey::DescentPrefix`]; a park holds nothing), but
+/// prefix carries it via [`crate::model::ContribKey::DescentPrefix`]; a park holds nothing), but
 /// the anchor *slot* can stay kernel-watched through a co-claimer — another Profile's
 /// `watch_root_parent` claim, a co-anchored Profile, a descent prefix — so events at it do pass the
 /// head guard and would otherwise dispatch here: an unfiltered park would run a full unanchored fire
@@ -309,8 +307,9 @@ fn chain_reaches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ProfileIdentity;
     use crate::testkit::{MAX_SETTLE, NO_EVENTS};
-    use specter_core::{GlobPattern, ProfileIdentity, SubtreeScan, SubtreeScanBuilder};
+    use specter_core::{GlobPattern, SubtreeScan, SubtreeScanBuilder};
     use std::num::NonZeroU32;
     use std::time::Duration;
 
@@ -686,10 +685,10 @@ mod tests {
 
     mod holding_descendants {
         use super::*;
-        use specter_core::{
-            ActiveBurst, BurstFinish, EntryNotes, PathScope, PreFireBurst, TimerId, WindowOpening,
-            WindowTrigger,
+        use crate::model::{
+            ActiveBurst, BurstFinish, EntryNotes, PathScope, PreFireBurst, WindowOpening,
         };
+        use specter_core::{TimerId, WindowTrigger};
         use std::time::Instant;
 
         /// A Profile at `resource` with `builder`'s config, left `Idle`.

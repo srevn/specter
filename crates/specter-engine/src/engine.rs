@@ -4,17 +4,19 @@
 use crate::counter::MonotonicCounter;
 use crate::descent::MaterializeResult;
 use crate::input::Input;
+use crate::model::{
+    AnchorClaim, BurstFinish, DescentState, DetachLifecycle, EntryNote, MintSpec, Profile,
+    ProfileIdentity, ProfileMap, ProfileState, Sub, SubRegistry, TimerKind, Tree, TreePath,
+};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
 use compact_str::{CompactString, format_compact};
 use specter_core::{
-    AnchorClaim, BurstFinish, ClassSet, CorrelationId, DescentEntry, DescentState, DescentWitness,
-    DetachLifecycle, DetachReason, Diagnostic, EntryNote, FsEvent, MintEntry, MintSpec,
-    ProbeCorrelation, Profile, ProfileId, ProfileIdentity, ProfileMap, ProfileState, ReapTrigger,
-    ResourceId, ResourceKind, ScanPath, Sub, SubAttachRequest, SubAttachTarget, SubId,
-    SubParameters, SubRef, SubRegistry, TimerId, TimerKind, Tree, TreePath, Watcher,
+    ClassSet, CorrelationId, DescentEntry, DescentWitness, DetachReason, Diagnostic, FsEvent,
+    MintEntry, ProbeCorrelation, ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath,
+    SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRef, TimerId, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -35,12 +37,12 @@ pub struct Engine {
     /// The engine-wide [`ProbeCorrelation`] monotone floor — the one engine-resident probe datum:
     /// every other probe-bearing fact homes on its owner's state slot ([`crate::probe`]). A launch
     /// mints in the expression that arms its slot, so no correlation is held outside one:
-    /// [`specter_core::ProbeSlot`]'s arm-once assert and `Drop` tripwire guard it only from there.
+    /// [`crate::model::ProbeSlot`]'s arm-once assert and `Drop` tripwire guard it only from there.
     /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
     /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
-    /// one fire's Effects take consecutive ones — the [`specter_core::Run`] its burst awaits.
+    /// one fire's Effects take consecutive ones — the [`crate::model::Run`] its burst awaits.
     /// Phantom-typed distinct from the probe-side counter: the two id spaces stay structurally
     /// separate at the type level.
     pub(crate) effect_correlations: MonotonicCounter<CorrelationId>,
@@ -53,7 +55,7 @@ pub struct Engine {
     /// the cold pure-derivation queries keep a local.
     pub(crate) coverage_scratch: ScanPath,
     /// Debug-only consume-once tripwire — the cross-step witness that no [`ProbeCorrelation`] reaches
-    /// a `dispatch_*` arm twice. The structural laws (core slot arm-once,
+    /// a `dispatch_*` arm twice. The structural laws (the slot's arm-once,
     /// [`Engine::take_owner_probe`] disarm-once) make the violation unconstructable; this records
     /// the per-owner high-water dispatched correlation so a property test or fuzzer surfaces a
     /// regression as a panic. Absent in release: zero cost, zero footprint.
@@ -328,7 +330,7 @@ impl Engine {
     /// [`Diagnostic::ReapPendingCancelled`]. A second join in the same step finds it live.
     fn revive_zombie(&mut self, profile: ProfileId, out: &mut StepOutput) {
         let cleared =
-            self.profiles.get_mut(profile).is_some_and(specter_core::Profile::clear_deferred_reap);
+            self.profiles.get_mut(profile).is_some_and(crate::model::Profile::clear_deferred_reap);
         debug_assert!(
             cleared,
             "revive_zombie: Join::Zombie must clear an active Reap directive \
@@ -349,7 +351,7 @@ impl Engine {
     ///    ([`Self::start_seed_burst`]). `Appeared` is drained into its two readers, one per kind of
     ///    reaction: every template on the Profile closes its enumeration
     ///    ([`Self::close_enumerations`]), the appearance makes a baseline never set absence
-    ///    ([`specter_core::Profile::note_appeared`]), and it is the Seed's trigger, noted as what
+    ///    ([`crate::model::Profile::note_appeared`]), and it is the Seed's trigger, noted as what
     ///    it is at the anchor — a directory's listing moved, a file changed — so its window opens.
     ///    `Cold` tells the Seed nothing.
     ///
@@ -743,7 +745,7 @@ fn find_or_create_profile(
         };
         return (existing, ProfileOrigin::Existing(join));
     }
-    let anchor_kind = tree.get(anchor).and_then(specter_core::Resource::kind);
+    let anchor_kind = tree.get(anchor).and_then(crate::model::Resource::kind);
     let profile = Profile::new(anchor, identity.clone(), anchor_kind);
     (profiles.attach(tree, profile), ProfileOrigin::Fresh)
 }
@@ -821,12 +823,13 @@ const fn appearance(kind: ResourceKind) -> FsEvent {
 mod tests {
     use super::*;
     use crate::input::Input;
+    use crate::model::TimerKind;
     use crate::testkit::{
         DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response,
     };
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
-        SubAttachRequest, SubId, SubRegistryDiff, TimerKind,
+        SubAttachRequest, SubId, SubRegistryDiff,
     };
     use std::time::Instant;
 

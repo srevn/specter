@@ -1,17 +1,13 @@
 //! One fire cycle of a Profile: its two sides across the fire, their phases and timers, and the
 //! verdict a walk's answer folds to.
 
-use crate::diagnostic::{SubRef, WindowTrigger};
-use crate::diff::{Diff, EntryRef};
-use crate::effect::{Failures, Termination};
-use crate::ids::{CorrelationId, ResourceId, TimerId};
-use crate::probe::ProbeSlot;
-use crate::prober::{ProofAuthority, ProofObligation};
-use crate::snapshot::{ChildEntry, EntryKind, LeafEntry};
-use crate::view::TreeSnapshot;
-use crate::watcher::ClassSet;
-use crate::watcher::FsEvent;
+use crate::model::probe::ProbeSlot;
+use crate::model::snapshot::TreeSnapshot;
 use smallvec::SmallVec;
+use specter_core::{
+    ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryRef, Failures, FsEvent, LeafEntry,
+    ProofAuthority, ProofObligation, ResourceId, SubRef, Termination, TimerId, WindowTrigger,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -41,14 +37,14 @@ use std::time::{Duration, Instant};
 /// Each side is boxed: a burst is the one large state a Profile holds, and holds only while it runs,
 /// so an idle Profile is the size of its other states.
 #[derive(Debug)]
-pub enum ActiveBurst {
+pub(crate) enum ActiveBurst {
     PreFire(Box<PreFireBurst>),
     PostFire(Box<PostFireBurst>),
 }
 
 /// What an event, or a bind's or a walk's finding, says of an entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EntryNote {
+pub(crate) enum EntryNote {
     /// A directory's entry list moved.
     Listing(Arc<Path>),
     /// A file changed.
@@ -63,7 +59,7 @@ impl EntryNote {
     /// registers no other class and a file never that one; any other change is a file's. So a slot
     /// whose kind is not yet known is noted truly.
     #[must_use]
-    pub const fn new(path: Arc<Path>, event: FsEvent) -> Self {
+    pub(crate) const fn new(path: Arc<Path>, event: FsEvent) -> Self {
         match event {
             FsEvent::Changed(classes) if classes.contains(ClassSet::STRUCTURE) => {
                 Self::Listing(path)
@@ -75,7 +71,7 @@ impl EntryNote {
 
     /// The entry it names: the listing that moved, the file that changed, the name that was left.
     #[must_use]
-    pub const fn path(&self) -> &Arc<Path> {
+    pub(crate) const fn path(&self) -> &Arc<Path> {
         match self {
             Self::Listing(path) | Self::File(path) | Self::Gone(path) => path,
         }
@@ -84,7 +80,7 @@ impl EntryNote {
     /// The chain a walk reads afresh for it: the listing that moved, the file that changed, the
     /// listing that held what left.
     #[must_use]
-    pub fn chain(&self) -> Arc<Path> {
+    pub(crate) fn chain(&self) -> Arc<Path> {
         match self {
             Self::Listing(path) | Self::File(path) => Arc::clone(path),
             Self::Gone(path) => listing_of(path),
@@ -104,41 +100,41 @@ fn listing_of(gone: &Arc<Path>) -> Arc<Path> {
 /// `Path` orders by component (std's `impl Ord for Path` compares `components()`), so every member
 /// shares whatever leading components the first and the last share.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PathSet(BTreeSet<Arc<Path>>);
+pub(crate) struct PathSet(BTreeSet<Arc<Path>>);
 
 impl PathSet {
     /// An empty set. `const` for the burst constructors and the typed post-fire move.
     #[must_use]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(BTreeSet::new())
     }
 
     /// Add `path`, and say whether it was new: a path named again is held once.
-    pub fn insert(&mut self, path: Arc<Path>) -> bool {
+    pub(crate) fn insert(&mut self, path: Arc<Path>) -> bool {
         self.0.insert(path)
     }
 
     /// Nothing named yet.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// Whether `path` is held.
     #[must_use]
-    pub fn contains(&self, path: &Path) -> bool {
+    pub(crate) fn contains(&self, path: &Path) -> bool {
         self.0.contains(path)
     }
 
     /// Add every path `other` holds, the two merged in order ([`BTreeSet::append`]): a path added
     /// alone is a search by its components, and ten thousand of them hold an engine step for
     /// milliseconds where a merge walks the two once.
-    pub fn union(&mut self, mut other: Self) {
+    pub(crate) fn union(&mut self, mut other: Self) {
         self.0.append(&mut other.0);
     }
 
     /// Every path, in component order.
-    pub fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Arc<Path>> + '_ {
         self.0.iter()
     }
 }
@@ -170,18 +166,18 @@ impl From<PathSet> for BTreeSet<Arc<Path>> {
 /// moved and an entry that left its name leave the view short of entries until they are read; a file
 /// that changed is known, and its last state is read once, by the closing read.
 #[derive(Debug, Default)]
-pub struct EntryNotes {
+pub(crate) struct EntryNotes {
     /// The directories whose entry list moved.
-    pub listings: PathSet,
+    pub(crate) listings: PathSet,
     /// The files that changed.
-    pub files: PathSet,
+    pub(crate) files: PathSet,
     /// The entries that left their names.
-    pub gone: PathSet,
+    pub(crate) gone: PathSet,
 }
 
 impl EntryNotes {
     /// Note what `note` says, beside what was said before.
-    pub fn note(&mut self, note: EntryNote) {
+    pub(crate) fn note(&mut self, note: EntryNote) {
         match note {
             EntryNote::Listing(path) => self.listings.insert(path),
             EntryNote::File(path) => self.files.insert(path),
@@ -190,7 +186,7 @@ impl EntryNotes {
     }
 
     /// Note all `other` says as well.
-    pub fn union(&mut self, other: Self) {
+    pub(crate) fn union(&mut self, other: Self) {
         self.listings.union(other.listings);
         self.files.union(other.files);
         self.gone.union(other.gone);
@@ -198,20 +194,20 @@ impl EntryNotes {
 
     /// Nothing said.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.listings.is_empty() && self.files.is_empty() && self.gone.is_empty()
     }
 
     /// Whether a look is owed: a listing moved, or an entry left its name.
     #[must_use]
-    pub fn owes_look(&self) -> bool {
+    pub(crate) fn owes_look(&self) -> bool {
         !self.listings.is_empty() || !self.gone.is_empty()
     }
 
     /// What a walk of `reach` covers, taken: a look the listings that moved and the entries that
     /// left, a file's last state being the closing read's; a closing read all that was said.
     #[must_use]
-    pub fn take(&mut self, reach: Reach) -> Self {
+    pub(crate) fn take(&mut self, reach: Reach) -> Self {
         match reach {
             Reach::Look => Self {
                 listings: std::mem::take(&mut self.listings),
@@ -225,7 +221,7 @@ impl EntryNotes {
     /// The chain a walk reads afresh for each thing said: the listing that moved, the file that
     /// changed, the listing that held what left — its own name holds nothing to read.
     #[must_use]
-    pub fn chains(&self) -> PathSet {
+    pub(crate) fn chains(&self) -> PathSet {
         self.look_chains().chain(self.files.iter().map(Arc::clone)).collect()
     }
 
@@ -243,7 +239,7 @@ impl EntryNotes {
 /// ([`PostFireBurst::failed`]), and one that absorbed them owes them a fold, its rebase reading them
 /// ([`PostFireBurst::absorbed`]).
 #[derive(Clone, Debug)]
-pub enum PathScope {
+pub(crate) enum PathScope {
     Paths(PathSet),
     Whole,
 }
@@ -256,14 +252,14 @@ impl Default for PathScope {
 
 impl PathScope {
     /// Add `paths`; the whole subtree holds them already.
-    pub fn extend(&mut self, paths: PathSet) {
+    pub(crate) fn extend(&mut self, paths: PathSet) {
         if let Self::Paths(held) = self {
             held.union(paths);
         }
     }
 
     /// Add all `other` holds.
-    pub fn union(&mut self, other: Self) {
+    pub(crate) fn union(&mut self, other: Self) {
         match other {
             Self::Paths(paths) => self.extend(paths),
             Self::Whole => *self = Self::Whole,
@@ -272,7 +268,7 @@ impl PathScope {
 
     /// Nothing held.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         matches!(self, Self::Paths(paths) if paths.is_empty())
     }
 }
@@ -280,33 +276,33 @@ impl PathScope {
 /// Sealed monotone fold latch — the frozen "this burst folds instead of fires" decision, owned by
 /// [`PreFireBurst`] only. Born from the operator's birth consult, set (never cleared) by the
 /// reverse-race retro-latch [`PreFireBurst::latch_fold`], and read at verdict time via
-/// [`crate::ProfileState::is_fold_latched`].
+/// [`crate::model::ProfileState::is_fold_latched`].
 ///
-/// The newtype *is* the seal: the inner `bool` is private and the constructor / mutator / reader
-/// are all `pub(crate)`, so the engine's blanket cat-a `&mut` cannot flip the latch outside the
-/// retro-latch edge.
+/// The newtype *is* the seal: the inner `bool` is private and the constructor, the mutator and the
+/// reader are the model's own, so no engine module's `&mut` flips the latch outside the retro-latch
+/// edge.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct FoldLatch(bool);
+pub(super) struct FoldLatch(bool);
 
 impl FoldLatch {
     /// The birth value — the operator's `absorb` window state consulted at the burst's birth instant
-    /// ([`crate::Profile::is_absorb_window_live`]). `true` iff a window was already live, so the
-    /// burst is born folding; the reverse race (operator arms *after* birth) is handled by
+    /// ([`crate::model::Profile::is_absorb_window_live`]). `true` iff a window was already live, so
+    /// the burst is born folding; the reverse race (operator arms *after* birth) is handled by
     /// [`Self::latch`].
     #[must_use]
-    pub(crate) const fn born(consulted_live: bool) -> Self {
+    pub(super) const fn born(consulted_live: bool) -> Self {
         Self(consulted_live)
     }
 
     /// Set the latch — monotone (set-only) and idempotent under re-arm. The sole in-life mutation,
     /// driven by the [`ActiveBurst::latch_fold`] cascade for the reverse race.
-    pub(crate) const fn latch(&mut self) {
+    pub(super) const fn latch(&mut self) {
         self.0 = true;
     }
 
     /// Whether this burst folds its terminal verdict instead of firing.
     #[must_use]
-    pub(crate) const fn is_latched(self) -> bool {
+    pub(super) const fn is_latched(self) -> bool {
         self.0
     }
 }
@@ -329,14 +325,14 @@ impl FoldLatch {
 /// ([`Self::discharge`]) or a park emptied them, carried across the fire with no window, or into
 /// the burst it restarts with its window.
 #[derive(Debug)]
-pub struct PreFireBurst {
+pub(crate) struct PreFireBurst {
     /// The burst's bound. Reached, the next answer of a closing read that read is the burst's last.
-    pub deadline: Deadline,
-    pub phase: PreFirePhase,
+    pub(crate) deadline: Deadline,
+    pub(crate) phase: PreFirePhase,
     /// What events and findings said that no walk has taken ([`EntryNotes::take`]): its trigger,
     /// each later note, and what a walk that could not read gave back. Paths, not slots, so a reaped
     /// trigger leaves its chain.
-    pub named: EntryNotes,
+    pub(crate) named: EntryNotes,
     /// What every closing read of this burst reads beyond [`Self::named`]: all its walks covered,
     /// what a commit showed that no event announced, what an earlier burst parked, and the whole
     /// subtree where its view is not to be stood on — none yet, or one in doubt from its birth or
@@ -344,26 +340,26 @@ pub struct PreFireBurst {
     /// proved. A directory a commit shows for the first time is not owed: its walk read it whole,
     /// and it then stands as any listing of the view does, on its watches and on the read of what
     /// no watch speaks for ([`Self::closing_read`]).
-    pub owed: PathScope,
+    pub(crate) owed: PathScope,
     /// The directories this burst's walks had cause to read and could not, since a closing read last
     /// read all it was sent for: each is named once, as it joins. A look leaves it: it is not sent
     /// for them.
-    pub unread: PathSet,
+    pub(crate) unread: PathSet,
     /// When the window last opened, by what, and at which entry: an event, or a commit that reopened
     /// it. `None` where nothing has asked the burst for quiet: its window is closed.
-    pub opened: Option<WindowOpening>,
+    pub(crate) opened: Option<WindowOpening>,
     /// The earliest instant the burst's next read may start: its birth, a look's rest, counted from
     /// the look's answer, or a `settle` after a walk that could not read.
-    pub next_read: Instant,
+    pub(crate) next_read: Instant,
     /// Frozen "fold instead of fire" decision — see [`FoldLatch`] for the sealed monotone-latch
     /// contract. When set, a would-be-firing verdict is overridden to a silent baseline advance
-    /// ([`crate::Diagnostic::QuiescenceAbsorbed`]).
+    /// ([`specter_core::Diagnostic::QuiescenceAbsorbed`]).
     ///
     /// A fold-latched burst still reads in full and changes only the *terminal consequence*.
     /// **Dropped by omission** at [`Self::into_post_fire`] — a fold replaces the fire, so a latched
     /// burst must never cross the boundary; the move debug-asserts `!latched` as the structural dual
     /// of the verdict-time override.
-    pub(crate) fold_latched: FoldLatch,
+    pub(super) fold_latched: FoldLatch,
 }
 
 /// Pre-fire phase discriminator.
@@ -372,9 +368,10 @@ pub struct PreFireBurst {
 /// flight — a [`ProbeSlot`] with what the walk was sent for and when — so a verify in flight without
 /// a correlation or a target is unconstructable and at most one outstanding probe is a
 /// representability property of the single slot. `Draining` holds nothing: its exit is a fresh query
-/// over the live tree ([`crate::Profile::holds_ancestors`]), swept at every `finish_burst_to_idle`.
+/// over the live tree ([`crate::model::Profile::holds_ancestors`]), swept at every
+/// `finish_burst_to_idle`.
 #[derive(Debug)]
-pub enum PreFirePhase {
+pub(crate) enum PreFirePhase {
     /// No walk in flight: the burst rests for a read of `reach` until `timer`, its
     /// [`TimerKind::Settle`], armed at the instant [`PreFireBurst::rest`] gave as it began to rest.
     Batching { reach: Reach, timer: TimerId },
@@ -406,7 +403,7 @@ pub enum PreFirePhase {
 
 /// Which read a pre-fire burst rests for, or has in flight.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum Reach {
+pub(crate) enum Reach {
     /// What a listing's event or a departure asked for: the listings said to have moved, and no more.
     /// Its answer is committed and sorted, and never folded: it shows new entries, so they are
     /// watched and timed, and its "no difference" proves nothing.
@@ -427,32 +424,32 @@ pub enum Reach {
 /// **Single construction seam.** Every `PostFireBurst` is born fresh through [`Self::new`];
 /// [`PreFireBurst::into_post_fire`] (the typed fire move) is its only production caller.
 #[derive(Debug)]
-pub struct PostFireBurst {
-    pub phase: PostFirePhase,
+pub(crate) struct PostFireBurst {
+    pub(crate) phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
-    /// it ([`crate::Profile::rebase_baseline`]).
-    pub failed: PathScope,
+    /// it ([`crate::model::Profile::rebase_baseline`]).
+    pub(crate) failed: PathScope,
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
     /// answered — each as the chain a walk reads for it ([`EntryNote::chain`]); the whole subtree
     /// where an overflow met the run or the anchor left its name. Owed a fold: the rebase reads it
     /// ([`Self::rebase`]), and the baseline moves over it; a rebase that could not read parks it.
-    pub absorbed: PathScope,
+    pub(crate) absorbed: PathScope,
     /// What the burst it restarts is born from: what the pre-fire burst left unproven, and what is
     /// said past the fire that the command cannot have written — what the fire's own binds found
     /// before the command spawned, and anything said once its run is over. What was said while the
     /// command ran is the run's ([`Self::absorbed`]). The rebase's answer keeps every path it holds
     /// out of the baseline.
-    pub residual: Residual,
+    pub(crate) residual: Residual,
 }
 
 /// Post-fire phase discriminator: each phase holds the one thing it waits on, the run or the read.
 ///
 /// `Awaiting`: the fire's Effects are out, and each completion its [`Run`] holds counts down; the
 /// last sends the rebase, or ends the burst where the run left nothing to read or the burst carries
-/// [`crate::BurstFinish::Reap`]. No timer bounds the wait: each command is bounded by its own
-/// deadline, where it runs.
+/// [`crate::model::BurstFinish::Reap`]. No timer bounds the wait: each command is bounded by its
+/// own deadline, where it runs.
 ///
 /// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
 /// what it was sent for and when — so a rebase in flight without its correlation or its root is
@@ -460,7 +457,7 @@ pub struct PostFireBurst {
 /// what the run failed and what the residual holds; one that could not commits nothing and parks
 /// what the run absorbed. Either ends the burst.
 #[derive(Debug)]
-pub enum PostFirePhase {
+pub(crate) enum PostFirePhase {
     Awaiting(Run),
     /// The run's one read, in flight. `slot` holds the correlation its response must echo; the single
     /// disarm at response dispatch is the consume-once guarantee. `target` is the walk's root, where
@@ -483,10 +480,10 @@ pub enum PostFirePhase {
 /// is said that the command cannot have written ([`PostFireBurst::residual`]). A walk that read
 /// nothing leaves nothing: its park holds what it owed.
 #[derive(Debug, Default)]
-pub struct Residual {
-    pub named: EntryNotes,
-    pub owed: PathScope,
-    pub opened: Option<WindowOpening>,
+pub(crate) struct Residual {
+    pub(crate) named: EntryNotes,
+    pub(crate) owed: PathScope,
+    pub(crate) opened: Option<WindowOpening>,
 }
 
 /// The Effects one fire emitted, as each Sub's share of them still in flight: a share that has ended
@@ -496,7 +493,7 @@ pub struct Residual {
 /// rather than ticking Effects off, so a completion delivered twice while its share is in flight
 /// would end the share early; one delivered once the share has ended finds none.
 #[derive(Debug)]
-pub struct Run {
+pub(crate) struct Run {
     /// How many Effects the fire emitted, the shares that have ended among them.
     len: NonZeroU32,
     sub_runs: SmallVec<[SubRun; 2]>,
@@ -505,7 +502,7 @@ pub struct Run {
 /// One Sub's share of a [`Run`]: the consecutive correlations its fire minted for its Effects, how
 /// many of them have not completed, and how those that failed ended.
 #[derive(Debug)]
-pub struct SubRun {
+pub(crate) struct SubRun {
     sub: SubRef,
     first: CorrelationId,
     len: NonZeroU32,
@@ -525,7 +522,7 @@ impl Run {
     /// The run of `sub_runs`, each a Sub's share of one fire's Effects; `None` for a fire that
     /// emitted none.
     #[must_use]
-    pub fn new(sub_runs: SmallVec<[SubRun; 2]>) -> Option<Self> {
+    pub(crate) fn new(sub_runs: SmallVec<[SubRun; 2]>) -> Option<Self> {
         let len = sub_runs
             .iter()
             .map(|sub_run| sub_run.len)
@@ -535,19 +532,19 @@ impl Run {
 
     /// How many Effects the fire emitted.
     #[must_use]
-    pub const fn len(&self) -> NonZeroU32 {
+    pub(crate) const fn len(&self) -> NonZeroU32 {
         self.len
     }
 
     /// How many of the run's Effects have not completed.
     #[must_use]
-    pub fn outstanding(&self) -> u32 {
+    pub(crate) fn outstanding(&self) -> u32 {
         self.sub_runs.iter().map(|sub_run| sub_run.outstanding.get()).sum()
     }
 
     /// The Subs whose shares are in flight, as their fire captured them: a Sub the registry no longer
     /// holds among them.
-    pub fn subs(&self) -> impl Iterator<Item = &SubRef> {
+    pub(crate) fn subs(&self) -> impl Iterator<Item = &SubRef> {
         self.sub_runs.iter().map(|sub_run| &sub_run.sub)
     }
 
@@ -582,7 +579,7 @@ impl SubRun {
     /// `sub`'s share of the `len` Effects whose correlations follow on from `first`, none of them
     /// completed.
     #[must_use]
-    pub const fn new(sub: SubRef, first: CorrelationId, len: NonZeroU32) -> Self {
+    pub(crate) const fn new(sub: SubRef, first: CorrelationId, len: NonZeroU32) -> Self {
         Self { sub, first, len, outstanding: len, failures: None }
     }
 
@@ -599,7 +596,7 @@ impl SubRun {
 /// that counts it. A Sub's share that ended is handed over with how it ended, moved out of the run
 /// it left.
 #[derive(Debug, Eq, PartialEq)]
-pub enum AwaitVerdict {
+pub(crate) enum AwaitVerdict {
     /// Counted; its Sub's share has more in flight.
     Decremented,
     /// Its Sub's share ended; the run has others in flight.
@@ -614,19 +611,19 @@ pub enum AwaitVerdict {
 /// When a burst's window last opened, by what, and at which entry. The window closes a `settle` after
 /// `at`.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct WindowOpening {
-    pub at: Instant,
-    pub by: WindowTrigger,
+pub(crate) struct WindowOpening {
+    pub(crate) at: Instant,
+    pub(crate) by: WindowTrigger,
     /// The entry an event or a bind's finding named, or the first a commit showed of the kind that
     /// reopened the window. `None` where no one entry opened it: a burst born owing, or told several
     /// things at once, and a first read over no view.
-    pub path: Option<Arc<Path>>,
+    pub(crate) path: Option<Arc<Path>>,
 }
 
 /// The window a walk's answer met: closed where it had closed by the time the walk was sent and
 /// nothing reopened it since, open otherwise, by what last opened it ([`PreFireBurst::window`]).
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum Window {
+pub(crate) enum Window {
     Closed,
     Open(WindowTrigger),
 }
@@ -634,7 +631,7 @@ pub enum Window {
 /// A burst's bound, its [`TimerKind::BurstDeadline`], armed at its birth `max_settle` on. Reached,
 /// the next answer that read is the burst's last, whatever arrives.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum Deadline {
+pub(crate) enum Deadline {
     Armed(TimerId),
     Reached,
 }
@@ -642,14 +639,14 @@ pub enum Deadline {
 /// How a commit reopens a burst's window, at which entry, and what it leaves owed a read at the
 /// close.
 #[derive(Debug, Eq, PartialEq)]
-pub struct WindowReopening {
+pub(crate) struct WindowReopening {
     /// A surprise where any difference went unannounced; an event where every one was, and an entry
     /// was seen for the first time.
-    pub by: WindowTrigger,
+    pub(crate) by: WindowTrigger,
     /// What the answer showed that no event announced, each owed a read by every later close.
-    pub owed: PathSet,
+    pub(crate) owed: PathSet,
     /// The entry of the first difference of the kind `by` says, a renamed entry at its new name.
-    pub path: Option<Arc<Path>>,
+    pub(crate) path: Option<Arc<Path>>,
 }
 
 /// What a commit shows that a burst's window reopens for, against what the burst was told and owes.
@@ -685,7 +682,7 @@ pub struct WindowReopening {
 /// until a commit claims the new. Over no view every entry is seen for the first time and none could
 /// have been announced: the window reopens as an event's, at no one entry.
 #[must_use]
-pub fn reopens(
+pub(crate) fn reopens(
     diff: &Diff, base: &Path, prior: Option<&TreeSnapshot>, answer: &TreeSnapshot,
     heard: [&EntryNotes; 2], owed: &PathScope, proof: ClassSet,
 ) -> Option<WindowReopening> {
@@ -948,7 +945,7 @@ fn leaf_at<'v>(view: &'v TreeSnapshot, relative: &str) -> Option<&'v LeafEntry> 
 /// Why a [`QuiescenceVerdict::Stable`] concluded: its window closed, or its deadline cut the window
 /// short, by what last opened it.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum StableReason {
+pub(crate) enum StableReason {
     Natural,
     Forced(WindowTrigger),
 }
@@ -964,7 +961,7 @@ pub enum StableReason {
 ///   had cause to, `first_unread` the first in path order. Nothing commits: an unread region must
 ///   never become the dedup / Seed baseline.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub enum QuiescenceVerdict {
+pub(crate) enum QuiescenceVerdict {
     Stable(StableReason),
     Retry,
     Abandon { first_unread: Arc<Path> },
@@ -978,7 +975,7 @@ pub enum QuiescenceVerdict {
 /// closed concludes; one that met it open retries, or, the deadline reached, is the burst's last,
 /// forced by what kept the window open.
 #[must_use]
-pub fn quiescence_verdict(
+pub(crate) fn quiescence_verdict(
     authority: &ProofAuthority, deadline: &Deadline, window: Window,
 ) -> QuiescenceVerdict {
     match (authority, deadline, window) {
@@ -1008,11 +1005,11 @@ impl PreFireBurst {
     /// - [`TimerKind::BurstDeadline`] — held by [`Deadline::Armed`]; `None` once
     ///   [`Deadline::Reached`].
     ///
-    /// Consumed via the [`ActiveBurst`] / [`crate::ProfileState`] delegation chain by the engine's
-    /// stale-timer filter; each layer only enumerates the kinds its data shape can actually carry,
-    /// so the type-impossible pairs fold to `None` at the leaf without a wildcard fallthrough.
+    /// Consumed via the [`ActiveBurst`] / [`crate::model::ProfileState`] delegation chain by the
+    /// engine's stale-timer filter; each layer only enumerates the kinds its data shape can actually
+    /// carry, so the type-impossible pairs fold to `None` at the leaf without a wildcard fallthrough.
     #[must_use]
-    pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
+    pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match kind {
             TimerKind::Settle => match &self.phase {
                 PreFirePhase::Batching { timer, .. } => Some(*timer),
@@ -1036,11 +1033,11 @@ impl PreFireBurst {
     /// no-bypass discipline applied to construction, mirroring [`PostFireBurst::new`].
     ///
     /// `fold_latched` *is* a parameter — the operator's birth consult
-    /// ([`crate::Profile::is_absorb_window_live`] at the burst's birth instant), a computed
+    /// ([`crate::model::Profile::is_absorb_window_live`] at the burst's birth instant), a computed
     /// construction value; its only in-life writer is the reverse-race retro-latch
     /// [`Self::latch_fold`].
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         deadline: TimerId, named: EntryNotes, owed: PathScope, opened: Option<WindowOpening>,
         born: Instant, fold_latched: bool, settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
     ) -> Self {
@@ -1063,7 +1060,7 @@ impl PreFireBurst {
     /// `next_read`; `next_read` itself where nothing has opened it. A look its pace holds past the
     /// close is the closing read's to take, which reads all that was said.
     #[must_use]
-    pub fn rest(&self, settle: Duration) -> (Reach, Instant) {
+    pub(crate) fn rest(&self, settle: Duration) -> (Reach, Instant) {
         rest(&self.named, self.opened.as_ref(), self.next_read, settle)
     }
 
@@ -1072,7 +1069,7 @@ impl PreFireBurst {
     /// since; closed otherwise. A walk sent at its window's close whose answer reopened nothing meets
     /// it closed.
     #[must_use]
-    pub fn window(&self, sent: Instant, settle: Duration) -> Window {
+    pub(crate) fn window(&self, sent: Instant, settle: Duration) -> Window {
         match &self.opened {
             Some(WindowOpening { at, by, .. }) if *at + settle > sent => Window::Open(*by),
             Some(_) | None => Window::Closed,
@@ -1082,7 +1079,7 @@ impl PreFireBurst {
     /// What a look sent now reads afresh: the chains of what it takes of [`Self::named`], the
     /// listings that moved and those that held what left.
     #[must_use]
-    pub fn look(&self) -> PathScope {
+    pub(crate) fn look(&self) -> PathScope {
         PathScope::Paths(self.named.look_chains().collect())
     }
 
@@ -1090,7 +1087,7 @@ impl PreFireBurst {
     /// owes, and what the view holds that no watch speaks for — asked of `unwatched` only where the
     /// burst owes less than the whole subtree.
     #[must_use]
-    pub fn closing_read(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
+    pub(crate) fn closing_read(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
         let PathScope::Paths(owed) = &self.owed else {
             return PathScope::Whole;
         };
@@ -1109,7 +1106,7 @@ impl PreFireBurst {
     /// flips it once and a re-arm is a no-op. The sole in-life writer of `Self::fold_latched`;
     /// construction sets the field directly from the birth consult. Total `&mut self`, no phase gate
     /// — the latch's lifetime is the burst's lifetime.
-    pub const fn latch_fold(&mut self) {
+    pub(crate) const fn latch_fold(&mut self) {
         self.fold_latched.latch();
     }
 
@@ -1117,7 +1114,7 @@ impl PreFireBurst {
     /// read found motion no event had said ([`WindowTrigger::Surprise`]) and the deadline cut its
     /// window short — nothing will announce the next motion there, so it stays owed, for the burst
     /// it restarts.
-    pub fn discharge(&mut self, reason: StableReason) {
+    pub(crate) fn discharge(&mut self, reason: StableReason) {
         if reason != StableReason::Forced(WindowTrigger::Surprise) {
             self.owed = PathScope::default();
         }
@@ -1151,7 +1148,7 @@ impl PreFireBurst {
     ///
     /// Sole production caller: `transition_to_awaiting` in `burst.rs`.
     #[must_use]
-    pub fn into_post_fire(mut self, run: Run) -> PostFireBurst {
+    pub(crate) fn into_post_fire(mut self, run: Run) -> PostFireBurst {
         debug_assert!(
             !self.fold_latched.is_latched(),
             "into_post_fire: fold-latched burst must not fire — a latched \
@@ -1186,7 +1183,7 @@ impl PostFireBurst {
     ///
     /// Sole production caller: [`PreFireBurst::into_post_fire`] (the typed fire move).
     #[must_use]
-    pub const fn new(phase: PostFirePhase, residual: Residual) -> Self {
+    pub(crate) const fn new(phase: PostFirePhase, residual: Residual) -> Self {
         Self {
             phase,
             failed: PathScope::Paths(PathSet::new()),
@@ -1196,7 +1193,7 @@ impl PostFireBurst {
     }
 
     /// The run absorbs what `note` says; the whole subtree holds it already.
-    pub fn absorb(&mut self, note: &EntryNote) {
+    pub(crate) fn absorb(&mut self, note: &EntryNote) {
         if let PathScope::Paths(absorbed) = &mut self.absorbed {
             absorbed.insert(note.chain());
         }
@@ -1207,7 +1204,7 @@ impl PostFireBurst {
     /// subtree is owed already. Empty where the run left nothing to read. What the residual names
     /// is not read: the burst it restarts is told it, and reads it.
     #[must_use]
-    pub fn rebase(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
+    pub(crate) fn rebase(&self, unwatched: impl FnOnce() -> PathScope) -> PathScope {
         let (PathScope::Paths(absorbed), PathScope::Paths(owed)) =
             (&self.absorbed, &self.residual.owed)
         else {
@@ -1222,13 +1219,13 @@ impl PostFireBurst {
         PathScope::Paths(read)
     }
 
-    /// What the baseline keeps where it moves now ([`crate::Profile::rebase_baseline`]): at the run's
-    /// last completion, what the run failed, the view being the tree the fire was decided on; at
-    /// the rebase's answer, also every path the residual holds as it was said — a listing, a file,
-    /// a departure, each its own entry — and all it owes: the burst it restarts reads them, and runs
-    /// where they differ.
+    /// What the baseline keeps where it moves now ([`crate::model::Profile::rebase_baseline`]): at
+    /// the run's last completion, what the run failed, the view being the tree the fire was decided
+    /// on; at the rebase's answer, also every path the residual holds as it was said — a listing, a
+    /// file, a departure, each its own entry — and all it owes: the burst it restarts reads them,
+    /// and runs where they differ.
     #[must_use]
-    pub(crate) fn kept(&self) -> Cow<'_, PathScope> {
+    pub(super) fn kept(&self) -> Cow<'_, PathScope> {
         match &self.phase {
             PostFirePhase::Awaiting(_) => Cow::Borrowed(&self.failed),
             PostFirePhase::Rebasing { .. } => {
@@ -1254,7 +1251,7 @@ impl PostFireBurst {
     /// [`Run`] counts it, and what it failed over joins [`Self::failed`]; `Rebasing` awaits none,
     /// and a completion no run awaits joins nothing.
     #[must_use]
-    pub fn note_effect_completion(
+    pub(crate) fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         let (ended, failed) = failure.unzip();
@@ -1274,7 +1271,7 @@ impl PostFireBurst {
 impl Residual {
     /// Nothing said and nothing owed: no burst is restarted from it.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.named.is_empty() && self.owed.is_empty()
     }
 
@@ -1290,7 +1287,7 @@ impl Residual {
     /// — and at `now`, by an event, where neither did: no window crosses a run. A window it opens
     /// itself was opened by no one entry.
     #[must_use]
-    pub fn into_pre_fire(
+    pub(crate) fn into_pre_fire(
         self, parked: PathScope, deadline: TimerId, now: Instant, fold_latched: bool,
         settle: Duration, arm: impl FnOnce(Instant) -> TimerId,
     ) -> PreFireBurst {
@@ -1309,7 +1306,7 @@ impl ActiveBurst {
     /// Delegate to the pre-fire burst, which holds every timer a burst arms: [`Self::PostFire`] holds
     /// none, its run bounded by each command's own deadline and its read by its walk.
     #[must_use]
-    pub const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
+    pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
             Self::PreFire(burst) => burst.timer_token(kind),
             Self::PostFire(_) => None,
@@ -1319,7 +1316,7 @@ impl ActiveBurst {
     /// Delegate to the post-fire run; [`Self::PreFire`] carries no fire, folding to
     /// [`AwaitVerdict::Unawaited`] — same shape-fold as [`Self::timer_token`], no wildcard.
     #[must_use]
-    pub fn note_effect_completion(
+    pub(crate) fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
@@ -1329,7 +1326,7 @@ impl ActiveBurst {
     }
 
     /// What the live burst owes a read where its walk read nothing, as one obligation — the lifecycle
-    /// layer of the park cascade ([`crate::Profile::park_burst_evidence`]), wildcard-free as
+    /// layer of the park cascade ([`crate::model::Profile::park_burst_evidence`]), wildcard-free as
     /// [`Self::timer_token`] is:
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
@@ -1338,10 +1335,10 @@ impl ActiveBurst {
     ///   anyway — what the residual owes by the burst it restarts, what no watch speaks for by every
     ///   closing read.
     ///
-    /// Crate-private: the only legitimate reader is the park edge, which ends the burst at once, so
-    /// the emptied store never feeds another read.
+    /// Its one reader is the park edge, which ends the burst at once, so the emptied store never
+    /// feeds another read.
     #[must_use]
-    pub(crate) fn take_evidence(&mut self) -> PathScope {
+    pub(super) fn take_evidence(&mut self) -> PathScope {
         match self {
             Self::PreFire(burst) => {
                 let mut evidence = std::mem::take(&mut burst.owed);
@@ -1356,13 +1353,13 @@ impl ActiveBurst {
     }
 
     /// What the live burst leaves the burst it restarts, taken — the lifecycle layer of the end's
-    /// cascade ([`crate::Profile::take_burst_residual`]), wildcard-free as [`Self::take_evidence`]
-    /// is: a pre-fire burst's own `named`, `owed` and window, as its conclusion discharged them or
-    /// a park emptied them; a post-fire burst's residual.
+    /// cascade ([`crate::model::Profile::take_burst_residual`]), wildcard-free as
+    /// [`Self::take_evidence`] is: a pre-fire burst's own `named`, `owed` and window, as its
+    /// conclusion discharged them or a park emptied them; a post-fire burst's residual.
     ///
-    /// Crate-private: the only legitimate reader is the end, which replaces the burst at once.
+    /// Its one reader is the end, which replaces the burst at once.
     #[must_use]
-    pub(crate) fn take_residual(&mut self) -> Residual {
+    pub(super) fn take_residual(&mut self) -> Residual {
         match self {
             Self::PreFire(burst) => burst.take_residual(),
             Self::PostFire(burst) => std::mem::take(&mut burst.residual),
@@ -1374,7 +1371,7 @@ impl ActiveBurst {
     /// on [`PreFireBurst`] only, so `PreFire ⇒ set` and `PostFire ⇒ no-op` (a post-fire burst has
     /// already crossed the fire boundary — there is no pre-fire consequence left to fold).
     /// Wildcard-free, so a future [`Self`] variant is a compile error, not a silent miss.
-    pub const fn latch_fold(&mut self) {
+    pub(crate) const fn latch_fold(&mut self) {
         match self {
             Self::PreFire(burst) => burst.latch_fold(),
             Self::PostFire(_) => {}
@@ -1399,14 +1396,12 @@ mod tests {
         PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
         StableReason, TimerKind, Window, WindowOpening, WindowTrigger, quiescence_verdict,
     };
-    use crate::effect::Termination;
-    use crate::ids::{CorrelationId, ResourceId};
-    use crate::probe::ProbeSlot;
-    use crate::prober::{ProofAuthority, ProofObligation};
+    use crate::model::probe::ProbeSlot;
     use crate::testkit::{
         batching_burst, held, path_set, rebasing, run, share, sub_ref, timer, unit_pre,
     };
     use smallvec::smallvec;
+    use specter_core::{CorrelationId, ProofAuthority, ProofObligation, ResourceId, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
@@ -1894,14 +1889,12 @@ mod tests {
         use super::super::{
             EntryNote, EntryNotes, PathScope, WindowReopening, WindowTrigger, reopens,
         };
-        use crate::diff::Diff;
-        use crate::inode::FsIdentity;
-        use crate::snapshot::{
-            ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, diff_dir_pair,
-        };
-        use crate::view::TreeSnapshot;
-        use crate::watcher::ClassSet;
+        use crate::model::snapshot::TreeSnapshot;
         use compact_str::CompactString;
+        use specter_core::{
+            ChildEntry, ClassSet, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity,
+            LeafEntry, diff_dir_pair,
+        };
         use std::path::Path;
         use std::sync::Arc;
         use std::time::UNIX_EPOCH;

@@ -21,7 +21,7 @@
 //! armed orphans its correlation identically, so it crashes just as loudly. Convention is not relied
 //! on at either edge.
 
-use crate::ids::ProbeCorrelation;
+use specter_core::ProbeCorrelation;
 
 /// At most one in-flight probe for one owner-state carrier.
 ///
@@ -36,7 +36,7 @@ use crate::ids::ProbeCorrelation;
 /// the same — its response would stale-detect even though the engine asked for it, silently drifting
 /// a fire). The two are duals and both crash loudly, by one "surface in every build" discipline.
 #[derive(Debug, Default)]
-pub struct ProbeSlot {
+pub(crate) struct ProbeSlot {
     inner: Option<ProbeCorrelation>,
 }
 
@@ -45,8 +45,8 @@ pub struct ProbeSlot {
 /// a probe whose response will now stale-detect, silently drifting the fire it gates. That is the
 /// same failure class and severity as a double-`arm`, so it crashes loudly in every build
 /// (operator-visible, fail-stop) rather than letting a daemon whose whole purpose is a trustworthy
-/// absence-of-change proof carry on with a broken one. `core` forbids I/O, so there is no fallback
-/// log; the panic carries the orphaned correlation for triage.
+/// absence-of-change proof carry on with a broken one. The engine does no I/O, so there is no
+/// fallback log; the panic carries the orphaned correlation for triage.
 ///
 /// `!panicking()` is the *only* reason the crash is conditional: a second panic while already
 /// unwinding aborts the process and masks the first failure — strictly less diagnosable, the opposite
@@ -57,12 +57,11 @@ pub struct ProbeSlot {
 /// pipe/pool waiters, the bin's watcher / config-watcher / actuator supervision loops) are all on
 /// threads that hold no `ProbeSlot`; this silence-in-unwind carve-out depends on that separation.
 ///
-/// This is the **sole** explicit `Drop` in `core`/`engine`. Every enclosing carrier (`PreFirePhase`,
-/// `PostFirePhase`, `PreFireBurst`, `PostFireBurst`, `ProfileState`, `DescentState`, …) reaches this
-/// guard through auto drop-glue, *not* its own `impl Drop`: partial moves out of those carriers
-/// (draining a sibling field at burst-end) depend on the absence of an explicit `Drop` (E0509). An
-/// `impl Drop` anywhere up the tree would both break those moves and be redundant — drop-glue already
-/// propagates this tripwire.
+/// Every enclosing carrier (`PreFirePhase`, `PostFirePhase`, `PreFireBurst`, `PostFireBurst`,
+/// `ProfileState`, `DescentState`, …) reaches this guard through auto drop-glue, *not* its own `impl
+/// Drop`: partial moves out of those carriers (draining a sibling field at burst-end) depend on the
+/// absence of an explicit `Drop` (E0509). An `impl Drop` anywhere up the tree would both break those
+/// moves and be redundant — drop-glue already propagates this tripwire.
 impl Drop for ProbeSlot {
     fn drop(&mut self) {
         let Some(correlation) = &self.inner else {
@@ -88,20 +87,20 @@ impl Drop for ProbeSlot {
 impl ProbeSlot {
     /// An armed slot carrying `correlation`.
     #[must_use]
-    pub const fn armed(correlation: ProbeCorrelation) -> Self {
+    pub(crate) const fn armed(correlation: ProbeCorrelation) -> Self {
         Self { inner: Some(correlation) }
     }
 
     /// Identity of the in-flight probe, or `None` if idle.
     #[must_use]
-    pub const fn correlation(&self) -> Option<ProbeCorrelation> {
+    pub(crate) const fn correlation(&self) -> Option<ProbeCorrelation> {
         self.inner
     }
 
     /// Arm an idle slot. Unconditional assert on a double-arm: a re-arm without an intervening
     /// [`Self::disarm`] would orphan the prior correlation, so this is a programming error that must
     /// surface in every build, not a silent overwrite.
-    pub fn arm(&mut self, correlation: ProbeCorrelation) {
+    pub(crate) fn arm(&mut self, correlation: ProbeCorrelation) {
         assert!(
             self.inner.is_none(),
             "ProbeSlot armed while already armed \
@@ -113,7 +112,7 @@ impl ProbeSlot {
     /// The single consume primitive: take the slot idle and return the prior correlation (`None` if
     /// it was already idle).
     #[must_use = "the disarmed probe correlation must be routed or explicitly discarded"]
-    pub const fn disarm(&mut self) -> Option<ProbeCorrelation> {
+    pub(crate) const fn disarm(&mut self) -> Option<ProbeCorrelation> {
         self.inner.take()
     }
 }
@@ -121,7 +120,7 @@ impl ProbeSlot {
 #[cfg(test)]
 mod tests {
     use super::ProbeSlot;
-    use crate::ids::ProbeCorrelation;
+    use specter_core::ProbeCorrelation;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn correlation(number: u64) -> ProbeCorrelation {

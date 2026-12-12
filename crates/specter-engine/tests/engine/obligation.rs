@@ -4,10 +4,10 @@
 
 use super::{chains, request, undischarged};
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, LossyPath, StateLabel, TreeSnapshot, WatchState, WindowAccount,
+    ClassSet, Diagnostic, FsEvent, LossyPath, StateLabel, WatchState, WindowAccount,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE};
-use specter_engine::{Input, StepOutput};
+use specter_engine::{Input, StepOutput, TreeSnapshot};
 use std::path::Path;
 use std::time::Duration;
 

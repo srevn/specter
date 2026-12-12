@@ -1,16 +1,14 @@
-//! A slot of the [`crate::Tree`], and the keys of the claims on its watch.
+//! A slot of the [`crate::model::Tree`], and the keys of the claims on its watch.
 //!
 //! A slot's fields are the Tree's: each is written only by the route that keeps an index in step
 //! with it, and a write anywhere else corrupts the Tree. `kind` is read through [`Resource::kind`]
 //! or [`Resource::kind_or_file`], never as the field: readers disagree on what `Unknown` means (a
 //! pattern's bypass, a file's shape, not a directory), so each says which it takes, and it is written
-//! through [`crate::Tree::set_kind`].
+//! through [`crate::model::Tree::set_kind`].
 
-use crate::ids::{ProfileId, ResourceId};
-use crate::snapshot::ResourceKind;
-use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use smallvec::SmallVec;
+use specter_core::{ClassSet, ProfileId, ResourceId, ResourceKind};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -24,10 +22,10 @@ use std::sync::Arc;
 ///
 /// Each variant carries the owner id so the contribution can be removed by key without re-deriving
 /// from owner state — contribution attribution is **data**, not a derivation. The Tree's edges
-/// ([`crate::Tree::claim`], [`crate::Tree::release`]) write the map by key; there is no
-/// walk-the-registry recompute.
+/// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]) write the map by key; there is
+/// no walk-the-registry recompute.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum ContribKey {
+pub(crate) enum ContribKey {
     /// Profile is anchored at this Resource — `Profile.anchor_claim == AnchorClaim::Held` AND
     /// `Profile.resource == resource`. Mask is `Profile.events`.
     Anchor(ProfileId),
@@ -54,14 +52,15 @@ impl ContribKey {
 }
 
 #[derive(Debug)]
-pub struct Resource {
+pub(crate) struct Resource {
     pub(super) parent: Option<ResourceId>,
     /// This slot's own path segment — the second half of the `(parent, segment)` identity. Owned
     /// outright and **write-once**: set in `Resource::new`, never reparented (a rename mints a fresh
     /// slot under a new `ResourceId`; the chain is append-only). The parent's `children` map holds
     /// an equal key — the duplication is the intrusive-tree trade-off that buys O(1) self-naming
-    /// ([`crate::Tree::name`]) without a reverse parent-map scan, and it is bounded by the live-slot
-    /// count: the segment dies with the slot, so there is no second arena to keep in lockstep.
+    /// ([`crate::model::Tree::name`]) without a reverse parent-map scan, and it is bounded by the
+    /// live-slot count: the segment dies with the slot, so there is no second arena to keep in
+    /// lockstep.
     pub(super) segment: CompactString,
     /// Path from the root chain down to this slot, materialised once at construction.
     /// **Function-of-data, by construction**: the equality `path == join(root..=self segments)` holds
@@ -69,9 +68,9 @@ pub struct Resource {
     /// reparented (a rename mints a fresh slot under a new `ResourceId`; the chain is append-only).
     /// So `path` cannot drift from the chain it projects.
     ///
-    /// `Arc<Path>` so every reader ([`crate::Tree::path_of`], the engine's probe / watch emission)
-    /// is an `Arc::clone` refcount bump — never a parent-walk or re-allocation — and the same
-    /// allocation ships read-only across the engine→sensor actor boundary.
+    /// `Arc<Path>` so every reader ([`crate::model::Tree::path_of`], the engine's probe / watch
+    /// emission) is an `Arc::clone` refcount bump — never a parent-walk or re-allocation — and the
+    /// same allocation ships read-only across the engine→sensor actor boundary.
     pub(super) path: Arc<Path>,
     /// Direct children keyed by segment string. Each key equals the child's own `segment`. `BTreeMap`
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
@@ -79,23 +78,23 @@ pub struct Resource {
     pub(super) children: BTreeMap<CompactString, ResourceId>,
     /// The Profiles anchored at this slot, each beside its `config_hash`: a Profile is one per
     /// `(resource, config_hash)`, and this is where the pair is looked up
-    /// ([`crate::Tree::find_profile`]). Written by the Tree's edges alone
-    /// ([`crate::Tree::attach_profile`], [`crate::Tree::detach_profile`]). Inline cap 1 covers the
-    /// typical case: most Resources have at most one Profile anchored at them; cross-`ScanConfig`
-    /// sharing on one slot is rare.
+    /// ([`crate::model::Tree::find_profile`]). Written by the Tree's edges alone
+    /// ([`crate::model::Tree::attach_profile`], [`crate::model::Tree::detach_profile`]). Inline cap
+    /// 1 covers the typical case: most Resources have at most one Profile anchored at them;
+    /// cross-`ScanConfig` sharing on one slot is rare.
     pub(super) profiles: SmallVec<[(u64, ProfileId); 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine
-    /// writes the classified kind via [`crate::Tree::set_kind`] once a probe response or reconcile
-    /// pass observes the inode; a slot read as a symlink or a special file stays `Unknown`
-    /// ([`crate::UnwatchableKind`]), so an attach descends to it rather than taking it for an anchor
-    /// or a prefix. Read via [`Resource::kind`] (returns `Option<ResourceKind>`, with `Unknown` as
-    /// `None`) or [`Resource::kind_or_file`] (Unknown → File).
+    /// writes the classified kind via [`crate::model::Tree::set_kind`] once a probe response or
+    /// reconcile pass observes the inode; a slot read as a symlink or a special file stays `Unknown`
+    /// ([`specter_core::UnwatchableKind`]), so an attach descends to it rather than taking it for
+    /// an anchor or a prefix. Read via [`Resource::kind`] (returns `Option<ResourceKind>`, with
+    /// `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown → File).
     pub(super) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
-    /// `WatchOp::Watch`. Written by the Tree's edges alone ([`crate::Tree::claim`],
-    /// [`crate::Tree::release`]).
+    /// `WatchOp::Watch`. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
+    /// [`crate::model::Tree::release`]).
     ///
     /// **Source of truth.** Coverage and Profile state are never walked to recompute the union; the
     /// map is directly read. Each call site that bumps or releases a contribution passes the explicit
@@ -117,14 +116,14 @@ impl Resource {
     }
 
     /// Whether anything holds this slot: a child, a Profile anchored at it, or a claim on its watch.
-    /// [`crate::Tree::try_reap`] removes a slot iff this is `false`, and nothing else removes one:
-    /// a slot nothing holds stands until a reap reaches it.
+    /// [`crate::model::Tree::try_reap`] removes a slot iff this is `false`, and nothing else removes
+    /// one: a slot nothing holds stands until a reap reaches it.
     ///
     /// No one of the three stands for the others: a Pending Profile's anchor is held by the Profile
     /// alone until its path is on disk, and a slot between that anchor and its descent's prefix by
     /// its child alone.
     #[must_use]
-    pub fn has_anchors(&self) -> bool {
+    pub(crate) fn has_anchors(&self) -> bool {
         !self.children.is_empty() || !self.profiles.is_empty() || !self.contributions.is_empty()
     }
 
@@ -134,16 +133,16 @@ impl Resource {
     /// Callers comparing `> 0` should prefer [`Self::is_claimed`] for clarity; the numeric accessor
     /// exists for tests and diagnostic logs that quote the count.
     #[must_use]
-    pub fn watch_demand(&self) -> u32 {
+    pub(crate) fn watch_demand(&self) -> u32 {
         // Typical fan-out is single-digit; cast is safe well below `u32::MAX`. Saturating cast as
         // defence-in-depth.
         u32::try_from(self.contributions.len()).unwrap_or(u32::MAX)
     }
 
     /// Whether a claim leans on this slot's watch — not whether the watch is on the object under
-    /// the slot's name, which the Tree marks ([`crate::Tree::claim`]).
+    /// the slot's name, which the Tree marks ([`crate::model::Tree::claim`]).
     #[must_use]
-    pub fn is_claimed(&self) -> bool {
+    pub(crate) fn is_claimed(&self) -> bool {
         !self.contributions.is_empty()
     }
 
@@ -153,15 +152,15 @@ impl Resource {
     /// believes real).
     ///
     /// Distinguishes a slot that merely *exists in the Tree* from one that exists *on disk*. The
-    /// two diverge for the slots an attach makes ahead of the disk: [`crate::Tree::ensure_path`]
-    /// eagerly mints an attach's whole path — anchor included — so a `Pending` Profile can hold a
-    /// stable anchor id while its path is still descending, and the slots it made may never be
-    /// confirmed on disk. A parked Profile's leftover descent chain is the canonical case: its slots
-    /// linger (held by the Profile's anchor back-ref and the chain's child edges) with `kind ==
-    /// Unknown` and no contribution, so this predicate reads `false` for them and `true` once a probe
-    /// / reconcile makes the slot real.
+    /// two diverge for the slots an attach makes ahead of the disk:
+    /// [`crate::model::Tree::ensure_path`] eagerly mints an attach's whole path — anchor included —
+    /// so a `Pending` Profile can hold a stable anchor id while its path is still descending, and
+    /// the slots it made may never be confirmed on disk. A parked Profile's leftover descent chain
+    /// is the canonical case: its slots linger (held by the Profile's anchor back-ref and the chain's
+    /// child edges) with `kind == Unknown` and no contribution, so this predicate reads `false` for
+    /// them and `true` once a probe / reconcile makes the slot real.
     #[must_use]
-    pub fn is_disk_observed(&self) -> bool {
+    pub(crate) fn is_disk_observed(&self) -> bool {
         self.kind().is_some() || self.is_claimed()
     }
 
@@ -171,7 +170,7 @@ impl Resource {
     /// The fold is O(k) over the contributions map; k is bounded by typical multi-Profile fan-out
     /// (single-digit).
     #[must_use]
-    pub fn events_union(&self) -> ClassSet {
+    pub(crate) fn events_union(&self) -> ClassSet {
         self.contributions.values().copied().fold(ClassSet::EMPTY, |a, b| a | b)
     }
 
@@ -179,7 +178,7 @@ impl Resource {
     /// refcount bump — the join was paid once at construction. See the field rustdoc for the
     /// by-construction invariant.
     #[must_use]
-    pub const fn path(&self) -> &Arc<Path> {
+    pub(crate) const fn path(&self) -> &Arc<Path> {
         &self.path
     }
 
@@ -189,7 +188,7 @@ impl Resource {
     ///
     /// Use [`Resource::kind_or_file`] where an unclassified slot reads as File-shape.
     #[must_use]
-    pub const fn kind(&self) -> Option<ResourceKind> {
+    pub(crate) const fn kind(&self) -> Option<ResourceKind> {
         match self.kind {
             ResourceKind::File => Some(ResourceKind::File),
             ResourceKind::Dir => Some(ResourceKind::Dir),
@@ -200,14 +199,14 @@ impl Resource {
     /// Probed kind, with the unprobed case collapsed to [`ResourceKind::File`]
     /// ([`ResourceKind::effective`]).
     #[must_use]
-    pub const fn kind_or_file(&self) -> ResourceKind {
+    pub(crate) const fn kind_or_file(&self) -> ResourceKind {
         self.kind.effective()
     }
 
     /// Read-only view of the per-Resource contributions map, which the Tree's edges write
-    /// ([`crate::Tree::claim`], [`crate::Tree::release`]).
+    /// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]).
     #[must_use]
-    pub const fn contributions(&self) -> &BTreeMap<ContribKey, ClassSet> {
+    pub(crate) const fn contributions(&self) -> &BTreeMap<ContribKey, ClassSet> {
         &self.contributions
     }
 }
@@ -215,8 +214,8 @@ impl Resource {
 #[cfg(test)]
 mod tests {
     use super::{ClassSet, ContribKey, Resource, ResourceKind};
-    use crate::ids::{ProfileId, ResourceId};
     use compact_str::CompactString;
+    use specter_core::{ProfileId, ResourceId};
 
     fn dummy_segment() -> CompactString {
         CompactString::const_new("seg")

@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use compact_str::CompactString;
 use specter_config::Config;
-use specter_core::{AbsorbWindow, millis};
-use specter_engine::{Engine, Watch, WatchReaction};
+use specter_core::millis;
+use specter_engine::{AbsorbWindow, Engine, Watch, WatchReaction};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{

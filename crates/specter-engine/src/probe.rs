@@ -16,7 +16,7 @@
 //!    times. [`Engine::probe_correlation`] stays the standalone *liveness* projection every launch
 //!    guard and double-arm backstop reads — the gate is additive, not its replacement. At most one
 //!    probe per owner is structural: one owner is in one state variant, which holds exactly one
-//!    [`specter_core::ProbeSlot`]. The consume triad is layered: `ProbeSlot::disarm` is the
+//!    [`crate::model::ProbeSlot`]. The consume triad is layered: `ProbeSlot::disarm` is the
 //!    slot-level consume, [`Engine::take_owner_probe`] the state-level disarm,
 //!    [`Engine::cancel_owner_probe`] the engine+wire consume-plus-`Cancel` choke every abandon site
 //!    routes through.
@@ -34,18 +34,18 @@
 //!    concern (route demux vs. wire emission), so emission never depends on the response-shaped route
 //!    enum.
 //! 4. **Consume-once tripwire.** [`DispatchLedger`] (debug builds only) records the high-water
-//!    correlation dispatched per owner. The structural laws (arm-once on the core slot, disarm-once
-//!    via [`Engine::take_owner_probe`]) make a double-dispatch unconstructable; the ledger is the
+//!    correlation dispatched per owner. The structural laws (arm-once on the slot, disarm-once via
+//!    [`Engine::take_owner_probe`]) make a double-dispatch unconstructable; the ledger is the
 //!    cross-step runtime witness that pins it under fuzzing and property tests.
 
 use crate::Engine;
+use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Profile, ProfileState, Reach};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
-    ActiveBurst, DirSnapshot, EntryKind, LeafEntry, PostFirePhase, PreFirePhase, ProbeCorrelation,
-    ProbeFailure, ProbeOutcome, ProbeRequest, Profile, ProfileId, ProfileState, ProofAuthority,
-    ProofObligation, Reach, ResourceId, ResourceKind, listing_at,
+    DirSnapshot, EntryKind, LeafEntry, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
+    ProfileId, ProofAuthority, ProofObligation, ResourceId, ResourceKind, listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -185,14 +185,14 @@ impl TryFrom<ProbeOutcome> for DescentOutcome {
 
 /// Debug-only consume-once tripwire.
 ///
-/// The structural laws make a double-dispatch unconstructable: the core slot's `arm` asserts
-/// arm-once, and [`Engine::take_owner_probe`] disarms exactly once before any dispatch. This ledger
-/// is the *cross-step runtime witness* of that property — a [`specter_core::ProbeSlot`] is a
-/// single-step value and cannot carry per-owner history, so the engine owns the dispatch-once half
-/// of the proof. Correlations are minted off one monotone floor, so a correctly-consumed sequence
-/// dispatches strictly increasing correlations per owner; re-dispatching an already-consumed
-/// correlation is necessarily not above the per-owner high-water mark and trips the assert.
-/// Debug-only: zero cost, zero footprint in release.
+/// The structural laws make a double-dispatch unconstructable: the slot's `arm` asserts arm-once,
+/// and [`Engine::take_owner_probe`] disarms exactly once before any dispatch. This ledger is the
+/// *cross-step runtime witness* of that property — a [`crate::model::ProbeSlot`] is a single-step
+/// value and cannot carry per-owner history, so the engine owns the dispatch-once half of the proof.
+/// Correlations are minted off one monotone floor, so a correctly-consumed sequence dispatches
+/// strictly increasing correlations per owner; re-dispatching an already-consumed correlation is
+/// necessarily not above the per-owner high-water mark and trips the assert. Debug-only: zero cost,
+/// zero footprint in release.
 #[cfg(debug_assertions)]
 #[derive(Debug, Default)]
 pub(crate) struct DispatchLedger {
@@ -230,7 +230,7 @@ impl DispatchLedger {
 impl Engine {
     /// The owner's in-flight probe correlation, or `None` if it has none. A pure projection over
     /// the owner's state: every probe-bearing carrier (descent / verify / rebase) homes its
-    /// correlation on a [`specter_core::ProbeSlot`] in exactly one state variant, so reading that
+    /// correlation on a [`crate::model::ProbeSlot`] in exactly one state variant, so reading that
     /// variant's slot is the single source of truth. This is the staleness identity the response
     /// path gates on.
     #[must_use]
@@ -242,7 +242,7 @@ impl Engine {
     /// one `profiles` resolution.
     ///
     /// Folds the staleness identity and the routing class into a single lookup. The correlation is
-    /// read through the public state surface ([`specter_core::ProfileState::probe_correlation`] —
+    /// read through the public state surface ([`crate::model::ProfileState::probe_correlation`] —
     /// the same projection [`Self::probe_correlation`] reads, so the engine never reaches past that
     /// surface into a carrier's slot), so a `ProbeResponse` resolves the Profile's state twice (here,
     /// then the [`Self::take_owner_probe`] disarm) rather than three times. The route is [`Copy`];
@@ -373,10 +373,10 @@ impl Engine {
     ///
     /// This is one half of a co-required pair, not a standalone guarantee. Read-back makes *armed ⇒
     /// the wire carries exactly the slot's correlation* and *not-armed ⇒ no wire*. The launch sites'
-    /// arm step makes *arm-guard miss ⇒ crash*, loud at both of [`specter_core::ProbeSlot`]'s linear
-    /// edges: the *re-acquire edge* ([`specter_core::ProbeSlot::arm`]'s assert, guarding the in-place
+    /// arm step makes *arm-guard miss ⇒ crash*, loud at both of [`crate::model::ProbeSlot`]'s linear
+    /// edges: the *re-acquire edge* ([`crate::model::ProbeSlot::arm`]'s assert, guarding the in-place
     /// re-arm of an advancing descent) and the *destroy edge* (the [`Drop`] tripwire, guarding the
-    /// construct-armed [`specter_core::ProbeSlot::armed`] sites against overwriting a still-armed
+    /// construct-armed [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed
     /// slot), with the launch site's post-gate `unreachable!()` closing the residual hole — a carrier
     /// that reaches emission having never armed. So a missed arm is a crash, never a silent no-probe
     /// wedge (worse than the old orphan-stall: no diagnostic at all); a missed read-back would

@@ -3,11 +3,12 @@
 //! Profiles and slots are named by their numbers.
 
 use super::SETTLE;
+use crate::model::{ActiveBurst, Deadline, PreFirePhase, ProfileState};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
-    ActiveBurst, Deadline, Diagnostic, DirSnapshot, PreFirePhase, ProbeCorrelation, ProbeOutcome,
-    ProbeRequest, ProbeResponse, ProfileId, ProfileState, TimerId,
+    Diagnostic, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
+    ProfileId, TimerId,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -150,7 +151,7 @@ pub(crate) fn conclude_with(
         }
         let out = answer_probe(engine, profile, make_outcome(), at);
         let rested = matches!(
-            engine.profiles.get(profile).map(specter_core::Profile::state),
+            engine.profiles.get(profile).map(crate::model::Profile::state),
             Some(ProfileState::Active(ActiveBurst::PreFire(burst), _))
                 if matches!(burst.phase, PreFirePhase::Batching { .. })
         );

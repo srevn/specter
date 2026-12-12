@@ -1,7 +1,7 @@
 //! Discovery — what a stable verdict on a `MatchChain` Profile does: the Subs each of its templates
 //! minted are made to match what the certified snapshot lists.
 //!
-//! A discovery Profile's Subs are templates, each carrying a [`specter_core::MintSpec`]. It fires
+//! A discovery Profile's Subs are templates, each carrying a [`crate::model::MintSpec`]. It fires
 //! attachments and detachments, never Effects, so nothing here writes burst state or meets the
 //! Draining gate: the burst leaves through the ordinary silent seal. A template's lifecycle is here:
 //! what it mints comes and goes through [`Engine::reconcile_matches`] as the tree moves and
@@ -10,32 +10,31 @@
 //!
 //! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
 //! the matches `T`, each at its slot — and holds it against each template's minted set `M`
-//! ([`specter_core::SubRegistry::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
+//! ([`crate::model::SubRegistry::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
 //! for it, and closes. It reads the whole set, not the graft's diff, which names only what the tree
 //! did — a template that joins over an unchanged tree owes mints no diff carries — so a cold Seed's
 //! first enumeration, a Standard burst, a recovery and a forced ceiling are one idempotent
 //! reconciliation.
 //!
-//! A miss enters as its template's miss ([`specter_core::MintState::miss`]) in a [`Branch`] that
-//! stood, and as an enumeration in one that opened. The rule reads the template and the baseline,
-//! never how the burst was born, so a reseed after an overflow or a recovery still fires for a match
-//! that appeared in the blind window: `M` outlives anchor loss, overflow and baseline clears. The
-//! baseline outlives an anchor loss, and is the pass's prior where the anchor returns as the same
-//! directory: a branch that opened across a loss enters by the template's miss where the anchor was
-//! made again.
+//! A miss enters as its template's miss (`MintState::miss`) in a [`Branch`] that stood, and as an
+//! enumeration in one that opened. The rule reads the template and the baseline, never how the burst
+//! was born, so a reseed after an overflow or a recovery still fires for a match that appeared in
+//! the blind window: `M` outlives anchor loss, overflow and baseline clears. The baseline outlives
+//! an anchor loss, and is the pass's prior where the anchor returns as the same directory: a branch
+//! that opened across a loss enters by the template's miss where the anchor was made again.
 //!
 //! Membership is slot identity: `(parent, segment)` survives delete-and-recreate, so a match replaced
 //! in place stays in `M ∩ T` and keeps its Sub — id, fire history, dedup identity — while its own
 //! anchor loss drives the recovery fire.
 
 use crate::Engine;
+use crate::model::{MintNarration, Reaction, Sub, Tree};
 use crate::output::StepOutput;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, MintNarration,
-    NonEmptyPathSet, PriorDir, ProfileId, Reaction, ResourceId, ResourceKind, Sub, SubId, Tree,
-    UnwatchableKind,
+    ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, NonEmptyPathSet,
+    PriorDir, ProfileId, ResourceId, ResourceKind, SubId, UnwatchableKind,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -359,15 +358,13 @@ mod tests {
     //! Dir view. The end-to-end lifecycle lives in `tests/engine/discovery.rs`.
 
     use super::{Branch, Match, MatchSet};
+    use crate::model::{Reaction, Sub, Tree};
     use crate::output::StepOutput;
     use crate::testkit::{Harness, discovery_request};
     use specter_core::testkit::{
         covered, covered_at, denied, dir_snapshot, dir_snapshot_nested, leaf, uncovered,
     };
-    use specter_core::{
-        EntryKind, MintEntry, PriorDir, Reaction, ResourceId, ResourceKind, Sub, Tree,
-        UnwatchableKind,
-    };
+    use specter_core::{EntryKind, MintEntry, PriorDir, ResourceId, ResourceKind, UnwatchableKind};
     use std::path::Path;
 
     /// A Tree holding the FS root and the anchor `/srv` beneath it.

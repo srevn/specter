@@ -6,12 +6,11 @@
 use super::{path, request, unreadable};
 use specter_core::testkit::target_path;
 use specter_core::{
-    Baseline, ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateLabel, TreeSnapshot,
-    WatchState,
+    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, LossyPath,
+    ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateLabel, WatchState,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, probe_response};
+use specter_engine::{Baseline, Input, TreeSnapshot};
 use std::path::{Path, PathBuf};
 use std::slice;
 use std::time::Duration;

@@ -54,13 +54,13 @@ use crossbeam::channel::{Receiver, unbounded};
 use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
-    ArgPart, ArgTemplate, Baseline, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
+    ArgPart, ArgTemplate, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, PatternSpec, Placeholder, ProbeCorrelation,
     ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProofAuthority,
     ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubAttachTarget,
-    SubParameters, SubRegistryDiff, Termination, TreeSnapshot, WatchFailure, WatchOutcome,
+    SubParameters, SubRegistryDiff, Termination, WatchFailure, WatchOutcome,
 };
-use specter_engine::{Engine, Input, ProbeOp};
+use specter_engine::{Baseline, Engine, Input, ProbeOp, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WatcherEvent, WorkerProber};
 use std::collections::BTreeMap;

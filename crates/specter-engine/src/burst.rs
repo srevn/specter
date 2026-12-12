@@ -1,15 +1,17 @@
 //! The writers of a burst's phase and variant, and the rule a walk's root is chosen by.
 
 use crate::Engine;
+use crate::model::{
+    ActiveBurst, BurstFinish, ContribKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet,
+    PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileState, Reach, Run,
+    StableReason, TimerKind, Tree, WindowOpening, WindowReopening,
+};
 use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
-    ActiveBurst, BurstFinish, BurstHelper, ClassSet, ContribKey, Deadline, Diagnostic, DirSnapshot,
-    EntryNote, EntryNotes, NonEmptyPathSet, PathScope, PathSet, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeSlot, Profile, ProfileId, ProfileState, ProfileStateDiscriminant,
-    ProofObligation, Reach, ReapTrigger, ResourceId, Run, StableReason, TimerKind, Tree,
-    WindowOpening, WindowReopening, WindowTrigger,
+    BurstHelper, ClassSet, Diagnostic, DirSnapshot, NonEmptyPathSet, ProfileId,
+    ProfileStateDiscriminant, ProofObligation, ReapTrigger, ResourceId, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -121,7 +123,7 @@ impl Engine {
         // "which Idle?" wrongly — the next forgotten consumer trips in CI instead of fabricating a
         // baseline.
         debug_assert!(
-            matches!(profile.anchor_claim(), specter_core::AnchorClaim::Held),
+            matches!(profile.anchor_claim(), crate::model::AnchorClaim::Held),
             "start_seed_burst: Idle entry without the anchor claim (profile = {id:?})",
         );
         // Birth consult: a Seed burst born under a live `absorb` window freezes the fold latch, so
@@ -231,12 +233,11 @@ impl Engine {
     /// which re-arms at its pop where the window's close moved.
     ///
     /// Past its fire what the command may have written is the run's, which absorbs it
-    /// ([`specter_core::PostFireBurst::absorb`]) for its rebase to read: an event while the command
-    /// runs, and anything another claim's bind found against the fire-time view, until the rebase
-    /// answers. What the fire's own binds found was answered before the command spawned, so the burst
-    /// it restarts is told it, no window opening: no window crosses a run. Once the run is over
-    /// nothing is the command's, so what an event says is that burst's too, its window opening at
-    /// `now`.
+    /// (`PostFireBurst::absorb`) for its rebase to read: an event while the command runs, and
+    /// anything another claim's bind found against the fire-time view, until the rebase answers.
+    /// What the fire's own binds found was answered before the command spawned, so the burst it
+    /// restarts is told it, no window opening: no window crosses a run. Once the run is over nothing
+    /// is the command's, so what an event says is that burst's too, its window opening at `now`.
     pub(crate) fn note(
         &mut self, profile: ProfileId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
@@ -431,7 +432,7 @@ impl Engine {
     }
 
     /// The burst concluded by `reason`, and ends: what its closing read proved, it owes no more
-    /// ([`specter_core::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
+    /// ([`crate::model::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
     /// burst, either of which carries what is left.
     pub(crate) fn discharge(&mut self, profile: ProfileId, reason: StableReason) {
         if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
@@ -452,7 +453,7 @@ impl Engine {
     /// its last walk, all it owes, and what no watch speaks for ([`PreFireBurst::closing_read`],
     /// [`Self::unwatched_entries`]): one value, built once, from which the walk's root and its
     /// obligation follow ([`walk`]). The walk covers what it takes of `named`
-    /// ([`specter_core::EntryNotes::take`]), and what is noted while it runs is named again
+    /// ([`crate::model::EntryNotes::take`]), and what is noted while it runs is named again
     /// ([`Self::note`]).
     pub(crate) fn transition_to_verifying(
         &mut self, id: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
@@ -540,10 +541,10 @@ impl Engine {
     }
 
     /// The walk Profile `id`'s rebase, sent now, takes: what the run left to read
-    /// ([`specter_core::PostFireBurst::rebase`]), rooted as a closing read is ([`walk`]) — at the
-    /// anchor, a run that wrote one file at depth would list every level above it at each exit;
-    /// `None` where it left nothing. Asked at the run's last completion, where the Profile is past
-    /// its fire: a miss there is a broken state machine, never a run that left nothing to read.
+    /// (`PostFireBurst::rebase`), rooted as a closing read is ([`walk`]) — at the anchor, a run that
+    /// wrote one file at depth would list every level above it at each exit; `None` where it left
+    /// nothing. Asked at the run's last completion, where the Profile is past its fire: a miss there
+    /// is a broken state machine, never a run that left nothing to read.
     #[must_use]
     pub(crate) fn rebase_walk(&self, id: ProfileId) -> Option<(ResourceId, ProofObligation)> {
         let Some((profile, burst)) =
@@ -794,12 +795,12 @@ impl Engine {
     /// and a zombie's reap takes what was parked with its Profile.
     ///
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
-    /// it owes ([`specter_core::Residual::into_pre_fire`]): a rebase that could not read has just
-    /// parked what its run absorbed. The move is in place — the burst, on either side of the fire,
-    /// replaced by a pre-fire one, its [`BurstFinish`] riding across — so no claim is released or
-    /// installed, and no `finish_burst_to_idle` sweep releases a draining ancestor the burst holds.
-    /// The restart rests for its first read, settle-debounced and deadline-bounded as any burst, so
-    /// it cannot livelock.
+    /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
+    /// run absorbed. The move is in place — the burst, on either side of the fire, replaced by a
+    /// pre-fire one, its [`BurstFinish`] riding across — so no claim is released or installed, and
+    /// no `finish_burst_to_idle` sweep releases a draining ancestor the burst holds. The restart
+    /// rests for its first read, settle-debounced and deadline-bounded as any burst, so it cannot
+    /// livelock.
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
@@ -967,6 +968,10 @@ mod tests {
     use super::LOOK_REST;
     use crate::Engine;
     use crate::input::Input;
+    use crate::model::{
+        Deadline, EntryNote, PathScope, PreFirePhase, Profile, ProfileState, Reach, TimerKind,
+        WindowOpening, WindowReopening,
+    };
     use crate::output::StepOutput;
     use crate::testkit::{
         Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, first_probe_correlation,
@@ -977,10 +982,9 @@ mod tests {
         anchor_ok, covered, dir_snapshot, dir_snapshot_nested, file_leaf, proven,
     };
     use specter_core::{
-        ChildEntry, ClassSet, Deadline, Departure, DirSnapshot, EntryKind, EntryNote, FsEvent,
-        FsIdentity, LeafEntry, PathScope, PreFirePhase, ProbeFailure, ProbeOutcome, ProbeRequest,
-        Profile, ProfileId, ProfileState, ProofAuthority, ProofObligation, Reach, ResourceId,
-        SubAttachRequest, SubtreeScan, TimerKind, WindowOpening, WindowReopening, WindowTrigger,
+        ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
+        ProbeFailure, ProbeOutcome, ProbeRequest, ProfileId, ProofAuthority, ProofObligation,
+        ResourceId, SubAttachRequest, SubtreeScan, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -2068,11 +2072,12 @@ mod tests {
     /// is no walk.
     mod walk {
         use crate::burst::walk;
-        use crate::testkit::MAX_SETTLE;
-        use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested, path_set};
+        use crate::model::{PathScope, PathSet, Profile, ProfileIdentity, Tree};
+        use crate::testkit::{MAX_SETTLE, path_set};
+        use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested};
         use specter_core::{
-            ClassSet, DirSnapshot, EntryKind, PathScope, PathSet, Profile, ProfileIdentity,
-            ProofObligation, ResourceId, ResourceKind, SubtreeScan, Tree,
+            ClassSet, DirSnapshot, EntryKind, ProofObligation, ResourceId, ResourceKind,
+            SubtreeScan,
         };
         use std::num::NonZeroU32;
         use std::sync::Arc;

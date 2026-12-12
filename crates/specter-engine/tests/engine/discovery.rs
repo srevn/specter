@@ -9,12 +9,12 @@ use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
     ProfileId, ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateLabel,
-    SubAttachRequest, SubId, SubRef, SubtreeScan, TreeSnapshot, UnwatchableKind, WatchState,
+    SubAttachRequest, SubId, SubRef, SubtreeScan, UnwatchableKind, WatchState,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, anchor_request, discovery_request,
 };
-use specter_engine::{Input, StepOutput, Watch, WatchReaction};
+use specter_engine::{Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

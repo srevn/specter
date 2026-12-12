@@ -28,9 +28,9 @@
 //! # Engine in-unwind silence
 //!
 //! [`specter_engine::Engine`] MUST NOT be wrapped in `catch_unwind` — `ProbeSlot`'s linear-edge
-//! tripwire (`specter_core::probe`) depends on a mid-`step` panic being fatal. An IPC request that
-//! drives `engine.step` to panic therefore crashes the daemon. A future "recover and continue"
-//! handler would need to thread its disarm site through the engine's probe lattice first.
+//! tripwire (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal. An IPC
+//! request that drives `engine.step` to panic therefore crashes the daemon. A future "recover and
+//! continue" handler would need to thread its disarm site through the engine's probe lattice first.
 
 use super::conns::ConnRole;
 use super::hub::{EnqueueOutcome, ReadOutcome};

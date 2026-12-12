@@ -4,9 +4,8 @@
 //! a format string.
 
 use compact_str::CompactString;
-use specter_core::{
-    ChildEntry, Diff, DirChild, DirSnapshot, EntryKind, Stamp, StateLabel, TreeSnapshot,
-};
+use specter_core::{ChildEntry, Diff, DirChild, DirSnapshot, EntryKind, Stamp, StateLabel};
+use specter_engine::TreeSnapshot;
 use std::fmt;
 use std::fs;
 use std::path::Path;

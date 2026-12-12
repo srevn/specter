@@ -3,12 +3,15 @@
 use crate::burst::UnwatchedEntries;
 use crate::coverage::holding_descendants;
 use crate::engine::Engine;
+use crate::model::{
+    AbsorbWindow, ActiveBurst, Baseline, Deadline, FireHistory, PathScope, PostFirePhase,
+    PreFireBurst, PreFirePhase, Profile, ProfileState, Reaction, Sub, TreeSnapshot,
+};
 use crate::path::empty_path;
 use specter_core::{
-    AbsorbWindow, ActiveBurst, Baseline, BurstAccount, ClassSet, Deadline, FireHistory, Holder,
-    LossyPath, PathScope, PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileId,
-    ProfileState, Reaction, Sample, ScanConfig, ScanPath, ScopeAccount, StateLabel, Sub, SubId,
-    SubParameters, TreeSnapshot, UnwatchedAccount, WatchState, WindowAccount, millis,
+    BurstAccount, ClassSet, Holder, LossyPath, ProfileId, Sample, ScanConfig, ScanPath,
+    ScopeAccount, StateLabel, SubId, SubParameters, UnwatchedAccount, WatchState, WindowAccount,
+    millis,
 };
 use std::path::Path;
 use std::sync::Arc;

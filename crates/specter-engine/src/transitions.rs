@@ -8,19 +8,21 @@ use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::{admit_attach_target, is_timer_referenced};
 use crate::graft::{Commit, PriorView, claim_departed, graft};
+use crate::model::{
+    ActiveBurst, AwaitVerdict, BurstFinish, Deadline, DescentRemaining, EntryNote, PathScope,
+    PathSet, PostFirePhase, PreFirePhase, Profile, ProfileState, QuiescenceVerdict, Reach,
+    TimerKind, TreeSnapshot, WindowReopening, quiescence_verdict, reopens,
+};
 use crate::output::StepOutput;
 use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
 use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ActiveBurst, AwaitVerdict, BurstFinish, ClassSet, Deadline, Denial, DescentEntry,
-    DescentRemaining, DetachReason, Diagnostic, EffectCompletion, EffectKey, EffectOutcome,
-    EntryNote, FsEvent, NonEmptyPathSet, PathScope, PathSet, PostFirePhase, PreFirePhase,
-    ProbeFailure, ProbeResponse, Profile, ProfileId, ProfileState, ProofAuthority,
-    QuiescenceVerdict, Reach, ResourceId, ResourceKind, SubId, SubRef, SubRegistryDiff, TimerId,
-    TimerKind, TreeSnapshot, WindowReopening, WindowTrigger, diff_leaf, quiescence_verdict,
-    reopens,
+    AbsorbMode, ClassSet, Denial, DescentEntry, DetachReason, Diagnostic, EffectCompletion,
+    EffectKey, EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeResponse, ProfileId,
+    ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, SubRegistryDiff, TimerId,
+    WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -229,7 +231,7 @@ impl Engine {
 
     /// Dispatch a [`ProbeResponse`]. Every probe — `Pending` descent, `Active(PreFire(Verifying))`,
     /// `Active(PostFire(Rebasing))` — carries its correlation on a state-resident
-    /// [`specter_core::ProbeSlot`]. One uniform sequence, no per-carrier branch:
+    /// [`crate::model::ProbeSlot`]. One uniform sequence, no per-carrier branch:
     ///
     /// **Gate.** `profile_probe_gate(response.owner)` yields the gated slot's own correlation and
     /// routing class in one resolution. The response is gated by `correlation == received`; a
@@ -534,7 +536,7 @@ impl Engine {
 
     /// Commit `answer`, a walk's answer at `target` that read all it was sent for, to `id`'s view:
     /// a directory's through [`graft`], which brings the claims under `target` to it; a file anchor's
-    /// leaf in place ([`specter_core::Profile::install_view_file`]), its diff of the two leaves, or
+    /// leaf in place ([`crate::model::Profile::install_view_file`]), its diff of the two leaves, or
     /// of the leaf alone where the view held none, and its watch asked for again where it departed
     /// ([`claim_departed`]). Returns what it committed; `None` where the view holds no place for
     /// it, which changes nothing.
@@ -585,7 +587,7 @@ impl Engine {
     }
 
     /// A resting burst's timer popped: it takes the read it rests for where that read is due
-    /// ([`specter_core::PreFireBurst::rest`]) — a look, or its closing read — and rests again where
+    /// ([`crate::model::PreFireBurst::rest`]) — a look, or its closing read — and rests again where
     /// a note moved it later ([`Engine::transition_to_batching`]).
     ///
     /// **Preconditions** (guaranteed by [`is_timer_referenced`] upstream): `Profile.state ==
@@ -616,12 +618,12 @@ impl Engine {
     /// awaits.
     ///
     /// A failed completion goes down with how it ended, and what it was handed, which joins what
-    /// the run failed ([`specter_core::PostFireBurst::failed`]) where its run counts it, the baseline
-    /// moving over none of it: the whole subtree where a subtree Effect failed, and a failed per-file
-    /// Effect's file, the path of the slot its key names.
+    /// the run failed (`PostFireBurst::failed`) where its run counts it, the baseline moving over
+    /// none of it: the whole subtree where a subtree Effect failed, and a failed per-file Effect's
+    /// file, the path of the slot its key names.
     ///
     /// The awaited run owns its count and its zero-edges
-    /// ([`specter_core::Profile::note_effect_completion`]); this routes the verdict, matched by
+    /// ([`crate::model::Profile::note_effect_completion`]); this routes the verdict, matched by
     /// value:
     /// - `SubRunEnded` ⇒ the Sub's share ended ([`Engine::end_sub_run`]); the run awaits the rest.
     /// - `LastReached` ⇒ the share ended, then a zombie's ([`BurstFinish::Reap`]) burst finishes;
@@ -727,7 +729,7 @@ impl Engine {
     ///    prior attach failed and never entered the registry — nothing to detach).
     /// 2. **Sub `modified_parameters`** — target + identity unchanged; only the parameters differ.
     ///    Resolve the name; on `Some`, [`Self::rebind_sub`] rebinds the Sub in place via the
-    ///    [`specter_core::SubRegistry::rebind`] edge, a template with the set it minted — no Profile
+    ///    [`crate::model::SubRegistry::rebind`] edge, a template with the set it minted — no Profile
     ///    churn, no kernel-watch flap, no baseline loss. On `None`, the prior attach failed and the
     ///    Sub never entered the registry; the engine degrades the entry to a fresh attach
     ///    ([`Diagnostic::ConfigDiffRebindFallbackAttach`] narrates the reason).
@@ -902,7 +904,7 @@ impl Engine {
     }
 
     /// Arm (or re-arm) the operator `absorb` window on each Profile `sub`'s watch fires on
-    /// ([`specter_core::SubRegistry::firing_profiles`]) — the [`crate::Input::ArmAbsorb`] handler.
+    /// ([`crate::model::SubRegistry::firing_profiles`]) — the [`crate::Input::ArmAbsorb`] handler.
     /// Deriving a window's `(expiry, mode)` from the operator's `duration` is the one place this
     /// policy lives: `None` ⇒ a one-shot window one `settle` interval of that Profile wide
     /// ([`AbsorbMode::ConsumeOnFirst`], to cover a single expected replication); `Some(d)` ⇒ a
@@ -1037,7 +1039,7 @@ impl Engine {
     /// Observed-loss terminal: [`Self::lose_anchor`], then re-enter pending descent at the anchor's
     /// recovery parent *inside the loss step itself* — witnessed, so what the anchor returns with
     /// is measured against the baseline the loss left, or, where it was never read, against absence
-    /// ([`specter_core::Profile::note_appeared`]).
+    /// ([`crate::model::Profile::note_appeared`]).
     ///
     /// "Anchor lost" and "anchor doesn't yet exist" are the same state: Resource identity is
     /// `(parent, segment)` and survives delete-and-recreate, so an observed loss re-enters the same
@@ -1508,6 +1510,7 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
+    use crate::model::{AnchorClaim, Baseline, BurstFinish, PathScope, ProfileState, TreeSnapshot};
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
@@ -1517,10 +1520,9 @@ mod tests {
     use crate::watch::WatchOp;
     use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven};
     use specter_core::{
-        AnchorClaim, Baseline, BurstFinish, ClassSet, CorrelationId, Departure, Diagnostic, Effect,
-        EffectCompletion, EffectKey, EffectOutcome, EntryKind, FsEvent, PathScope, ProbeFailure,
-        ProbeOutcome, ProbeResponse, ProfileState, ProofAuthority, ResourceId, ResourceKind,
-        StateLabel, SubAttachRequest, SubParameters, TreeSnapshot,
+        ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectKey,
+        EffectOutcome, EntryKind, FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse,
+        ProofAuthority, ResourceId, ResourceKind, StateLabel, SubAttachRequest, SubParameters,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1579,14 +1581,14 @@ mod tests {
     fn dispatch_pre_fire_classifies_kind_on_first_seed_subtree() {
         let (mut engine, profile, _sub, _root, now) = engine_with_root_sub();
         assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
         let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
         assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
             Some(ResourceKind::Dir),
             "SubtreeProven on a kind-None Profile classifies as Dir at dispatch_pre_fire",
         );
@@ -1598,14 +1600,14 @@ mod tests {
     fn dispatch_pre_fire_classifies_kind_on_first_seed_anchor() {
         let (mut engine, profile, _sub, _root, now) = engine_with_root_sub();
         assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
             None,
             "unprobed anchor → Profile.kind starts as None",
         );
 
         let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
         assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
             Some(ResourceKind::File),
             "AnchorOk on a kind-None Profile classifies as File at dispatch_pre_fire",
         );
@@ -1626,7 +1628,7 @@ mod tests {
         let profile = engine.watch("guard").expect("attached").profile();
         assert!(
             matches!(
-                engine.profiles.get(profile).map(specter_core::Profile::state),
+                engine.profiles.get(profile).map(crate::model::Profile::state),
                 Some(ProfileState::Pending(_)),
             ),
             "path-based attach against an absent leaf goes Pending",
@@ -1685,7 +1687,7 @@ mod tests {
         let (profile, now) = (harness.watch("test-sub").profile(), harness.now());
         let mut engine = harness.into_engine();
         assert_eq!(
-            engine.profiles.get(profile).and_then(specter_core::Profile::kind),
+            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
             Some(ResourceKind::File)
         );
 
@@ -1695,7 +1697,7 @@ mod tests {
     // No test forges a probe armed in a phase that mints none: a probe's correlation lives on a
     // state-resident `ProbeSlot`, armed only through its owning phase's typed transition, so the
     // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
-    // tests are in `specter-core`'s `probe.rs`.
+    // tests are in `model/probe.rs`.
 
     // ---- the root's loss parks it, with no parent to look for it under ----
 
@@ -1865,7 +1867,7 @@ mod tests {
         let out = engine.dispatch(
             Input::TimerExpired {
                 profile: specter_core::ProfileId::default(),
-                kind: specter_core::TimerKind::Settle,
+                kind: crate::model::TimerKind::Settle,
                 id: bogus,
             },
             Instant::now(),
@@ -1979,7 +1981,7 @@ mod tests {
     /// The kind `test-sub`'s Profile holds of its anchor.
     fn kind(harness: &Harness) -> Option<ResourceKind> {
         let profile = harness.watch("test-sub").profile();
-        harness.engine().profiles.get(profile).and_then(specter_core::Profile::kind)
+        harness.engine().profiles.get(profile).and_then(crate::model::Profile::kind)
     }
 
     #[test]
@@ -2083,7 +2085,7 @@ mod tests {
     /// A chain verdict reconciles whatever its Profile holds: the shape pre-check runs ahead of the
     /// fold override, so a burst born fold-latched on a chain Profile folds nothing and the pass
     /// mints. No input arms a chain Profile — an absorb addressed to a template arms its matches'
-    /// Profiles — so the window is armed here through the core edge.
+    /// Profiles — so the window is armed here through the Profile's own edge.
     #[test]
     fn absorb_window_is_inert_for_discovery() {
         let mut harness = Harness::new(["/data/"]);

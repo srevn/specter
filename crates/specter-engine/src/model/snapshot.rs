@@ -1,8 +1,7 @@
 //! An anchor's tree as a read hands it back whole, its hash, and the diff of two.
 
-use crate::diff::{Diff, EntryRef};
-use crate::snapshot::{DirSnapshot, LeafEntry, diff_dir_pair, diff_leaf};
 use smallvec::smallvec;
+use specter_core::{Diff, DirSnapshot, EntryRef, LeafEntry, diff_dir_pair, diff_leaf};
 use std::sync::Arc;
 
 /// What a read hands back of an anchor, whole: a file anchor's [`LeafEntry`], or a directory anchor's
@@ -37,7 +36,7 @@ impl TreeSnapshot {
 /// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
 /// the anchor's own leaf at its empty segment.
 #[must_use]
-pub fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
+pub(crate) fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
     match (old, new) {
         (TreeSnapshot::Dir(old), TreeSnapshot::Dir(new)) => diff_dir_pair(old, new),
         (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(Some(old), new),
@@ -53,9 +52,8 @@ pub fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
 #[cfg(test)]
 mod tests {
     use super::{TreeSnapshot, diff_tree};
-    use crate::diff::EntryRef;
-    use crate::snapshot::EntryKind;
-    use crate::testkit::{dir_snapshot, file_leaf};
+    use specter_core::testkit::{dir_snapshot, file_leaf};
+    use specter_core::{EntryKind, EntryRef};
     use std::sync::Arc;
 
     #[test]

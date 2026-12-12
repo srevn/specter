@@ -1,7 +1,7 @@
 //! Profile-claim helpers: the edges that install and release a Profile's Resource-side claims.
 //!
 //! A Profile holds at most four Resource-side claims, each keyed by a distinct [`ContribKey`] variant
-//! in the per-Resource contributions map (`specter-core/resource.rs`):
+//! in the per-Resource contributions map (`model/tree/resource.rs`):
 //!
 //! 1. **Anchor.** `Profile.anchor_claim == AnchorClaim::Held` ⇒ the Profile contributes
 //!    [`ContribKey::Anchor`] at `Profile.resource` with mask `Profile.events`.
@@ -33,12 +33,11 @@
 
 use crate::Engine;
 use crate::graft::release_deleted;
+use crate::model::{AnchorClaim, ContribKey, DescentState, TreeSnapshot};
 use crate::output::StepOutput;
 use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
-use specter_core::{
-    AnchorClaim, ClassSet, ContribKey, DescentState, Diff, ProfileId, TreeSnapshot,
-};
+use specter_core::{ClassSet, Diff, ProfileId};
 
 impl Engine {
     /// Install the Profile's anchor claim: [`AnchorClaim::Held`] and its [`ContribKey::Anchor`]
@@ -83,7 +82,7 @@ impl Engine {
     /// this one.
     ///
     /// **Anchor sourced from owner state.** The anchor is read back via
-    /// [`specter_core::Profile::resource`] rather than taken as a parameter: the slot is the
+    /// [`crate::model::Profile::resource`] rather than taken as a parameter: the slot is the
     /// Profile's own identity axis, write-once for its lifetime, so a caller passing the wrong anchor
     /// is unrepresentable.
     ///
@@ -115,7 +114,7 @@ impl Engine {
     ) {
         // `take_watch_root_parent` reads and clears the cached id in one move, under one `get_mut`.
         let Some(parent) =
-            self.profiles.get_mut(profile).and_then(specter_core::Profile::take_watch_root_parent)
+            self.profiles.get_mut(profile).and_then(crate::model::Profile::take_watch_root_parent)
         else {
             return;
         };
@@ -183,7 +182,7 @@ impl Engine {
 
     /// Discard every anchor-derived state when the anchor is lost or kernel-rejected: no claim, no
     /// snapshot, no cached kind. Recovery is a descent at
-    /// [`specter_core::Profile::watch_root_parent`] ending in `Engine::dispatch_descent_ok`'s anchor
+    /// [`crate::model::Profile::watch_root_parent`] ending in `Engine::dispatch_descent_ok`'s anchor
     /// branch (which re-classifies `kind` from the parent's directory listing) — entered immediately
     /// by the observed-loss coordinator's descend wrapper (`Engine::lose_anchor_to_descent`), or,
     /// for the probe-`Failed` / watch-rejection terminals that park (`Engine::lose_anchor_to_park`),
@@ -191,7 +190,7 @@ impl Engine {
     ///
     /// **Cleared.**
     /// - The anchor classification (the kind ⊕ the view) collapses to `Unclassified` via
-    ///   [`specter_core::Profile::clear_anchor_classification`]. [`Engine::release_descendant_claim`]
+    ///   [`crate::model::Profile::clear_anchor_classification`]. [`Engine::release_descendant_claim`]
     ///   has already `take()`d the live view before this helper runs, so the collapse only has the
     ///   kind discriminant left to reset. The kind must reset because the anchor's on-disk shape
     ///   may have changed across the lost→recovered cycle and a stale discriminant would misroute
@@ -205,11 +204,11 @@ impl Engine {
     /// - `Profile.watch_root_parent` — the recovery channel. Releasing it here would close
     ///   auto-recovery on anchor reappearance; only `reap_profile` and `refuse`'s parent purge clear
     ///   it.
-    /// - The baseline ([`specter_core::Profile::baseline`]): the anchor's return is measured against
+    /// - The baseline ([`crate::model::Profile::baseline`]): the anchor's return is measured against
     ///   it.
     /// - All other fields (`events`, `has_per_file_fds`, `config*`, `resource`, `settle*`). The
     ///   deferred-reap directive rides on `ProfileState::Active`'s payload via
-    ///   [`specter_core::BurstFinish`], so its preservation across recovery is part of `state`'s
+    ///   [`crate::model::BurstFinish`], so its preservation across recovery is part of `state`'s
     ///   preservation (the helper does not write `state`).
     ///
     /// **Pre-condition.** The owner's probe slot must already be disarmed. The sole caller,
@@ -225,7 +224,7 @@ impl Engine {
     /// **Snapshot-shape coherence is structural.** The anchor sum's discriminant *is* the kind, so
     /// `view = Some(K) ⇒ kind == Some(K)` cannot be violated by any representable value — there is
     /// no separate kind/view pair to keep in agreement.
-    /// [`specter_core::Profile::clear_anchor_classification`] (step 2) collapses the classification
+    /// [`crate::model::Profile::clear_anchor_classification`] (step 2) collapses the classification
     /// to `Unclassified` in one move; it runs synchronously inside one `Engine::step` under `&mut
     /// self`, so no reader observes an intermediate.
     ///
@@ -275,14 +274,12 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
+    use crate::model::{AnchorClaim, Baseline, Profile, Resource};
     use crate::output::StepOutput;
     use crate::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request};
     use crate::transitions::ParkNarration;
     use crate::watch::WatchOp;
-    use specter_core::{
-        AnchorClaim, Baseline, ClassSet, Profile, ProfileId, Resource, ResourceId, ResourceKind,
-        SubAttachRequest,
-    };
+    use specter_core::{ClassSet, ProfileId, ResourceId, ResourceKind, SubAttachRequest};
     use std::time::Duration;
 
     /// `watch` on `/var/log`, hearing `events`, at rest over its one directory `nested`, the engine

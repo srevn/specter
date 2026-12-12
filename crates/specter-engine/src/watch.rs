@@ -13,14 +13,14 @@
 //! new — every view on the slot.
 
 use crate::Engine;
+use crate::model::{ContribKey, EntryNote, ProfileState, Release, Tree, TreeSnapshot};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::transitions::{NoteOrigin, ParkNarration};
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClaimKind, ClassSet, ContribKey, Diagnostic, DirChild, DirMetadata, EntryKind,
-    EntryNote, EntryStat, FsIdentity, LeafEntry, ProfileId, ProfileState, Release, ResourceId,
-    Tree, TreeSnapshot, WatchFailure, WatchOutcome, Watcher, listing_at,
+    ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
+    FsIdentity, LeafEntry, ProfileId, ResourceId, WatchFailure, WatchOutcome, Watcher, listing_at,
 };
 use std::mem;
 use std::path::Path;
@@ -30,7 +30,7 @@ use std::time::Instant;
 #[derive(Debug)]
 pub(crate) enum WatchOp {
     /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
-    /// ([`specter_core::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor
+    /// ([`crate::model::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor
     /// alone. `asker` is the claim whose arrival asked, none where a release narrowed the union or
     /// an overflow asked again, and the answer's handler reads it ([`Engine::on_watch_outcome`]).
     Watch {
@@ -226,7 +226,7 @@ impl Engine {
     /// **O(1) carrier gate.** The scan body is O(profiles), but under a sustained storm every Profile
     /// is in a steady `Active` burst, so it iterates the full registry only to return empty. The
     /// registry maintains a `nonsteady` count of the carrier-*eligible* owners
-    /// ([`specter_core::Profile::is_nonsteady`]); when it is zero no carrier of either class can
+    /// ([`crate::model::Profile::is_nonsteady`]); when it is zero no carrier of either class can
     /// exist, so the scan is provably empty and skipped in O(1) — the keeps-up-storm win an operator
     /// feels as the daemon no longer pegging a core during a build.
     ///
@@ -470,7 +470,7 @@ impl Engine {
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
     /// none: an anchor departs ([`Self::depart_anchor`]), and an entry is noted gone, from `origin`,
-    /// which a walk reads at the listing that held it ([`specter_core::EntryNotes::chains`]).
+    /// which a walk reads at the listing that held it ([`crate::model::EntryNotes::chains`]).
     fn depart_view(
         &mut self, viewer: Viewer, origin: NoteOrigin, resource: ResourceId, now: Instant,
         out: &mut StepOutput,
@@ -547,13 +547,14 @@ mod tests {
     use super::{ViewVerdict, WatchOp, claim_watch, release_watch};
     use crate::Engine;
     use crate::input::Input;
+    use crate::model::{ContribKey, DescentState, Resource, Tree, TreeSnapshot};
     use crate::output::StepOutput;
     use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request};
     use specter_core::testkit::file_leaf;
     use specter_core::{
-        ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
-        EntryStat, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource, ResourceId, Stamp,
-        StateLabel, SubAttachRequest, Tree, TreeSnapshot, WatchOutcome,
+        ClassSet, DescentWitness, Diagnostic, DirMetadata, EntryKind, EntryStat, FsIdentity,
+        ProbeOutcome, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel, SubAttachRequest,
+        WatchOutcome,
     };
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};

@@ -517,7 +517,7 @@ pub(crate) struct WireLastRun {
     pub(crate) failures: Option<Failures>,
 }
 
-/// `show`-detail projection of an armed [`specter_core::AbsorbWindow`].
+/// `show`-detail projection of an armed [`specter_engine::AbsorbWindow`].
 ///
 /// Constructed field-by-field in the `show` projection (`crate::driver::ipc::project`) rather than
 /// through a `From`: the window's expiry is an engine-monotonic [`std::time::Instant`] with no

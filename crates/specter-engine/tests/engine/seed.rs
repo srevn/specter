@@ -1,7 +1,8 @@
 //! A cold Seed pins its baseline on its first read, even on a structure-only mask.
 
 use super::request;
-use specter_core::{Baseline, ClassSet, WatchState};
+use specter_core::{ClassSet, WatchState};
+use specter_engine::Baseline;
 use specter_engine::testkit::Harness;
 
 /// The cold-Seed bypass — the cold-attach latency win preserved on the worst-case mask. A

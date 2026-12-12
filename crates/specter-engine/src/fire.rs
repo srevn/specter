@@ -3,14 +3,14 @@
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
+use crate::model::{BurstFinish, Run, RunEnd, StableReason, SubRun, Tree};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    BurstFinish, Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow,
-    LossyPath, ProfileId, ResourceId, ResourceKind, Run, RunEnd, StableReason, SubId, SubRef,
-    SubRun, Tree,
+    Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
+    ProfileId, ResourceId, ResourceKind, SubId, SubRef,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -24,8 +24,8 @@ impl Engine {
     ///
     /// - a chain Profile reconciles its match set ([`Self::reconcile_matches`]), and pins;
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
-    ///   ([`specter_core::Profile::note_suppressed`]);
-    /// - a burst born under an `absorb` window ([`specter_core::ProfileState::is_fold_latched`])
+    ///   ([`crate::model::Profile::note_suppressed`]);
+    /// - a burst born under an `absorb` window ([`crate::model::ProfileState::is_fold_latched`])
     ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
     ///   that would have run;
     /// - before its deadline, a covered descendant that may still run a command holds it in
@@ -79,7 +79,7 @@ impl Engine {
     }
 
     /// Hand each Sub of `id` the view's difference from its baseline
-    /// ([`specter_core::Profile::net_diff`]), by its scope: a subtree Sub one Effect at the anchor,
+    /// ([`crate::model::Profile::net_diff`]), by its scope: a subtree Sub one Effect at the anchor,
     /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
     /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
     /// through one `Arc`. Where the deadline forced the conclusion (`reason`), every Effect is told
@@ -88,7 +88,7 @@ impl Engine {
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, a share for each Sub that ran, or
     /// `None` where it appended none. Each Sub that ran is counted
-    /// ([`specter_core::SubRegistry::record_fired`]) and narrated once ([`Diagnostic::SubFired`],
+    /// ([`crate::model::SubRegistry::record_fired`]) and narrated once ([`Diagnostic::SubFired`],
     /// counting a per-file Sub's files), so the wire stream stays linear in Subs; its share ends at
     /// [`Self::end_sub_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
@@ -199,7 +199,7 @@ impl Engine {
     }
 
     /// `sub`'s share of `profile`'s run ended as `end`, at `now`: the Sub keeps it
-    /// ([`specter_core::SubRegistry::record_ended`]), and a share in which a command failed is a
+    /// ([`crate::model::SubRegistry::record_ended`]), and a share in which a command failed is a
     /// line, [`Diagnostic::RunFailed`], naming the watch as the fire captured it — the registry may
     /// no longer hold a watch removed while its commands ran.
     pub(crate) fn end_sub_run(
@@ -217,7 +217,7 @@ impl Engine {
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps
-    /// ([`specter_core::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
+    /// ([`crate::model::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
     /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
     /// left as it is rather than moved over it.
     pub(crate) fn rebase_baseline(&mut self, id: ProfileId) {

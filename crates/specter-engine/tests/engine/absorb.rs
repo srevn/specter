@@ -4,11 +4,10 @@
 
 use super::request;
 use specter_core::{
-    AbsorbMode, AbsorbWindow, Baseline, ClassSet, Diagnostic, EffectCompletion, EffectOutcome,
-    FsEvent, StateLabel,
+    AbsorbMode, ClassSet, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, StateLabel,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
-use specter_engine::{Input, StepOutput, WatchReaction};
+use specter_engine::{AbsorbWindow, Baseline, Input, StepOutput, WatchReaction};
 use std::time::Duration;
 
 /// `w` on `/w`, hearing its tree's listings and its files' content, at rest.

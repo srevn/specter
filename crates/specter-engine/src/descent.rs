@@ -70,15 +70,18 @@
 //!    probe whose answer it already is: `on_descent_departure` rewinds at once.
 
 use crate::engine::SeedWitness;
+use crate::model::{
+    ContribKey, DescentRemaining, DescentState, ProbeSlot, Profile, ProfileState, Resource,
+    TreePath,
+};
 use crate::output::StepOutput;
 use crate::probe::DescentOutcome;
 use crate::transitions::ParkNarration;
 use crate::watch::{claim_watch, release_watch};
 use compact_str::CompactString;
 use specter_core::{
-    ClassSet, ContribKey, DescentEntry, DescentRemaining, DescentState, DescentWitness, Diagnostic,
-    EntryKind, ProbeFailure, ProbeSlot, Profile, ProfileId, ProfileState, Resource, ResourceId,
-    ResourceKind, TreePath,
+    ClassSet, DescentEntry, DescentWitness, Diagnostic, EntryKind, ProbeFailure, ProfileId,
+    ResourceId, ResourceKind,
 };
 use std::time::Instant;
 
@@ -89,7 +92,7 @@ use std::time::Instant;
 /// ([`Diagnostic::PendingPathRetriesExhausted`]) and parking for a future event. The bound closes
 /// the micro-blip wedge (a one-shot EMFILE losing the awaited segment's creation) without letting a
 /// persistently-failing prefix spin a tight re-probe loop; sustained kernel-resource pressure is a
-/// walk-policy concern, not the engine's. See [`specter_core::DescentState::signal_retries`].
+/// walk-policy concern, not the engine's. See [`crate::model::DescentState::signal_retries`].
 const SIGNAL_PROBE_RETRY_BUDGET: u8 = 3;
 
 /// Result of `Engine::materialize_path`. Either the anchor is live (proceed with the normal immediate
@@ -204,7 +207,7 @@ impl crate::Engine {
         debug_assert!(
             self.profiles.get(id).is_some_and(|profile| matches!(
                 profile.anchor_claim(),
-                specter_core::AnchorClaim::None
+                crate::model::AnchorClaim::None
             )),
             "enter_descent: a claim-Held Profile must never enter \
              descent — Pending ∧ Held breaches the reap trichotomy and the \
@@ -439,7 +442,7 @@ impl crate::Engine {
     ///    witnessed descent owes its terminus Seed the appearance; an unwitnessed one (every segment
     ///    found on first observation — no absence half was ever observed) stays cold:
     ///    attach-over-existing pins silently, the restart-safe doctrine.
-    /// 2. Transition the Profile via [`specter_core::ProfileMap::materialize_anchor`] — atomic
+    /// 2. Transition the Profile via [`crate::model::ProfileMap::materialize_anchor`] — atomic
     ///    `Pending → Idle`, kind pin.
     /// 3. Narrate [`Diagnostic::PendingPathMaterialized`] before the Seed, so the stream says the
     ///    anchor live before its baseline.
@@ -687,7 +690,7 @@ impl crate::Engine {
     /// response parks it, and the signal (often the awaited segment's own creation, or an edge the
     /// kernel lost to the overflow window) never re-arrives. The latch defers the re-probe to the
     /// response dispatch ([`Self::dispatch_descent`]'s repay hook), which emits a probe that
-    /// postdates the signal. See [`specter_core::DescentState`]'s `reprobe_owed` field doc.
+    /// postdates the signal. See [`crate::model::DescentState`]'s `reprobe_owed` field doc.
     ///
     /// **Pure mechanism — no witness write.** A directory event at the prefix names no segment on
     /// either backend, so it cannot distinguish the awaited segment appearing from sibling churn
@@ -730,8 +733,9 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
+    use crate::model::{Profile, Resource};
     use crate::testkit::{Harness, anchor_request};
-    use specter_core::{Profile, ProfileId, Resource, ResourceKind};
+    use specter_core::{ProfileId, ResourceKind};
 
     /// The terminus caches the anchor's kind from the entry its look found, on the anchor's slot
     /// and on the Profile, whose next read's shape it decides: a file found is stat'ed, never walked.

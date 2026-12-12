@@ -5,11 +5,10 @@
 use super::{chains, path, request, undischarged, unreadable};
 use specter_core::{
     ClassSet, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachRequest, TreeSnapshot,
-    WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachRequest, WindowTrigger,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
+use specter_engine::{Input, TreeSnapshot};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;

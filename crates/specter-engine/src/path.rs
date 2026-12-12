@@ -1,6 +1,6 @@
 //! The engine's empty-path sentinel for the probe / watch wire.
 //!
-//! [`Tree::path_of`](specter_core::Tree::path_of) is honestly `Option`: a stale `ResourceId` has no
+//! [`Tree::path_of`](crate::model::Tree::path_of) is honestly `Option`: a stale `ResourceId` has no
 //! `Resource`, hence no path. The probe / watch wire, however, encodes "no path" as an *empty* path
 //! — the walker treats an empty `target_path` as `ProbeOutcome::Vanished`. This module owns that
 //! one translation so the empty-as-`Vanished` protocol lives at a single engine-boundary site, never
