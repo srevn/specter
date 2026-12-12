@@ -61,16 +61,29 @@ pub fn attached(config: &Config) -> Harness {
     harness
 }
 
+/// The engine over a disk holding `paths`, each active watch in `config` attached in source order
+/// and its first read answered.
+///
+/// A watch whose anchor the disk holds is idle on its tree; a dynamic watch holds what its walk
+/// matched, each match's first read in flight.
+#[must_use]
+pub fn idle<const N: usize>(config: &Config, paths: [&str; N]) -> Harness {
+    let mut harness = Harness::new(paths);
+    for spec in config.active_watches() {
+        harness.attach(spec.to_attach_request());
+        if harness.watch(&spec.name).is_probing() {
+            harness.read(&spec.name);
+        }
+    }
+    harness
+}
+
 /// The watch `w` on `/w`, which a change woke once and whose tree settled as its first read found
 /// it: nothing ran, and it counts the burst suppressed.
 #[must_use]
 pub fn woken_over_its_baseline() -> (Harness, Config) {
     let config = config_from_watches(&[("w", "/w", true)]);
-    let mut harness = Harness::new(["/w/"]);
-    for spec in config.active_watches() {
-        harness.attach(spec.to_attach_request());
-    }
-    harness.read("w");
+    let mut harness = idle(&config, ["/w/"]);
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.conclude("w");
     (harness, config)
@@ -81,11 +94,7 @@ pub fn woken_over_its_baseline() -> (Harness, Config) {
 #[must_use]
 pub fn ran(outcome: EffectOutcome) -> (Harness, Config, Instant) {
     let config = config_from_watches(&[("w", "/w", true)]);
-    let mut harness = Harness::new(["/w/"]);
-    for spec in config.active_watches() {
-        harness.attach(spec.to_attach_request());
-    }
-    harness.read("w");
+    let mut harness = idle(&config, ["/w/"]);
     harness.disk_mut().create("/w/a");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("w");

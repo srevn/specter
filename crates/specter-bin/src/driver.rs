@@ -457,7 +457,7 @@ mod tests {
     use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
     use crate::ipc::wire::{WireLine, WireTime};
     use crate::loader::Loader;
-    use crate::testkit::minted;
+    use crate::testkit::{idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
@@ -545,6 +545,24 @@ mod tests {
             ControlFlow::Continue(()),
             "the start meets no shutdown"
         );
+        rig
+    }
+
+    /// [`rig_for`] the config `text`, written to `config_path` and taken from it as the start takes
+    /// it, its engine [`idle`] on a disk holding `paths`.
+    ///
+    /// The rig's watcher holds none of the watches the engine's harness bound, and places a watch
+    /// of its own at any slot it is asked for: a view of the slot reads it as another object. A step
+    /// that asks only where no tree is viewed — a descent's prefix, as a reload at rest asks — is
+    /// answered as the harness's watcher answers it.
+    fn rig_over<const N: usize>(paths: [&str; N], text: &str, config_path: PathBuf) -> TestRig {
+        std::fs::write(&config_path, text).expect("write the config");
+        let (config, metadata) =
+            Config::from_path_with_metadata(&config_path).expect("the config is taken");
+        let engine = idle(&config, paths).into_engine();
+        let mut rig = rig_for(config, config_path);
+        rig.driver.loader.rotate_metadata_only(metadata);
+        rig.driver.engine = engine;
         rig
     }
 
@@ -1502,18 +1520,13 @@ actions   = [{{ exec = ["{exec}"] }}]
         };
         let (initial_text, new_text) = (block("true"), block("echo"));
         let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
         // What the config's first attach leaves: the template's walk found both matches and minted
         // a watch each.
-        let mut harness = Harness::new(["/srv/a/access.log", "/srv/b/access.log"]);
-        for spec in initial.active_watches() {
-            harness.attach(spec.to_attach_request());
-        }
-        harness.read("logs");
-
-        let mut rig = rig_for(initial, config_path.clone());
-        rig.driver.engine = harness.into_engine();
+        let mut rig = rig_over(
+            ["/srv/a/access.log", "/srv/b/access.log"],
+            &initial_text,
+            config_path.clone(),
+        );
         let template = rig.driver.engine.watch("logs").expect("template attached").id();
         // The template's matches, in id order.
         let matches = |engine: &Engine| -> Vec<SubId> {
@@ -1632,6 +1645,422 @@ actions   = [{{ exec = ["true"] }}]
         assert!(matches!(foo.reaction(), WatchReaction::Spawn { .. }));
 
         let _ = rig.driver.begin_shutdown();
+    }
+
+    mod reload {
+        use super::*;
+        use specter_core::WatchState;
+
+        /// A `[[watch]]` named `name` on `path` running `true`, and `knobs`, a line each.
+        fn block(name: &str, path: &str, knobs: &[&str]) -> String {
+            let knobs = knobs.join("\n");
+            format!(
+                r#"
+[[watch]]
+name    = "{name}"
+path    = "{path}"
+actions = [{{ exec = ["true"] }}]
+{knobs}
+"#
+            )
+        }
+
+        /// `text` written over the rig's config file and reloaded, as a SIGHUP reloads it.
+        fn reload_to(rig: &mut TestRig, text: &str) {
+            std::fs::write(&rig.driver.config_path, text).expect("write the config");
+            let taken = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
+            assert!(
+                matches!(taken, Ok(ControlFlow::Continue(()))),
+                "the reload is taken: {taken:?}"
+            );
+        }
+
+        /// The watch `name` the rig's engine holds. Panics where it holds none.
+        fn watch<'r>(rig: &'r TestRig, name: &str) -> Watch<'r> {
+            rig.driver.engine.watch(name).unwrap_or_else(|| panic!("no watch is named {name}"))
+        }
+
+        /// The watch's `scope`.
+        fn scope(watch: Watch<'_>) -> EffectScope {
+            match watch.reaction() {
+                WatchReaction::Spawn { parameters, .. }
+                | WatchReaction::Mint { parameters, .. } => parameters.spawn.scope(),
+            }
+        }
+
+        /// The watch's `max_settle`.
+        fn max_settle(watch: Watch<'_>) -> Duration {
+            match watch.reaction() {
+                WatchReaction::Spawn { max_settle, .. }
+                | WatchReaction::Mint { max_settle, .. } => max_settle,
+            }
+        }
+
+        /// The watch's `events`.
+        fn events(watch: Watch<'_>) -> ClassSet {
+            match watch.reaction() {
+                WatchReaction::Spawn { events, .. } | WatchReaction::Mint { events, .. } => events,
+            }
+        }
+
+        /// The state of a watch whose anchor's next name, `awaits`, is not yet seen under `under`.
+        fn pending(awaits: &str, under: &str) -> WatchState {
+            WatchState::Pending {
+                awaits: awaits.into(),
+                under: Path::new(under).into(),
+                unwatchable: None,
+            }
+        }
+
+        /// A client subscribed to every line the daemon says, its ack read: a line said from here
+        /// reaches it.
+        fn subscribe(rig: &mut TestRig) -> UnixStream {
+            let mut client = ipc_connect(rig);
+            let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name: None });
+            assert!(matches!(ack, ResponsePayload::SubscribeAck { .. }), "got {ack:?}");
+            client
+        }
+
+        /// The first `count` lines `stream` carries of a watch attached, detached or rebound, each
+        /// as its kind and the watch's name, in the order said.
+        fn watch_lines(
+            rig: &mut TestRig, stream: &mut UnixStream, count: usize,
+        ) -> Vec<(String, String)> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut bytes = Vec::new();
+            let mut said = Vec::new();
+            while said.len() < count && Instant::now() < deadline {
+                arm_zero_timeout(rig);
+                let _ = rig.driver.tick();
+                let mut chunk = [0u8; 4096];
+                match stream.read(&mut chunk) {
+                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            || error.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(error) => panic!("the stream reads: {error}"),
+                }
+                while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+                    let line: Vec<u8> = bytes.drain(..=end).collect();
+                    let value: serde_json::Value =
+                        serde_json::from_slice(&line).expect("a line is JSON");
+                    let kind = value["diag"].as_str().expect("a line says its kind");
+                    if matches!(kind, "sub_attached" | "sub_detached" | "sub_rebound") {
+                        let name = value["name"].as_str().expect("a watch's line names it");
+                        said.push((kind.to_owned(), name.to_owned()));
+                    }
+                }
+            }
+            said
+        }
+
+        /// An edit of what a watch runs applies in place, the watch keeping its number: its `settle`,
+        /// and its `scope` where `events` are written, the mask the scope would move.
+        #[test]
+        fn an_edit_of_settle_or_scope_with_events_written_rebinds_the_watch() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let written = r#"events = ["structure", "content"]"#;
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[written]), config_path);
+            let held = watch(&rig, "w").id();
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[written, r#"settle = "2s""#]));
+            let w = watch(&rig, "w");
+            assert_eq!((w.id(), w.settle()), (held, Duration::from_secs(2)), "a settle edit");
+
+            let per_file = [written, r#"settle = "2s""#, r#"scope = "per-stable-file""#];
+            reload_to(&mut rig, &block("w", "/srv/w", &per_file));
+            let w = watch(&rig, "w");
+            assert_eq!(
+                (w.id(), scope(w)),
+                (held, EffectScope::PerStableFile),
+                "a scope edit, events written"
+            );
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// An edit of where a watch watches, or of what its tree is read under, replaces it: each
+        /// of `path`, a scan setting, `events` and `max_settle` gives the watch another number.
+        #[test]
+        fn an_edit_of_the_path_a_scan_setting_events_or_max_settle_replaces_the_watch() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/", "/srv/v/"], &block("w", "/srv/w", &[]), config_path);
+            let mut held = watch(&rig, "w").id();
+
+            // Each edit adds its knob to the ones before it; the first moves the path alone.
+            let mut knobs = Vec::new();
+            for (edit, knob) in [
+                ("the path", None),
+                ("a scan setting", Some("hidden = true")),
+                ("events", Some(r#"events = ["content"]"#)),
+                ("max_settle", Some(r#"max_settle = "2h""#)),
+            ] {
+                knobs.extend(knob);
+                reload_to(&mut rig, &block("w", "/srv/v", &knobs));
+                let replaced = watch(&rig, "w").id();
+                assert_ne!(replaced, held, "an edit of {edit} replaces the watch");
+                held = replaced;
+            }
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// Where `events` is left out, a `scope` edit moves the default mask, and so replaces the
+        /// watch.
+        #[test]
+        fn a_scope_edit_with_events_left_out_replaces_the_watch() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let held = watch(&rig, "w").id();
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[r#"scope = "per-stable-file""#]));
+            let w = watch(&rig, "w");
+            assert_eq!(
+                (w.id() == held, events(w)),
+                (false, ClassSet::DEFAULT_PER_FILE),
+                "the mask moved with the scope, and the watch was replaced"
+            );
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// Where `max_settle` is left out, it is an hour or four `settle`, whichever is longer: a
+        /// `settle` edit that stays within fifteen minutes applies in place, and one past them moves
+        /// the default ceiling, and so replaces the watch.
+        #[test]
+        fn a_settle_edit_past_fifteen_minutes_with_max_settle_left_out_replaces_the_watch() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let five = block("w", "/srv/w", &[r#"settle = "5m""#]);
+            let mut rig = rig_over(["/srv/w/"], &five, config_path);
+            let held = watch(&rig, "w").id();
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "10m""#]));
+            let w = watch(&rig, "w");
+            assert_eq!(
+                (w.id(), max_settle(w)),
+                (held, Duration::from_hours(1)),
+                "within fifteen minutes the edit applies in place"
+            );
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "20m""#]));
+            let w = watch(&rig, "w");
+            assert_eq!(
+                (w.id() == held, max_settle(w)),
+                (false, Duration::from_mins(80)),
+                "past fifteen minutes the ceiling is four settle, and the watch was replaced"
+            );
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// `events` written as the default their scope gives leave the watch as it was.
+        #[test]
+        fn events_written_as_their_default_leave_the_watch_as_it_was() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let held = watch(&rig, "w").id();
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[r#"events = ["structure", "content"]"#]));
+            assert_eq!(watch(&rig, "w").id(), held);
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A dynamic watch is replaced by an edit of its pattern, or of a scan setting its matches'
+        /// trees are read under.
+        #[test]
+        fn an_edit_of_a_dynamic_watchs_pattern_or_a_scan_setting_replaces_it() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let logs = block("logs", "/srv/*/log", &[]);
+            let mut rig = rig_over(["/srv/a/log/"], &logs, config_path);
+            let mut held = watch(&rig, "logs").id();
+
+            for (edit, knobs) in [("the pattern", &[][..]), ("a scan setting", &["hidden = true"])]
+            {
+                reload_to(&mut rig, &block("logs", "/srv/*/logs", knobs));
+                let replaced = watch(&rig, "logs").id();
+                assert_ne!(replaced, held, "an edit of {edit} replaces the dynamic watch");
+                held = replaced;
+            }
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A block the file holds off (`enabled = false`) reaches no engine, edited or not; enabled,
+        /// it attaches as the file then says.
+        #[test]
+        fn a_block_held_off_in_the_file_attaches_as_last_edited_once_enabled() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let held_off = block("w", "/srv/w", &["enabled = false"]);
+            let mut rig = rig_over(["/srv/w/"], &held_off, config_path);
+            assert!(rig.driver.engine.watch("w").is_none(), "the file holds it off");
+
+            reload_to(&mut rig, &block("w", "/srv/w", &["enabled = false", r#"settle = "2s""#]));
+            assert!(rig.driver.engine.watch("w").is_none(), "an edit while held off is no attach");
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "2s""#]));
+            assert_eq!(watch(&rig, "w").settle(), Duration::from_secs(2), "it attaches as edited");
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A watch `disable` holds off is edited by no reload; `enable` attaches it as the file the
+        /// daemon last took says.
+        #[test]
+        fn a_watch_enabled_after_its_block_was_edited_attaches_as_edited() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let held = watch(&rig, "w").id();
+            let mut client = ipc_connect(&rig);
+            let disable = WireRequest::Disable { name: CompactString::const_new("w") };
+            let reply = ipc_round_trip(&mut rig, &mut client, &disable);
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+
+            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "2s""#]));
+            assert!(rig.driver.engine.watch("w").is_none(), "a reload leaves it held off");
+
+            let mut client = ipc_connect(&rig);
+            let enable = WireRequest::Enable { name: CompactString::const_new("w") };
+            let reply = ipc_round_trip(&mut rig, &mut client, &enable);
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+            let w = watch(&rig, "w");
+            assert_eq!(
+                (w.id() == held, w.settle()),
+                (false, Duration::from_secs(2)),
+                "enable attaches it anew, as edited"
+            );
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A watch renamed at rest is another watch: the old name leaves, its tree with it, and the
+        /// new one looks for its anchor from `/`.
+        #[test]
+        fn a_watch_renamed_at_rest_starts_from_the_tree_it_finds() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("a", "/srv/w", &[]), config_path);
+            let stood = watch(&rig, "a").profile();
+
+            reload_to(&mut rig, &block("b", "/srv/w", &[]));
+            assert!(rig.driver.engine.watch("a").is_none(), "the old name leaves");
+            let b = watch(&rig, "b");
+            assert_eq!(
+                (b.profile() == stood, b.state(Instant::now())),
+                (false, pending("srv", "/")),
+                "the new name looks for a tree of its own"
+            );
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A watch added at the seat a reload moves another watch off takes no tree of it: both look
+        /// for the anchor from `/`.
+        #[test]
+        fn a_watch_added_at_the_seat_an_edited_watch_leaves_takes_no_tree_of_it() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/x/f"], &block("z", "/srv/x", &[]), config_path);
+
+            let edited = block("a", "/srv/x", &[]) + &block("z", "/srv/x", &["hidden = true"]);
+            reload_to(&mut rig, &edited);
+            let now = Instant::now();
+            assert_eq!(watch(&rig, "a").state(now), pending("srv", "/"), "the added watch");
+            assert_eq!(watch(&rig, "z").state(now), pending("srv", "/"), "the edited one");
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// Of two watches a reload trades the paths of at rest, the first by name takes the tree
+        /// the other stood on, and the other looks for its anchor afresh.
+        #[test]
+        fn of_two_watches_trading_paths_at_rest_the_first_by_name_takes_the_others_tree() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let traded = block("a", "/srv/x", &[]) + &block("b", "/srv/y", &[]);
+            let mut rig = rig_over(["/srv/x/f", "/srv/y/g"], &traded, config_path);
+            let stood = watch(&rig, "b").profile();
+
+            reload_to(&mut rig, &(block("a", "/srv/y", &[]) + &block("b", "/srv/x", &[])));
+            let now = Instant::now();
+            let a = watch(&rig, "a");
+            assert_eq!(
+                (a.profile() == stood, a.state(now)),
+                (true, WatchState::Idle { left_unread: None }),
+                "a takes the tree b stood on"
+            );
+            assert_eq!(watch(&rig, "b").state(now), pending("x", "/srv"), "b looks afresh");
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// Siblings alone under their parent, both edited by one reload, each look from that parent:
+        /// the first from the parent the other still holds, the second from the one the first's look
+        /// holds.
+        #[test]
+        fn siblings_alone_under_their_parent_both_edited_each_look_from_it() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let siblings = block("a", "/srv/p/a", &[]) + &block("b", "/srv/p/b", &[]);
+            let mut rig = rig_over(["/srv/p/a/", "/srv/p/b/"], &siblings, config_path);
+
+            let hidden = ["hidden = true"];
+            let edited = block("a", "/srv/p/a", &hidden) + &block("b", "/srv/p/b", &hidden);
+            reload_to(&mut rig, &edited);
+            let now = Instant::now();
+            assert_eq!(watch(&rig, "a").state(now), pending("a", "/srv/p"));
+            assert_eq!(watch(&rig, "b").state(now), pending("b", "/srv/p"));
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A reload of a file whose blocks moved but not changed, and a `disable` then an `enable`
+        /// of a watch beside another on its tree, leave every other watch as it was: it keeps its
+        /// number, and the stream says nothing of it. A second `disable` bounds the silence: its
+        /// line is the next said.
+        #[test]
+        fn a_reload_that_moves_no_watch_and_a_toggle_of_one_say_nothing_of_the_others() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let kept = block("kept", "/srv/w", &[]);
+            let logs = block("logs", "/srv/*/log", &[]);
+            let toggled = block("toggled", "/srv/w", &[r#"settle = "1s""#]);
+            let text = format!("{kept}{logs}{toggled}");
+            let mut rig = rig_over(["/srv/w/", "/srv/a/log/"], &text, config_path);
+            let numbers = |rig: &TestRig| [watch(rig, "kept").id(), watch(rig, "logs").id()];
+            let held = numbers(&rig);
+            let mut stream = subscribe(&mut rig);
+
+            reload_to(&mut rig, &format!("{toggled}{logs}{kept}"));
+            let name = CompactString::const_new("toggled");
+            for verb in [
+                WireRequest::Disable { name: name.clone() },
+                WireRequest::Enable { name: name.clone() },
+                WireRequest::Disable { name },
+            ] {
+                let mut client = ipc_connect(&rig);
+                let reply = ipc_round_trip(&mut rig, &mut client, &verb);
+                assert!(matches!(reply, ResponsePayload::Ok), "{verb:?}: got {reply:?}");
+            }
+
+            assert_eq!(
+                watch_lines(&mut rig, &mut stream, 3),
+                ["sub_detached", "sub_attached", "sub_detached"]
+                    .map(|kind| (kind.to_owned(), "toggled".to_owned())),
+                "the stream says the toggles alone"
+            );
+            assert_eq!(numbers(&rig), held, "every other watch keeps its number");
+
+            let _ = rig.driver.begin_shutdown();
+        }
     }
 
     // ============================================================
