@@ -1444,7 +1444,7 @@ fn compose_relative(prefix: &str, name: &CompactString) -> CompactString {
 mod tests {
     use super::{
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, PriorDir,
-        TreeSnapshot, diff_dir_pair, diff_tree, keeping, listing_at, splice,
+        TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, keeping, listing_at, splice,
     };
     use crate::diff::{Diff, EntryRef, Rename};
     use crate::inode::FsIdentity;
@@ -1748,9 +1748,9 @@ mod tests {
 
         let holding = |fifo| {
             let entries = BTreeMap::from([(name("p"), ChildEntry::Leaf(fifo))]);
-            TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), entries))
+            make_dir(metadata(1, 1, 0), entries)
         };
-        let diff = diff_tree(&holding(fifo(0, 1, 7)), &holding(fifo(100, 2, 7)));
+        let diff = diff_dir_pair(&holding(fifo(0, 1, 7)), &holding(fifo(100, 2, 7)));
         assert!(diff.is_empty(), "a FIFO whose mtime moved diffs as unchanged: {diff:?}");
     }
 
@@ -2342,43 +2342,6 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn diff_tree_self_is_empty() {
-        let snapshot = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
-        let diff = diff_tree(&snapshot, &snapshot);
-        assert!(diff.is_empty());
-    }
-
-    #[test]
-    fn diff_tree_dir_hash_short_circuit() {
-        // Two structurally-equal Dir snapshots must short-circuit and emit an empty Diff regardless
-        // of how deep the tree is.
-        let inner_a = make_dir(
-            metadata(2, 2, 0),
-            BTreeMap::from_iter([(
-                name("file"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        );
-        let inner_b = make_dir(
-            metadata(2, 2, 0),
-            BTreeMap::from_iter([(
-                name("file"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner_a)))]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner_b)))]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert!(diff.is_empty());
-    }
-
-    #[test]
     fn diff_tree_across_a_kind_change_deletes_the_old_anchor_and_creates_the_new() {
         fn relative_paths(entries: &[EntryRef]) -> Vec<&str> {
             entries.iter().map(|e| e.relative.as_str()).collect()
@@ -2400,461 +2363,833 @@ mod tests {
         );
     }
 
-    #[test]
-    fn diff_tree_single_leaf_modified() {
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 7, 0)), // mtime bumped
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.modified.len(), 1);
-        assert_eq!(diff.modified[0].relative.as_str(), "foo");
-        assert_eq!(diff.modified[0].kind, EntryKind::File);
-        assert!(diff.created.is_empty());
-        assert!(diff.deleted.is_empty());
-        assert!(diff.renamed.is_empty());
+    mod diff_dir_pair {
+        use super::*;
+
+        /// A read directory of identity `inode` listing one leaf `"k"`.
+        fn listed(inode: u64) -> ChildEntry {
+            let leaf_k = ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 77, 0));
+            dir(
+                inode,
+                0,
+                Some(make_dir(metadata(1, inode, 0), BTreeMap::from_iter([(name("k"), leaf_k)]))),
+            )
+        }
+
+        /// Same-name `"dir"` whose coverage flips Covered→Uncovered at the **same** `fs_id`. The
+        /// matching `fs_id` makes `diff_same_name` reach its unreachable-flip arm; the Covered side
+        /// carries one child so the outer `dir_hash` differs (Covered-non-empty vs Uncovered) and
+        /// the walk descends into `"dir"` instead of short-circuiting at the root. Constructor-level
+        /// only — the walker's config-frozen / fs_id-changing gates make this state unreachable on
+        /// a real probe.
+        fn coverage_flip_same_fs_id_pair() -> (Arc<DirSnapshot>, Arc<DirSnapshot>) {
+            let inner = make_dir(
+                metadata(1, 500, 0),
+                BTreeMap::from_iter([(
+                    name("k"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 77, 0)),
+                )]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("dir"), dir(500, 0, Some(inner)))]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(name("dir"), dir(500, 0, None))]),
+            );
+            (old, new)
+        }
+
+        #[test]
+        fn self_is_empty() {
+            let snapshot = make_dir(metadata(1, 1, 0), BTreeMap::new());
+            let diff = diff_dir_pair(&snapshot, &snapshot);
+            assert!(diff.is_empty());
+        }
+
+        #[test]
+        fn dir_hash_short_circuit() {
+            // Two structurally-equal Dir snapshots must short-circuit and emit an empty Diff
+            // regardless of how deep the tree is.
+            let inner_a = make_dir(
+                metadata(2, 2, 0),
+                BTreeMap::from_iter([(
+                    name("file"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let inner_b = make_dir(
+                metadata(2, 2, 0),
+                BTreeMap::from_iter([(
+                    name("file"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner_a)))]),
+            );
+            let new = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner_b)))]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert!(diff.is_empty());
+        }
+
+        #[test]
+        fn single_leaf_modified() {
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let new = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 7, 0)), // mtime bumped
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert_eq!(diff.modified.len(), 1);
+            assert_eq!(diff.modified[0].relative.as_str(), "foo");
+            assert_eq!(diff.modified[0].kind, EntryKind::File);
+            assert!(diff.created.is_empty());
+            assert!(diff.deleted.is_empty());
+            assert!(diff.renamed.is_empty());
+        }
+
+        #[test]
+        fn single_leaf_created() {
+            let old = make_dir(metadata(1, 1, 0), BTreeMap::new());
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert_eq!(diff.created.len(), 1);
+            assert_eq!(diff.created[0].relative.as_str(), "foo");
+            assert!(diff.deleted.is_empty());
+            assert!(diff.modified.is_empty());
+            assert!(diff.renamed.is_empty());
+        }
+
+        #[test]
+        fn single_leaf_deleted() {
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let new = make_dir(metadata(2, 1, 0), BTreeMap::new());
+            let diff = diff_dir_pair(&old, &new);
+            assert_eq!(diff.deleted.len(), 1);
+            assert_eq!(diff.deleted[0].relative.as_str(), "foo");
+            assert!(diff.created.is_empty());
+        }
+
+        #[test]
+        fn single_dir_created_emits_descendants() {
+            let inner = make_dir(
+                metadata(2, 2, 0),
+                BTreeMap::from_iter([(
+                    name("file"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let old = make_dir(metadata(1, 1, 0), BTreeMap::new());
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(created, vec!["d", "d/file"], "Dir create emits dir + descendants");
+            assert!(diff.deleted.is_empty());
+            assert!(diff.renamed.is_empty());
+        }
+
+        #[test]
+        fn single_dir_deleted_emits_descendants() {
+            let inner = make_dir(
+                metadata(2, 2, 0),
+                BTreeMap::from_iter([(
+                    name("file"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
+            );
+            let new = make_dir(metadata(2, 1, 0), BTreeMap::new());
+            let diff = diff_dir_pair(&old, &new);
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(deleted, vec!["d", "d/file"]);
+        }
+
+        #[test]
+        fn same_level_rename() {
+            // Same inode at name "foo" in `old` → name "bar" in `new`.
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(
+                    name("bar"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert_eq!(diff.renamed.len(), 1);
+            assert_eq!(diff.renamed[0].from.relative.as_str(), "foo");
+            assert_eq!(diff.renamed[0].to.relative.as_str(), "bar");
+            assert!(diff.created.is_empty());
+            assert!(diff.deleted.is_empty());
+        }
+
+        #[test]
+        fn cross_level_rename() {
+            // Baseline: /a/foo (inode 7). Current: /b/foo (same inode).
+            let inner_a = make_dir(
+                metadata(2, 2, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let inner_b = make_dir(
+                metadata(2, 3, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("a"), dir(2, 0, Some(inner_a)))]),
+            );
+            let new = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("b"), dir(3, 0, Some(inner_b)))]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            let renames: Vec<(&str, &str)> = diff
+                .renamed
+                .iter()
+                .map(|r| (r.from.relative.as_str(), r.to.relative.as_str()))
+                .collect();
+            // The pair_renames pass should match the inode-7 leaf across levels.
+            assert!(
+                renames.contains(&("a/foo", "b/foo")),
+                "expected /a/foo → /b/foo rename, got {renames:?}",
+            );
+        }
+
+        #[test]
+        fn same_name_different_inode_emits_pair() {
+            // Same name, different inode: pair_renames sees same `relative` and skips the rename,
+            // leaving Created+Deleted unpaired in their lists.
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 8, 0)), // new inode
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert!(diff.renamed.is_empty(), "same name + new inode is not a rename");
+            assert_eq!(diff.deleted.len(), 1);
+            assert_eq!(diff.created.len(), 1);
+            assert_eq!(diff.deleted[0].relative.as_str(), "foo");
+            assert_eq!(diff.created[0].relative.as_str(), "foo");
+            assert_eq!(diff.deleted[0].fs_id.inode(), 7);
+            assert_eq!(diff.created[0].fs_id.inode(), 8);
+        }
+
+        #[test]
+        fn same_name_kind_change() {
+            // Same name "x", file in `old`, dir in `new`.
+            let new_dir = make_dir(metadata(2, 8, 0), BTreeMap::new());
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("x"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(name("x"), dir(8, 0, Some(new_dir)))]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert_eq!(diff.deleted.len(), 1);
+            assert_eq!(diff.deleted[0].kind, EntryKind::File);
+            assert_eq!(diff.created.len(), 1);
+            assert_eq!(diff.created[0].kind, EntryKind::Dir);
+            assert!(diff.renamed.is_empty(), "kind change is not a rename");
+        }
+
+        #[test]
+        fn same_name_kind_change_dir_with_descendants() {
+            // Baseline: /foo (File). Current: /foo (Dir with two children). The kind-change arm must
+            // recurse into the new Dir's subtree, so its descendants surface as created.
+            let new_dir = make_dir(
+                metadata(2, 8, 0),
+                BTreeMap::from_iter([
+                    (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
+                    (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
+                ]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
+                )]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(name("foo"), dir(8, 0, Some(new_dir)))]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(
+                created,
+                vec!["foo", "foo/x", "foo/y"],
+                "kind change → Dir must surface descendants in lex order",
+            );
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(deleted, vec!["foo"]);
+            assert!(diff.renamed.is_empty());
+        }
+
+        #[test]
+        fn same_name_kind_change_dir_to_file_with_prior_descendants() {
+            // Reverse direction: `old` /foo (Dir with two children), `new` /foo (File). The prior
+            // subtree's descendants must surface as Deleted so consumers see they're gone.
+            let prior_dir = make_dir(
+                metadata(1, 8, 0),
+                BTreeMap::from_iter([
+                    (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
+                    (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
+                ]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("foo"), dir(8, 0, Some(prior_dir)))]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 7, 0)),
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(
+                deleted,
+                vec!["foo", "foo/x", "foo/y"],
+                "kind change → Leaf must surface prior descendants in lex order",
+            );
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(created, vec!["foo"]);
+            assert!(diff.renamed.is_empty());
+        }
+
+        #[test]
+        fn same_name_kind_change_with_inode_collision() {
+            // Both prior and new at "foo" share inode 100, but kind differs (Dir → File via kernel
+            // inode reuse). The rename pairing layer must NOT collapse them into a (nonsensical)
+            // same-name "Rename".
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    dir(100, 0, Some(make_dir(metadata(1, 100, 0), BTreeMap::new()))),
+                )]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(
+                    name("foo"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 100, 0)),
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert!(
+                diff.renamed.is_empty(),
+                "same-path kind change with inode reuse is not a rename, got {:?}",
+                diff.renamed,
+            );
+            assert_eq!(diff.deleted.len(), 1);
+            assert_eq!(diff.deleted[0].kind, EntryKind::Dir);
+            assert_eq!(diff.deleted[0].fs_id.inode(), 100);
+            assert_eq!(diff.created.len(), 1);
+            assert_eq!(diff.created[0].kind, EntryKind::File);
+            assert_eq!(diff.created[0].fs_id.inode(), 100);
+        }
+
+        #[test]
+        fn same_name_leaf_kind_change_with_inode_collision() {
+            // A FIFO given the inode number a regular file freed at the same name is a new entry,
+            // each side under its own kind — not the file modified.
+            let entries = |kind| {
+                BTreeMap::from_iter([(name("p"), ChildEntry::Leaf(leaf(kind, 0, 1, 100, 0)))])
+            };
+            let old = make_dir(metadata(1, 1, 0), entries(EntryKind::File));
+            let new = make_dir(metadata(2, 1, 0), entries(EntryKind::Special));
+            let diff = diff_dir_pair(&old, &new);
+            assert!(diff.modified.is_empty() && diff.renamed.is_empty(), "got {diff:?}");
+            assert_eq!(diff.deleted.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::File]);
+            assert_eq!(
+                diff.created.iter().map(|e| e.kind).collect::<Vec<_>>(),
+                [EntryKind::Special]
+            );
+        }
+
+        #[test]
+        fn cross_kind_inode_collision_no_phantom_rename() {
+            // Different paths, different kinds, same inode (kernel reuse across unrelated rm +
+            // mkdir). Must NOT be paired as a "Rename file → dir".
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(
+                    name("alpha"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 100, 0)),
+                )]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(
+                    name("beta"),
+                    dir(100, 0, Some(make_dir(metadata(2, 100, 0), BTreeMap::new()))),
+                )]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            assert!(
+                diff.renamed.is_empty(),
+                "cross-kind inode collision is not a rename, got {:?}",
+                diff.renamed,
+            );
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(deleted, vec!["alpha"]);
+            assert_eq!(created, vec!["beta"]);
+            assert_eq!(diff.deleted[0].kind, EntryKind::File);
+            assert_eq!(diff.created[0].kind, EntryKind::Dir);
+        }
+
+        #[test]
+        fn dir_replace_at_different_inode_emits_descendants() {
+            // Same-name dir replaced with a fresh dir at a different inode (the user `rm -rf foo &&
+            // mkdir foo`). Both the parent slot and every descendant on each side must surface —
+            // the parent identity is structurally different, and the prior children are gone while
+            // the new children are new.
+            let prior_inner = make_dir(
+                metadata(1, 200, 0),
+                BTreeMap::from_iter([
+                    (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
+                    (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
+                ]),
+            );
+            let new_inner = make_dir(
+                metadata(2, 300, 0),
+                BTreeMap::from_iter([
+                    (name("p"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 2, 20, 0))),
+                    (name("q"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 2, 21, 0))),
+                ]),
+            );
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([(name("foo"), dir(200, 0, Some(prior_inner)))]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([(name("foo"), dir(300, 0, Some(new_inner)))]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(
+                deleted,
+                vec!["foo", "foo/x", "foo/y"],
+                "dir-replace must surface prior descendants in lex order",
+            );
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(
+                created,
+                vec!["foo", "foo/p", "foo/q"],
+                "dir-replace must surface new descendants in lex order",
+            );
+            assert!(diff.renamed.is_empty());
+        }
+
+        /// A coverage flip at one identity is unreachable: loud in a debug build, and in a release
+        /// build the name staged as replaced.
+        #[test]
+        #[cfg_attr(
+            debug_assertions,
+            should_panic(
+                expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
+            )
+        )]
+        fn a_coverage_flip_at_one_identity_is_loud_in_debug_and_stages_as_replaced() {
+            let (old, new) = coverage_flip_same_fs_id_pair();
+            let diff = diff_dir_pair(&old, &new);
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            // Conservative over-approximation: the flipped slot plus the Covered side's observed
+            // descendants surface as Deleted; the Uncovered side contributes only the slot (no
+            // descendants were observed). Never collapses to a Rename, never aborts.
+            assert_eq!(deleted, vec!["dir", "dir/k"]);
+            assert_eq!(created, vec!["dir"]);
+            assert!(diff.renamed.is_empty(), "coverage flip must not collapse to a Rename");
+        }
+
+        /// A denied directory never enters a diff: at one name, a pair holding a denied entry diffs
+        /// exactly as it would with that side absent. The other side stages as usual — the branch
+        /// that opened, a denied directory replaced, a directory or a leaf replaced by a denied one
+        /// — and a denied directory that appears, goes, or stays denied stages nothing.
+        #[test]
+        fn a_denied_entry_diffs_as_an_absent_one() {
+            let file = ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 6, 0));
+            let pairs = [
+                (Some(denied(5)), Some(listed(5))),
+                (Some(denied(4)), Some(listed(5))),
+                (Some(denied(4)), Some(dir(5, 0, None))),
+                (Some(denied(4)), Some(file.clone())),
+                (Some(listed(5)), Some(denied(4))),
+                (Some(dir(5, 0, None)), Some(denied(4))),
+                (Some(file), Some(denied(4))),
+                (Some(denied(5)), Some(denied(5))),
+                (Some(denied(5)), Some(denied(4))),
+                (None, Some(denied(5))),
+                (Some(denied(5)), None),
+            ];
+            let as_absent = |side: &Option<ChildEntry>| {
+                side.clone().filter(|c| !matches!(c, ChildEntry::Dir(DirChild::Denied(_))))
+            };
+            for (prior, new) in pairs {
+                assert_eq!(
+                    diff_dir_pair(&holding(prior.clone(), 1), &holding(new.clone(), 2)),
+                    diff_dir_pair(&holding(as_absent(&prior), 1), &holding(as_absent(&new), 2)),
+                    "{prior:?} -> {new:?}",
+                );
+            }
+        }
+
+        #[cfg(debug_assertions)]
+        #[test]
+        #[should_panic(
+            expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
+        )]
+        fn diff_same_name_listing_turned_denied_trips_debug_assert() {
+            let _ = diff_dir_pair(&holding(Some(listed(5)), 1), &holding(Some(denied(5)), 2));
+        }
+
+        #[test]
+        fn rename_into_kind_change_slot() {
+            // Combined scenario: /old changes kind File→Dir AND a file at /something/dir moves into
+            // the new Dir as /old/x (same inode 500). The kind change must surface as Deleted+Created
+            // at /old, and the genuine cross-level move must surface as a Rename — neither should
+            // be lost or collapsed by the staging architecture.
+            let new_inner = make_dir(
+                metadata(2, 200, 0),
+                BTreeMap::from_iter([(
+                    name("x"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 500, 0)),
+                )]),
+            );
+            let prior_something = make_dir(
+                metadata(1, 999, 0),
+                BTreeMap::from_iter([(
+                    name("dir"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 500, 0)),
+                )]),
+            );
+            let new_something = make_dir(metadata(2, 999, 0), BTreeMap::new());
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([
+                    (name("old"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 100, 0))),
+                    (name("something"), dir(999, 0, Some(prior_something))),
+                ]),
+            );
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([
+                    (name("old"), dir(200, 0, Some(new_inner))),
+                    (name("something"), dir(999, 0, Some(new_something))),
+                ]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+
+            let renames: Vec<(&str, &str)> = diff
+                .renamed
+                .iter()
+                .map(|r| (r.from.relative.as_str(), r.to.relative.as_str()))
+                .collect();
+            assert_eq!(
+                renames,
+                vec![("something/dir", "old/x")],
+                "cross-level rename into kind-changed slot must be detected",
+            );
+            let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(deleted, vec!["old"], "kind change at /old must surface as Deleted (File)");
+            assert_eq!(
+                created,
+                vec!["old"],
+                "kind change at /old must surface as Created (Dir); /old/x was paired as Rename",
+            );
+            assert_eq!(diff.deleted[0].kind, EntryKind::File);
+            assert_eq!(diff.deleted[0].fs_id.inode(), 100);
+            assert_eq!(diff.created[0].kind, EntryKind::Dir);
+            assert_eq!(diff.created[0].fs_id.inode(), 200);
+        }
+
+        #[test]
+        fn modified_lists_in_lex_order() {
+            let old = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([
+                    (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0))),
+                    (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 2, 0))),
+                    (name("m_mid"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 3, 0))),
+                ]),
+            );
+            let new = make_dir(
+                metadata(1, 1, 0),
+                BTreeMap::from_iter([
+                    (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 1, 0))),
+                    (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 2, 0))),
+                    (name("m_mid"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 3, 0))),
+                ]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            let modified: Vec<_> = diff.modified.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(modified, vec!["a_first", "m_mid", "z_last"]);
+        }
+
+        #[test]
+        fn created_lists_in_lex_order() {
+            let old = make_dir(metadata(1, 1, 0), BTreeMap::new());
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([
+                    (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 3, 0))),
+                    (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 1, 0))),
+                    (name("m_mid"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 2, 0))),
+                ]),
+            );
+            let diff = diff_dir_pair(&old, &new);
+            let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(created, vec!["a_first", "m_mid", "z_last"]);
+        }
+
+        #[test]
+        fn created_is_depth_first_preorder_not_flat_lex() {
+            // Contract pin: `created` is stable depth-first pre-order — a directory entry, then its
+            // whole subtree, then the directory's lexical siblings — NOT a flat lexicographic sort
+            // of `parent/child` paths.
+            //
+            // `{"d": Dir{"file"}, "d.txt": Leaf}` is the minimal divergent fixture: depth-first
+            // pre-order yields ["d", "d/file", "d.txt"], while a flat-lex sort would place "d.txt"
+            // before "d/file" (the separator '/' = 0x2F sorts after '.' = 0x2E). Equality with the
+            // sorted order would mean the implementation silently switched to a sort, breaking the
+            // replay-stable ordering contract.
+            let inner = make_dir(
+                metadata(1, 2, 0),
+                BTreeMap::from_iter([(
+                    name("file"),
+                    ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 9, 0)),
+                )]),
+            );
+            let old = make_dir(metadata(1, 1, 0), BTreeMap::new());
+            let new = make_dir(
+                metadata(2, 1, 0),
+                BTreeMap::from_iter([
+                    (name("d"), dir(2, 0, Some(inner))),
+                    (name("d.txt"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
+                ]),
+            );
+
+            let diff = diff_dir_pair(&old, &new);
+            let created: Vec<&str> = diff.created.iter().map(|e| e.relative.as_str()).collect();
+            assert_eq!(
+                created,
+                vec!["d", "d/file", "d.txt"],
+                "created must be stable depth-first pre-order",
+            );
+
+            let mut flat_lex = created.clone();
+            flat_lex.sort_unstable();
+            assert_eq!(
+                flat_lex,
+                vec!["d", "d.txt", "d/file"],
+                "fixture sanity: flat-lex order genuinely diverges from pre-order",
+            );
+            assert_ne!(
+                created, flat_lex,
+                "ordering is depth-first pre-order by contract, not a flat-lex sort",
+            );
+        }
+
+        #[test]
+        fn recursive_three_levels_deep_change() {
+            // anchor → a → b: only b's contents differ. dir_hash short-circuits at any unchanged
+            // sibling but recurses through a → b until the affected leaf.
+            fn build(top_mtime: u64, leaf_mtime: u64) -> Arc<DirSnapshot> {
+                let b = make_dir(
+                    metadata(3, 3, 0),
+                    BTreeMap::from_iter([(
+                        name("file"),
+                        ChildEntry::Leaf(leaf(EntryKind::File, 10, leaf_mtime, 7, 0)),
+                    )]),
+                );
+                let a = make_dir(
+                    metadata(2, 2, 0),
+                    BTreeMap::from_iter([(name("b"), dir(3, 0, Some(b)))]),
+                );
+                let other = make_dir(
+                    metadata(2, 99, 0),
+                    BTreeMap::from_iter([(
+                        name("untouched"),
+                        ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 1, 0)),
+                    )]),
+                );
+                make_dir(
+                    metadata(top_mtime, 1, 0),
+                    BTreeMap::from_iter([
+                        (name("a"), dir(2, 0, Some(a))),
+                        (name("other"), dir(99, 0, Some(other))),
+                    ]),
+                )
+            }
+            let old = build(1, 1);
+            let new = build(1, 2); // leaf mtime bumped — only one change
+
+            // Note: the `other` subtree has matching dir_hash across `old` and `new`; we expect
+            // short-circuit at that sibling.
+            let diff = diff_dir_pair(&old, &new);
+            assert_eq!(diff.modified.len(), 1);
+            assert_eq!(diff.modified[0].relative.as_str(), "a/b/file");
+            assert!(diff.created.is_empty());
+            assert!(diff.deleted.is_empty());
+            assert!(diff.renamed.is_empty());
+        }
+
+        proptest! {
+            #[test]
+            fn prop_self_is_empty(entries in arb_simple_entries()) {
+                let snapshot = make_dir(metadata(1, 1, 0), entries);
+                let diff = diff_dir_pair(&snapshot, &snapshot);
+                prop_assert!(diff.is_empty());
+            }
+
+            /// Inverse symmetry: diff(a,b).created == diff(b,a).deleted (as segment-and-kind sets,
+            /// ignoring renames). Renames flip from↔to.
+            #[test]
+            fn prop_inverse(
+                old_entries in arb_simple_entries(),
+                new_entries in arb_simple_entries(),
+            ) {
+                let old = make_dir(metadata(1, 1, 0), old_entries);
+                let new = make_dir(metadata(2, 1, 0), new_entries);
+                let forward = diff_dir_pair(&old, &new);
+                let reverse = diff_dir_pair(&new, &old);
+
+                let forward_created: std::collections::BTreeSet<(String, EntryKind, u64)> = forward
+                    .created
+                    .iter()
+                    .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
+                    .collect();
+                let reverse_deleted: std::collections::BTreeSet<(String, EntryKind, u64)> = reverse
+                    .deleted
+                    .iter()
+                    .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
+                    .collect();
+                prop_assert_eq!(forward_created, reverse_deleted);
+
+                let forward_deleted: std::collections::BTreeSet<(String, EntryKind, u64)> = forward
+                    .deleted
+                    .iter()
+                    .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
+                    .collect();
+                let reverse_created: std::collections::BTreeSet<(String, EntryKind, u64)> = reverse
+                    .created
+                    .iter()
+                    .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
+                    .collect();
+                prop_assert_eq!(forward_deleted, reverse_created);
+            }
+        }
     }
 
-    #[test]
-    fn diff_tree_single_leaf_created() {
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.created[0].relative.as_str(), "foo");
-        assert!(diff.deleted.is_empty());
-        assert!(diff.modified.is_empty());
-        assert!(diff.renamed.is_empty());
-    }
+    mod diff_leaf {
+        use super::*;
 
-    #[test]
-    fn diff_tree_single_leaf_deleted() {
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), BTreeMap::new()));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.deleted.len(), 1);
-        assert_eq!(diff.deleted[0].relative.as_str(), "foo");
-        assert!(diff.created.is_empty());
-    }
+        #[test]
+        fn device_change_is_delete_create() {
+            // A file anchor's device flips. `diff_leaf` must emit Deleted+Created (not Modified):
+            // the leaf's identity changed.
+            let old = leaf(EntryKind::File, 10, 1, 7, 0);
+            let new = leaf(EntryKind::File, 10, 1, 7, 1);
+            let diff = diff_leaf(Some(&old), &new);
+            assert_eq!(diff.deleted.len(), 1);
+            assert_eq!(diff.created.len(), 1);
+            assert_eq!(diff.deleted[0].fs_id.inode(), 7);
+            assert_eq!(diff.created[0].fs_id.inode(), 7);
+            assert!(diff.modified.is_empty());
+            assert!(diff.renamed.is_empty());
+        }
 
-    #[test]
-    fn diff_tree_single_dir_created_emits_descendants() {
-        let inner = make_dir(
-            metadata(2, 2, 0),
-            BTreeMap::from_iter([(
-                name("file"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
-        ));
-        let diff = diff_tree(&old, &new);
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(created, vec!["d", "d/file"], "Dir create emits dir + descendants");
-        assert!(diff.deleted.is_empty());
-        assert!(diff.renamed.is_empty());
-    }
+        #[test]
+        fn stamp_change_is_modified() {
+            let old = leaf(EntryKind::File, 10, 1, 7, 0);
+            let new = leaf(EntryKind::File, 10, 2, 7, 0); // mtime bumped
+            let diff = diff_leaf(Some(&old), &new);
+            assert_eq!(diff.modified.len(), 1);
+            assert_eq!(diff.modified[0].relative.as_str(), "");
+            assert_eq!(diff.modified[0].fs_id.inode(), 7);
+        }
 
-    #[test]
-    fn diff_tree_single_dir_deleted_emits_descendants() {
-        let inner = make_dir(
-            metadata(2, 2, 0),
-            BTreeMap::from_iter([(
-                name("file"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("d"), dir(2, 0, Some(inner)))]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), BTreeMap::new()));
-        let diff = diff_tree(&old, &new);
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(deleted, vec!["d", "d/file"]);
-    }
-
-    #[test]
-    fn diff_tree_same_level_rename() {
-        // Same inode at name "foo" in `old` → name "bar" in `new`.
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(
-                name("bar"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.renamed.len(), 1);
-        assert_eq!(diff.renamed[0].from.relative.as_str(), "foo");
-        assert_eq!(diff.renamed[0].to.relative.as_str(), "bar");
-        assert!(diff.created.is_empty());
-        assert!(diff.deleted.is_empty());
-    }
-
-    #[test]
-    fn diff_tree_cross_level_rename() {
-        // Baseline: /a/foo (inode 7). Current: /b/foo (same inode).
-        let inner_a = make_dir(
-            metadata(2, 2, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        );
-        let inner_b = make_dir(
-            metadata(2, 3, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("a"), dir(2, 0, Some(inner_a)))]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("b"), dir(3, 0, Some(inner_b)))]),
-        ));
-        let diff = diff_tree(&old, &new);
-        let renames: Vec<(&str, &str)> = diff
-            .renamed
-            .iter()
-            .map(|r| (r.from.relative.as_str(), r.to.relative.as_str()))
-            .collect();
-        // The pair_renames pass should match the inode-7 leaf across levels.
-        assert!(
-            renames.contains(&("a/foo", "b/foo")),
-            "expected /a/foo → /b/foo rename, got {renames:?}",
-        );
-    }
-
-    #[test]
-    fn diff_tree_same_name_different_inode_emits_pair() {
-        // Same name, different inode: pair_renames sees same `relative` and skips the rename, leaving
-        // Created+Deleted unpaired in their lists.
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 8, 0)), // new inode
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert!(diff.renamed.is_empty(), "same name + new inode is not a rename");
-        assert_eq!(diff.deleted.len(), 1);
-        assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.deleted[0].relative.as_str(), "foo");
-        assert_eq!(diff.created[0].relative.as_str(), "foo");
-        assert_eq!(diff.deleted[0].fs_id.inode(), 7);
-        assert_eq!(diff.created[0].fs_id.inode(), 8);
-    }
-
-    #[test]
-    fn diff_tree_same_name_kind_change() {
-        // Same name "x", file in `old`, dir in `new`.
-        let new_dir = make_dir(metadata(2, 8, 0), BTreeMap::new());
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("x"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(name("x"), dir(8, 0, Some(new_dir)))]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.deleted.len(), 1);
-        assert_eq!(diff.deleted[0].kind, EntryKind::File);
-        assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.created[0].kind, EntryKind::Dir);
-        assert!(diff.renamed.is_empty(), "kind change is not a rename");
-    }
-
-    #[test]
-    fn diff_tree_same_name_kind_change_dir_with_descendants() {
-        // Baseline: /foo (File). Current: /foo (Dir with two children). The kind-change arm must
-        // recurse into the new Dir's subtree so the descendants surface to the engine's
-        // per-stable-file emission path.
-        let new_dir = make_dir(
-            metadata(2, 8, 0),
-            BTreeMap::from_iter([
-                (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
-                (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
-            ]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 7, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(name("foo"), dir(8, 0, Some(new_dir)))]),
-        ));
-        let diff = diff_tree(&old, &new);
-
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(
-            created,
-            vec!["foo", "foo/x", "foo/y"],
-            "kind change → Dir must surface descendants in lex order",
-        );
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(deleted, vec!["foo"]);
-        assert!(diff.renamed.is_empty());
-    }
-
-    #[test]
-    fn diff_tree_same_name_kind_change_dir_to_file_with_prior_descendants() {
-        // Reverse direction: `old` /foo (Dir with two children), `new` /foo (File). The prior
-        // subtree's descendants must surface as Deleted so consumers see they're gone.
-        let prior_dir = make_dir(
-            metadata(1, 8, 0),
-            BTreeMap::from_iter([
-                (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
-                (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
-            ]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("foo"), dir(8, 0, Some(prior_dir)))]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 7, 0)),
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(
-            deleted,
-            vec!["foo", "foo/x", "foo/y"],
-            "kind change → Leaf must surface prior descendants in lex order",
-        );
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(created, vec!["foo"]);
-        assert!(diff.renamed.is_empty());
-    }
-
-    #[test]
-    fn diff_tree_same_name_kind_change_with_inode_collision() {
-        // Both prior and new at "foo" share inode 100, but kind differs (Dir → File via kernel inode
-        // reuse). The rename pairing layer must NOT collapse them into a (nonsensical) same-name
-        // "Rename".
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                dir(100, 0, Some(make_dir(metadata(1, 100, 0), BTreeMap::new()))),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(
-                name("foo"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 100, 0)),
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert!(
-            diff.renamed.is_empty(),
-            "same-path kind change with inode reuse is not a rename, got {:?}",
-            diff.renamed,
-        );
-        assert_eq!(diff.deleted.len(), 1);
-        assert_eq!(diff.deleted[0].kind, EntryKind::Dir);
-        assert_eq!(diff.deleted[0].fs_id.inode(), 100);
-        assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.created[0].kind, EntryKind::File);
-        assert_eq!(diff.created[0].fs_id.inode(), 100);
-    }
-
-    #[test]
-    fn diff_tree_same_name_leaf_kind_change_with_inode_collision() {
-        // A FIFO given the inode number a regular file freed at the same name is a new entry, each
-        // side under its own kind — not the file modified.
-        let entries =
-            |kind| BTreeMap::from_iter([(name("p"), ChildEntry::Leaf(leaf(kind, 0, 1, 100, 0)))]);
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), entries(EntryKind::File)));
-        let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), entries(EntryKind::Special)));
-        let diff = diff_tree(&old, &new);
-        assert!(diff.modified.is_empty() && diff.renamed.is_empty(), "got {diff:?}");
-        assert_eq!(diff.deleted.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::File]);
-        assert_eq!(diff.created.iter().map(|e| e.kind).collect::<Vec<_>>(), [EntryKind::Special]);
-    }
-
-    #[test]
-    fn diff_tree_cross_kind_inode_collision_no_phantom_rename() {
-        // Different paths, different kinds, same inode (kernel reuse across unrelated rm + mkdir).
-        // Must NOT be paired as a "Rename file → dir".
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(
-                name("alpha"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 100, 0)),
-            )]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(
-                name("beta"),
-                dir(100, 0, Some(make_dir(metadata(2, 100, 0), BTreeMap::new()))),
-            )]),
-        ));
-        let diff = diff_tree(&old, &new);
-        assert!(
-            diff.renamed.is_empty(),
-            "cross-kind inode collision is not a rename, got {:?}",
-            diff.renamed,
-        );
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(deleted, vec!["alpha"]);
-        assert_eq!(created, vec!["beta"]);
-        assert_eq!(diff.deleted[0].kind, EntryKind::File);
-        assert_eq!(diff.created[0].kind, EntryKind::Dir);
-    }
-
-    #[test]
-    fn diff_tree_dir_replace_at_different_inode_emits_descendants() {
-        // Same-name dir replaced with a fresh dir at a different inode (the user `rm -rf foo && mkdir
-        // foo`). Both the parent slot and every descendant on each side must surface — the parent
-        // identity is structurally different, and the prior children are gone while the new children
-        // are new.
-        let prior_inner = make_dir(
-            metadata(1, 200, 0),
-            BTreeMap::from_iter([
-                (name("x"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
-                (name("y"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 11, 0))),
-            ]),
-        );
-        let new_inner = make_dir(
-            metadata(2, 300, 0),
-            BTreeMap::from_iter([
-                (name("p"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 2, 20, 0))),
-                (name("q"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 2, 21, 0))),
-            ]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("foo"), dir(200, 0, Some(prior_inner)))]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(name("foo"), dir(300, 0, Some(new_inner)))]),
-        ));
-        let diff = diff_tree(&old, &new);
-
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(
-            deleted,
-            vec!["foo", "foo/x", "foo/y"],
-            "dir-replace must surface prior descendants in lex order",
-        );
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(
-            created,
-            vec!["foo", "foo/p", "foo/q"],
-            "dir-replace must surface new descendants in lex order",
-        );
-        assert!(diff.renamed.is_empty());
-    }
-
-    /// Same-name `"dir"` whose coverage flips Covered→Uncovered at the **same** `fs_id`. The matching
-    /// `fs_id` makes `diff_same_name` reach its unreachable-flip arm; the Covered side carries one
-    /// child so the outer `dir_hash` differs (Covered-non-empty vs Uncovered) and the walk descends
-    /// into `"dir"` instead of short-circuiting at the root. Constructor-level only — the walker's
-    /// config-frozen / fs_id-changing gates make this state unreachable on a real probe.
-    fn coverage_flip_same_fs_id_pair() -> (TreeSnapshot, TreeSnapshot) {
-        let inner = make_dir(
-            metadata(1, 500, 0),
-            BTreeMap::from_iter([(
-                name("k"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 77, 0)),
-            )]),
-        );
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("dir"), dir(500, 0, Some(inner)))]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([(name("dir"), dir(500, 0, None))]),
-        ));
-        (old, new)
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(
-        expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
-    )]
-    fn diff_same_name_coverage_flip_trips_debug_assert() {
-        let (old, new) = coverage_flip_same_fs_id_pair();
-        let _ = diff_tree(&old, &new);
-    }
-
-    #[cfg(not(debug_assertions))]
-    #[test]
-    fn diff_same_name_coverage_flip_degrades_to_delete_create_in_release() {
-        let (old, new) = coverage_flip_same_fs_id_pair();
-        let diff = diff_tree(&old, &new);
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        // Conservative over-approximation: the flipped slot plus the Covered side's observed
-        // descendants surface as Deleted; the Uncovered side contributes only the slot (no
-        // descendants were observed). Never collapses to a Rename, never aborts.
-        assert_eq!(deleted, vec!["dir", "dir/k"]);
-        assert_eq!(created, vec!["dir"]);
-        assert!(diff.renamed.is_empty(), "coverage flip must not collapse to a Rename");
+        #[test]
+        fn inode_change_is_delete_create() {
+            let old = leaf(EntryKind::File, 10, 1, 7, 0);
+            let new = leaf(EntryKind::File, 10, 1, 8, 0);
+            let diff = diff_leaf(Some(&old), &new);
+            assert_eq!(diff.deleted.len(), 1);
+            assert_eq!(diff.created.len(), 1);
+            assert_eq!(diff.deleted[0].fs_id.inode(), 7);
+            assert_eq!(diff.created[0].fs_id.inode(), 8);
+            assert!(diff.renamed.is_empty(), "File-anchor inode flip is delete+create, not rename");
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -2863,16 +3198,6 @@ mod tests {
 
     fn denied(inode: u64) -> ChildEntry {
         ChildEntry::Dir(DirChild::Denied(FsIdentity::synthetic(inode, 0)))
-    }
-
-    /// A read directory of identity `inode` listing one leaf `"k"`.
-    fn listed(inode: u64) -> ChildEntry {
-        let leaf_k = ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 77, 0));
-        dir(
-            inode,
-            0,
-            Some(make_dir(metadata(1, inode, 0), BTreeMap::from_iter([(name("k"), leaf_k)]))),
-        )
     }
 
     /// A snapshot holding `child` (if any) under `"d"`, beside a leaf `"z"` of size `size_z`. A
@@ -2890,52 +3215,11 @@ mod tests {
         entries.iter().map(|e| e.relative.as_str()).collect()
     }
 
-    /// A denied directory never enters a diff: at one name, a pair holding a denied entry diffs
-    /// exactly as it would with that side absent. The other side stages as usual — the branch that
-    /// opened, a denied directory replaced, a directory or a leaf replaced by a denied one — and a
-    /// denied directory that appears, goes, or stays denied stages nothing.
-    #[test]
-    fn a_denied_entry_diffs_as_an_absent_one() {
-        let file = ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 6, 0));
-        let pairs = [
-            (Some(denied(5)), Some(listed(5))),
-            (Some(denied(4)), Some(listed(5))),
-            (Some(denied(4)), Some(dir(5, 0, None))),
-            (Some(denied(4)), Some(file.clone())),
-            (Some(listed(5)), Some(denied(4))),
-            (Some(dir(5, 0, None)), Some(denied(4))),
-            (Some(file), Some(denied(4))),
-            (Some(denied(5)), Some(denied(5))),
-            (Some(denied(5)), Some(denied(4))),
-            (None, Some(denied(5))),
-            (Some(denied(5)), None),
-        ];
-        let as_absent = |side: &Option<ChildEntry>| {
-            side.clone().filter(|c| !matches!(c, ChildEntry::Dir(DirChild::Denied(_))))
-        };
-        for (prior, new) in pairs {
-            assert_eq!(
-                diff_dir_pair(&holding(prior.clone(), 1), &holding(new.clone(), 2)),
-                diff_dir_pair(&holding(as_absent(&prior), 1), &holding(as_absent(&new), 2)),
-                "{prior:?} -> {new:?}",
-            );
-        }
-    }
-
     #[test]
     fn all_created_and_all_deleted_skip_a_denied_entry() {
         let snapshot = holding(Some(denied(5)), 1);
         assert_eq!(relative_paths(&Diff::all_created(&snapshot).created), ["z"]);
         assert_eq!(relative_paths(&Diff::all_deleted(&snapshot).deleted), ["z"]);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(
-        expected = "same-fs_id coverage flip other than (Denied, Covered) is unreachable"
-    )]
-    fn diff_same_name_listing_turned_denied_trips_debug_assert() {
-        let _ = diff_dir_pair(&holding(Some(listed(5)), 1), &holding(Some(denied(5)), 2));
     }
 
     #[test]
@@ -2971,233 +3255,6 @@ mod tests {
             matches!(prior.child("x", id(6)).child("g", id(7)), PriorDir::Unseen),
             "nothing is known below a denied directory",
         );
-    }
-
-    #[test]
-    fn diff_tree_rename_into_kind_change_slot() {
-        // Combined scenario: /old changes kind File→Dir AND a file at /something/dir moves into the
-        // new Dir as /old/x (same inode 500). The kind change must surface as Deleted+Created at
-        // /old, and the genuine cross-level move must surface as a Rename — neither should be lost
-        // or collapsed by the staging architecture.
-        let new_inner = make_dir(
-            metadata(2, 200, 0),
-            BTreeMap::from_iter([(
-                name("x"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 2, 500, 0)),
-            )]),
-        );
-        let prior_something = make_dir(
-            metadata(1, 999, 0),
-            BTreeMap::from_iter([(
-                name("dir"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 500, 0)),
-            )]),
-        );
-        let new_something = make_dir(metadata(2, 999, 0), BTreeMap::new());
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([
-                (name("old"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 100, 0))),
-                (name("something"), dir(999, 0, Some(prior_something))),
-            ]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([
-                (name("old"), dir(200, 0, Some(new_inner))),
-                (name("something"), dir(999, 0, Some(new_something))),
-            ]),
-        ));
-        let diff = diff_tree(&old, &new);
-
-        let renames: Vec<(&str, &str)> = diff
-            .renamed
-            .iter()
-            .map(|r| (r.from.relative.as_str(), r.to.relative.as_str()))
-            .collect();
-        assert_eq!(
-            renames,
-            vec![("something/dir", "old/x")],
-            "cross-level rename into kind-changed slot must be detected",
-        );
-        let deleted: Vec<_> = diff.deleted.iter().map(|e| e.relative.as_str()).collect();
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(deleted, vec!["old"], "kind change at /old must surface as Deleted (File)");
-        assert_eq!(
-            created,
-            vec!["old"],
-            "kind change at /old must surface as Created (Dir); /old/x was paired as Rename",
-        );
-        assert_eq!(diff.deleted[0].kind, EntryKind::File);
-        assert_eq!(diff.deleted[0].fs_id.inode(), 100);
-        assert_eq!(diff.created[0].kind, EntryKind::Dir);
-        assert_eq!(diff.created[0].fs_id.inode(), 200);
-    }
-
-    #[test]
-    fn diff_tree_file_pair_device_change_is_delete_create() {
-        // File-anchored Profile, anchor's device flips. `diff_leaf` must emit Deleted+Created (not
-        // Modified): the snapshot identity changed.
-        let old = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 7, 0));
-        let new = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 7, 1));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.deleted.len(), 1);
-        assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.deleted[0].fs_id.inode(), 7);
-        assert_eq!(diff.created[0].fs_id.inode(), 7);
-        assert!(diff.modified.is_empty());
-        assert!(diff.renamed.is_empty());
-    }
-
-    #[test]
-    fn diff_tree_modified_lists_in_lex_order() {
-        let old = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([
-                (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 1, 0))),
-                (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 2, 0))),
-                (name("m_mid"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 1, 3, 0))),
-            ]),
-        ));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([
-                (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 1, 0))),
-                (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 2, 0))),
-                (name("m_mid"), ChildEntry::Leaf(leaf(EntryKind::File, 10, 9, 3, 0))),
-            ]),
-        ));
-        let diff = diff_tree(&old, &new);
-        let modified: Vec<_> = diff.modified.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(modified, vec!["a_first", "m_mid", "z_last"]);
-    }
-
-    #[test]
-    fn diff_tree_created_lists_in_lex_order() {
-        let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), BTreeMap::new()));
-        let new = TreeSnapshot::Dir(make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([
-                (name("z_last"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 3, 0))),
-                (name("a_first"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 1, 0))),
-                (name("m_mid"), ChildEntry::Leaf(leaf(EntryKind::File, 0, 0, 2, 0))),
-            ]),
-        ));
-        let diff = diff_tree(&old, &new);
-        let created: Vec<_> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(created, vec!["a_first", "m_mid", "z_last"]);
-    }
-
-    #[test]
-    fn diff_dir_pair_created_is_depth_first_preorder_not_flat_lex() {
-        // Contract pin (audit Test-gap #1): `created` is stable depth-first pre-order — a directory
-        // entry, then its whole subtree, then the directory's lexical siblings — NOT a flat
-        // lexicographic sort of `parent/child` paths.
-        //
-        // `{"d": Dir{"file"}, "d.txt": Leaf}` is the minimal divergent fixture: depth-first pre-order
-        // yields ["d", "d/file", "d.txt"], while a flat-lex sort would place "d.txt" before "d/file"
-        // (the separator '/' = 0x2F sorts after '.' = 0x2E). Equality with the sorted order would
-        // mean the implementation silently switched to a sort, breaking the replay-stable ordering
-        // contract.
-        let inner = make_dir(
-            metadata(1, 2, 0),
-            BTreeMap::from_iter([(
-                name("file"),
-                ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 9, 0)),
-            )]),
-        );
-        let old = make_dir(metadata(1, 1, 0), BTreeMap::new());
-        let new = make_dir(
-            metadata(2, 1, 0),
-            BTreeMap::from_iter([
-                (name("d"), dir(2, 0, Some(inner))),
-                (name("d.txt"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 10, 0))),
-            ]),
-        );
-
-        let diff = diff_dir_pair(&old, &new);
-        let created: Vec<&str> = diff.created.iter().map(|e| e.relative.as_str()).collect();
-        assert_eq!(
-            created,
-            vec!["d", "d/file", "d.txt"],
-            "created must be stable depth-first pre-order",
-        );
-
-        let mut flat_lex = created.clone();
-        flat_lex.sort_unstable();
-        assert_eq!(
-            flat_lex,
-            vec!["d", "d.txt", "d/file"],
-            "fixture sanity: flat-lex order genuinely diverges from pre-order",
-        );
-        assert_ne!(
-            created, flat_lex,
-            "ordering is depth-first pre-order by contract, not a flat-lex sort",
-        );
-    }
-
-    #[test]
-    fn diff_tree_file_to_file_modified() {
-        let old = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 7, 0));
-        let new = TreeSnapshot::File(leaf(EntryKind::File, 10, 2, 7, 0)); // mtime bumped
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.modified.len(), 1);
-        assert_eq!(diff.modified[0].relative.as_str(), "");
-        assert_eq!(diff.modified[0].fs_id.inode(), 7);
-    }
-
-    #[test]
-    fn diff_tree_file_to_file_inode_change() {
-        let old = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 7, 0));
-        let new = TreeSnapshot::File(leaf(EntryKind::File, 10, 1, 8, 0));
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.deleted.len(), 1);
-        assert_eq!(diff.created.len(), 1);
-        assert_eq!(diff.deleted[0].fs_id.inode(), 7);
-        assert_eq!(diff.created[0].fs_id.inode(), 8);
-        assert!(diff.renamed.is_empty(), "File-anchor inode flip is delete+create, not rename");
-    }
-
-    #[test]
-    fn diff_tree_recursive_three_levels_deep_change() {
-        // anchor → a → b: only b's contents differ. dir_hash short-circuits at any unchanged sibling
-        // but recurses through a → b until the affected leaf.
-        fn build(top_mtime: u64, leaf_mtime: u64) -> TreeSnapshot {
-            let b = make_dir(
-                metadata(3, 3, 0),
-                BTreeMap::from_iter([(
-                    name("file"),
-                    ChildEntry::Leaf(leaf(EntryKind::File, 10, leaf_mtime, 7, 0)),
-                )]),
-            );
-            let a =
-                make_dir(metadata(2, 2, 0), BTreeMap::from_iter([(name("b"), dir(3, 0, Some(b)))]));
-            let other = make_dir(
-                metadata(2, 99, 0),
-                BTreeMap::from_iter([(
-                    name("untouched"),
-                    ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 1, 0)),
-                )]),
-            );
-            TreeSnapshot::Dir(make_dir(
-                metadata(top_mtime, 1, 0),
-                BTreeMap::from_iter([
-                    (name("a"), dir(2, 0, Some(a))),
-                    (name("other"), dir(99, 0, Some(other))),
-                ]),
-            ))
-        }
-        let old = build(1, 1);
-        let new = build(1, 2); // leaf mtime bumped — only one change
-
-        // Note: the `other` subtree has matching dir_hash across `old` and `new`; we expect
-        // short-circuit at that sibling.
-        let diff = diff_tree(&old, &new);
-        assert_eq!(diff.modified.len(), 1);
-        assert_eq!(diff.modified[0].relative.as_str(), "a/b/file");
-        assert!(diff.created.is_empty());
-        assert!(diff.deleted.is_empty());
-        assert!(diff.renamed.is_empty());
     }
 
     // ---------------------------------------------------------------------------
@@ -3323,7 +3380,7 @@ mod tests {
 
     #[test]
     fn diff_all_created_matches_diff_against_empty_baseline() {
-        // Equivalence with the canonical form: diff_tree(empty, snap).created should equal
+        // Equivalence with the canonical form: diff_dir_pair(empty, snap).created should equal
         // Diff::all_created(snap).created (segment + kind + inode tuples, ignoring SmallVec capacity
         // differences).
         let mut inner = BTreeMap::new();
@@ -3336,8 +3393,7 @@ mod tests {
         let snapshot = make_dir(metadata(1, 100, 0), entries);
 
         let empty = make_dir(metadata(1, 100, 0), BTreeMap::new());
-        let canonical =
-            diff_tree(&TreeSnapshot::Dir(empty), &TreeSnapshot::Dir(Arc::clone(&snapshot)));
+        let canonical = diff_dir_pair(&empty, &snapshot);
         let shorthand = Diff::all_created(&snapshot);
 
         let canonical_tuples: Vec<(String, EntryKind, u64)> = canonical
@@ -3363,15 +3419,14 @@ mod tests {
 
     #[test]
     fn diff_all_deleted_matches_diff_from_empty_target() {
-        // Symmetric equivalence: diff_tree(snap, empty).deleted should match
+        // Symmetric equivalence: diff_dir_pair(snap, empty).deleted should match
         // Diff::all_deleted(snap).deleted.
         let mut entries = BTreeMap::new();
         entries.insert(name("top.rs"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 22, 0)));
         let snapshot = make_dir(metadata(1, 100, 0), entries);
         let empty = make_dir(metadata(1, 100, 0), BTreeMap::new());
 
-        let canonical =
-            diff_tree(&TreeSnapshot::Dir(Arc::clone(&snapshot)), &TreeSnapshot::Dir(empty));
+        let canonical = diff_dir_pair(&snapshot, &empty);
         let shorthand = Diff::all_deleted(&snapshot);
 
         let canonical_tuples: Vec<(String, EntryKind, u64)> = canonical
@@ -3477,50 +3532,6 @@ mod tests {
             let old = make_dir(metadata(1, 100, 0), entries.clone());
             let new = make_dir(metadata(1, 101, 0), entries);
             prop_assert_ne!(old.dir_hash(), new.dir_hash());
-        }
-
-        #[test]
-        fn prop_diff_tree_self_is_empty(entries in arb_simple_entries()) {
-            let snapshot = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), entries));
-            let diff = diff_tree(&snapshot, &snapshot);
-            prop_assert!(diff.is_empty());
-        }
-
-        /// Inverse symmetry: diff(a,b).created == diff(b,a).deleted (as segment-and-kind sets,
-        /// ignoring renames). Renames flip from↔to.
-        #[test]
-        fn prop_diff_tree_inverse(
-            old_entries in arb_simple_entries(),
-            new_entries in arb_simple_entries(),
-        ) {
-            let old = TreeSnapshot::Dir(make_dir(metadata(1, 1, 0), old_entries));
-            let new = TreeSnapshot::Dir(make_dir(metadata(2, 1, 0), new_entries));
-            let forward = diff_tree(&old, &new);
-            let reverse = diff_tree(&new, &old);
-
-            let forward_created: std::collections::BTreeSet<(String, EntryKind, u64)> = forward
-                .created
-                .iter()
-                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
-                .collect();
-            let reverse_deleted: std::collections::BTreeSet<(String, EntryKind, u64)> = reverse
-                .deleted
-                .iter()
-                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
-                .collect();
-            prop_assert_eq!(forward_created, reverse_deleted);
-
-            let forward_deleted: std::collections::BTreeSet<(String, EntryKind, u64)> = forward
-                .deleted
-                .iter()
-                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
-                .collect();
-            let reverse_created: std::collections::BTreeSet<(String, EntryKind, u64)> = reverse
-                .created
-                .iter()
-                .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
-                .collect();
-            prop_assert_eq!(forward_deleted, reverse_created);
         }
 
         /// Off-path Arc preservation: splice at a single subtree leaves the other top-level children
