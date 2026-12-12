@@ -2313,7 +2313,7 @@ mod tests {
 
     /// `profile` holding a post-fire burst whose run failed `failed`.
     fn run_failed(profile: &mut Profile, failed: PathScope) {
-        let mut burst = awaiting_post(run(1, 1));
+        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         burst.failed = failed;
         profile.transition_state(ProfileState::Active(
             ActiveBurst::PostFire(Box::new(burst)),
@@ -2552,9 +2552,7 @@ mod tests {
     use crate::diagnostic::WindowTrigger;
     use crate::ids::{CorrelationId, ProbeCorrelation};
     use crate::prober::ProofObligation;
-    use crate::testkit::{
-        awaiting_post, batching_burst, held, path_set, rebasing, run, timer, unit_pre,
-    };
+    use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -2858,7 +2856,9 @@ mod tests {
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
 
         profile.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 2)))),
+            ActiveBurst::PostFire(Box::new(
+                batching_burst(timer(1), timer(1)).into_post_fire(run(1, 2)),
+            )),
             BurstFinish::ReturnToIdle,
         ));
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Decremented);

@@ -1404,8 +1404,7 @@ mod tests {
     use crate::probe::ProbeSlot;
     use crate::prober::{ProofAuthority, ProofObligation};
     use crate::testkit::{
-        awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, timer,
-        unit_pre,
+        batching_burst, held, path_set, rebasing, run, share, sub_ref, timer, unit_pre,
     };
     use smallvec::smallvec;
     use std::num::NonZeroU32;
@@ -1508,7 +1507,9 @@ mod tests {
         assert_eq!(batching.timer_token(TimerKind::Settle), Some(timer(3)));
         assert_eq!(batching.timer_token(TimerKind::BurstDeadline), Some(timer(4)));
 
-        let awaiting = ActiveBurst::PostFire(Box::new(awaiting_post(run(1, 1))));
+        let awaiting = ActiveBurst::PostFire(Box::new(
+            batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1)),
+        ));
         assert!(awaiting.timer_token(TimerKind::Settle).is_none());
         assert!(awaiting.timer_token(TimerKind::BurstDeadline).is_none());
     }
@@ -1523,7 +1524,7 @@ mod tests {
         let run = Run::new(smallvec![share(1, 5, 3), share(2, 8, 1)]).expect("a run holds a share");
         assert_eq!((run.len(), run.outstanding()), (non_zero(4), 4));
         assert_eq!(run.subs().collect::<Vec<_>>(), [&sub_ref(1), &sub_ref(2)]);
-        let mut burst = awaiting_post(run);
+        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run);
         let mut complete = |number, failed: Option<Termination>| {
             let failure = failed.map(|ended| (ended, PathScope::Whole));
             burst.note_effect_completion(CorrelationId::from(number), failure)
@@ -1549,7 +1550,7 @@ mod tests {
     fn note_effect_completion_joins_what_failed_where_its_run_counts_it() {
         let correlation = CorrelationId::from;
         let failed = |owed| Some((Termination::Exit { code: 1 }, owed));
-        let mut burst = awaiting_post(run(5, 3));
+        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(5, 3));
         let _ = burst
             .note_effect_completion(correlation(5), failed(PathScope::Paths(path_set(&["/w/a"]))));
         let _ = burst.note_effect_completion(
@@ -1580,7 +1581,7 @@ mod tests {
     #[test]
     fn a_run_absorbs_what_is_said_as_the_chain_a_walk_reads_for_it() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = awaiting_post(run(1, 1));
+        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         burst.absorb(&EntryNote::Listing(at("/w/d")));
         burst.absorb(&EntryNote::File(at("/w/f")));
         burst.absorb(&EntryNote::Gone(at("/w/g/gone")));
@@ -1597,7 +1598,7 @@ mod tests {
     /// nothing.
     #[test]
     fn the_rebase_reads_what_was_absorbed_what_the_residual_owes_and_what_is_unwatched() {
-        let mut burst = awaiting_post(run(1, 1));
+        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         burst.residual.named = files_said(&["named"]);
         assert!(burst.rebase(PathScope::default).is_empty(), "what the residual names is not read");
 
@@ -1613,13 +1614,18 @@ mod tests {
     #[test]
     fn the_rebase_reads_the_whole_subtree_where_any_of_its_terms_is_whole() {
         let unasked = || -> PathScope { panic!("the whole subtree is owed already") };
-        let mut absorbed = awaiting_post(run(1, 1));
+        let mut absorbed = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         absorbed.absorbed = PathScope::Whole;
         assert!(matches!(absorbed.rebase(unasked), PathScope::Whole));
-        let mut owed = awaiting_post(run(1, 1));
+        let mut owed = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         owed.residual.owed = PathScope::Whole;
         assert!(matches!(owed.rebase(unasked), PathScope::Whole));
-        assert!(matches!(awaiting_post(run(1, 1)).rebase(|| PathScope::Whole), PathScope::Whole));
+        assert!(matches!(
+            batching_burst(timer(1), timer(1))
+                .into_post_fire(run(1, 1))
+                .rebase(|| PathScope::Whole),
+            PathScope::Whole
+        ));
     }
 
     /// What was said of `/w/<file>` for each of `files`: the residual a fire's tail notes.
@@ -1831,7 +1837,7 @@ mod tests {
     #[test]
     fn the_rebase_keeps_what_failed_and_every_path_the_residual_holds() {
         let at = |path: &str| Arc::from(Path::new(path));
-        let mut burst = awaiting_post(run(1, 1));
+        let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         burst.failed = PathScope::Paths(path_set(&["/w/failed"]));
         burst.residual.named.note(EntryNote::Listing(at("/w/d")));
         burst.residual.named.note(EntryNote::File(at("/w/f")));

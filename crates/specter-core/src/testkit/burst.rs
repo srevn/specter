@@ -3,8 +3,8 @@
 
 use crate::testkit::key;
 use crate::{
-    CorrelationId, EntryNotes, PathScope, PathSet, PostFireBurst, PostFirePhase, PreFireBurst,
-    PreFirePhase, ProbeSlot, ProofObligation, Residual, ResourceId, Run, SubRef, SubRun, TimerId,
+    CorrelationId, EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase,
+    ProbeSlot, ProofObligation, ResourceId, Run, SubRef, SubRun, TimerId,
 };
 use smallvec::smallvec;
 use std::num::NonZeroU32;
@@ -86,12 +86,6 @@ pub fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
     let mut burst = batching_burst(deadline, deadline);
     burst.phase = phase;
     burst
-}
-
-/// A fired burst awaiting `run`, with nothing left for the burst it restarts.
-#[must_use]
-pub fn awaiting_post(run: Run) -> PostFireBurst {
-    PostFireBurst::new(PostFirePhase::Awaiting(run), Residual::default())
 }
 
 /// A rebase in flight that no test answers: its slot idle, whole at a root none resolves.
