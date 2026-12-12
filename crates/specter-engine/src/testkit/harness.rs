@@ -657,10 +657,10 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskWatcher, Harness};
+    use super::{Disk, DiskWatcher, Harness, Object};
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
     use specter_core::{ClassSet, FsEvent, SubAttachAnchor, SubAttachRequest, WatchOutcome};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
     #[test]
@@ -678,6 +678,23 @@ mod tests {
     fn an_answer_no_ask_took_trips() {
         let mut watcher = DiskWatcher::new([]);
         watcher.answer_next("/w", WatchOutcome::Vanished);
+    }
+
+    /// A rename moves its object, and everything under it, to the new name: each is the object it
+    /// was, so a directory renamed away and back is the one a read took before.
+    #[test]
+    fn a_rename_keeps_the_objects_it_moves() {
+        let mut disk = Disk::new(["/w/d/f"]);
+        let identity = |disk: &Disk, path: &str| match disk.find(Path::new(path)) {
+            Some(Object::Dir(dir)) => dir.fs_id,
+            Some(Object::Leaf(leaf)) => leaf.fs_id(),
+            None => panic!("{path} names nothing"),
+        };
+        let read = [identity(&disk, "/w/d"), identity(&disk, "/w/d/f")];
+
+        disk.rename("/w/d", "/w/e");
+
+        assert_eq!([identity(&disk, "/w/e"), identity(&disk, "/w/e/f")], read);
     }
 
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.

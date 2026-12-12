@@ -7,8 +7,8 @@ use specter_core::testkit::{empty_program, single_exec_program};
 use specter_core::{
     ArgPart, ArgTemplate, Baseline, ClassSet, Departure, Diagnostic, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure,
-    ProbeOutcome, ProbeRequest, ReapTrigger, ResourceKind, RunEnd, Sample, ScopeAccount, SpawnSpec,
-    StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
+    ProbeOutcome, ProbeRequest, ReapTrigger, Rename, ResourceKind, RunEnd, Sample, ScopeAccount,
+    SpawnSpec, StateLabel, SubAttachAnchor, SubAttachRequest, SubParameters, SubRef, Termination,
     TreeSnapshot, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
@@ -828,8 +828,15 @@ fn a_file_renamed_into_place_runs_once_under_its_new_name() {
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("fmt");
 
-    let files: Vec<&str> = fired.effects().iter().map(Effect::relative).collect();
-    assert_eq!(files, ["a.rs"]);
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    assert_eq!(effect.relative(), "a.rs");
+    let diff = effect.diff().expect("a per-file run carries its diff");
+    let [Rename { from, to }] = &diff.renamed[..] else { panic!("one rename: {diff:?}") };
+    assert_eq!((from.relative.as_str(), to.relative.as_str()), ("a.rs.tmp", "a.rs"));
+    assert!(
+        diff.created.is_empty() && diff.deleted.is_empty() && diff.modified.is_empty(),
+        "renamed alone: {diff:?}"
+    );
 }
 
 /// The per-file mirror of the phantom: a formatter that rewrites its file in place — the same object,
