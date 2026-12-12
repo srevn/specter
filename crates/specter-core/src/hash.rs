@@ -40,10 +40,9 @@
 //! ## Composite encoders
 //!
 //! The seam is a primitive-only byte canonicaliser with zero domain knowledge. Composite types encode
-//! through a single named function sited beside the type, composed only of seam primitives:
-//! [`put_systemtime_into`] here (a `std` type), and `crate::inode::encode_into` beside `FsIdentity`.
-//! Callers fold everything explicitly — there is no blanket `Hash` shortcut, which is what makes a
-//! native-endian width unconstructable.
+//! through a single named function sited beside the type, composed only of seam primitives; a `std`
+//! type's is here ([`put_systemtime_into`]). Callers fold everything explicitly — there is no blanket
+//! `Hash` shortcut, which is what makes a native-endian width unconstructable.
 
 use siphasher::sip::SipHasher24 as Sip64;
 use siphasher::sip128::{Hasher128, SipHasher24 as Sip128};

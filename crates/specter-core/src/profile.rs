@@ -2017,13 +2017,12 @@ impl ProfileMap {
 mod tests {
     use super::{
         AnchorClassification, Baseline, ClassSet, DescentEntry, DescentRemaining, DescentState,
-        Profile, ProfileIdentity, ProfileMap, ProfileState, ScanConfig,
+        Profile, ProfileIdentity, ProfileMap, ProfileState,
     };
     use crate::ids::{ProfileId, ResourceId};
     use crate::inode::FsIdentity;
     use crate::pattern::PatternSpec;
     use crate::probe::ProbeSlot;
-    use crate::scan::hash_config;
     use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
     use crate::snapshot::ResourceKind;
@@ -2155,12 +2154,12 @@ mod tests {
     }
 
     #[test]
-    fn config_hash_matches_hash_config() {
+    fn config_hash_matches_its_identity() {
         let mut tree = Tree::new();
         let resource = tree.ensure_root();
-        let scan = scan();
-        let expected = hash_config(&ScanConfig::from(scan.clone()), MAX_SETTLE, NO_EVENTS);
-        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS, None);
+        let identity = ProfileIdentity::new(scan(), MAX_SETTLE, NO_EVENTS);
+        let expected = identity.config_hash();
+        let profile = Profile::new(resource, identity, None);
         assert_eq!(profile.config_hash(), expected);
     }
 

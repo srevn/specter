@@ -26,8 +26,8 @@ use std::path::{Component, Path, PathBuf};
 /// Decomposed glob path pattern. `components.len() >= 2` post-parse — a synthetic `Literal("/")` at
 /// index 0 plus at least one segment.
 ///
-/// Equality is over `source` only, and `source` is the sole axis the Profile-identity hash folds
-/// (`hash_config`'s `MatchChain` arm). For a parsed spec the `components` and `literal_prefix_len`
+/// Equality is over `source` only, and a chain's scan writes `source` alone into a digest
+/// ([`crate::ScanConfig::encode_into`]). For a parsed spec the `components` and `literal_prefix_len`
 /// fields are a deterministic function of `source` (the parser is pure), so two `PatternSpec`s with
 /// equal `source` have byte-equal decompositions. [`Self::reanchor`] rebuilds `source` from a
 /// resolved prefix while keeping the decomposition consistent with it, so the equality/identity
@@ -128,11 +128,11 @@ impl From<GlobError> for PatternError {
 
 impl PatternSpec {
     /// The canonical source string — the sole identity key (equality, and the `MatchChain` arm of
-    /// `hash_config`). Display / identity only: never feed it back to [`Self::parse`]. A
-    /// [`Self::reanchor`]ed source can carry a glob metacharacter inside a now-literal prefix segment
-    /// (a symlink target named `weird[x]`), which `parse` would misclassify as a `Glob` and so
-    /// corrupt `literal_prefix_len`. The one production `parse` caller is the config validator on
-    /// raw user input — keep it the only one.
+    /// [`crate::ScanConfig::encode_into`]). Display / identity only: never feed it back to
+    /// [`Self::parse`]. A [`Self::reanchor`]ed source can carry a glob metacharacter inside a
+    /// now-literal prefix segment (a symlink target named `weird[x]`), which `parse` would
+    /// misclassify as a `Glob` and so corrupt `literal_prefix_len`. The one production `parse` caller
+    /// is the config validator on raw user input — keep it the only one.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
