@@ -46,7 +46,7 @@ pub(crate) fn answer_probe(
 
 /// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.
 pub(crate) fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item = &ProbeRequest> {
-    out.probe_ops().iter().filter_map(|op| match op {
+    out.probe_ops().values().filter_map(|op| match op {
         ProbeOp::Probe { request } => Some(request),
         ProbeOp::Cancel { .. } => None,
     })
@@ -55,7 +55,7 @@ pub(crate) fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item 
 /// Whether `out` sends a read for `profile`.
 #[must_use]
 pub(crate) fn probes(out: &StepOutput, profile: ProfileId) -> bool {
-    probe_requests(out).any(|request| request.owner() == profile)
+    matches!(out.probe_ops().get(&profile), Some(ProbeOp::Probe { .. }))
 }
 
 /// The correlation of the first read `out` sends ([`probe_requests`]).

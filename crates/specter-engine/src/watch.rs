@@ -822,10 +822,7 @@ mod tests {
             assert_eq!(harness.watcher().asks()[asked..], ["/w/a"], "the anchor's, the step's one");
             assert!(!probes(&found, profile), "the Seed's walk never leaves");
             assert!(
-                found
-                    .probe_ops()
-                    .iter()
-                    .any(|op| matches!(op, ProbeOp::Cancel { owner } if *owner == profile)),
+                matches!(found.probe_ops().get(&profile), Some(ProbeOp::Cancel { .. })),
                 "its cancel leaves in its place",
             );
             assert_eq!(harness.watch("a").label(), StateLabel::Parked);

@@ -598,7 +598,7 @@ mod tests {
         assert!(out.effects().is_empty(), "the drain runs nothing");
         let owners: Vec<ProfileId> = out
             .probe_ops()
-            .iter()
+            .values()
             .map(|op| match op {
                 ProbeOp::Cancel { owner } => *owner,
                 ProbeOp::Probe { .. } => panic!("the drain sends no read: {op:?}"),

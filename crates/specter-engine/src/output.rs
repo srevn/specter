@@ -8,11 +8,12 @@
 //!   [`StepOutput::sort_for_emission`]. The round answers them into the value it takes them from
 //!   until none is left ([`crate::Engine::answer_watches`]), so no output [`crate::Engine::step`]
 //!   hands on holds one.
+//! - **`probe_ops`** — private `BTreeMap<ProfileId, ProbeOp>`. Order is intrinsic to the
+//!   [`ProfileId`] key; sealed structurally — a per-owner last-writer-wins upsert
+//!   ([`StepOutput::push_probe_op`]) makes "at most one op per owner, in owner order" unrepresentable
+//!   to violate.
 //! - **`effects`** — private `SmallVec<[Effect; 2]>`. Sorted by [`Effect::sort_key`]; resealed at
 //!   the boundary by [`StepOutput::sort_for_emission`].
-//! - **`probe_ops`** — private [`ProbeOps`] (`BTreeMap`). Order is intrinsic to the [`ProfileId`]
-//!   key; sealed structurally — a per-owner last-writer-wins upsert ([`StepOutput::push_probe_op`])
-//!   makes "at most one op per owner, in owner order" unrepresentable to violate.
 //! - **`diagnostics`** — `pub SmallVec<[Diagnostic; 2]>`. Insertion order, intentionally unsealed:
 //!   operator-readable, not part of the determinism contract.
 //!
@@ -31,47 +32,8 @@ use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ProfileId};
 use std::collections::BTreeMap;
 
-/// The `probe_ops` stream as a sealed per-owner map.
-///
-/// Isomorphic to the sensor's `WorkerProber.expected: BTreeMap<ProfileId, ProbeCorrelation>`
-/// (`submit` inserts, `cancel` removes, both owner-keyed). Producer and consumer share one shape;
-/// `BTreeMap<ProfileId, ProbeOp>` is type-honest, not a dedup tactic.
-///
-/// Append-only from outside the module ([`StepOutput::push_probe_op`], a per-owner upsert); read
-/// via [`ProbeOps::iter`] or, at the terminal drain, [`StepOutput::into_parts`]. An empty map does
-/// not allocate (the common case), so the sealed shape is lighter on the hot `StepOutput` than
-/// always-resident inline slots would be.
-#[derive(Debug, Default)]
-pub struct ProbeOps(BTreeMap<ProfileId, ProbeOp>);
-
-impl ProbeOps {
-    /// Record `op`, replacing any prior op for the same owner (last-writer-wins — see type rustdoc).
-    /// Module-private: external writes go through [`StepOutput::push_probe_op`].
-    fn upsert(&mut self, op: ProbeOp) {
-        self.0.insert(op.owner(), op);
-    }
-
-    /// The ops in [`ProfileId`] order.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &ProbeOp> {
-        self.0.values()
-    }
-
-    /// `true` iff no op was recorded this step (the common case).
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Number of distinct owners with a recorded op — equivalently, the op count, since the map holds
-    /// at most one per owner.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-/// The three owned streams yielded by [`StepOutput::into_parts`], in dispatch order: probe ops
-/// (owner-keyed), effects (emission-sorted), diagnostics.
+/// The three streams a step hands on, owned: probe ops by owner, effects in emission order,
+/// diagnostics.
 pub type StepOutputParts =
     (BTreeMap<ProfileId, ProbeOp>, SmallVec<[Effect; 2]>, SmallVec<[Diagnostic; 2]>);
 
@@ -79,7 +41,7 @@ pub type StepOutputParts =
 #[derive(Debug, Default)]
 pub struct StepOutput {
     pub(crate) watch_ops: SmallVec<[WatchOp; 2]>,
-    probe_ops: ProbeOps,
+    probe_ops: BTreeMap<ProfileId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
 }
@@ -97,8 +59,8 @@ impl StepOutput {
         &self.effects
     }
 
-    /// Record a [`ProbeOp`], replacing any prior op for the same owner (last-writer-wins — see
-    /// [`ProbeOps`]). The `probe_ops` analogue of [`Self::push_effect`].
+    /// Record `op` under its owner, in place of the owner's last: the map's one writer, so a key is
+    /// its op's owner. The `probe_ops` analogue of [`Self::push_effect`].
     ///
     /// The upsert silently swallows a `Cancel` when a `Probe` for the same owner lands in the same
     /// step — the anchor-loss wrapper cancels a mid-Verifying walk and emits the descent probe in
@@ -108,20 +70,19 @@ impl StepOutput {
     /// per-owner instead of displacing would need the Cancel preserved — revisit this map's semantics
     /// before changing that contract.
     pub(crate) fn push_probe_op(&mut self, op: ProbeOp) {
-        self.probe_ops.upsert(op);
+        self.probe_ops.insert(op.owner(), op);
     }
 
-    /// The emitted probe ops, owner-keyed with at most one per owner.
+    /// The reads the step sends and cancels, by their owner.
     #[must_use]
-    pub const fn probe_ops(&self) -> &ProbeOps {
+    pub const fn probe_ops(&self) -> &BTreeMap<ProfileId, ProbeOp> {
         &self.probe_ops
     }
 
-    /// Consume into the three streams a step hands on, owned: probe ops owner-keyed, effects in
-    /// emission order, diagnostics.
+    /// Consume into the three streams a step hands on.
     #[must_use]
     pub fn into_parts(self) -> StepOutputParts {
-        (self.probe_ops.0, self.effects, self.diagnostics)
+        (self.probe_ops, self.effects, self.diagnostics)
     }
 
     /// Seal the order-determined streams: `watch_ops` by [`WatchOp::resource`], `effects` by
@@ -195,35 +156,6 @@ mod tests {
         );
     }
 
-    /// [`ProbeOps`] iterates in [`ProfileId`] order *intrinsically* — the order is the map key,
-    /// established at insert, not by a sort. Push out of owner order and assert iteration order
-    /// *before* any `sort_for_emission`; the seal call then leaves it unchanged (it is a no-op for
-    /// `probe_ops`).
-    #[test]
-    fn probe_ops_iterate_in_owner_order_without_a_sort() {
-        let profile1 = key(1);
-        let profile2 = key(2);
-        let mut out = StepOutput::default();
-        out.push_probe_op(ProbeOp::Cancel { owner: profile2 });
-        out.push_probe_op(ProbeOp::Probe {
-            request: ProbeRequest::AnchorFile {
-                owner: profile1,
-                correlation: ProbeCorrelation::from(7),
-                target_path: Arc::from(std::path::Path::new("/y")),
-            },
-        });
-
-        let owners = |output: &StepOutput| -> Vec<ProfileId> {
-            output.probe_ops().iter().map(ProbeOp::owner).collect()
-        };
-        let expected = vec![profile1, profile2];
-        // Owner-ordered by construction, before any seal.
-        assert_eq!(owners(&out), expected);
-        out.sort_for_emission();
-        // `sort_for_emission` is a no-op for `probe_ops`.
-        assert_eq!(owners(&out), expected);
-    }
-
     /// Last-writer-wins per owner: a second op for an owner *replaces* the first, isomorphic to the
     /// sensor's `expected` map. This is what makes "at most one op per owner" structural — the
     /// violation is unrepresentable, not asserted-against.
@@ -241,15 +173,15 @@ mod tests {
         out.push_probe_op(ProbeOp::Cancel { owner: profile });
 
         assert_eq!(out.probe_ops().len(), 1);
-        let only = out.probe_ops().iter().next().expect("one op for p");
         assert!(
-            matches!(only, ProbeOp::Cancel { owner } if *owner == profile),
+            matches!(out.probe_ops().get(&profile), Some(ProbeOp::Cancel { .. })),
             "the later Cancel must replace the earlier Probe (last-writer-wins)",
         );
     }
 
-    /// Distinct owners are independent keys: both survive, in owner order. The map is owner-keyed,
-    /// not a single slot — the per-owner replace must not collapse different owners.
+    /// Distinct owners are independent keys: both survive, in owner order however they were pushed,
+    /// before any seal. The map is owner-keyed, not a single slot — the per-owner replace must not
+    /// collapse different owners.
     #[test]
     fn push_probe_op_keeps_distinct_owners() {
         let profile1 = key(1);
@@ -265,7 +197,7 @@ mod tests {
         });
 
         assert_eq!(out.probe_ops().len(), 2);
-        let owners: Vec<ProfileId> = out.probe_ops().iter().map(ProbeOp::owner).collect();
+        let owners: Vec<ProfileId> = out.probe_ops().values().map(ProbeOp::owner).collect();
         assert_eq!(owners, vec![profile1, profile2]);
     }
 

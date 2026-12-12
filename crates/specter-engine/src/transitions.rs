@@ -2296,7 +2296,7 @@ mod tests {
                         let probes_emitted = probe_requests(&out).count();
                         let cancels_emitted = out
                             .probe_ops()
-                            .iter()
+                            .values()
                             .filter(|op| matches!(op, ProbeOp::Cancel { .. }))
                             .count();
 

@@ -96,12 +96,12 @@ impl Harness {
             read.remove();
         }
         let out = self.engine.step(input, self.now, &mut self.watcher);
-        for op in out.probe_ops().iter() {
+        for (owner, op) in out.probe_ops() {
             match op {
                 ProbeOp::Probe { request } => {
-                    self.reads.insert(request.owner(), request.clone());
+                    self.reads.insert(*owner, request.clone());
                 }
-                ProbeOp::Cancel { owner } => {
+                ProbeOp::Cancel { .. } => {
                     self.reads.remove(owner);
                 }
             }
