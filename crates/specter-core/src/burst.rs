@@ -1401,14 +1401,13 @@ mod tests {
         StableReason, TimerKind, Window, WindowOpening, WindowTrigger, quiescence_verdict,
     };
     use crate::effect::Termination;
-    use crate::ids::CorrelationId;
+    use crate::ids::{CorrelationId, ResourceId};
     use crate::probe::ProbeSlot;
     use crate::prober::{ProofAuthority, ProofObligation};
     use crate::testkit::{
         awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, timer,
         unit_pre,
     };
-    use crate::tree::Tree;
     use smallvec::smallvec;
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1432,15 +1431,13 @@ mod tests {
     /// nothing once it is reached.
     #[test]
     fn timer_token_burst_deadline_lives_on_every_pre_fire_phase_until_reached() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
         let sent = Instant::now();
         for phase in [
             PreFirePhase::Batching { reach: Reach::Close, timer: timer(1) },
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::empty(),
-                target: resource,
+                target: ResourceId::default(),
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
                 sent,
@@ -1457,13 +1454,11 @@ mod tests {
     /// Settle on non-Batching pre-fire phases returns None — the field is structurally absent.
     #[test]
     fn timer_token_settle_is_none_on_verifying_or_draining() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
         for phase in [
             PreFirePhase::Verifying {
                 reach: Reach::Close,
                 slot: ProbeSlot::empty(),
-                target: resource,
+                target: ResourceId::default(),
                 covers: EntryNotes::default(),
                 obligation: ProofObligation::WholeSubtree,
                 sent: Instant::now(),

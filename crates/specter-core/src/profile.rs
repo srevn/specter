@@ -2017,8 +2017,7 @@ mod tests {
 
     #[test]
     fn new_profile_starts_idle() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(profile.state(), ProfileState::Idle));
         assert_eq!(profile.baseline(), &Baseline::Unset);
@@ -2033,8 +2032,7 @@ mod tests {
     /// flag is invariant for the Profile's lifetime — set once at construction from the events mask.
     #[test]
     fn new_profile_initialises_has_per_file_fds_false_for_empty_events() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         assert!(!profile.has_per_file_fds());
         assert_eq!(profile.events(), ClassSet::EMPTY);
@@ -2044,8 +2042,7 @@ mod tests {
     /// in-place edits surface as events through per-file FDs instead of waiting for a probe.
     #[test]
     fn new_profile_has_per_file_fds_when_content_in_events() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT, None);
         assert!(profile.has_per_file_fds());
         assert_eq!(profile.events(), ClassSet::CONTENT);
@@ -2055,8 +2052,7 @@ mod tests {
     /// per-file FDs for chmod / nlink signals).
     #[test]
     fn new_profile_has_per_file_fds_when_metadata_in_events() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA, None);
         assert!(profile.has_per_file_fds());
     }
@@ -2065,8 +2061,7 @@ mod tests {
     /// the parent dir's FD, not at per-file FDs.
     #[test]
     fn new_profile_has_per_file_fds_false_for_structure_only() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::STRUCTURE, None);
         assert!(!profile.has_per_file_fds());
     }
@@ -2076,8 +2071,7 @@ mod tests {
     /// Profile under the identical masks — is pinned by [`unannounced_dispatches_on_scan_shape`].)
     #[test]
     fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let unannounced =
             |events| make_profile(resource, scan(), MAX_SETTLE, events, None).unannounced();
 
@@ -2104,8 +2098,7 @@ mod tests {
     /// for the set.
     #[test]
     fn unannounced_dispatches_on_scan_shape() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
         let chain = Profile::new(resource, ProfileIdentity::discovery(Arc::new(pattern)), None);
         assert_eq!(
@@ -2117,8 +2110,7 @@ mod tests {
 
     #[test]
     fn config_hash_matches_its_identity() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let identity = ProfileIdentity::new(scan(), MAX_SETTLE, NO_EVENTS);
         let expected = identity.config_hash();
         let profile = Profile::new(resource, identity, None);
@@ -2128,8 +2120,7 @@ mod tests {
     /// Different `events` mask produces different `config_hash` (partition-by-mask).
     #[test]
     fn config_hash_partitions_by_events() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let content_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT, None);
         let metadata_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA, None);
         assert_ne!(content_profile.config_hash(), metadata_profile.config_hash());
@@ -2316,8 +2307,7 @@ mod tests {
     /// rebase.
     #[test]
     fn a_first_view_is_the_baseline() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         let first = listing([("a", file(1, 10))]);
         profile.install_view_dir(Arc::clone(&first));
@@ -2366,8 +2356,7 @@ mod tests {
                 BTreeMap::from_iter([(CompactString::new("f"), f), (CompactString::new("g"), g)]),
             ))
         };
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let base = Path::new("/anchor");
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.install_view_dir(listing(leaf(1, 10), leaf(1, 11)));
@@ -2396,8 +2385,7 @@ mod tests {
         let leaf = |size| {
             LeafEntry::synthetic(EntryKind::File, size, UNIX_EPOCH, FsIdentity::synthetic(10, 0))
         };
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let base = Path::new("/anchor");
         let mut profile =
             make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
@@ -2454,8 +2442,7 @@ mod tests {
 
     #[test]
     fn install_view_dir_classifies_and_sets_view() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         assert_eq!(profile.kind(), None, "fresh Profile is unclassified");
         assert!(!profile.has_view());
@@ -2473,8 +2460,7 @@ mod tests {
 
     #[test]
     fn install_view_file_classifies_and_sets_view() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         profile.install_view_file(empty_leaf_entry());
@@ -2491,8 +2477,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "install_view_dir: kind mismatch")]
     fn install_view_dir_panics_on_file_kinded_profile_in_debug() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.install_view_file(empty_leaf_entry());
         // Boundary-bypass: a future caller skips the certifier's inline kind guard; the graft's
@@ -2504,8 +2489,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "install_view_file: kind mismatch")]
     fn install_view_file_panics_on_dir_kinded_profile_in_debug() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.install_view_dir(empty_dir_snapshot());
         profile.install_view_file(empty_leaf_entry());
@@ -2520,8 +2504,7 @@ mod tests {
     /// order regardless of insertion order.
     #[test]
     fn profile_new_projects_exclude_strings_in_canonical_order() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let scan = SubtreeScan::builder()
             .exclude(glob("z"))
             .exclude(glob("a"))
@@ -2540,8 +2523,7 @@ mod tests {
     /// — pin so consumers can rely on the projection always being populated.
     #[test]
     fn profile_new_exclude_strings_empty_for_no_excludes() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         assert!(profile.exclude_strings().is_empty());
     }
@@ -2551,8 +2533,7 @@ mod tests {
     /// `bytes-per-Arc` cost is constant regardless of Sub fanout.
     #[test]
     fn profile_exclude_strings_arc_shared_across_siblings() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let scan = SubtreeScan::builder()
             .exclude(glob("*.tmp"))
             .exclude(glob("*.bak"))
@@ -2632,8 +2613,7 @@ mod tests {
     /// `is_draining` is true exactly on `Active(PreFire(Draining), _)`.
     #[test]
     fn is_draining_is_true_only_on_active_pre_fire_draining() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
 
         // Active PreFire Draining — true.
         let draining = ProfileState::Active(
@@ -2700,8 +2680,7 @@ mod tests {
     /// fold and a pattern's; a Profile at rest holds no one.
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let pattern = Arc::new(PatternSpec::parse("/srv/*/log").expect("test pattern parses"));
         let subtree = || make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         let chain =
@@ -2752,8 +2731,7 @@ mod tests {
     /// `descent_state` borrows the inner state in `Pending`, returns `None` for every other variant.
     #[test]
     fn descent_state_returns_some_only_on_pending() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let descent = DescentState::new(
             resource,
             DescentRemaining::from(CompactString::from("a")),
@@ -2780,8 +2758,7 @@ mod tests {
     /// `descent_state_mut` lets a caller advance the descent in place when the state is `Pending`.
     #[test]
     fn descent_state_mut_lets_caller_advance_pending() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut state = ProfileState::Pending(DescentState::new(
             resource,
             DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
@@ -2810,8 +2787,7 @@ mod tests {
     /// it. Both are total over the state space — Idle and Active carry no descent slot.
     #[test]
     fn probe_correlation_and_take_probe_track_pending_slot() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let correlation = ProbeCorrelation::from(42);
 
         let armed = || {
@@ -2889,8 +2865,7 @@ mod tests {
     #[test]
     fn note_effect_completion_delegates_through_profile() {
         let correlation = CorrelationId::from;
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
@@ -2922,8 +2897,7 @@ mod tests {
     /// covers the terminal routing; this pins the cat-(b) cascade's own contract.
     #[test]
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile =
             make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         let at = |path: &str| -> Arc<Path> { Arc::from(Path::new(path)) };
@@ -3008,8 +2982,7 @@ mod tests {
     /// the empty take is absorbed as a no-op.
     #[test]
     fn park_burst_evidence_on_non_active_state_parks_nothing() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.park_burst_evidence();
         assert!(profile.take_standing_obligation().is_empty(), "Idle parks nothing");
@@ -3026,8 +2999,7 @@ mod tests {
     /// it.
     #[test]
     fn latch_fold_cascade_reaches_only_active_pre_fire() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
 
         // Active(PreFire): latch flips the read.
         let mut pre_fire = ProfileState::Active(
@@ -3063,8 +3035,7 @@ mod tests {
     /// AND expiry).
     #[test]
     fn arm_absorb_sets_window_and_retro_latches_active_pre_fire() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let base = std::time::Instant::now();
 
         // (i) Active(PreFire): window set AND in-flight burst retro-latched.
@@ -3103,8 +3074,7 @@ mod tests {
     /// bump; an unarmed (`None`) window stays `None` while the count still advances.
     #[test]
     fn note_absorb_fold_bumps_count_and_consumes_only_consume_on_first() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let base = std::time::Instant::now();
 
         // ConsumeOnFirst: count bumps, window retires.
@@ -3136,8 +3106,7 @@ mod tests {
     /// else: a cold read's pin asked nothing.
     #[test]
     fn note_suppressed_counts_only_a_burst_asked_for_quiet() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.transition_state(active_pre_fire());
         profile.note_suppressed();
@@ -3158,8 +3127,7 @@ mod tests {
     /// clears the window).
     #[test]
     fn is_absorb_window_live_gates_on_expiry() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let base = std::time::Instant::now();
 
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
@@ -3179,8 +3147,7 @@ mod tests {
     /// `Some` for the projection surface, while the live gate reads `false`.
     #[test]
     fn absorb_window_does_not_live_gate() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let now = std::time::Instant::now();
         let past = now.checked_sub(SETTLE).expect("monotonic clock past origin");
 
@@ -3199,8 +3166,7 @@ mod tests {
 
     #[test]
     fn profile_new_threads_kind_param() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let classified =
             make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
         assert_eq!(classified.kind(), Some(ResourceKind::Dir));
@@ -3210,8 +3176,7 @@ mod tests {
 
     #[test]
     fn read_accessors_project_the_sum() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         // Fresh: Unclassified — every anchor projection empty.
@@ -3239,8 +3204,7 @@ mod tests {
 
     #[test]
     fn transition_state_replaces_and_returns_prior() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         let prior = profile.transition_state(pending(resource));
@@ -3320,8 +3284,7 @@ mod tests {
     /// takes the name again: the return is measured against it, and a view over it is no first read.
     #[test]
     fn the_baseline_outlives_the_anchors_loss() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         let held = listing([("a", file(1, 10))]);
         profile.install_view_dir(Arc::clone(&held));
@@ -3349,8 +3312,7 @@ mod tests {
 
     #[test]
     fn materialize_anchor_classifies_from_pending() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.transition_state(pending(resource));
 
@@ -3371,8 +3333,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "state must be Pending")]
     fn materialize_anchor_panics_when_not_pending() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         // Fresh Profile is Idle, not Pending — precondition breach.
         profile.materialize_anchor(ResourceKind::Dir);
@@ -3382,8 +3343,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "anchor_claim must be None")]
     fn materialize_anchor_panics_when_claim_held() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.transition_state(pending(resource));
         profile.install_anchor_claim_held();
@@ -3394,8 +3354,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "anchor must be Unclassified")]
     fn materialize_anchor_panics_when_already_classified() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.transition_state(pending(resource));
         profile.anchor = AnchorClassification::Dir { view: None };
@@ -3404,8 +3363,7 @@ mod tests {
 
     #[test]
     fn anchor_claim_setters_are_idempotent() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         profile.install_anchor_claim_held();
@@ -3421,8 +3379,7 @@ mod tests {
 
     #[test]
     fn pre_fire_burst_mut_some_only_on_pre_fire_and_mutation_persists() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         assert!(profile.pre_fire_burst_mut().is_none(), "Idle has no pre-fire");
@@ -3443,8 +3400,7 @@ mod tests {
 
     #[test]
     fn post_fire_burst_mut_some_only_on_post_fire_and_mutation_persists() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         assert!(profile.post_fire_burst_mut().is_none(), "Idle has no post-fire");
@@ -3463,8 +3419,7 @@ mod tests {
 
     #[test]
     fn delegators_route_to_profile_state() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut first = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         // descent_state_mut: Some only on Pending; advancing persists.
@@ -3516,8 +3471,7 @@ mod tests {
 
     #[test]
     fn take_view_takes_leaves_the_baseline_and_is_idempotent() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut classified = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         classified.install_view_dir(empty_dir_snapshot());
         let baseline = classified.baseline().clone();
@@ -3598,8 +3552,7 @@ mod tests {
         }
 
         let mut master = XorShift64(0x5EED_F00D_D1CE_C0DE);
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
 
         for _ in 0..16 {
             let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
@@ -3684,8 +3637,7 @@ mod tests {
     /// `Some(File)` ⇒ a classified anchor with no view.
     #[test]
     fn profile_new_projects_kind_to_initial_state() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
 
         let unclassified = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         assert!(matches!(unclassified.anchor, AnchorClassification::Unclassified));
@@ -3711,8 +3663,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "Resource::kind() yields Unknown→None")]
     fn profile_new_unknown_kind_is_defensively_dead() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let _ = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
     }
 
@@ -3722,8 +3673,7 @@ mod tests {
     /// assert).
     #[test]
     fn anchor_coherent_is_silent_on_reachable_shapes() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
         profile.debug_assert_anchor_coherent(); // Idle + Unclassified
@@ -3740,8 +3690,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "Pending Profile must be Unclassified")]
     fn anchor_coherent_trips_on_classified_pending() {
-        let mut tree = Tree::new();
-        let resource = tree.ensure_root();
+        let resource = ResourceId::default();
         let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
         profile.transition_state(pending(resource));
         profile.anchor = AnchorClassification::Dir { view: None };
