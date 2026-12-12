@@ -77,7 +77,7 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
 #[test]
 fn pending_path_event_racing_inflight_probe_repays_and_fires() {
     let mut harness = Harness::new(["/watch/"]);
-    harness.step(Input::AttachSub(request("pending", "/watch/app.log", DEFAULT_EVENTS)));
+    harness.want(request("pending", "/watch/app.log", DEFAULT_EVENTS));
     // `/` lists `watch`: the descent's look at `/watch` in flight.
     harness.read("pending");
     let look = harness.request("pending").clone();
@@ -105,7 +105,7 @@ fn pending_path_event_racing_inflight_probe_repays_and_fires() {
 #[test]
 fn sibling_churn_during_attach_descent_pins_silently() {
     let mut harness = Harness::new(["/watch/a/b/"]);
-    harness.step(Input::AttachSub(request("churn", "/watch/a/b", DEFAULT_EVENTS)));
+    harness.want(request("churn", "/watch/a/b", DEFAULT_EVENTS));
     // `/` lists `watch`: the descent's look at `/watch` in flight.
     harness.read("churn");
     let look = harness.request("churn").correlation();
@@ -145,7 +145,7 @@ fn sibling_churn_during_attach_descent_pins_silently() {
 #[test]
 fn prefix_vanished_rewind_then_recompletion_fires() {
     let mut harness = Harness::new(["/watch/a/"]);
-    harness.step(Input::AttachSub(request("vanish", "/watch/a/b", DEFAULT_EVENTS)));
+    harness.want(request("vanish", "/watch/a/b", DEFAULT_EVENTS));
     // `/` lists `watch`, and `/watch` lists `a`: the descent's look at `/watch/a` in flight.
     harness.read("vanish");
     harness.read("vanish");
@@ -177,7 +177,7 @@ fn prefix_vanished_rewind_then_recompletion_fires() {
 #[test]
 fn pending_path_failed_probe_retains_state() {
     let mut harness = Harness::new(["/var/"]);
-    harness.step(Input::AttachSub(request("watch", "/var/missing", NO_EVENTS)));
+    harness.want(request("watch", "/var/missing", NO_EVENTS));
     // `/` lists `var`: the descent's look at `/var` in flight.
     harness.read("watch");
 
@@ -201,7 +201,7 @@ fn pending_path_failed_probe_retains_state() {
 #[test]
 fn pending_path_event_at_prefix_emits_fresh_probe() {
     let mut harness = Harness::new(["/var/"]);
-    harness.step(Input::AttachSub(request("watch", "/var/missing", NO_EVENTS)));
+    harness.want(request("watch", "/var/missing", NO_EVENTS));
     // `/` lists `var`: the descent's look at `/var` in flight.
     harness.read("watch");
     let waiting = harness.read("watch");
@@ -291,7 +291,7 @@ fn a_middle_segment_made_as_a_file_holds_the_descent_at_its_prefix() {
 fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
     for kind in [UnwatchableKind::Symlink, UnwatchableKind::Special] {
         let mut harness = Harness::new(["/foo/"]);
-        harness.step(Input::AttachSub(request("guard", "/foo/bar", NO_EVENTS)));
+        harness.want(request("guard", "/foo/bar", NO_EVENTS));
         // `/` lists `foo`: the descent's look at `/foo` in flight.
         harness.read("guard");
         let found = if kind == UnwatchableKind::Symlink {
@@ -354,7 +354,7 @@ fn an_attach_at_or_through_a_listed_symlink_descends_from_its_parent() {
 
     for (anchor, said) in [("/w/l", Some(UnwatchableKind::Symlink)), ("/w/l/x", None)] {
         let asked = harness.watcher().asks().len();
-        harness.step(Input::AttachSub(request(anchor, anchor, NO_EVENTS)));
+        harness.want(request(anchor, anchor, NO_EVENTS));
         assert_eq!(harness.watcher().asks().len(), asked, "{anchor}: no watch asked");
 
         let look = harness.read(anchor);
@@ -376,7 +376,7 @@ fn an_attach_at_or_through_a_listed_symlink_descends_from_its_parent() {
 #[test]
 fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
     let mut harness = Harness::new(["/foo/"]);
-    harness.step(Input::AttachSub(request("guard", "/foo/bar", NO_EVENTS)));
+    harness.want(request("guard", "/foo/bar", NO_EVENTS));
     // `/` lists `foo`: the descent's look at `/foo` in flight.
     harness.read("guard");
     let at_foo = harness.request("guard").correlation();
@@ -419,7 +419,7 @@ fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
 #[test]
 fn a_descent_whose_prefix_holds_nothing_looks_from_its_parent() {
     let mut harness = Harness::new(["/w/"]);
-    harness.step(Input::AttachSub(request("a", "/w/a", DEFAULT_EVENTS)));
+    harness.want(request("a", "/w/a", DEFAULT_EVENTS));
     // The descent's look at `/`, answered with `w` there, as it stood before its removal.
     let found = harness.disk().probe(harness.request("a"));
     harness.disk_mut().remove("/w");
@@ -443,7 +443,7 @@ fn a_descent_whose_prefix_holds_nothing_looks_from_its_parent() {
 fn descent_failed_with_latched_signal_reprobes_exactly_once() {
     let denied = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
     let mut harness = Harness::new(["/foo/"]);
-    harness.step(Input::AttachSub(request("guard", "/foo/bar", NO_EVENTS)));
+    harness.want(request("guard", "/foo/bar", NO_EVENTS));
     // `/` lists `foo`: the descent's look at `/foo` in flight.
     harness.read("guard");
     let first = harness.request("guard").correlation();
@@ -466,7 +466,7 @@ fn descent_failed_with_latched_signal_reprobes_exactly_once() {
 #[test]
 fn descent_advance_with_latched_signal_does_not_spuriously_reprobe() {
     let mut harness = Harness::new(["/foo/bar/"]);
-    harness.step(Input::AttachSub(request("guard", "/foo/bar/baz", NO_EVENTS)));
+    harness.want(request("guard", "/foo/bar/baz", NO_EVENTS));
     // `/` lists `foo`: the descent's look at `/foo` in flight.
     harness.read("guard");
     harness.disk_mut().create("/foo/other");

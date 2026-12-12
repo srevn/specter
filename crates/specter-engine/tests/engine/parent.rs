@@ -3,7 +3,6 @@
 //! reaches no watch; one watch for every watch under it.
 
 use specter_core::{ClassSet, Diagnostic, FsEvent, StateLabel};
-use specter_engine::Input;
 use specter_engine::testkit::{Harness, NO_EVENTS, anchor_request};
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
@@ -19,7 +18,7 @@ fn a_watch_watches_its_anchors_parent_until_it_detaches() {
     assert_eq!(watcher.held(), ["/p", "/p/src"]);
     assert_eq!(watcher.watched("/p"), Some(ClassSet::STRUCTURE), "the parent's listing");
 
-    harness.step(Input::DetachSub(harness.watch("watch").id()));
+    harness.unwant("watch");
 
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
@@ -74,11 +73,11 @@ fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
     }
     let asked = harness.watcher().asks().len();
 
-    harness.step(Input::DetachSub(harness.watch("a").id()));
+    harness.unwant("a");
     assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE), "b's parent still");
     assert_eq!(harness.watcher().asks().len(), asked, "and asked nothing again");
 
-    harness.step(Input::DetachSub(harness.watch("b").id()));
+    harness.unwant("b");
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -93,7 +92,7 @@ fn a_parents_own_watch_narrows_back_when_the_watch_under_it_detaches() {
     }
     assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE));
 
-    harness.step(Input::DetachSub(harness.watch("inner").id()));
+    harness.unwant("inner");
 
     assert_eq!(harness.watcher().watched("/p"), Some(NO_EVENTS), "the outer watch's own mask");
 }

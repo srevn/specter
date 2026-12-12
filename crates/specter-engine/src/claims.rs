@@ -486,7 +486,7 @@ mod tests {
     #[should_panic(expected = "ProbeSlot dropped while armed")]
     fn release_descent_prefix_claim_without_cancel_trips_probeslot_drop() {
         let mut harness = Harness::new(["/foo/"]);
-        harness.step(Input::AttachSub(anchor_request("guard", "/foo/bar")));
+        harness.want(anchor_request("guard", "/foo/bar"));
         // `/` lists `foo`: the descent's look at `/foo` in flight.
         harness.read("guard");
         let profile = harness.watch("guard").profile();

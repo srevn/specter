@@ -22,7 +22,7 @@ use std::time::Duration;
 #[test]
 fn an_anchor_whose_watch_finds_nothing_is_lost_before_its_seed_reads() {
     let mut harness = Harness::new(["/w/"]);
-    harness.step(Input::AttachSub(request("w", "/w", DEFAULT_EVENTS)));
+    harness.want(request("w", "/w", DEFAULT_EVENTS));
     let found = harness.disk().probe(harness.request("w"));
     harness.disk_mut().remove("/w");
 

@@ -123,7 +123,7 @@ fn a_rounds_asks_are_put_in_slot_order() {
     harness.read("c");
     harness.attach(request("a", "/q/a/x"));
     harness.attach(request("b", "/r/b/y"));
-    harness.step(Input::DetachSub(harness.watch("c").id()));
+    harness.unwant("c");
     harness.disk_mut().remove("/q/a");
     harness.disk_mut().remove("/r/b");
     let asked = harness.watcher().asks().len();

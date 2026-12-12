@@ -6,7 +6,6 @@ use specter_core::{
     ClassSet, Diagnostic, FsEvent, ReapTrigger, StateLabel, SubAttachRequest, SubParameters,
     WatchState,
 };
-use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use std::time::Duration;
 
@@ -31,10 +30,8 @@ fn watches_sharing_a_profile_are_counted_and_the_last_detach_reaps_it() {
     }
     assert_eq!(watch_count(&harness), 3, "B and C join A's Profile");
 
-    let detach = |harness: &mut Harness, name: &str| {
-        let out = harness.step(Input::DetachSub(harness.watch(name).id()));
-        out.diagnostics.contains(&reaped)
-    };
+    let detach =
+        |harness: &mut Harness, name: &str| harness.unwant(name).diagnostics.contains(&reaped);
     assert!(!detach(&mut harness, "B"));
     assert_eq!(watch_count(&harness), 2, "the count is the live set's, not a mirror's");
     attach(&mut harness, "D");
@@ -60,12 +57,12 @@ fn a_watch_joining_a_burst_its_last_watch_left_revives_its_profile() {
     let mut harness = Harness::new(["/anchor/"]);
     harness.attach(settling("A", SETTLE / 2));
     let profile = harness.watch("A").profile();
-    harness.step(Input::DetachSub(harness.watch("A").id()));
+    harness.unwant("A");
     assert!(harness.engine().watch("A").is_none());
     assert_eq!(harness.engine().active_profile_count(), 1, "its burst outlives it");
     let asked = harness.watcher().asks().len();
 
-    let joined = harness.step(Input::AttachSub(settling("B", SETTLE * 2)));
+    let joined = harness.want(settling("B", SETTLE * 2));
 
     assert_eq!(harness.watch("B").profile(), profile, "B takes A's Profile back");
     let revived = Diagnostic::ReapPendingCancelled { profile };

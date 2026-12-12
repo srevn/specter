@@ -141,7 +141,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     harness.read("a");
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "p holds a, through b");
 
-    harness.step(Input::DetachSub(harness.watch("b").id()));
+    harness.unwant("b");
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "b's removal releases nothing");
 
     let fired = harness.read("p");

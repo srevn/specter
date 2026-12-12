@@ -674,7 +674,7 @@ mod tests {
         harness.attach(anchor_request("parked", "/q/a"));
         assert_eq!(harness.watch("parked").label(), StateLabel::Parked);
         // The park's descent kinded `/q`: the asker's begins there, its look in flight.
-        harness.step(Input::AttachSub(anchor_request("asker", "/q/b/c")));
+        harness.want(anchor_request("asker", "/q/b/c"));
         let (parked, asker) = (harness.watch("parked").profile(), harness.watch("asker").profile());
         let now = harness.now();
         let mut engine = harness.into_engine();
@@ -807,10 +807,8 @@ mod tests {
         #[test]
         fn a_refused_anchors_walk_never_leaves() {
             let mut harness = Harness::new(["/w/a/"]);
-            harness.step(Input::AttachSub(SubAttachRequest {
-                events: DEFAULT_EVENTS,
-                ..anchor_request("a", "/w/a")
-            }));
+            harness
+                .want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", "/w/a") });
             // `/` lists `w`: the descent's look at `/w` in flight.
             harness.read("a");
             harness.refuse_next("/w/a", PRESSURE);

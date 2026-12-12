@@ -1616,10 +1616,10 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "walker contract violated")]
     fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
-        let mut engine = Engine::new();
-        let now = Instant::now();
-        let _ = engine.dispatch(Input::AttachSub(anchor_request("guard", "/foo/bar")), now);
-        let profile = engine.watch("guard").expect("attached").profile();
+        let mut harness = Harness::new([]);
+        harness.want(anchor_request("guard", "/foo/bar"));
+        let (profile, now) = (harness.watch("guard").profile(), harness.now());
+        let mut engine = harness.into_engine();
         assert!(
             matches!(
                 engine.profiles.get(profile).map(crate::model::Profile::state),
@@ -1877,13 +1877,13 @@ mod tests {
     /// reap left to the burst's end.
     #[test]
     fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
-        let harness = seeding();
-        let (profile, sub) = (harness.watch("test-sub").profile(), harness.watch("test-sub").id());
+        let mut harness = seeding();
+        let profile = harness.watch("test-sub").profile();
+        harness.unwant("test-sub");
         let mut engine = harness.into_engine();
         let walk = engine
             .probe_correlation(profile)
             .expect("fixture: a Seed's walk is in flight from its birth");
-        let _ = engine.dispatch(Input::DetachSub(sub), Instant::now());
         assert!(
             matches!(
                 engine.profiles.get(profile).unwrap().state().burst_finish(),
@@ -1923,11 +1923,10 @@ mod tests {
             harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
         }
         let profile = harness.watch("fast").profile();
-        let (fast, slow) = (harness.watch("fast").id(), harness.watch("slow").id());
+        let resource = harness.engine().profiles.get(profile).expect("attached").resource();
+        harness.unwant("slow");
+        harness.unwant("fast");
         let mut engine = harness.into_engine();
-        let resource = engine.profiles.get(profile).expect("attached").resource();
-        let _ = engine.dispatch(Input::DetachSub(slow), Instant::now());
-        let _ = engine.dispatch(Input::DetachSub(fast), Instant::now());
         assert_eq!(
             engine.profiles.get(profile).unwrap().state().burst_finish(),
             Some(BurstFinish::Reap { settle: Duration::from_millis(50) }),

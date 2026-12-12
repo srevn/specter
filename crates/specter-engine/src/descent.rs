@@ -731,7 +731,6 @@ mod tests {
     //! for a number no Profile holds.
 
     use crate::Engine;
-    use crate::input::Input;
     use crate::model::{Profile, Resource};
     use crate::testkit::{Harness, anchor_request};
     use specter_core::{ProfileId, ResourceKind};
@@ -741,7 +740,7 @@ mod tests {
     #[test]
     fn descent_materialization_caches_profile_kind() {
         let mut harness = Harness::new(["/foo/bar"]);
-        harness.step(Input::AttachSub(anchor_request("guard", "/foo/bar")));
+        harness.want(anchor_request("guard", "/foo/bar"));
         // `/` lists `foo`: the descent's look at `/foo` in flight.
         harness.read("guard");
         let profile = harness.watch("guard").profile();

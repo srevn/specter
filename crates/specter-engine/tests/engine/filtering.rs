@@ -26,7 +26,7 @@ fn detached_mid_read() -> (Harness, ProbeRequest) {
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("build");
     let read = harness.request("build").clone();
-    harness.step(Input::DetachSub(harness.watch("build").id()));
+    harness.unwant("build");
     (harness, read)
 }
 
@@ -268,7 +268,7 @@ fn seed_vanished_then_recovery_then_detach_lets_every_watch_go() {
     assert_eq!(harness.watch("watch").state(harness.now()), looking);
     assert!(harness.watch("watch").is_probing(), "the entry's own look follows the one it missed");
     let profile = harness.watch("watch").profile();
-    let detach = harness.step(Input::DetachSub(harness.watch("watch").id()));
+    let detach = harness.unwant("watch");
 
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
@@ -333,7 +333,7 @@ fn anchor_removed_after_detach_reaps_and_lets_every_watch_go() {
     let profile = harness.watch("build").profile();
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.step(Input::DetachSub(harness.watch("build").id()));
+    harness.unwant("build");
     harness.advance(SETTLE);
     harness.disk_mut().remove("/src");
 
@@ -359,7 +359,7 @@ fn anchor_removed_reaps_the_detached_profile_and_the_other_descends() {
     let p = harness.watch("P").profile();
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.step(Input::DetachSub(harness.watch("P").id()));
+    harness.unwant("P");
     harness.advance_to_read("Q");
     harness.disk_mut().remove("/src");
 
@@ -382,7 +382,7 @@ fn idle_detach_reaps_and_lets_every_watch_go() {
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a.rs", "/src/subdir"]);
     let profile = harness.watch("build").profile();
 
-    let detach = harness.step(Input::DetachSub(harness.watch("build").id()));
+    let detach = harness.unwant("build");
 
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
@@ -427,7 +427,7 @@ fn one_profiles_reap_leaves_the_other_its_watches() {
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("P");
     let read = harness.request("P").clone();
-    harness.step(Input::DetachSub(harness.watch("P").id()));
+    harness.unwant("P");
     harness.disk_mut().remove("/src");
     let asked = harness.watcher().asks().len();
 

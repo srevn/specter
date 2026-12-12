@@ -109,19 +109,26 @@ impl Harness {
         out
     }
 
-    /// `request` attached, and its descent read from the disk a segment at a time: it stops where
-    /// the anchor is found, its Seed's read in flight, where the disk lacks a segment, or at a
-    /// refusal. Panics where the request does not attach, naming the step's lines, and where a look
-    /// goes no deeper than the one before it: over a disk that stands still each finds its segment,
-    /// the anchor or nothing, so a look again at a depth already read is the engine's fault, where
-    /// it would read in a loop.
+    /// `request` attached, and nothing read: a read it sends, its descent's look or its Seed's, waits
+    /// in flight for the test.
+    pub fn want(&mut self, request: SubAttachRequest) -> StepOutput {
+        self.step(Input::AttachSub(request))
+    }
+
+    /// The watch `watch`, one a request made, detached. Panics where no watch is named `watch`.
+    pub fn unwant(&mut self, watch: &str) -> StepOutput {
+        self.step(Input::DetachSub(self.watch(watch).id()))
+    }
+
+    /// `request` attached ([`Self::want`]), and its descent read from the disk a segment at a time:
+    /// it stops where the anchor is found, its Seed's read in flight, where the disk lacks a segment,
+    /// or at a refusal. Panics where a look goes no deeper than the one before it: over a disk that
+    /// stands still each finds its segment, the anchor or nothing, so a look again at a depth already
+    /// read is the engine's fault, where it would read in a loop.
     pub fn attach(&mut self, request: SubAttachRequest) {
         let name = request.name.clone();
-        let out = self.step(Input::AttachSub(request));
-        let Some(watch) = self.engine.watch(&name) else {
-            panic!("{name} did not attach: {:?}", out.diagnostics);
-        };
-        let owner = watch.profile();
+        self.want(request);
+        let owner = self.watch(&name).profile();
         let mut deepest = 0;
         while let Some(ProbeRequest::Descent { target_path, .. }) = self.reads.get(&owner) {
             let depth = target_path.components().count();

@@ -203,7 +203,7 @@ fn identically_driven_engines_mint_identically() {
 #[test]
 fn a_pattern_under_the_root_watches_no_parent() {
     let mut harness = Harness::new(["/x/"]);
-    harness.step(Input::AttachSub(discovery_request("disc", "/*")));
+    harness.want(discovery_request("disc", "/*"));
     assert_eq!(harness.watch("disc").label(), StateLabel::Verifying, "its Seed reads at once");
     assert_eq!(harness.watcher().asks(), ["/"], "its anchor's watch alone");
 
@@ -220,7 +220,7 @@ fn a_pattern_under_the_root_watches_no_parent() {
 #[test]
 fn a_prefix_found_at_once_enumerates_cold() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.step(Input::AttachSub(discovery_request("disc", "/data/*")));
+    harness.want(discovery_request("disc", "/data/*"));
     // `/` lists `data`: the look in flight.
     harness.disk_mut().create("/other/");
     harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -756,7 +756,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     harness.attach(SubAttachRequest { scan: one_level, ..discovery_request("beta", "/data/*") });
     let alpha_tree = harness.watch("alpha@/data/a").profile();
-    let detach = harness.step(Input::DetachSub(harness.watch("alpha").id()));
+    let detach = harness.unwant("alpha");
     let reaped = Diagnostic::ProfileReaped { profile: alpha_tree, via: ReapTrigger::Immediate };
     assert!(
         detach.diagnostics.contains(&reaped),
@@ -800,7 +800,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
         minted_by: Some(disc1),
     };
 
-    let out = harness.step(Input::DetachSub(disc1));
+    let out = harness.unwant("disc1");
 
     assert_eq!(
         detached(&out),
@@ -1401,7 +1401,7 @@ fn descent_vanish_preserves_co_resident_discovery_watch() {
     let mut harness = Harness::new(["/data/"]);
     harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
-    harness.step(Input::AttachSub(anchor_request("deep", "/data/missing/deep")));
+    harness.want(anchor_request("deep", "/data/missing/deep"));
     // Its descent starts at the dynamic watch's anchor, the deepest of its path the engine holds.
     let looking =
         WatchState::Pending { awaits: "missing".into(), under: path("/data"), unwatchable: None };

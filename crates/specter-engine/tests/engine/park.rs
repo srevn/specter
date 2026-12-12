@@ -128,7 +128,7 @@ fn attach_join_onto_parked_profile_rearms_recovery() {
     harness.attach(request("A", "/watch/foo/bar"));
     assert_eq!(harness.watch("A").state(harness.now()), WatchState::Parked { resumes_at: None });
 
-    harness.step(Input::AttachSub(request("B", "/watch/foo/bar")));
+    harness.want(request("B", "/watch/foo/bar"));
 
     assert_eq!(harness.watch("B").profile(), harness.watch("A").profile(), "B joins A's tree");
     let looking =
@@ -166,7 +166,7 @@ fn reattach_over_never_observed_path_classifies_pending() {
 fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
     let mut harness = Harness::new(["/watch/"]);
-    harness.step(Input::AttachSub(request("A", "/watch/foo")));
+    harness.want(request("A", "/watch/foo"));
     // `/` lists `watch`: the descent's look at `/watch` in flight.
     harness.read("A");
 
@@ -188,7 +188,7 @@ fn signal_bearing_pressure_repay_failure_eventually_reprobes() {
 fn descent_signal_bearing_pressure_failure_retries_then_exhausts() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
     let mut harness = Harness::new(["/watch/"]);
-    harness.step(Input::AttachSub(request("A", "/watch/foo")));
+    harness.want(request("A", "/watch/foo"));
     // `/` lists `watch`: the descent's look at `/watch` in flight.
     harness.read("A");
     harness.disk_mut().create("/watch/other");
@@ -289,7 +289,7 @@ fn parked_rejoin_rearms_recovery_for_channel_bearing_park() {
     let parked = WatchState::Parked { resumes_at: Some(path("/watch")) };
     assert_eq!(harness.watch("A").state(harness.now()), parked);
 
-    harness.step(Input::AttachSub(request("B", "/watch/src")));
+    harness.want(request("B", "/watch/src"));
 
     assert_eq!(harness.watch("B").profile(), harness.watch("A").profile(), "B joins the park");
     let looking =
@@ -329,7 +329,7 @@ fn overflow_on_channel_less_park_descends_once_and_rejection_reparks() {
 #[test]
 fn park_narrates_once_and_its_detach_reaps_it() {
     let mut harness = Harness::new(["/watch/"]);
-    harness.step(Input::AttachSub(request("A", "/watch/foo")));
+    harness.want(request("A", "/watch/foo"));
     let profile = harness.watch("A").profile();
     harness.refuse_next("/watch", PRESSURE);
 
@@ -343,7 +343,7 @@ fn park_narrates_once_and_its_detach_reaps_it() {
         .collect();
     assert_eq!(parks, [&Diagnostic::ProfileParked { profile, recovery: None }], "said once");
     assert_eq!(harness.watch("A").label(), StateLabel::Parked);
-    let detach = harness.step(Input::DetachSub(harness.watch("A").id()));
+    let detach = harness.unwant("A");
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
     assert!(harness.engine().watch("A").is_none(), "reaped");

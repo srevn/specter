@@ -588,7 +588,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
 
-    harness.step(Input::DetachSub(sub));
+    harness.unwant("test");
     assert!(harness.engine().watch("test").is_none(), "detached");
     assert_eq!(harness.engine().active_profile_count(), 1, "its Profile awaits the run");
     harness.disk_mut().write("/src/a.rs", 1);
@@ -627,10 +627,10 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 #[test]
 fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
     let mut harness = rebasing();
-    let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
+    let profile = harness.watch("test").profile();
     let rebase = harness.request("test").clone();
 
-    harness.step(Input::DetachSub(sub));
+    harness.unwant("test");
     assert!(harness.engine().watch("test").is_none(), "detached");
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));

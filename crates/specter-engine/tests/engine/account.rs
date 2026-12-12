@@ -143,7 +143,7 @@ fn a_resting_burst_says_when_its_read_is_sent() {
 fn a_pending_watch_says_what_it_waits_for() {
     let mut harness = Harness::new([]);
     harness.disk_mut().symlink("/w");
-    harness.step(Input::AttachSub(request(Duration::from_millis(200))));
+    harness.want(request(Duration::from_millis(200)));
     let pending = |unwatchable| WatchState::Pending {
         awaits: CompactString::const_new("w"),
         under: path("/"),
@@ -205,7 +205,7 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
         Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
         "a run the watch still holds names it once",
     );
-    harness.step(Input::DetachSub(harness.watch("inner").id()));
+    harness.unwant("inner");
     assert_eq!(
         held_by(&harness),
         Sample { count: 1, first: vec![Holder::Removed(CompactString::const_new("inner"))] },

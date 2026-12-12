@@ -51,7 +51,7 @@ fn anchor_claim_purged_then_detach_no_panic() {
     assert_eq!(purges(&overflow, ClaimKind::Anchor), [profile]);
     assert_eq!(harness.watch("build").label(), StateLabel::Parked);
     assert_eq!(harness.watcher().held(), ["/"], "the anchor's watch let go, and its view's");
-    let detach = harness.step(Input::DetachSub(harness.watch("build").id()));
+    let detach = harness.unwant("build");
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
 }
@@ -88,7 +88,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
         assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
     }
 
-    let detach = harness.step(Input::DetachSub(harness.watch("P").id()));
+    let detach = harness.unwant("P");
     let reaped = Diagnostic::ProfileReaped { profile: p, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
     assert_eq!(harness.watch("Q").state(harness.now()), looking, "Q looks on");
@@ -116,7 +116,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
     );
     // The overflow's reseed, read: the watch rests before it detaches.
     harness.read("watch");
-    let detach = harness.step(Input::DetachSub(harness.watch("watch").id()));
+    let detach = harness.unwant("watch");
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
 }
@@ -127,7 +127,7 @@ fn watch_root_parent_claim_purged_then_reap_no_panic() {
 #[test]
 fn descent_prefix_claim_purged_then_anchor_appears_no_recovery() {
     let mut harness = Harness::new(["/foo/"]);
-    harness.step(Input::AttachSub(anchor_request("watch", "/foo/bar")));
+    harness.want(anchor_request("watch", "/foo/bar"));
     harness.read("watch");
     // Its descent waits at `/foo` for `bar`, its read in flight.
     let late = harness.request("watch").clone();
