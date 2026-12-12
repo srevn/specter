@@ -41,9 +41,9 @@ pub enum IssueKind {
     /// error so operators can distinguish the failure class without reaching for `strace` / `dtruss`.
     PathInaccessible,
     /// `[[watch]] path` canonicalised to a buffer carrying non-UTF-8 segments — typically via symlink
-    /// resolution onto a non-UTF-8 byte path. Maps from `PathError::NonUtf8`. The engine's
-    /// [`specter_core::Tree::parse_attach_path`] gate would reject the path; surface up-front so
-    /// the validator's contract ("ok ⇒ engine accepts the path") holds.
+    /// resolution onto a non-UTF-8 byte path. Maps from `PathError::NonUtf8`. The attach's gate in
+    /// the engine would reject the path; surface up-front so the validator's contract ("ok ⇒ engine
+    /// accepts the path") holds.
     NonUtf8Path,
     /// `actions = []` — at least one entry required.
     EmptyActions,

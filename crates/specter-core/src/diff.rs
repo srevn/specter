@@ -1,7 +1,7 @@
 //! `Diff`, `EntryRef`, `Rename` — the flat delta type the Effect API consumes.
 //!
-//! The classification function lives in [`crate::snapshot::diff_tree`] — it walks two parallel
-//! `Snapshot` trees lock-step and emits this flat shape.
+//! [`crate::diff_dir_pair`] walks two listings lock-step and emits this flat shape, and
+//! [`crate::diff_leaf`] the two leaves of a file anchor.
 //!
 //! Output ordering: each list is in stable depth-first pre-order — `BTreeMap` iteration
 //! (lexicographic within a directory) plus fixed recursion, so a directory entry is immediately

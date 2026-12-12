@@ -98,7 +98,7 @@ pub enum ProbeRequest {
         /// Engine-monotonic correlation token — pairs request with response.
         correlation: ProbeCorrelation,
         /// Filesystem path of the anchor at probe-emission time. `Arc::clone` of the slot's
-        /// materialised path (`tree.path_of(profile.resource)`) — a refcount bump, no rebuild.
+        /// materialised path — a refcount bump, no rebuild.
         target_path: Arc<Path>,
     },
     /// Subtree verify / Seed / Rebase / Standard. Recursive Dir walk honouring `scan_config`. Walker
@@ -113,10 +113,10 @@ pub enum ProbeRequest {
         /// Filesystem path of the directory to walk — the **recursion root** and graft point. The
         /// deepest start that still covers every chain the walk reads (the deepest directory the
         /// Profile's snapshot lists on the way to their common ancestor; for a read of the whole
-        /// subtree, the anchor), at-or-under `anchor_path`. `Arc::clone` of `tree.path_of(target)`
-        /// shipped on the wire — the walker has no `Tree` and never needs the engine's `ResourceId`.
-        /// An empty path is the lone failure mode (the engine's stale-id sentinel); the walker treats
-        /// empty as `Vanished`.
+        /// subtree, the anchor), at-or-under `anchor_path`. `Arc::clone` of the slot's materialised
+        /// path, shipped on the wire — the walker holds no slot and never needs the engine's
+        /// `ResourceId`. An empty path is the lone failure mode (the engine's stale-id sentinel);
+        /// the walker treats empty as `Vanished`.
         target_path: Arc<Path>,
         /// The Profile anchor: the basis every dirent's scope is measured from, as the engine's
         /// coverage measures it. Measured from `target_path` instead, an anchor-relative glob would
@@ -152,9 +152,8 @@ pub enum ProbeRequest {
         owner: ProfileId,
         /// Engine-monotonic correlation token — pairs request with response.
         correlation: ProbeCorrelation,
-        /// Filesystem path of the descent prefix at probe-emission time. The engine routes responses
-        /// by `(owner, correlation)` against the owner's state-resident `ProbeSlot` (the descent
-        /// prefix lives on `DescentState`); the walker only needs the path. `Arc::clone` of the
+        /// Filesystem path of the descent prefix at probe-emission time. The engine routes the
+        /// response by `(owner, correlation)`; the walker only needs the path. `Arc::clone` of the
         /// slot's materialised path — no rebuild.
         target_path: Arc<Path>,
         /// The awaited head segment of the descent's remaining path at emission time. Frozen for
@@ -193,7 +192,7 @@ impl ProbeRequest {
 }
 
 /// Walker→engine probe response. Flat — `(owner, correlation)` is the staleness key the engine gates
-/// against the owner's in-flight `ProbeSlot`; `outcome` carries the per-variant payload.
+/// against the read the owner has in flight; `outcome` carries the per-variant payload.
 #[derive(Debug, Clone)]
 pub struct ProbeResponse {
     pub owner: ProfileId,
@@ -242,12 +241,11 @@ pub enum ProbeFailure {
 
 /// Walker outcome.
 ///
-/// Five variants. `Vanished` / `Failed` are intent-agnostic (the engine routes those by
-/// `Profile.state` discriminator + pre-/post-fire phase, not by request shape — a vanished anchor
-/// is a vanished anchor regardless of whether the walker was looking at a file or a directory). The
-/// success outcomes are **type-distinct by query kind**: a `Subtree` proof carries its
-/// [`ProofAuthority`] certificate; a `Descent` query gets a structural answer that cannot even name
-/// one.
+/// Five variants. `Vanished` / `Failed` are intent-agnostic (the engine routes those by the Profile's
+/// state, not by request shape — a vanished anchor is a vanished anchor regardless of whether the
+/// walker was looking at a file or a directory). The success outcomes are **type-distinct by query
+/// kind**: a `Subtree` proof carries its [`ProofAuthority`] certificate; a `Descent` query gets a
+/// structural answer that cannot even name one.
 #[derive(Debug, Clone)]
 pub enum ProbeOutcome {
     /// `AnchorFile` request returned a leaf observation. Sole producer is the walker's

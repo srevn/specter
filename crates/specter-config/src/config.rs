@@ -180,8 +180,7 @@ impl SubSpec {
     /// True iff the edit from `self` to `other` moves the watch to another Profile: its target, or
     /// one of the three axes a firing Profile's identity folds. What is left lowers to the request's
     /// [`SubParameters`] and rebinds in place; `name` is the diff's key and `enabled` its filter,
-    /// so neither reaches here. Field-derived, so no [`core::ProfileIdentity`] is built to be
-    /// compared and dropped.
+    /// so neither reaches here. Field-derived, so no identity is built to be compared and dropped.
     #[must_use]
     pub(crate) fn requires_new_profile(&self, other: &Self) -> bool {
         self.target != other.target
@@ -441,8 +440,8 @@ fn validate_name(watch_index: usize, raw_name: &str) -> Result<(), ValidationIss
 /// are never handed back (a half-built program in the engine would be observably worse than none at
 /// all).
 ///
-/// The returned Arc is the same allocation the engine's `Sub.program` and every emitted
-/// `Effect.program` references — one shared bytecode IR per validated Sub.
+/// The returned Arc is the same allocation the request's [`SpawnSpec`] and every emitted
+/// `Effect.program` reference — one shared bytecode IR per validated Sub.
 fn validate_actions(
     watch_index: usize, raw_actions: &[RawAction], default_timeout: Duration,
 ) -> Result<Arc<ActionProgram>, Vec<ValidationIssue>> {

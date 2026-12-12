@@ -586,8 +586,7 @@ pub enum ChildEntry {
 }
 
 impl ChildEntry {
-    /// Kernel identity of the underlying entry — same accessor for Leaf and Dir. Used by the engine
-    /// reconciler for fs_id-stable Dir pairs and by `diff_tree`'s rename pairing.
+    /// Kernel identity of the underlying entry — same accessor for Leaf and Dir.
     #[must_use]
     pub fn fs_id(&self) -> FsIdentity {
         match self {
@@ -1057,11 +1056,6 @@ fn names(relative: &Path) -> Option<Vec<&str>> {
 ///
 /// Cross-level rename detection: the per-level walk collects deltas keyed by `fs_id`; a
 /// `pair_renames` post-pass then pairs `Created` and `Deleted` across the whole walk into `Renamed`.
-///
-/// This is the typed Dir/Dir surface — its production consumer is `specter_engine::graft::graft`
-/// (Dir prior + Dir response by construction: no variant dispatch, no wrapper-`Arc` clone). The
-/// [`TreeSnapshot`]-keyed [`diff_tree`] is the other production surface (anchor-shape dispatch,
-/// consumed by [`crate::Profile::net_diff`]); both are real paths, not test-only.
 #[must_use]
 pub fn diff_dir_pair(old: &DirSnapshot, new: &DirSnapshot) -> Diff {
     let mut out = Diff::default();

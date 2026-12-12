@@ -155,10 +155,9 @@ macro_rules! monotonic_id {
 monotonic_id! {
     /// Engine-internal timer handle.
     ///
-    /// Minted by the engine's `MonotonicCounter` inside its `TimerHeap`; the heap stores live ids
-    /// on the owning [`Profile`](crate::profile::Profile)'s burst slot, and pop validates the popped
-    /// entry's id against that slot — cancelled ids drop silently under lazy invalidation. Unique
-    /// within a `TimerHeap`'s lifetime; saturation panics unconditionally (release-runnable).
+    /// Unique within the life of the heap that mints it; minting past the last panics, in release
+    /// too. The burst that armed it holds it while the timer is live, so an entry popped with an id
+    /// its burst no longer holds was cancelled, and drops silently.
     TimerId
 }
 

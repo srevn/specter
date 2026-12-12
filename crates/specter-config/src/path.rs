@@ -26,9 +26,9 @@ pub(crate) enum PathError {
     /// `io::Error` for the operator-visible detail line.
     Inaccessible { at: PathBuf, source: std::io::Error },
     /// The canonicalised buffer carries one or more non-UTF-8 segments — typically via symlink
-    /// resolution onto a non-UTF-8 byte path. The engine's [`specter_core::Tree::parse_attach_path`]
-    /// gate requires UTF-8; the validator rejects up front rather than passing the buck. `resolved`
-    /// is the canonical buffer with the offending bytes.
+    /// resolution onto a non-UTF-8 byte path. The attach's gate in the engine requires UTF-8; the
+    /// validator rejects up front rather than passing the buck. `resolved` is the canonical buffer
+    /// with the offending bytes.
     NonUtf8 { resolved: PathBuf },
 }
 
@@ -150,10 +150,10 @@ fn resolve_filesystem(input: &Path) -> Result<PathBuf, PathError> {
     }
 }
 
-/// Post-resolution UTF-8 check. Symlink resolution can surface a non-UTF-8 segment that the engine's
-/// [`specter_core::Tree::parse_attach_path`] gate would reject; catch it here so the validator's
-/// contract ("ok ⇒ engine accepts the path") holds. Original TOML input is UTF-8 by construction,
-/// so the only way this fails is through symlink resolution.
+/// Post-resolution UTF-8 check. Symlink resolution can surface a non-UTF-8 segment that the attach's
+/// gate in the engine would reject; catch it here so the validator's contract ("ok ⇒ engine accepts
+/// the path") holds. Original TOML input is UTF-8 by construction, so the only way this fails is
+/// through symlink resolution.
 fn enforce_utf8(resolved: PathBuf) -> Result<PathBuf, PathError> {
     if resolved.to_str().is_some() { Ok(resolved) } else { Err(PathError::NonUtf8 { resolved }) }
 }

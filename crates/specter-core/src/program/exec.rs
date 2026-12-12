@@ -138,10 +138,8 @@ impl ArgPart {
 /// - **[`Self::is_multivalue`]** — true for any placeholder that can expand to >1 argv slot:
 ///   `Created`, `Deleted`, `Modified`, `RenamedFrom`, `RenamedTo`, `Excluded`. Drives the resolver's
 ///   prefix-accumulator branching.
-/// - **[`Self::is_diff_derived`]** — true for the multi-value placeholders sourced from the burst's
-///   `Diff`: the original five. `Excluded` is multi-value but reads from `Profile.exclude_strings`,
-///   not from a `Diff` — keeping it OUT of `is_diff_derived` is what prevents `Sub.needs_diff` from
-///   falsely ratcheting on `Excluded`.
+/// - **[`Self::is_diff_derived`]** — true for the multi-value placeholders the burst's `Diff` fills;
+///   `Excluded` is not one.
 ///
 /// Single-value variants (`Path`, `Relative`, `Anchor`, `Watch`, `Parent`, `Time`) render to one
 /// argv slot; multi-value variants drop the surrounding argv slot when their source list is empty.
@@ -171,8 +169,7 @@ pub enum Placeholder {
     Modified,
     RenamedFrom,
     RenamedTo,
-    /// One argv slot per pattern in `Profile.exclude_strings`. NOT diff-derived: `Sub.needs_diff`
-    /// does not ratchet on this.
+    /// One argv slot per pattern of the Effect's `exclude`.
     Excluded,
 }
 
@@ -192,10 +189,9 @@ impl Placeholder {
         )
     }
 
-    /// True for multi-value placeholders sourced from the burst's `Diff` (the original five).
-    /// `Excluded` is multi-value but reads from `Profile.exclude_strings`, NOT from a `Diff` — it
-    /// is excluded from this predicate so the `Sub.needs_diff` derivation doesn't falsely ratchet
-    /// on the `Excluded` variant.
+    /// True for the multi-value placeholders the burst's `Diff` fills. `Excluded` is multi-value
+    /// but reads the Effect's `exclude`, NOT a `Diff`: it is kept out of this predicate so
+    /// [`crate::SpawnSpec::needs_diff`] does not ratchet on it.
     ///
     /// Invariant: `is_diff_derived ⇒ is_multivalue`. The converse does not hold (`Excluded` breaks
     /// it).
@@ -214,8 +210,7 @@ mod tests {
     use std::time::Duration;
 
     /// `ArgPart::EnvVar` never flips `is_diff_derived` — the resolver reads the actuator's captured
-    /// snapshot, not the burst's diff. Pinning this prevents future refactors from silently
-    /// ratcheting `Sub.needs_diff` on env-only argv.
+    /// snapshot, not the burst's diff — so an env-only argv needs no diff (`SpawnSpec::needs_diff`).
     #[test]
     fn env_var_arg_part_is_not_diff_derived() {
         let part = ArgPart::EnvVar { name: "HOME".into(), default: None };
@@ -280,9 +275,8 @@ mod tests {
         }
     }
 
-    /// `Placeholder::is_diff_derived` covers only the five diff entries. `Excluded` is multi-value
-    /// but sourced from `Profile.exclude_strings`, not from a `Diff` — keeping it out of the
-    /// predicate prevents the `Sub.needs_diff` derivation from falsely ratcheting.
+    /// `Placeholder::is_diff_derived` covers only the five a `Diff` fills: `Excluded`, multi-value,
+    /// reads the Effect's `exclude`, so a program that names it alone needs no diff.
     #[test]
     fn placeholder_is_diff_derived_excludes_excluded() {
         for placeholder in [

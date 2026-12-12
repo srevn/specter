@@ -192,9 +192,8 @@ impl MintState {
 /// ```
 #[derive(Clone, Debug)]
 pub struct SubParameters {
-    /// The Sub's debounce — the least on a Profile is its floor ([`SubRegistry::settle_floor`]).
-    /// Distinct from `max_settle`, which is identity (folds into `config_hash`) and lives on
-    /// [`ProfileIdentity`].
+    /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its Profile's
+    /// identity: Subs whose settles alone differ share one Profile.
     pub settle: Duration,
     pub spawn: SpawnSpec,
 }
@@ -212,11 +211,10 @@ pub enum SubAttachTarget {
 /// Public-API request to attach a Sub: its target, and a watch's knobs said once.
 ///
 /// At an anchor the knobs describe the one Sub the request attaches; for a pattern, each Sub its
-/// template mints, while the template's own Profile takes its identity from the pattern alone
-/// ([`ProfileIdentity::discovery`]). The identity of the Profile a Sub fires on travels as its
-/// preimage — a subtree scan, a ceiling and a mask — so no request seats a firing Sub on a chain,
-/// and the engine seals a template's [`MintSpec`] from these same fields. A request cannot say
-/// "minted": a minted Sub comes only from [`Sub::minted`], at the engine's mint entry.
+/// template mints, while the template's own Profile takes its identity from the pattern alone. The
+/// identity of the Profile a Sub fires on travels as its preimage — a subtree scan, a ceiling and a
+/// mask — so no request seats a firing Sub on a chain. A request cannot say "minted": it names no
+/// template.
 #[derive(Clone, Debug)]
 pub struct SubAttachRequest {
     pub name: CompactString,
@@ -231,27 +229,20 @@ pub struct SubAttachRequest {
 ///
 /// Name-keyed: `removed` carries operator watch names; `added`, `modified_identity`, and
 /// `modified_parameters` carry pre-id [`SubAttachRequest`]s, each naming its Sub. The engine resolves
-/// name → [`SubId`] at apply time through its own authoritative `by_name` index — identity resolution
-/// is a registry-owner operation, not the loader's.
+/// each name to its [`SubId`] as it applies the diff: resolving a name is the registry's, not the
+/// loader's.
 ///
 /// **The `modified` bucket is split.** Two semantically distinct transformations live behind a
 /// "modified watch":
 ///
 /// - **Identity change** (`modified_identity`): the target, the scan, `max_settle` or the events
-///   mask differs from the prior spec, for either kind of target. Any of these moves a Sub to a
-///   different Profile partition (the partition key is `(anchor_resource,
-///   ProfileIdentity::config_hash())`). The engine asks the attach's gate first, then performs
-///   `detach_old → attach_new`; a refused target leaves the old Sub in place — structural rollback
-///   at the composition layer.
+///   mask differs from the prior spec, for either kind of target. Any of these moves the Sub to
+///   another Profile, so the Sub is replaced.
 /// - **Params change** (`modified_parameters`): the target and identity are unchanged; only the
-///   [`SubParameters`] differ. The engine rebinds the live Sub in place, a template with the set it
-///   minted ([`SubRegistry::rebind`]): no Profile churn, no kernel-watch flap, no baseline loss. On
-///   the rare case where the prior attach failed and the Sub never entered the registry, the engine
-///   degrades the entry to a fresh attach ([`crate::Diagnostic::ConfigDiffRebindFallbackAttach`]
-///   narrates the reason).
+///   [`SubParameters`] differ. The live Sub is rebound in place, a template with the set it minted,
+///   keeping its Profile.
 ///
-/// Engine processes `removed → modified_parameters → modified_identity → added` atomically in one
-/// step. The four buckets are name-disjoint by diff construction.
+/// The four buckets are name-disjoint by diff construction.
 #[derive(Clone, Debug, Default)]
 pub struct SubRegistryDiff {
     /// Fresh attaches.
@@ -286,7 +277,7 @@ pub enum EffectScope {
 
 crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_stable_file" });
 
-/// User-facing event-class set on a [`Sub`] — the surface of the event filtering primitive.
+/// User-facing event-class set on a watch — the surface of the event filtering primitive.
 ///
 /// A class set names *what kinds of change* a watch cares about, in backend-agnostic vocabulary.
 /// The kqueue translator (sensor side) is the only place that maps the set onto `NOTE_*` fflags;
@@ -300,9 +291,8 @@ crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_sta
 ///   count. File-only: a directory's own attributes fold into no proof object, so no directory watch
 ///   registers them.
 ///
-/// The set is backed by a `u8` bitmask — `bits()` is the canonical representation folded into the
-/// Profile config hash via [`ProfileIdentity::config_hash`] (two Subs differing only on classes fork
-/// separate Profiles).
+/// The set is backed by a `u8` bitmask — `bits()` is the canonical representation a Profile's
+/// identity folds (two watches differing only on classes fork separate Profiles).
 ///
 /// A mask is told as its classes' words, in [`Self::WORDS`]' order (`["structure", "content"]`),
 /// and is read back from that list alone: each class once, in that order.
@@ -330,7 +320,7 @@ impl ClassSet {
     /// The classes a subtree's proof object holds: its entries' coming and going (`structure`) and
     /// their files' bytes (`content`) — what a closing read must hear announced to stand on a watch,
     /// for the shape whose proof is a content hash (`ScanConfig::Subtree`). What a mask lacks of
-    /// them it leaves unannounced ([`crate::Profile::unannounced`]).
+    /// them it leaves unannounced.
     ///
     /// **Kernel-event-vocabulary assumption.** An in-place write is announced only where the kernel
     /// surfaces it as a `content` event (`NOTE_WRITE` / `NOTE_EXTEND` on kqueue, `IN_MODIFY` /
@@ -354,19 +344,6 @@ impl ClassSet {
     /// The classes a match set's proof object holds: its members' coming and going at chain positions
     /// (`structure`), for the shape whose proof is a match set (`ScanConfig::MatchChain`). A matched
     /// file's bytes are no part of it.
-    ///
-    /// **HAZARD — an "equal hash ⇒ skip reconcile" shortcut has two obstructions.** The load-bearing
-    /// one is registry-delta starvation: a discovery template can join its Profile with no tree event
-    /// in sight (hot reload, mid-life join), and its mints are then owed on an *unchanged* tree — a
-    /// hash gate would skip exactly the pass that owes them. The template's [`MintState::miss`] does
-    /// not disarm it: an appearance says the template holds a certified set, not that a pass ran
-    /// for it. A template that joins a descent whose prefix is then seen absent holds the empty set,
-    /// and a prefix found again with the content its settled hash recorded would skip that template's
-    /// first pass; a gate needs its own record of which templates a pass has reconciled. The second
-    /// obstruction is hash noise: a matched *file* terminus still folds `{mtime, size, leaf_hash}`
-    /// into the pruned snapshot hash, so an unwatched in-place append moves the hash without an event
-    /// — reconciliation depends only on names and kinds, so the drift is cosmetic baseline noise,
-    /// but it keeps "equal hash" needlessly strict until terminus leaves fold identity-only.
     pub const MEMBERSHIP_CHANGES: Self = Self::STRUCTURE;
 
     /// True iff every bit in `other` is set in `self` AND `other` is non-empty.

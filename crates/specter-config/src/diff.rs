@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(order, vec!["a", "b"]);
     }
 
-    /// `events` folds into `ProfileIdentity::config_hash` ⇒ `modified_identity`. Same role guard as
+    /// `events` folds into a Profile's identity ⇒ `modified_identity`. Same role guard as
     /// [`settle_change_lands_in_modified_parameters`]: pinning the bucket makes a future
     /// identity-into-params drift visible at the diff layer.
     #[test]
@@ -351,8 +351,8 @@ mod tests {
         );
     }
 
-    /// `scan` (recursive flag) folds into `ProfileIdentity::config_hash` ⇒ `modified_identity`. Same
-    /// name, same path, different scan ⇒ the Sub must move to a different Profile. Distinct from
+    /// `scan` (recursive flag) folds into a Profile's identity ⇒ `modified_identity`. Same name,
+    /// same path, different scan ⇒ the Sub must move to a different Profile. Distinct from
     /// `events_change_lands_in_modified_identity` because `scan` is a nested struct (`ScanConfig`)
     /// where `events` is a `ClassSet` bitmask — exercising a struct-equality path the bitmask test
     /// doesn't.

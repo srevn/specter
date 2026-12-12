@@ -209,6 +209,10 @@ impl Engine {
     /// A pass with no Dir view (a file, or absent) or no template (a zombie burst, whose templates'
     /// detach already took what they minted) reads nothing, makes no slot and closes no enumeration,
     /// so a template's first real walk still enumerates.
+    ///
+    /// No unchanged hash skips a pass: a template that joins over an unchanged tree owes mints there,
+    /// and nothing it holds says a pass ran for it; and a matched file's size and mtime move the
+    /// hash where a pass reads names and kinds alone.
     pub(crate) fn reconcile_matches(
         &mut self, discovery: ProfileId, now: Instant, out: &mut StepOutput,
     ) {

@@ -12,15 +12,14 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Which Profile-side claim was the subject of a [`Diagnostic::ProfileClaimPurged`] emission. Each
-/// claim type has a dedicated bookkeeping field on [`crate::profile::Profile`]:
-/// - [`Self::Anchor`] ⇔ `Profile.anchor_claim == AnchorClaim::Held`
-/// - [`Self::WatchRootParent`] ⇔ `Profile.watch_root_parent == Some(_)`
-/// - [`Self::DescentPrefix`] ⇔ `Profile.state == Pending(_)`
+/// Which of a Profile's claims on a slot's watch a [`Diagnostic::ProfileClaimPurged`] names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClaimKind {
+    /// On its anchor.
     Anchor,
+    /// On its anchor's parent, which hears the anchor's name come and go.
     WatchRootParent,
+    /// On the prefix its descent waits at.
     DescentPrefix,
 }
 
@@ -76,24 +75,15 @@ crate::words!(BurstHelper {
     TransitionToRebasing: "transition_to_rebasing"
 });
 
-/// Variant tag for [`crate::ProfileState`], carried on diagnostics that report state-machine routing
-/// breaches without copying the payload.
-///
-/// The five variants match the routing classes the engine's burst helpers branch on. They are coarser
-/// than the full state enum (`Active(PreFire(Batching{settle_timer}))` collapses to `ActivePreFire`)
-/// — for diagnostic triage; see [`crate::StateLabel`] for operator display. Stable against future
-/// phase additions.
+/// A Profile's state as [`Diagnostic::InvalidBurstTransition`] names it, coarser than
+/// [`crate::StateLabel`]: a burst is told apart only by whether it has fired, so a phase a burst
+/// gains moves no word.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ProfileStateDiscriminant {
-    /// [`crate::ProfileState::Idle`].
     Idle,
-    /// [`crate::ProfileState::Parked`].
     Parked,
-    /// [`crate::ProfileState::Pending`].
     Pending,
-    /// [`crate::ProfileState::Active`] with [`crate::ActiveBurst::PreFire`].
     ActivePreFire,
-    /// [`crate::ProfileState::Active`] with [`crate::ActiveBurst::PostFire`].
     ActivePostFire,
 }
 
@@ -105,27 +95,18 @@ crate::words!(ProfileStateDiscriminant {
     ActivePostFire: "active_post_fire"
 });
 
-/// Why a Sub was detached from the engine.
+/// Why a Sub was detached from the engine, as [`Diagnostic::SubDetached`] says it, so an operator
+/// tells the lifecycle paths apart without inferring the trigger from the lines around it.
 ///
-/// Carried on [`Diagnostic::SubDetached`] so operators can distinguish lifecycle paths without
-/// inferring the trigger from surrounding diagnostics. Each variant names exactly one detach origin
-/// — adding one to the engine's detach surface is a compile error here.
-///
-/// - [`Self::ConfigDiffRemoved`]: the operator removed the `[[watch]]` block from config;
-///   hot-reload's `subs.removed` arm in `on_config_diff` drives the detach via `detach_sub`.
-/// - [`Self::ConfigDiffIdentityChanged`]: the operator changed the Sub's identity (anchor / scan
-///   config / `max_settle` / events) in config; the diff's `modified_identity` bucket routes through
-///   detach + attach, so the same operator name briefly leaves the registry. Distinct from the
-///   in-place `modified_parameters` arm (which emits [`Diagnostic::SubRebound`] without any
-///   `SubDetached`). The bucket name is the precise term: `identity` is what changed; `name` and
-///   run-history continuity is what the in-place arm preserves.
-/// - [`Self::IpcDisabled`]: an operator runtime-disabled the Sub via the bin's IPC `disable` verb.
-/// - [`Self::MatchVanished`]: a discovery reconcile's certified match set no longer contains the
-///   terminus this minted Sub anchors at, so the removal pass detached it — reconcile is the single
-///   lifecycle authority for minted Subs, both directions. Deliberately *not* an anchor-loss story:
-///   an atomic replace keeps the terminus in the set (slot identity is `(parent, segment)`), so the
-///   minted Sub survives replaces with its fire history intact and only a genuinely vanished match
-///   reaps. Follows the [`Diagnostic::DiscoverySubReaped`] that names its template and path.
+/// - [`Self::ConfigDiffRemoved`]: the operator removed its `[[watch]]` from the config.
+/// - [`Self::ConfigDiffIdentityChanged`]: the operator changed its identity (anchor, scan,
+///   `max_settle` or events) in the config: it is detached and attached again, so its name briefly
+///   leaves the engine. An edit of its parameters alone rebinds it in place, and says
+///   [`Diagnostic::SubRebound`] and no `SubDetached`.
+/// - [`Self::IpcDisabled`]: the operator disabled it with the `disable` verb.
+/// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this minted Sub anchors
+///   at, and the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match
+///   replaced under its name is still found, so its Sub outlives the replace with its run history.
 /// - [`Self::TemplateDetached`]: the template that minted this Sub was detached, whatever detached
 ///   it, and the set it minted follows it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,28 +126,19 @@ crate::words!(DetachReason {
     TemplateDetached: "template_detached"
 });
 
-/// Trigger that drove a Profile's reap, threaded into [`Diagnostic::ProfileReaped`]. Two paths
-/// converge on the same `reap_profile` machinery:
-///
-/// - [`Self::Immediate`]: `detach_sub` on an Idle/Pending Profile whose last Sub just detached. No
-///   burst to wait on, so reap runs inline.
-/// - [`Self::DeferredFromBurst`]: `finish_burst_to_idle` honouring the [`crate::BurstFinish::Reap`]
-///   directive at burst-end. The Profile spent time as a zombie burst before reaching reap.
-///
-/// Operators distinguish the two for incident triage: a flood of `DeferredFromBurst` reaps signals
-/// churn on Active Profiles, whereas `Immediate` is the steady-state detach path.
+/// When a Profile was reaped, as [`Diagnostic::ProfileReaped`] says it. A flood of
+/// `DeferredFromBurst` reaps is churn on watches mid-burst; `Immediate` is a detach's steady state.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ReapTrigger {
-    /// Reap runs inline at refcount→0 — no burst to drain.
+    /// At the detach of its last Sub: no burst was in flight.
     Immediate,
-    /// Reap runs at burst-end via [`crate::BurstFinish::Reap`] honour.
+    /// At the end of the burst its last Sub's detach found in flight.
     DeferredFromBurst,
 }
 
 crate::words!(ReapTrigger { Immediate: "immediate", DeferredFromBurst: "deferred_from_burst" });
 
-/// Why a descent began ([`crate::DescentState::entry`]); its witness starts from it
-/// ([`crate::DescentState::new`]).
+/// Why a descent began, as [`Diagnostic::PendingPathMaterialized`] says it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DescentEntry {
     /// A watch attached through a path the tree does not hold.
@@ -179,7 +151,7 @@ pub enum DescentEntry {
 
 crate::words!(DescentEntry { Attach: "attach", Loss: "loss", Park: "park" });
 
-/// What a descent has observed of its anchor's appearance ([`crate::DescentState::witness`]).
+/// What a descent has observed of its anchor's appearance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DescentWitness {
     /// No probe has seen the anchor's path incomplete: what a terminus finds may have been there
@@ -195,11 +167,10 @@ pub enum DescentWitness {
 
 crate::words!(DescentWitness { Unobserved: "unobserved", Absent: "absent", Appeared: "appeared" });
 
-/// How an [`crate::AbsorbWindow`] retires.
+/// How an operator's `absorb` window retires.
 ///
-/// Set by [`crate::Profile::arm_absorb`] from the operator's `absorb` signal: a bare `absorb` (no
-/// duration) is [`Self::ConsumeOnFirst`] — a one-shot cover for the single expected replication;
-/// `absorb --for <dur>` is [`Self::PersistUntil`] — a time-boxed window covering a run of them.
+/// A bare `absorb` is [`Self::ConsumeOnFirst`], a one-shot cover for the one replication expected;
+/// `absorb --for <dur>` is [`Self::PersistUntil`], a time-boxed window covering a run of them.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum AbsorbMode {
     /// Retire on the first *folded fire*. The window clears the moment a would-have-fired burst
@@ -251,7 +222,7 @@ pub enum WindowTrigger {
 crate::words!(WindowTrigger { Event: "event", Surprise: "surprise" });
 
 /// What a burst's deadline cut short where it forced the burst's conclusion: what last opened the
-/// window, and at which entry — the `by` and the `path` of its [`crate::WindowOpening`].
+/// window, and at which entry.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ForcedWindow {
     pub by: WindowTrigger,
@@ -336,18 +307,16 @@ impl<'de> Deserialize<'de> for LossyPath {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "diag", rename_all = "snake_case")]
 pub enum Diagnostic {
-    /// `ProbeResponse` whose `(owner, correlation)` doesn't match the owner's in-flight `ProbeSlot`
-    /// correlation. Catches stale-id (post-detach), post-cancel arrivals, and out-of-order responses.
-    /// The `owner` field carries the [`ProfileId`] so operators can see which Profile saw the stale
-    /// response.
+    /// A `ProbeResponse` whose `(owner, correlation)` is not the read `owner` has in flight: an
+    /// answer that arrives after its read was cancelled or its Profile detached, or out of order.
     StaleProbeResponse { owner: ProfileId, correlation: ProbeCorrelation },
     /// A timer's expiry whose `TimerId` no Profile's burst references.
     StaleTimer { id: TimerId },
-    /// An `EffectComplete` no run awaits, and how its command ended: the Profile is not in
-    /// [`crate::PostFirePhase::Awaiting`], or the run it awaits did not emit the Effect `correlation`
-    /// names. Its burst ended while the command ran — the anchor's watch was refused, and the Profile
-    /// parked — perhaps to fire again since. The engine counts it for nothing, so this line is the
-    /// one place its command's `outcome` is said.
+    /// An `EffectComplete` no run awaits, and how its command ended: the Profile awaits no run, or
+    /// the run it awaits did not emit the Effect `correlation` names. Its burst ended while the
+    /// command ran — the anchor's watch was refused, and the Profile parked — perhaps to fire again
+    /// since. The engine counts it for nothing, so this line is the one place its command's `outcome`
+    /// is said.
     EffectCompleteUnawaited {
         #[serde(flatten)]
         sub: SubRef,
@@ -386,10 +355,10 @@ pub enum Diagnostic {
     /// walk denied its root below the anchor is an unread directory instead
     /// ([`Self::QuiescenceUnreadable`]).
     ProbeFailed { profile: ProfileId, failure: ProbeFailure },
-    /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in no class of
-    /// its `events_union` (a departure's class by the slot's kind): the user opted out of the class
-    /// via `Sub.events`, so the engine drops the event before it can drive a burst. The anchor's
-    /// own departure is never dropped: it is the anchor's loss, whatever the mask.
+    /// `FsEvent` arrived at a slot a Profile covers — its anchor or a descendant — in none of the
+    /// classes its watches' `events` hold (a departure's class by the slot's kind): the engine drops
+    /// it before it can drive a burst. The anchor's own departure is never dropped: it is the
+    /// anchor's loss, whatever the mask.
     ///
     /// Distinct from [`Self::EventNoConsumer`] (no covering Profile at all): there *is* a covering
     /// Profile, but the class filter rejects.
@@ -438,12 +407,12 @@ pub enum Diagnostic {
     /// the next change at `prefix`.
     PendingPathProbeFailed { profile: ProfileId, prefix: ResourceId, failure: ProbeFailure },
     /// Pending-path descent probe observed a healthy `prefix` but the next awaited `segment` is not
-    /// present under it yet — the descent parks until the next event at the prefix
-    /// (`on_descent_event`). Emitted only for *witnessed* descents (an observed anchor loss
-    /// re-entering descent): there the park is a recovery in flight — typically a delete-then-write
-    /// save whose create hasn't landed — and silence would read as the recovery vanishing in a debug
-    /// tail. Attach-time descents park silently; awaiting a path that doesn't exist yet is their
-    /// steady state, and a per-probe emission would be noise.
+    /// present under it yet — the descent waits for the next event at the prefix. Emitted only for
+    /// *witnessed* descents (an observed anchor loss re-entering descent): there the wait is a
+    /// recovery in flight — typically a delete-then-write save whose create hasn't landed — and
+    /// silence would read as the recovery vanishing in a debug tail. Attach-time descents wait
+    /// silently; awaiting a path that doesn't exist yet is their steady state, and a per-probe
+    /// emission would be noise.
     PendingPathAwaitingSegment { profile: ProfileId, prefix: ResourceId, segment: CompactString },
     /// A pending-path descent found the anchor's name holding what no watch is put on, and waits at
     /// `prefix` as for a segment not there yet: a regular file or a directory that takes the name
@@ -467,9 +436,9 @@ pub enum Diagnostic {
     /// never retries.
     PendingPathRetriesExhausted { profile: ProfileId, prefix: ResourceId, retries: u8, errno: i32 },
     /// A pending-path descent reached its terminus: the awaited anchor is on disk, and the Profile
-    /// leaves [`crate::ProfileState::Pending`] to seed at it. `anchor` is the now-live anchor slot,
-    /// `entry` why the descent began, and `witness` what it saw of the anchor's appearance — never
-    /// [`DescentWitness::Absent`], which the terminus's own finding completes.
+    /// seeds at it. `anchor` is the now-live anchor slot, `entry` why the descent began, and
+    /// `witness` what it saw of the anchor's appearance — never [`DescentWitness::Absent`], which
+    /// the terminus's own finding completes.
     ///
     /// The one positive line of the descent lifecycle, every other Pending line a stall or a retreat.
     /// A descent that saw its anchor appear owes a fire, a later [`Self::SubFired`]; any other pins
@@ -480,28 +449,22 @@ pub enum Diagnostic {
         entry: DescentEntry,
         witness: DescentWitness,
     },
-    /// A Profile's active burst carried [`crate::BurstFinish::Reap`] (the last Sub had detached
-    /// mid-burst), then a fresh `attach_sub` arrived at the same `(resource, config_hash)` before
-    /// the burst completed — the directive is flipped back to [`crate::BurstFinish::ReturnToIdle`]
-    /// and the Profile remains alive under the new Sub set. Informational — not an error. Pairs with
-    /// [`Self::ProfileReaped`] (the reap actually ran).
+    /// A Profile whose last Sub detached mid-burst, its reap owed at the burst's end, took a new
+    /// Sub before the burst ended: the reap is called off, and the Profile lives on under the new
+    /// Sub. Informational — not an error. A reap that ran is [`Self::ProfileReaped`].
     ReapPendingCancelled { profile: ProfileId },
-    /// A Profile was reaped — its [`crate::ProfileMap`] entry is gone, every watch contribution
-    /// released. `via` distinguishes the trigger so operators can tell a steady-state detach
-    /// ([`ReapTrigger::Immediate`]) from a deferred burst-end reap
-    /// ([`ReapTrigger::DeferredFromBurst`], honouring a prior [`crate::BurstFinish::Reap`]).
-    /// Informational — not an error.
+    /// A Profile was reaped: it is gone, and every claim it held on a watch let go. `via` says when
+    /// ([`ReapTrigger`]). Informational — not an error.
     ProfileReaped { profile: ProfileId, via: ReapTrigger },
-    /// A Profile entered [`crate::ProfileState::Parked`] — anchorless, awaiting recovery or operator
-    /// action. Emitted once per operational park entry (a path-fatal probe failure, a kernel watch
-    /// rejection purge, a descent-prefix purge / abandon, an observed loss with no recovery parent);
-    /// a park that is part of the Profile's own teardown in the same step is silent (the reap
-    /// narrates instead).
+    /// A Profile parked — anchorless, awaiting recovery or operator action. Emitted once per
+    /// operational park entry (a path-fatal probe failure, a kernel watch rejection purge, a
+    /// descent-prefix purge / abandon, an observed loss with no recovery parent); a park that is
+    /// part of the Profile's own teardown in the same step is silent (the reap narrates instead).
     ///
-    /// `recovery` is the cached `watch_root_parent` channel, if any: `Some(parent)` means the next
-    /// `structure` change at `parent` (or at the co-claimed anchor slot) re-enters recovery descent
-    /// automatically; `None` is a channel-less park — recovery waits on a sensor overflow (which
-    /// re-derives the parent from the Tree), an operator re-attach, or detach.
+    /// `recovery` is the anchor's parent, whose watch the Profile keeps, if any: `Some(parent)` means
+    /// the next `structure` change at `parent` (or at the anchor's own slot) re-enters recovery
+    /// descent automatically; `None` is a park with no such watch — recovery waits on a sensor
+    /// overflow, an operator re-attach, or detach.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
     /// A Profile's claim on `resource` was purged because the sensor could not put the watch on it
     /// ([`Self::WatchOpRejected`] beside it, the slot unbound). One emission per affected (`profile`,
@@ -521,26 +484,24 @@ pub enum Diagnostic {
         resource: ResourceId,
         failure: WatchFailure,
     },
-    /// An attach request named a path [`crate::Tree::parse_attach_path`] refuses, its anchor's or
-    /// its pattern's literal prefix. The engine drops the attach; no Sub is registered. `path` is
-    /// the offending request and `hint` the refusal's [`crate::AttachPathError::hint`], so an
-    /// operator submitting a hot-reload batch can identify the bad entry without re-scanning the
-    /// config.
+    /// An attach request named a path the attach's gate refuses, its anchor's or its pattern's
+    /// literal prefix. The engine drops the attach; no Sub is registered. `path` is the offending
+    /// request and `hint` why the gate refused it, so an operator submitting a hot-reload batch can
+    /// identify the bad entry without re-scanning the config.
     AttachPathInvalid { path: LossyPath, hint: CompactString },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
-    /// { .. }`) disagrees with the Profile's cached [`crate::Profile::kind`]. Structurally
-    /// unreachable (the engine types each probe request to the Profile's kind and the walker's
-    /// outcome matches by construction), so an emission signals a walker regression. The engine
-    /// recovers by treating the anchor as lost and re-deriving from disk.
+    /// { .. }`) disagrees with the kind the Profile holds of its anchor. Structurally unreachable
+    /// (the engine types each probe request to the Profile's kind and the walker's outcome matches
+    /// by construction), so an emission signals a walker regression. The engine recovers by treating
+    /// the anchor as lost and re-deriving from disk.
     AnchorKindMismatch { profile: ProfileId, prior_kind: ResourceKind, response_kind: ResourceKind },
     /// A walk's answer at `target` that `profile`'s view holds no place for: `target` lies outside
     /// the anchor, or below a directory the view holds no listing of. A contract breach, since every
     /// walk roots at its anchor or at a directory its view lists: the view stays, and the next walk
     /// converges.
     SpliceCrossedUncovered { profile: ProfileId, target: ResourceId },
-    /// `FsEvent` arrived while the Profile's command runs ([`crate::PostFirePhase::Awaiting`]): it
-    /// may be the command's own write, so the run absorbs it ([`crate::PostFireBurst::absorbed`]),
-    /// and its rebase takes it into the baseline, but for what the run failed.
+    /// `FsEvent` arrived while the Profile's command runs: it may be the command's own write, so
+    /// the run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
     EventAbsorbedByRun { profile: ProfileId, resource: ResourceId, event: FsEvent },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
@@ -622,21 +583,20 @@ pub enum Diagnostic {
         profile: ProfileId,
         reason: DetachReason,
     },
-    /// A Sub's [`crate::SubParameters`] were rebound in place — the `modified_parameters` arm of
-    /// [`crate::SubRegistryDiff`]; what a rebind keeps is [`crate::SubRegistry::rebind`]'s, so the
-    /// next fire runs the new program. Symmetric with [`Self::SubAttached`]; pure operator narration.
+    /// A Sub's [`crate::SubParameters`] were rebound in place — the `modified_parameters` bucket of
+    /// [`crate::SubRegistryDiff`] — so its next fire runs the new program. Symmetric with
+    /// [`Self::SubAttached`]; pure operator narration.
     ///
-    /// A template's rebind reaches every Sub it minted in that one registry edge and makes one line,
-    /// naming the template: a count of the Subs it reached would repeat the minted set's size at
-    /// that instant, and a line per Sub would be noise at fan-out.
+    /// A template's rebind reaches every Sub it minted at once and makes one line, naming the
+    /// template: a count of the Subs it reached would repeat the minted set's size at that instant,
+    /// and a line per Sub would be noise at fan-out.
     SubRebound {
         #[serde(flatten)]
         sub: SubRef,
     },
-    /// `rebind_sub` was invoked with a stale [`SubId`]. The invariant is that the dispatcher resolves
-    /// names through [`crate::SubRegistry::find_by_name`] in the same step as the rebind, so a stale
-    /// id is structurally unexpected: the variant surfaces a routing breach rather than a benign
-    /// no-op. Distinct from [`Self::DetachUnknownSub`] (a stale-id detach attempt) and from
+    /// A rebind named a stale [`SubId`]. A rebind's name resolves to its id in the step that rebinds,
+    /// so a stale id is a routing breach rather than a benign no-op. Distinct from
+    /// [`Self::DetachUnknownSub`] (a stale-id detach attempt) and from
     /// [`Self::EffectCompleteForUnknownSub`] (a stray completion arrival).
     RebindUnknownSub { sub: SubId },
     /// `template`'s pass matched `path` and minted a Sub for it. `kind` is the kind the Tree stamped
@@ -645,13 +605,13 @@ pub enum Diagnostic {
     /// mint react".
     DiscoveryMinted { template: SubId, path: LossyPath, kind: ResourceKind, entry: MintEntry },
     /// `template`'s pass matched a terminus no watch is put on, which `kind` names, and minted
-    /// nothing there. Once per template lifetime ([`crate::SubRegistry::narrate_once`]): later
-    /// unsupported matches under the same template skip silently. Only the line is once — each pass
-    /// reads the terminus afresh, so a regular file or a directory that takes the name mints.
+    /// nothing there. Once per template lifetime: later unsupported matches under the same template
+    /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
+    /// or a directory that takes the name mints.
     DiscoveryUnsupportedAnchorKind { template: SubId, path: LossyPath, kind: UnwatchableKind },
     /// `template`'s minted set grew past the warning threshold to `count` Subs: the pattern is
     /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
-    /// Once per template lifetime ([`crate::SubRegistry::narrate_once`]).
+    /// Once per template lifetime.
     DiscoveryFanoutThreshold { template: SubId, count: usize },
     /// The Sub `template` minted at `path` was reaped: the pass's certified match set no longer holds
     /// its match. A match that appears again is minted afresh, under a new [`SubId`]; a *replaced*
@@ -665,14 +625,13 @@ pub enum Diagnostic {
     /// discovery burst's ceiling.
     DiscoveryDenied { template: SubId, path: LossyPath },
     /// A burst-lifecycle helper was invoked on a Profile whose state did not match the helper's typed
-    /// precondition (e.g., `transition_to_verifying` called on a Profile in `ActivePostFire`). The
-    /// helper bails before mutating any state; this variant surfaces the routing breach so the
-    /// originating dispatcher can be fixed.
+    /// precondition (e.g., [`BurstHelper::TransitionToVerifying`] on a Profile in
+    /// [`ProfileStateDiscriminant::ActivePostFire`]). The helper bails before mutating any state;
+    /// this variant surfaces the routing breach so the originating dispatcher can be fixed.
     ///
     /// `helper` names which entry point bailed; `observed` reports the Profile's state at the call.
-    /// Stale `ProfileId` (`profiles.get(_) == None`) does NOT emit this variant — that is a benign
-    /// post-detach race, surfaced only when an op targeting the missing slot rises through the usual
-    /// handlers.
+    /// A Profile the engine no longer holds does NOT emit this variant — that is a benign post-detach
+    /// race, surfaced only when an op targeting it rises through the usual handlers.
     ///
     /// Structurally unreachable — every dispatcher gates on the state variant before reaching a
     /// helper — but the precondition gates the gate, so any future routing regression surfaces here

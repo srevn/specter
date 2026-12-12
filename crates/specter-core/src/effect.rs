@@ -35,12 +35,11 @@ use std::sync::Arc;
 pub struct Effect {
     pub sub: SubId,
     pub profile: ProfileId,
-    /// The Profile's anchor resource (frozen `Profile.resource`). Not derivable from [`Effect::key`]
-    /// — `EffectKey::Subtree` does not carry it — so it is an irreducible identity scalar.
+    /// The Profile's anchor slot. Not derivable from [`Effect::key`] — `EffectKey::Subtree` does
+    /// not carry it — so it is an irreducible identity scalar.
     pub anchor: ResourceId,
-    /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the
-    /// [`crate::Run`] that emitted it to count. The actuator reads it only for the
-    /// `SPECTER_CORRELATION` env, the diff temp file's name and its tracing keys.
+    /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the run that
+    /// emitted it to count.
     pub correlation: CorrelationId,
     pub forced: bool,
     pub sub_name: CompactString,
@@ -83,9 +82,9 @@ impl Effect {
     /// Total order for Effects: Subtree keys on the anchor resource, `PerFile` on the file resource.
     /// Replay determinism depends on this being stable.
     ///
-    /// No `ProfileId` in the tuple. `SubId` already determines the Profile (`Sub.profile` is
-    /// functional), so adding it cannot refine the partition. [`EffectKey::PerFile`] carries it for
-    /// an unrelated reason — that key routes a completion to its Profile.
+    /// No `ProfileId` in the tuple: a Sub fires on one Profile, so adding it cannot refine the
+    /// partition. [`EffectKey::PerFile`] carries it for an unrelated reason — that key routes a
+    /// completion to its Profile.
     #[must_use]
     pub const fn sort_key(&self) -> (SubId, ResourceId) {
         let resource = match &self.target {
@@ -161,8 +160,8 @@ impl EffectKey {
 /// Terminal outcome of an Effect's plan at the engine boundary.
 ///
 /// The engine routes on `Ok` against `Failed` alone: what a failed Effect was handed stays out of
-/// the baseline ([`crate::PostFireBurst::failed`]). The [`Termination`] payload says how it failed,
-/// which its Sub's share of the run keeps ([`crate::Failures::last`]); it routes nothing.
+/// the baseline. The [`Termination`] payload says how it failed, which its Sub's share of the run
+/// keeps ([`crate::Failures::last`]); it routes nothing.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectOutcome {
@@ -199,8 +198,7 @@ pub struct Failures {
 /// Engine-facing envelope for one effect completion: built from the Effect it completes when that
 /// Effect's plan ends ([`Self::new`]).
 ///
-/// `key` routes it to its Profile, and `correlation` tells which Effect it completes
-/// ([`crate::Run`]).
+/// `key` routes it to its Profile, and `correlation` tells which Effect it completes.
 #[derive(Debug, Clone, Copy)]
 pub struct EffectCompletion {
     pub key: EffectKey,

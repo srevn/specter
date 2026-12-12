@@ -99,9 +99,9 @@ impl PartialOrd for GlobPattern {
 
 /// A `[[watch]]`'s scan knobs: the cumulative predicate one walk of a subtree admits.
 ///
-/// Every filter narrows what the walk lists. A firing Profile's identity is built from one
-/// ([`ProfileIdentity::new`]); a walk reads it as [`ScanConfig::Subtree`]. [`SubtreeScanBuilder`]
-/// is its one constructor, so `exclude` is in the canonical order the hash folds.
+/// Every filter narrows what the walk lists. A firing Profile's identity is built from one; a walk
+/// reads it as [`ScanConfig::Subtree`]. [`SubtreeScanBuilder`] is its one constructor, so `exclude`
+/// is in the canonical order the hash folds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubtreeScan {
     hidden: bool,
@@ -222,9 +222,8 @@ impl ScanConfig {
     /// `MatchChain` tests the entry's name against its positional component and applies the chain
     /// kind rule (mid-chain must be Dir; the terminus admits any kind).
     ///
-    /// `ResourceKind::Unknown` is collapsed by upstream callers (`Resource::kind_or_file`,
-    /// `From<EntryKind>`) before reaching this method, so `kind != Dir` here means the same thing
-    /// as the walker's `!is_dir`.
+    /// Any `kind` but `Dir` reads as a file, `ResourceKind::Unknown` among them, as the walker's
+    /// `!is_dir` does.
     #[must_use]
     pub fn accepts(&self, relative: &ScanPath, kind: ResourceKind) -> bool {
         self.accepts_structural(relative)
@@ -307,8 +306,8 @@ impl ScanConfig {
     /// per-entry inclusion decision.
     ///
     /// The walker supplies `same_device` — its per-dirent observation that the child's device equals
-    /// the recursion root's. The observation cannot originate here (the engine's `Tree` slots don't
-    /// carry `device`), but whether it *matters* is the shape's policy:
+    /// the recursion root's. The observation cannot originate here (a slot holds no device), but
+    /// whether it *matters* is the shape's policy:
     ///
     /// - `Subtree` descends under `max_depth` and on the same device — an unbounded walk must not
     ///   wander into mounts.
@@ -329,8 +328,7 @@ impl ScanConfig {
     }
 
     /// The exclude globs this scan shape filters with — `Subtree`'s `exclude` list; the empty slice
-    /// for shapes that carry none. Effect-env projection (`Profile::exclude_strings`) consumes this
-    /// so it never destructures the shape.
+    /// for shapes that carry none — so no reader destructures the shape for them.
     #[must_use]
     pub fn exclude_globs(&self) -> &[GlobPattern] {
         match self {
@@ -351,8 +349,7 @@ impl ScanConfig {
     }
 
     /// The classes this shape's proof object holds: a difference a read shows in another is none,
-    /// and a mask that misses one leaves no watch to speak for the whole subtree
-    /// (`Profile::unannounced`).
+    /// and a mask that misses one leaves no watch to speak for the whole subtree.
     ///
     /// - `Subtree` proves a content hash ⇒ [`ClassSet::SUBTREE_CHANGES`]: its entries and their
     ///   files' bytes.

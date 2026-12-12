@@ -61,8 +61,8 @@ impl ActionProgram {
     }
 
     /// `true` iff any op in the program references a diff-derived placeholder (see
-    /// [`Placeholder::is_diff_derived`]). Linear scan; called once at `Sub` construction to derive
-    /// `Sub.needs_diff`.
+    /// [`Placeholder::is_diff_derived`]). Linear scan: a spec derives it once
+    /// ([`crate::SpawnSpec::needs_diff`]).
     #[must_use]
     pub fn references_diff_derived(&self) -> bool {
         self.ops.iter().any(ProgramOp::references_diff_derived)
