@@ -11,11 +11,11 @@ pub mod program;
 
 pub use builders::{
     anchor_ok, covered, covered_at, denied, dir_snapshot, dir_snapshot_nested,
-    dir_snapshot_nested_at, empty_program, file_leaf, key, leaf, non_zero, path_set, proven,
+    dir_snapshot_nested_at, empty_program, file_leaf, key, leaf, non_zero, proven,
     segment_observed, uncovered,
 };
 pub use burst::{
-    awaiting_post, batching_burst, held, rebasing, run, share, sub_ref, timer, unit_pre,
+    awaiting_post, batching_burst, held, path_set, rebasing, run, share, sub_ref, timer, unit_pre,
 };
 pub use effect::effect;
 pub use prober::target_path;

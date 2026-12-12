@@ -1,27 +1,19 @@
 //! Scan configuration.
 //!
-//! [`ProfileIdentity`] is the scan, the ceiling and the mask Subs share a Profile by, sealed over
-//! their canonical hash at construction — [`ProfileIdentity::config_hash`] reads the sealed value.
-//! Equal hash ⇒ Subs share one Profile (snapshot, burst lifecycle). The hash folds the scan's own
-//! bytes ([`ScanConfig::encode_into`]), then the ceiling, then the mask. A new field of a scan is a
-//! compile error at the encoder's exhaustive destructure until it is written; a new axis of the
-//! identity is one at the seal's struct literal until it holds a field, and folds beside it — the
-//! fold-completeness ratchet.
-//!
 //! A [`SubtreeScan`] is a `[[watch]]`'s scan knobs; a [`ScanConfig`] is what a walk reads — a subtree
-//! scan, or a pattern's chain. An identity is built from either: [`ProfileIdentity::new`] from a
-//! subtree scan, the identity of a Profile that fires, and [`ProfileIdentity::discovery`] from a
-//! pattern alone, whose mask and ceiling it fixes.
+//! scan, or a pattern's chain. [`ScanConfig::encode_into`] writes a scan's every field into a digest,
+//! its exhaustive destructure per shape a compile error until a new field is written — the
+//! fold-completeness ratchet.
 //!
 //! `GlobPattern` carries the canonical `source` string alongside the compiled `globset::GlobMatcher`.
 //! Equality and ordering are over `source` only — the matcher is a transient compiled artifact. There
 //! is no `Hash` impl: the single hashing path through these types is [`ScanConfig::encode_into`],
 //! which reads `source` directly.
 
-use crate::hash::{StableHasher, hasher};
+use crate::hash::StableHasher;
 use crate::pattern::PatternSpec;
 use crate::snapshot::ResourceKind;
-use crate::sub::ClassSet;
+use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use globset::{Glob, GlobMatcher};
 use std::cmp::Ordering;
@@ -29,7 +21,6 @@ use std::hash::Hasher;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// A glob pattern: the canonical `source` text and its compiled matcher.
 ///
@@ -551,136 +542,22 @@ fn validate_source_reachability(source: &str) -> Result<(), GlobError> {
     Ok(())
 }
 
-/// The settle a discovery Profile is founded at, and a template's debounce.
-///
-/// Never a watch's own `settle`, which debounces its reaction: a `settle = "30s"` must not become
-/// thirty seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass.
-pub const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
-/// A discovery Profile's ceiling: it bounds mint latency under sustained chain churn.
-const DISCOVERY_MAX_SETTLE: Duration = Duration::from_secs(2);
-// The order `Profile::new` asserts of every Profile: no settle above its ceiling.
-const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nanos());
-
-/// The Profile partition key's config half, reified.
-///
-/// The inputs whose canonical hash decides which Profile a Sub joins (equal hash ⇒ shared
-/// Profile/snapshot/burst). Deliberately neither `Hash` nor `Eq`/`Ord`: [`Self::config_hash`] is
-/// the sole identity operation — a structural derive would be a second identity route that could
-/// diverge from the hash the partition actually keys on.
-///
-/// Sealed: private fields, two constructors, and the hash computed once inside them. "The hash agrees
-/// with its preimage" is thereby a structural property, not a documented convention — no construction
-/// or mutation path can produce an identity whose `hash` disagrees with its axes, so every carrier
-/// reads the same precomputed key instead of re-deriving it.
-///
-/// `config` sits behind an `Arc`, so an identity, and the scan it ships onto every probe, travels
-/// as a refcount bump, never a deep copy; the other fields are `Copy`, so `ProfileIdentity: Clone`
-/// is cheap by construction.
-#[derive(Clone, Debug)]
-pub struct ProfileIdentity {
-    config: Arc<ScanConfig>,
-    max_settle: Duration,
-    events: ClassSet,
-    /// The Profile partition key itself: the three axes above, folded once at construction.
-    hash: u64,
-}
-
-impl ProfileIdentity {
-    /// A firing Profile's identity: a subtree scan under a ceiling and a mask. It takes no chain:
-    ///
-    /// ```compile_fail
-    /// use specter_core::{ClassSet, PatternSpec, ProfileIdentity, ScanConfig};
-    /// use std::{sync::Arc, time::Duration};
-    /// let chain = ScanConfig::MatchChain(Arc::new(PatternSpec::parse("/srv/*").unwrap()));
-    /// let _ = ProfileIdentity::new(chain, Duration::from_secs(2), ClassSet::STRUCTURE);
-    /// ```
-    #[must_use]
-    pub fn new(scan: SubtreeScan, max_settle: Duration, events: ClassSet) -> Self {
-        Self::seal(ScanConfig::Subtree(scan), max_settle, events)
-    }
-
-    /// The identity of the Profile that walks `pattern`'s chain: its mask is the chain's witness
-    /// classes and its ceiling the discovery pair's, so one pattern is one Profile whatever the
-    /// watches over it say, and settle-window silence witnesses its match set.
-    #[must_use]
-    pub fn discovery(pattern: Arc<PatternSpec>) -> Self {
-        Self::seal(
-            ScanConfig::MatchChain(pattern),
-            DISCOVERY_MAX_SETTLE,
-            ClassSet::MEMBERSHIP_CHANGES,
-        )
-    }
-
-    /// Freeze the three identity axes and seal their canonical hash in one step: the scan's bytes,
-    /// then the ceiling, then the mask.
-    fn seal(config: ScanConfig, max_settle: Duration, events: ClassSet) -> Self {
-        let mut hasher = hasher();
-        config.encode_into(&mut hasher);
-        // Fold-completeness ratchet, identity tier: a new axis is a compile error at this literal
-        // until it holds a field, and silently merges Profiles until it also folds here, which no
-        // compiler checks: `hash_discriminates_every_axis` fails, given its line.
-        hasher.put_u128(max_settle.as_nanos());
-        hasher.put_u8(events.bits());
-        Self { config: Arc::new(config), max_settle, events, hash: hasher.finish_u64() }
-    }
-
-    /// The frozen [`ScanConfig`] axis. Borrow for the shape predicates (`match_chain`,
-    /// `exclude_globs`, the witness classes); consumers never take ownership through this. Not
-    /// `const`: the read derefs through the `Arc`.
-    #[must_use]
-    pub fn config(&self) -> &ScanConfig {
-        &self.config
-    }
-
-    /// The same frozen [`ScanConfig`] behind its sharing handle — for carriers that ship the config
-    /// onward as a refcount bump (the Profile's `config_shared`, and through it the probe wire).
-    /// Every plain reader borrows through [`Self::config`] instead.
-    #[must_use]
-    pub const fn config_shared(&self) -> &Arc<ScanConfig> {
-        &self.config
-    }
-
-    /// The settle-deadline ceiling axis (folds into [`Self::config_hash`]).
-    #[must_use]
-    pub const fn max_settle(&self) -> Duration {
-        self.max_settle
-    }
-
-    /// The user-declared event-class mask axis (folds into [`Self::config_hash`]).
-    #[must_use]
-    pub const fn events(&self) -> ClassSet {
-        self.events
-    }
-
-    /// Canonical hash of this identity — the single public hashing route for Profile partitioning.
-    /// A field read: the fold ran once, when the identity was built.
-    #[must_use]
-    pub const fn config_hash(&self) -> u64 {
-        self.hash
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        ClassSet, GlobError, GlobPattern, PatternSpec, ProfileIdentity, ResourceKind, ScanConfig,
-        ScanPath, SubtreeScan, hasher,
+        GlobError, GlobPattern, PatternSpec, ResourceKind, ScanConfig, ScanPath, SubtreeScan,
     };
+    use crate::hash::hasher;
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::Duration;
 
     fn glob(source: &str) -> GlobPattern {
         GlobPattern::compile(source).expect("test glob compiles")
     }
 
-    fn pattern(source: &str) -> Arc<PatternSpec> {
-        Arc::new(PatternSpec::parse(source).expect("test pattern parses"))
-    }
-
     fn chain(source: &str) -> ScanConfig {
-        ScanConfig::MatchChain(pattern(source))
+        ScanConfig::MatchChain(Arc::new(PatternSpec::parse(source).expect("test pattern parses")))
     }
 
     /// Where the entry at `path` lies, each of its names pushed in turn; the anchor is `""`.
@@ -689,9 +566,6 @@ mod tests {
         path.split_terminator('/').for_each(|name| relative.push(name));
         relative
     }
-
-    const SETTLE: Duration = Duration::from_secs(6);
-    const NO_EVENTS: ClassSet = ClassSet::EMPTY;
 
     /// The digest of `scan`'s bytes alone.
     fn hash(scan: impl Into<ScanConfig>) -> u64 {
@@ -777,15 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn hash_distinguishes_max_settle() {
-        let config_hash = |max_settle| {
-            ProfileIdentity::new(SubtreeScan::builder().build(), max_settle, NO_EVENTS)
-                .config_hash()
-        };
-        assert_ne!(config_hash(Duration::from_secs(1)), config_hash(Duration::from_secs(2)));
-    }
-
-    #[test]
     fn hash_distinguishes_hidden() {
         assert_ne!(
             hash(SubtreeScan::builder().hidden(true).build()),
@@ -816,38 +681,6 @@ mod tests {
             hash(SubtreeScan::builder().exclude(glob("a")).build()),
             hash(SubtreeScan::builder().build()),
         );
-    }
-
-    /// `events` is part of `config_hash`. Two Subs differing only on the class mask must fork
-    /// separate Profiles ("Profile-union infection" defence).
-    #[test]
-    fn hash_distinguishes_events_mask() {
-        let config_hash = |events| {
-            ProfileIdentity::new(SubtreeScan::builder().build(), SETTLE, events).config_hash()
-        };
-        let empty = config_hash(ClassSet::EMPTY);
-        let content = config_hash(ClassSet::CONTENT);
-        let metadata = config_hash(ClassSet::METADATA);
-        let content_metadata = config_hash(ClassSet::CONTENT | ClassSet::METADATA);
-        // Pairwise distinct — every distinct mask produces a distinct hash.
-        assert_ne!(empty, content);
-        assert_ne!(empty, metadata);
-        assert_ne!(empty, content_metadata);
-        assert_ne!(content, metadata);
-        assert_ne!(content, content_metadata);
-        assert_ne!(metadata, content_metadata);
-    }
-
-    /// The partition key is order-stable across `events` mask: the canonical bit representation
-    /// determines the fold, not call order.
-    #[test]
-    fn hash_events_is_canonical_over_or_order() {
-        let config_hash = |events| {
-            ProfileIdentity::new(SubtreeScan::builder().build(), SETTLE, events).config_hash()
-        };
-        let content_first = ClassSet::CONTENT | ClassSet::METADATA;
-        let metadata_first = ClassSet::METADATA | ClassSet::CONTENT;
-        assert_eq!(config_hash(content_first), config_hash(metadata_first));
     }
 
     /// Discrimination complement to the fold-completeness ratchet: the encoder's destructure forces
@@ -894,39 +727,6 @@ mod tests {
         );
     }
 
-    /// The identity tier's complement to its struct literal, which forces a new axis a field but
-    /// not a fold: from a base with every axis set, toggling any one must move the partition key. A
-    /// scan is one axis here; its fields are its bytes' to tell apart
-    /// (`hash_discriminates_every_populated_field`).
-    ///
-    /// Not itself ratcheted: a new axis still needs a new `assert_ne!` line here.
-    #[test]
-    fn hash_discriminates_every_axis() {
-        let config_hash =
-            |scan, max_settle, events| ProfileIdentity::new(scan, max_settle, events).config_hash();
-        let scan = SubtreeScan::builder().build();
-        let max_settle = Duration::from_secs(7);
-        let events = ClassSet::CONTENT | ClassSet::METADATA;
-
-        let base_hash = config_hash(scan.clone(), max_settle, events);
-
-        assert_ne!(
-            base_hash,
-            config_hash(SubtreeScan::builder().hidden(true).build(), max_settle, events),
-            "the scan must discriminate"
-        );
-        assert_ne!(
-            base_hash,
-            config_hash(scan.clone(), Duration::from_secs(8), events),
-            "max_settle must discriminate"
-        );
-        assert_ne!(
-            base_hash,
-            config_hash(scan, max_settle, ClassSet::CONTENT),
-            "events must discriminate"
-        );
-    }
-
     /// The 1-byte scan-shape discriminant leads the fold: two shapes whose remaining byte streams
     /// could coincide still digest apart. Pairwise over every variant; a new shape extends this with
     /// its own pairs.
@@ -941,20 +741,6 @@ mod tests {
     #[test]
     fn hash_distinguishes_match_chain_sources() {
         assert_ne!(hash(chain("/srv/*/log")), hash(chain("/srv/*/data")));
-    }
-
-    /// A chain's identity is its pattern alone: STRUCTURE, the classes that witness a match set,
-    /// under the discovery ceiling. Two parses of one pattern are one Profile.
-    #[test]
-    fn discovery_identity_is_the_pattern_under_its_own_mask_and_ceiling() {
-        let identity = ProfileIdentity::discovery(pattern("/srv/*/log"));
-        assert_eq!(identity.config(), &chain("/srv/*/log"));
-        assert_eq!(identity.events(), ClassSet::STRUCTURE);
-        assert_eq!(identity.max_settle(), Duration::from_secs(2));
-        assert_eq!(
-            identity.config_hash(),
-            ProfileIdentity::discovery(pattern("/srv/*/log")).config_hash(),
-        );
     }
 
     /// Predicate grid for the positional shape over `/srv/*/data/*/log` (terminus depth 4): a
@@ -1019,21 +805,6 @@ mod tests {
     }
 
     const GOLDEN_SCAN_HASH: u64 = 0x7969_AF53_E49C_17AD;
-
-    /// Golden test — pins the partition key of a default scan under a one-second ceiling and an empty
-    /// mask: the scan's bytes, then the ceiling, then the mask. Drift here changes every Profile's
-    /// `config_hash` this binary computes; update only this constant after a deliberate review.
-    #[test]
-    fn profile_identity_config_hash_matches_golden() {
-        let identity = ProfileIdentity::new(
-            SubtreeScan::builder().build(),
-            Duration::from_secs(1),
-            ClassSet::EMPTY,
-        );
-        assert_eq!(identity.config_hash(), GOLDEN_HASH);
-    }
-
-    const GOLDEN_HASH: u64 = 0x49FE_0EB9_4F17_13E0;
 
     /// Fold-completeness ratchet for [`ScanConfig::accepts`]. Mirrors
     /// [`hash_discriminates_every_populated_field`]: a fully-populated [`SubtreeScan`] plus a neutral

@@ -1,74 +1,23 @@
-//! Subscription and `EffectScope`.
+//! The registry of live Subs: each Sub's reaction and the state it keeps at rest, and the indices
+//! that find a Sub by its Profile, its name and its template.
 //!
 //! A `Sub` is a *reaction declaration*: it names what to watch and what should happen when the
-//! watched tree settles. A request ([`SubAttachRequest`]) is addressed to one anchor or to every
-//! match of a pattern ([`SubAttachTarget`]) and says a watch's knobs once. At rest the reaction is
-//! a two-variant sum ([`Reaction`]): `Spawn` runs a program (a CFG-shaped op IR — [`ActionProgram`]
-//! holds a `Box<[ProgramOp]>` walked by a `u32` cursor at the actuator), `Mint` mints a Sub per
-//! matched chain terminus (discovery). The surface syntax (validation-side `Action` tree, lives in
-//! `specter-config`) folds into the program at validation time; the engine and actuator see only
-//! the lowered form.
-//!
-//! The surface is argv-only — no shell variant.
+//! watched tree settles. At rest the reaction is a two-variant sum ([`Reaction`]): `Spawn` runs the
+//! parameters its request gave it, `Mint` mints a Sub per matched chain terminus (discovery).
 
 use crate::burst::RunEnd;
 use crate::diagnostic::MintEntry;
+use crate::identity::{DISCOVERY_SETTLE, ProfileIdentity};
 use crate::ids::{ProfileId, SubId};
-use crate::pattern::PatternSpec;
-use crate::program::ActionProgram;
-use crate::scan::{DISCOVERY_SETTLE, ProfileIdentity, SubtreeScan};
+use crate::request::{SpawnSpec, SubParameters};
+use crate::scan::SubtreeScan;
+use crate::watcher::ClassSet;
 use compact_str::CompactString;
-use serde::de::{Error as _, SeqAccess, Unexpected, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// What a `Spawn` reaction launches when its Profile settles: the program and its scope.
-///
-/// Construction-sealed: [`Self::new`] derives `needs_diff` once from the scope and the program's
-/// placeholder set, and private fields make a desynced `needs_diff` unconstructable — there is no
-/// way to swap `program` or `scope` without re-deriving. One derivation per *spec*: a request's is
-/// sealed at config lowering, and a template stamps it onto every Sub it mints as a clone of the
-/// sealed value — an Arc bump plus `Copy` fields.
-#[derive(Clone, Debug)]
-pub struct SpawnSpec {
-    program: Arc<ActionProgram>,
-    scope: EffectScope,
-    needs_diff: bool,
-}
-
-impl SpawnSpec {
-    #[must_use]
-    pub fn new(program: Arc<ActionProgram>, scope: EffectScope) -> Self {
-        let needs_diff = scope == EffectScope::PerStableFile || program.references_diff_derived();
-        Self { program, scope, needs_diff }
-    }
-
-    /// The lowered bytecode IR. Borrowed as the `Arc` so emit sites refcount-bump straight onto each
-    /// [`crate::Effect`] — one allocation per validated Sub, never re-wrapped.
-    #[must_use]
-    pub const fn program(&self) -> &Arc<ActionProgram> {
-        &self.program
-    }
-
-    #[must_use]
-    pub const fn scope(&self) -> EffectScope {
-        self.scope
-    }
-
-    /// Whether emitted Effects need the tree [`crate::Diff`]: true iff `scope` is `PerStableFile`
-    /// or the program references a diff-derived placeholder. Derived once at [`Self::new`]; never
-    /// re-evaluated.
-    #[must_use]
-    pub const fn needs_diff(&self) -> bool {
-        self.needs_diff
-    }
-}
 
 /// What a template stamps onto each Sub it mints: the identity of the Profile the Sub fires on, and
 /// its parameters there.
@@ -169,312 +118,6 @@ impl MintState {
     #[must_use]
     pub const fn miss(&self) -> MintEntry {
         self.miss
-    }
-}
-
-/// What a firing Sub runs: its debounce and what it launches — the unit an edit of its parameters
-/// replaces, and what a template stamps onto each Sub it mints.
-///
-/// Carries no Profile-identity field, so a Sub cannot express (or leak) a sibling Profile's
-/// config/mask — demonstrated unrepresentable:
-///
-/// ```compile_fail
-/// use specter_core::SubParameters;
-/// let _ = |p: SubParameters| p.events;
-/// ```
-///
-/// ```
-/// use specter_core::SubParameters;
-/// let _ = |p: SubParameters| p.settle;
-/// ```
-#[derive(Clone, Debug)]
-pub struct SubParameters {
-    /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its Profile's
-    /// identity: Subs whose settles alone differ share one Profile.
-    pub settle: Duration,
-    pub spawn: SpawnSpec,
-}
-
-/// What a request is addressed to — the one sum a `[[watch]]` is.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SubAttachTarget {
-    /// One anchor, at an absolute path, on disk or not yet: the Sub fires there.
-    Path(PathBuf),
-    /// Every match of a pattern: the Sub is a template, anchored at the pattern's literal prefix,
-    /// that mints a Sub at each match.
-    Pattern(Arc<PatternSpec>),
-}
-
-/// Public-API request to attach a Sub: its target, and a watch's knobs said once.
-///
-/// At an anchor the knobs describe the one Sub the request attaches; for a pattern, each Sub its
-/// template mints, while the template's own Profile takes its identity from the pattern alone. The
-/// identity of the Profile a Sub fires on travels as its preimage — a subtree scan, a ceiling and a
-/// mask — so no request seats a firing Sub on a chain. A request cannot say "minted": it names no
-/// template.
-#[derive(Clone, Debug)]
-pub struct SubAttachRequest {
-    pub name: CompactString,
-    pub target: SubAttachTarget,
-    pub scan: SubtreeScan,
-    pub max_settle: Duration,
-    pub events: ClassSet,
-    pub parameters: SubParameters,
-}
-
-/// Hot-reload diff, computed by the TOML loader.
-///
-/// Name-keyed: `removed` carries operator watch names; `added`, `modified_identity`, and
-/// `modified_parameters` carry pre-id [`SubAttachRequest`]s, each naming its Sub. The engine resolves
-/// each name to its [`SubId`] as it applies the diff: resolving a name is the registry's, not the
-/// loader's.
-///
-/// **The `modified` bucket is split.** Two semantically distinct transformations live behind a
-/// "modified watch":
-///
-/// - **Identity change** (`modified_identity`): the target, the scan, `max_settle` or the events
-///   mask differs from the prior spec, for either kind of target. Any of these moves the Sub to
-///   another Profile, so the Sub is replaced.
-/// - **Params change** (`modified_parameters`): the target and identity are unchanged; only the
-///   [`SubParameters`] differ. The live Sub is rebound in place, a template with the set it minted,
-///   keeping its Profile.
-///
-/// The four buckets are name-disjoint by diff construction.
-#[derive(Clone, Debug, Default)]
-pub struct SubRegistryDiff {
-    /// Fresh attaches.
-    pub added: Vec<SubAttachRequest>,
-    /// Detaches by operator watch name.
-    pub removed: Vec<CompactString>,
-    /// Identity changes: each replaces the Sub of its name.
-    pub modified_identity: Vec<SubAttachRequest>,
-    /// Params changes: each rebinds the Sub of its name in place.
-    pub modified_parameters: Vec<SubAttachRequest>,
-}
-
-impl SubRegistryDiff {
-    /// True iff every bucket is empty — the "no Sub-side changes" short-circuit the reload pipeline
-    /// tests before handing the diff to the engine. Single point of truth: every bucket future or
-    /// present is named here.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.added.is_empty()
-            && self.removed.is_empty()
-            && self.modified_identity.is_empty()
-            && self.modified_parameters.is_empty()
-    }
-}
-
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
-pub enum EffectScope {
-    #[default]
-    SubtreeRoot,
-    PerStableFile,
-}
-
-crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_stable_file" });
-
-/// User-facing event-class set on a watch — the surface of the event filtering primitive.
-///
-/// A class set names *what kinds of change* a watch cares about, in backend-agnostic vocabulary.
-/// The kqueue translator (sensor side) is the only place that maps the set onto `NOTE_*` fflags;
-/// inotify gets a sibling translator. Engine and core never see backend bits.
-///
-/// Three classes:
-/// - **STRUCTURE** — directory entries added / removed / renamed (Dir-only).
-/// - **CONTENT**   — a file's bytes written or truncated, or its modification time set by hand,
-///   *or* file identity changed (delete / rename / revoke). File-only.
-/// - **METADATA**  — a file's attributes changed: permissions, owner, extended attributes, link
-///   count. File-only: a directory's own attributes fold into no proof object, so no directory watch
-///   registers them.
-///
-/// The set is backed by a `u8` bitmask — `bits()` is the canonical representation a Profile's
-/// identity folds (two watches differing only on classes fork separate Profiles).
-///
-/// A mask is told as its classes' words, in [`Self::WORDS`]' order (`["structure", "content"]`),
-/// and is read back from that list alone: each class once, in that order.
-#[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
-pub struct ClassSet(u8);
-
-impl ClassSet {
-    pub const EMPTY: Self = Self(0);
-    pub const STRUCTURE: Self = Self(1 << 0);
-    pub const CONTENT: Self = Self(1 << 1);
-    pub const METADATA: Self = Self(1 << 2);
-
-    /// Each class beside the word it is told by, in the order a set of several lists them.
-    pub const WORDS: [(Self, &'static str); 3] =
-        [(Self::STRUCTURE, "structure"), (Self::CONTENT, "content"), (Self::METADATA, "metadata")];
-
-    /// Default for [`EffectScope::SubtreeRoot`] — STRUCTURE | CONTENT. CONTENT implies per-file FDs,
-    /// so in-place edits surface as events instead of going unseen until the next probe.
-    pub const DEFAULT_SUBTREE_ROOT: Self = Self(0b011);
-
-    /// Default for [`EffectScope::PerStableFile`]: a file's attributes are part of its state, and
-    /// its directory's STRUCTURE is what hears it arrive.
-    pub const DEFAULT_PER_FILE: Self = Self(Self::DEFAULT_SUBTREE_ROOT.0 | Self::METADATA.0);
-
-    /// The classes a subtree's proof object holds: its entries' coming and going (`structure`) and
-    /// their files' bytes (`content`) — what a closing read must hear announced to stand on a watch,
-    /// for the shape whose proof is a content hash (`ScanConfig::Subtree`). What a mask lacks of
-    /// them it leaves unannounced.
-    ///
-    /// **Kernel-event-vocabulary assumption.** An in-place write is announced only where the kernel
-    /// surfaces it as a `content` event (`NOTE_WRITE` / `NOTE_EXTEND` on kqueue, `IN_MODIFY` /
-    /// `IN_CLOSE_WRITE` on inotify). A store through a shared mapping raises none of its own. On
-    /// kqueue it is told when its pages are written back — at `msync`, or by the pager — which is
-    /// also when the file's stamps move (`bsd/vfs/kpi_vfs.c VNOP_PAGEOUT`). On inotify the stamps
-    /// move at the store's write fault (`mm/memory.c fault_dirty_shared_page`, or the file system's
-    /// own `page_mkwrite`), and its one record is `IN_CLOSE_WRITE` when the file's last reference
-    /// goes (`fs/file_table.c __fput`), which the mapping holds: at the close, at the `munmap` where
-    /// the descriptor closed first, at the writer's exit, or when a process it left behind lets go
-    /// — so a command's own such write in a file a process it left holds past its exit is told after
-    /// the run, and run on. Async-I/O completions and `splice(2)` zero-copy paths may not satisfy
-    /// this on every supported platform; what such a writer moves is still found by a read, as a
-    /// change nothing announced.
-    ///
-    /// **A read compares lstat identity, not bytes**: a walk's `leaf_hash` folds `(kind, size, mtime,
-    /// fs_id)`, so a same-size in-place write landing inside one mtime-granularity window is
-    /// invisible to any walk — an inherent platform limit, not a mask choice.
-    pub const SUBTREE_CHANGES: Self = Self(0b011);
-
-    /// The classes a match set's proof object holds: its members' coming and going at chain positions
-    /// (`structure`), for the shape whose proof is a match set (`ScanConfig::MatchChain`). A matched
-    /// file's bytes are no part of it.
-    pub const MEMBERSHIP_CHANGES: Self = Self::STRUCTURE;
-
-    /// True iff every bit in `other` is set in `self` AND `other` is non-empty.
-    ///
-    /// The `other.0 != 0` clause sidesteps the `bitflags`-crate footgun where `contains(EMPTY) ==
-    /// true` for every set: at every call site the question being asked is "do we hold this
-    /// *specific*, non-empty class?", and reporting "yes" for `EMPTY` would silently green-light a
-    /// no-class translator branch.
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0 && other.0 != 0
-    }
-
-    /// True iff `self` and `other` share at least one bit. `EMPTY` intersects nothing (including
-    /// itself).
-    #[must_use]
-    pub const fn intersects(self, other: Self) -> bool {
-        (self.0 & other.0) != 0
-    }
-
-    /// Canonical bit representation — folded into `config_hash`.
-    #[must_use]
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The words of its classes, in [`Self::WORDS`]' order.
-    pub fn words(self) -> impl Iterator<Item = &'static str> {
-        Self::WORDS
-            .into_iter()
-            .filter(move |&(class, _)| self.contains(class))
-            .map(|(_, word)| word)
-    }
-
-    /// The class `word` names.
-    #[must_use]
-    pub fn named(word: &str) -> Option<Self> {
-        Self::WORDS.into_iter().find(|&(_, known)| known == word).map(|(class, _)| class)
-    }
-}
-
-impl std::fmt::Debug for ClassSet {
-    /// The classes by name, `ClassSet(STRUCTURE | CONTENT)`, or `ClassSet(EMPTY)`.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut names = [
-            (Self::STRUCTURE, "STRUCTURE"),
-            (Self::CONTENT, "CONTENT"),
-            (Self::METADATA, "METADATA"),
-        ]
-        .into_iter()
-        .filter(|&(class, _)| self.contains(class))
-        .map(|(_, name)| name);
-        f.write_str("ClassSet(")?;
-        f.write_str(names.next().unwrap_or("EMPTY"))?;
-        for name in names {
-            write!(f, " | {name}")?;
-        }
-        f.write_str(")")
-    }
-}
-
-impl Serialize for ClassSet {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.words())
-    }
-}
-
-impl<'de> Deserialize<'de> for ClassSet {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ClassSetVisitor;
-
-        impl<'de> Visitor<'de> for ClassSetVisitor {
-            type Value = ClassSet;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("event classes, each once and in their order")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<ClassSet, A::Error> {
-                // Read against the classes that remain in `WORDS`' order: a repeat, a class out of
-                // its order and a word of none each find nothing. A word is read owned: what holds
-                // a mask is read back buffered, its strings owned already.
-                let mut remaining = ClassSet::WORDS.iter();
-                let mut classes = ClassSet::EMPTY;
-                while let Some(word) = list.next_element::<String>()? {
-                    let &(class, _) = remaining
-                        .find(|(_, known)| *known == word)
-                        .ok_or_else(|| A::Error::invalid_value(Unexpected::Str(&word), &self))?;
-                    classes |= class;
-                }
-                Ok(classes)
-            }
-        }
-
-        deserializer.deserialize_seq(ClassSetVisitor)
-    }
-}
-
-impl std::ops::BitOr for ClassSet {
-    type Output = Self;
-    fn bitor(self, rhs: Self) -> Self {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl std::ops::BitOrAssign for ClassSet {
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.0 |= rhs.0;
-    }
-}
-
-impl std::ops::BitAnd for ClassSet {
-    type Output = Self;
-    fn bitand(self, rhs: Self) -> Self {
-        Self(self.0 & rhs.0)
-    }
-}
-
-impl std::ops::BitAndAssign for ClassSet {
-    fn bitand_assign(&mut self, rhs: Self) {
-        self.0 &= rhs.0;
-    }
-}
-
-impl std::ops::Sub for ClassSet {
-    type Output = Self;
-    /// The classes `self` holds and `rhs` does not.
-    fn sub(self, rhs: Self) -> Self {
-        Self(self.0 & !rhs.0)
     }
 }
 
@@ -607,8 +250,8 @@ impl Sub {
     }
 
     /// Whether this Sub is a discovery template — its reaction is minting Subs, never firing Effects.
-    /// A template comes from a request's [`SubAttachTarget::Pattern`] alone, which seats it on the
-    /// chain Profile its pattern names.
+    /// A template comes from a request's [`crate::SubAttachTarget::Pattern`] alone, which seats it
+    /// on the chain Profile its pattern names.
     #[must_use]
     pub const fn is_template(&self) -> bool {
         matches!(self.reaction, Reaction::Mint { .. })
@@ -874,9 +517,9 @@ impl SubRegistry {
     }
 
     /// Replace `id`'s parameters in place, and those of every Sub it minted — the
-    /// `modified_parameters` arm of hot-reload's [`SubRegistryDiff`] split. A template's edit reaches
-    /// its minted set in the one edge, so no Sub of the set runs parameters its template no longer
-    /// holds.
+    /// `modified_parameters` arm of hot-reload's [`crate::SubRegistryDiff`] split. A template's edit
+    /// reaches its minted set in the one edge, so no Sub of the set runs parameters its template no
+    /// longer holds.
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
@@ -944,15 +587,13 @@ impl SubRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ActionProgram, ClassSet, EffectScope, MintEntry, MintNarration, MintSpec, MintState,
-        SpawnSpec, Sub, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry,
-        SubRegistryDiff, SubtreeScan,
-    };
+    use super::{MintEntry, MintNarration, MintSpec, MintState, Sub, SubRegistry};
     use crate::ids::{ProfileId, SubId};
-    use crate::program::{ArgPart, ArgTemplate, Placeholder};
+    use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
+    use crate::request::{EffectScope, SpawnSpec, SubParameters};
+    use crate::scan::SubtreeScan;
     use crate::testkit::{key, single_exec_program};
-    use compact_str::CompactString;
+    use crate::watcher::ClassSet;
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -969,10 +610,6 @@ mod tests {
         )
     }
 
-    fn program_with(placeholder: Placeholder) -> Arc<ActionProgram> {
-        single_exec_program([ArgTemplate::new([ArgPart::Placeholder(placeholder)])], Duration::MAX)
-    }
-
     /// What a fixture Sub runs: `program` at `scope`, debounced at `SETTLE`.
     fn params(program: Arc<ActionProgram>, scope: EffectScope) -> SubParameters {
         SubParameters { settle: SETTLE, spawn: SpawnSpec::new(program, scope) }
@@ -981,63 +618,6 @@ mod tests {
     /// A Sub a request declared on `profile`, running the fixture program.
     fn declared(profile: ProfileId, name: &str) -> Sub {
         Sub::declared(profile, name.into(), params(anchor_only_program(), EffectScope::SubtreeRoot))
-    }
-
-    #[test]
-    fn references_diff_derived_for_each_diff_placeholder() {
-        for placeholder in [
-            Placeholder::Created,
-            Placeholder::Deleted,
-            Placeholder::Modified,
-            Placeholder::RenamedFrom,
-            Placeholder::RenamedTo,
-        ] {
-            assert!(
-                program_with(placeholder).references_diff_derived(),
-                "references_diff_derived must be true for {placeholder:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn references_diff_derived_false_for_anchor_only_program() {
-        assert!(!anchor_only_program().references_diff_derived());
-        // The full non-diff-derived set: every single-value placeholder PLUS `Excluded` (multi-value
-        // but not diff-derived). Including `Excluded` here is the load-bearing assertion of the
-        // `is_multivalue` / `is_diff_derived` split — using the `Excluded` variant in a template
-        // must NOT ratchet `Sub.needs_diff` true.
-        for placeholder in [
-            Placeholder::Path,
-            Placeholder::Relative,
-            Placeholder::Anchor,
-            Placeholder::Watch,
-            Placeholder::Parent,
-            Placeholder::Time,
-            Placeholder::Excluded,
-        ] {
-            assert!(
-                !program_with(placeholder).references_diff_derived(),
-                "references_diff_derived must be false for non-diff-derived {placeholder:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn needs_diff_set_for_per_stable_file_scope() {
-        let spec = SpawnSpec::new(anchor_only_program(), EffectScope::PerStableFile);
-        assert!(spec.needs_diff());
-    }
-
-    #[test]
-    fn needs_diff_set_for_diff_placeholder_in_subtree_scope() {
-        let spec = SpawnSpec::new(program_with(Placeholder::Created), EffectScope::SubtreeRoot);
-        assert!(spec.needs_diff());
-    }
-
-    #[test]
-    fn needs_diff_false_for_anchor_subtree_combo() {
-        let spec = SpawnSpec::new(anchor_only_program(), EffectScope::SubtreeRoot);
-        assert!(!spec.needs_diff());
     }
 
     /// A freshly built Sub has run nothing: `record_fired` is the history's only writer, so a fresh
@@ -1292,41 +872,6 @@ mod tests {
         );
     }
 
-    /// Diff is plain data — pins the `Default` shape and the [`SubRegistryDiff::is_empty`] contract
-    /// in one place. **Each** of the four buckets independently flips the predicate, so a future
-    /// bucket addition that forgets to extend `is_empty` is caught here.
-    #[test]
-    fn sub_registry_diff_is_empty_per_bucket() {
-        assert!(SubRegistryDiff::default().is_empty(), "default is empty");
-
-        let request = || SubAttachRequest {
-            name: "a".into(),
-            target: SubAttachTarget::Path("/a".into()),
-            scan: SubtreeScan::builder().build(),
-            max_settle: Duration::from_hours(1),
-            events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            parameters: params(anchor_only_program(), EffectScope::SubtreeRoot),
-        };
-
-        for (label, diff) in [
-            ("added", SubRegistryDiff { added: vec![request()], ..Default::default() }),
-            (
-                "removed",
-                SubRegistryDiff { removed: vec![CompactString::from("a")], ..Default::default() },
-            ),
-            (
-                "modified_identity",
-                SubRegistryDiff { modified_identity: vec![request()], ..Default::default() },
-            ),
-            (
-                "modified_parameters",
-                SubRegistryDiff { modified_parameters: vec![request()], ..Default::default() },
-            ),
-        ] {
-            assert!(!diff.is_empty(), "populating `{label}` must flip is_empty to false");
-        }
-    }
-
     /// `SubRegistry::rebind` replaces the params and preserves the structural fields and the run
     /// history: a program swap changes *what runs*, not what ran.
     #[test]
@@ -1337,7 +882,7 @@ mod tests {
         let fired_at = Instant::now();
         reg.record_fired(sub, NonZeroU32::new(7).expect("seven"), fired_at);
 
-        let new_program = program_with(Placeholder::Created);
+        let new_program = anchor_only_program();
         let new_settle = SETTLE + SETTLE;
         let rebound = reg
             .rebind(
@@ -1468,7 +1013,7 @@ mod tests {
         };
         let frozen = identity(&reg);
 
-        let program = program_with(Placeholder::Created);
+        let program = anchor_only_program();
         let rebound = reg.rebind(
             disc,
             SubParameters {
@@ -1506,161 +1051,5 @@ mod tests {
             Some(1),
             "a minted Sub's history stands",
         );
-    }
-
-    mod class_set {
-        use super::super::ClassSet;
-        use serde::Deserialize;
-        use serde::de::value::{Error, SeqDeserializer};
-
-        #[test]
-        fn empty_is_default() {
-            assert_eq!(ClassSet::default(), ClassSet::EMPTY);
-            assert_eq!(ClassSet::EMPTY.bits(), 0);
-            assert!(ClassSet::EMPTY.is_empty());
-        }
-
-        #[test]
-        fn distinct_bit_positions() {
-            // All four named values pairwise distinct: each occupies its own bit position (verifies
-            // the constants haven't drifted).
-            let all = [ClassSet::EMPTY, ClassSet::STRUCTURE, ClassSet::CONTENT, ClassSet::METADATA];
-            for (first_index, first) in all.iter().enumerate() {
-                for (second_index, second) in all.iter().enumerate() {
-                    if first_index != second_index {
-                        assert_ne!(first, second, "bit constants must be pairwise distinct");
-                    }
-                }
-            }
-        }
-
-        #[test]
-        fn or_combines_bits() {
-            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert!(set.intersects(ClassSet::STRUCTURE));
-            assert!(set.intersects(ClassSet::CONTENT));
-            assert!(!set.intersects(ClassSet::METADATA));
-        }
-
-        #[test]
-        fn or_assign_combines_in_place() {
-            let mut set = ClassSet::STRUCTURE;
-            set |= ClassSet::CONTENT;
-            assert_eq!(set, ClassSet::STRUCTURE | ClassSet::CONTENT);
-        }
-
-        #[test]
-        fn and_intersects_bits() {
-            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert_eq!(set & ClassSet::STRUCTURE, ClassSet::STRUCTURE);
-            assert_eq!(set & ClassSet::METADATA, ClassSet::EMPTY);
-        }
-
-        #[test]
-        fn and_assign_intersects_in_place() {
-            let mut set = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            set &= ClassSet::CONTENT | ClassSet::METADATA;
-            assert_eq!(set, ClassSet::CONTENT);
-        }
-
-        #[test]
-        fn contains_requires_full_membership() {
-            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert!(set.contains(ClassSet::STRUCTURE));
-            assert!(set.contains(ClassSet::CONTENT));
-            assert!(set.contains(ClassSet::STRUCTURE | ClassSet::CONTENT));
-            assert!(!set.contains(ClassSet::METADATA));
-            assert!(!set.contains(ClassSet::CONTENT | ClassSet::METADATA));
-        }
-
-        /// `contains(EMPTY)` returns `false` — guards against the bitflags footgun where
-        /// `contains(EMPTY) == true` for every set.
-        #[test]
-        fn contains_empty_is_false() {
-            assert!(!ClassSet::EMPTY.contains(ClassSet::EMPTY));
-            assert!(!ClassSet::STRUCTURE.contains(ClassSet::EMPTY));
-            let full = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-            assert!(!full.contains(ClassSet::EMPTY));
-        }
-
-        #[test]
-        fn intersects_empty_is_false() {
-            assert!(!ClassSet::EMPTY.intersects(ClassSet::EMPTY));
-            assert!(!ClassSet::EMPTY.intersects(ClassSet::STRUCTURE));
-            assert!(!ClassSet::STRUCTURE.intersects(ClassSet::EMPTY));
-        }
-
-        #[test]
-        fn intersects_overlap_is_true() {
-            let set = ClassSet::STRUCTURE | ClassSet::CONTENT;
-            assert!(set.intersects(ClassSet::STRUCTURE));
-            assert!(set.intersects(ClassSet::STRUCTURE | ClassSet::METADATA));
-            assert!(!set.intersects(ClassSet::METADATA));
-        }
-
-        /// A set debugs as the names of its classes, the way a log line shows an event's.
-        #[test]
-        fn a_set_debugs_as_its_classes_by_name() {
-            assert_eq!(format!("{:?}", ClassSet::EMPTY), "ClassSet(EMPTY)");
-            assert_eq!(format!("{:?}", ClassSet::CONTENT), "ClassSet(CONTENT)");
-            let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-            assert_eq!(format!("{all:?}"), "ClassSet(STRUCTURE | CONTENT | METADATA)");
-        }
-
-        #[test]
-        fn bits_round_trip_through_or() {
-            // Each case pairs a `ClassSet` with an *independently spelled* bitmask. Asserting the
-            // exact `u8` (not popcount) catches a bit-position swap in the constants or `BitOr` —
-            // an equal-popcount pair such as 0b011 / 0b101 would hide it.
-            let cases: [(ClassSet, u8); 8] = [
-                (ClassSet::EMPTY, 0b000),
-                (ClassSet::STRUCTURE, 0b001),
-                (ClassSet::CONTENT, 0b010),
-                (ClassSet::METADATA, 0b100),
-                (ClassSet::STRUCTURE | ClassSet::CONTENT, 0b011),
-                (ClassSet::CONTENT | ClassSet::METADATA, 0b110),
-                (ClassSet::STRUCTURE | ClassSet::METADATA, 0b101),
-                (ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA, 0b111),
-            ];
-            for (set, expected) in cases {
-                assert_eq!(set.bits(), expected, "{set:?} must encode as {expected:#05b}");
-            }
-        }
-
-        /// A mask reads back from the words it writes, and a list it never writes is refused: the
-        /// classes out of their order, one twice, a word of no class, a change's word.
-        #[test]
-        fn a_mask_off_its_canonical_form_is_refused() {
-            let read = |words: &[&str]| -> Result<ClassSet, Error> {
-                ClassSet::deserialize(SeqDeserializer::new(words.iter().copied()))
-            };
-            let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
-            assert_eq!(read(&all.words().collect::<Vec<_>>()), Ok(all));
-            for words in [
-                ["content", "structure"].as_slice(),
-                &["content", "content"],
-                &["contents"],
-                &["content_changed"],
-            ] {
-                assert!(read(words).is_err(), "{words:?} admitted");
-            }
-        }
-
-        /// Pinned defaults — drift here is a user-facing semantic change.
-        #[test]
-        fn defaults_pin_expected_classes() {
-            assert_eq!(
-                ClassSet::DEFAULT_SUBTREE_ROOT,
-                ClassSet::STRUCTURE | ClassSet::CONTENT,
-                "subtree-root default must include STRUCTURE+CONTENT \
-                 (CONTENT drives the per-file FDs that surface in-place edits)"
-            );
-            assert_eq!(
-                ClassSet::DEFAULT_PER_FILE,
-                ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
-                "per-stable-file default must include STRUCTURE+CONTENT+METADATA \
-                 (STRUCTURE hears a file arrive)"
-            );
-        }
     }
 }

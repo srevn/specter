@@ -13,18 +13,20 @@ mod account;
 mod burst;
 mod diagnostic;
 mod diff;
+mod identity;
 mod ids;
 mod inode;
 mod pattern;
 mod probe;
 mod prober;
 mod profile;
-mod resource;
+mod request;
 mod scan;
 mod sink;
 mod snapshot;
 mod sub;
 mod tree;
+mod view;
 mod watcher;
 mod words;
 
@@ -47,6 +49,7 @@ pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
     Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, Failures, Termination,
 };
+pub use identity::{DISCOVERY_SETTLE, ProfileIdentity};
 pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 pub use inode::FsIdentity;
 pub use pattern::{PatternError, PatternSpec};
@@ -60,23 +63,23 @@ pub use profile::{
     DetachLifecycle, Profile, ProfileMap, ProfileState,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
-pub use resource::{ContribKey, Resource};
+pub use request::{
+    EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistryDiff,
+};
 pub use scan::{
-    DISCOVERY_SETTLE, Denial, GlobError, GlobPattern, ProfileIdentity, ScanConfig, ScanPath,
-    SubtreeScan, SubtreeScanBuilder,
+    Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan, SubtreeScanBuilder,
 };
 pub use sink::SendError;
 pub use snapshot::{
     ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, LeafEntry, PriorDir,
-    ResourceKind, Stamp, TreeSnapshot, UnwatchableKind, diff_dir_pair, diff_leaf, diff_tree,
-    keeping, listing_at, splice,
+    ResourceKind, Stamp, UnwatchableKind, diff_dir_pair, diff_leaf, keeping, listing_at, splice,
 };
 pub use sub::{
-    ClassSet, EffectScope, FireHistory, MintNarration, MintSpec, MintState, Reaction, RemovedSub,
-    SpawnSpec, Sub, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistry, SubRegistryDiff,
+    FireHistory, MintNarration, MintSpec, MintState, Reaction, RemovedSub, Sub, SubRegistry,
 };
-pub use tree::{AttachPathError, Release, Tree, TreePath};
-pub use watcher::{Departure, FsEvent, WatchFailure, WatchOutcome, Watcher};
+pub use tree::{AttachPathError, ContribKey, Release, Resource, Tree, TreePath};
+pub use view::{TreeSnapshot, diff_tree};
+pub use watcher::{ClassSet, Departure, FsEvent, WatchFailure, WatchOutcome, Watcher};
 
 #[cfg(feature = "testkit")]
 pub mod testkit;

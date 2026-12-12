@@ -1,5 +1,5 @@
-//! Hierarchical snapshot — `DirSnapshot`, `LeafEntry`, `DirChild`, `ChildEntry`, `DirMetadata`, and
-//! the engine-facing `TreeSnapshot` enum (re-exported at the lib root as [`crate::TreeSnapshot`]).
+//! Hierarchical snapshot — `DirSnapshot`, `LeafEntry`, `DirChild`, `ChildEntry`, `DirMetadata` —
+//! and the diff of two listings or of two leaves.
 //!
 //! ## Identity model
 //!
@@ -57,7 +57,7 @@ use crate::diff::{Diff, EntryRef, Rename};
 use crate::hash::{hasher_128, put_systemtime_into};
 use crate::inode::{FsIdentity, encode_into};
 use compact_str::CompactString;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
@@ -717,32 +717,6 @@ impl DirSnapshot {
 }
 
 // ---------------------------------------------------------------------------
-// TreeSnapshot (engine-facing top-level)
-// ---------------------------------------------------------------------------
-
-/// Engine-facing snapshot. File-anchored Profiles carry one [`LeafEntry`]; Dir-anchored Profiles
-/// carry an `Arc<DirSnapshot>` (the recursive tree).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TreeSnapshot {
-    File(LeafEntry),
-    Dir(Arc<DirSnapshot>),
-}
-
-impl TreeSnapshot {
-    /// Anchor-rooted snapshot hash. Dispatches to the variant's eager digest:
-    /// [`DirSnapshot::dir_hash`] for `Dir`, [`LeafEntry::leaf_hash`] for `File`. Both are 128-bit
-    /// SipHash-2-4 digests computed once at snapshot construction and stored as plain fields — the
-    /// read is a field access, not a lazy-cache fill.
-    #[must_use]
-    pub fn hash(&self) -> u128 {
-        match self {
-            Self::Dir(listing) => listing.dir_hash(),
-            Self::File(leaf) => leaf.leaf_hash(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Hash helpers
 // ---------------------------------------------------------------------------
 
@@ -1040,7 +1014,7 @@ fn names(relative: &Path) -> Option<Vec<&str>> {
 }
 
 // ---------------------------------------------------------------------------
-// diff_tree
+// diff_dir_pair / diff_leaf
 // ---------------------------------------------------------------------------
 
 /// [`Diff`] over two parallel [`DirSnapshot`] trees rooted at the same anchor / target: what `new`
@@ -1069,32 +1043,6 @@ pub fn diff_dir_pair(old: &DirSnapshot, new: &DirSnapshot) -> Diff {
     out
 }
 
-/// [`Diff`] over two parallel [`TreeSnapshot`] trees: what `new` shows over `old`.
-///
-/// Anchor-shape-dispatching surface: matches the [`TreeSnapshot`] variant pair to [`diff_dir_pair`]
-/// (Dir/Dir) or [`diff_leaf`] (File/File). The production consumer is [`crate::Profile::net_diff`]
-/// (the baseline against the view, owned [`TreeSnapshot`]s on the driver thread); test fixtures also
-/// use it to diff over both anchor shapes. The typed Dir/Dir hot path
-/// (`specter_engine::graft::graft`) calls [`diff_dir_pair`] directly to skip the variant match.
-/// Per-list ordering is [`diff_dir_pair`]'s — stable depth-first pre-order.
-///
-/// Where the anchor's name holds an object of the other kind, the old object is deleted and the new
-/// one created, each with every entry it holds: as [`diff_leaf`] has a file anchor's identity change,
-/// the anchor's own leaf at its empty segment.
-#[must_use]
-pub fn diff_tree(old: &TreeSnapshot, new: &TreeSnapshot) -> Diff {
-    match (old, new) {
-        (TreeSnapshot::Dir(old), TreeSnapshot::Dir(new)) => diff_dir_pair(old, new),
-        (TreeSnapshot::File(old), TreeSnapshot::File(new)) => diff_leaf(Some(old), new),
-        (TreeSnapshot::Dir(old), TreeSnapshot::File(new)) => {
-            Diff { created: smallvec![at_anchor(new)], ..Diff::all_deleted(old) }
-        }
-        (TreeSnapshot::File(old), TreeSnapshot::Dir(new)) => {
-            Diff { deleted: smallvec![at_anchor(old)], ..Diff::all_created(new) }
-        }
-    }
-}
-
 /// [`Diff`] of a file anchor's leaf `new` over `old`, the leaf it replaces: the leaf twin of
 /// [`diff_dir_pair`], and with no `old` of [`Diff::all_created`].
 ///
@@ -1106,24 +1054,27 @@ pub fn diff_leaf(old: Option<&LeafEntry>, new: &LeafEntry) -> Diff {
     match old {
         Some(old) if old.fs_id == new.fs_id => {
             if old.leaf_hash() != new.leaf_hash() {
-                out.modified.push(at_anchor(new));
+                out.modified.push(EntryRef::at_anchor(new));
             }
         }
         // Kernel-identity change at the file Profile's anchor: same-segment kind/identity flip. Emit
         // Deleted + Created (no Rename: a file Profile sees its anchor as one fact, not a moved
         // name).
         Some(old) => {
-            out.deleted.push(at_anchor(old));
-            out.created.push(at_anchor(new));
+            out.deleted.push(EntryRef::at_anchor(old));
+            out.created.push(EntryRef::at_anchor(new));
         }
-        None => out.created.push(at_anchor(new)),
+        None => out.created.push(EntryRef::at_anchor(new)),
     }
     out
 }
 
-/// A file anchor's own leaf as a diff entry: at the anchor's empty segment.
-fn at_anchor(leaf: &LeafEntry) -> EntryRef {
-    EntryRef { relative: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
+impl EntryRef {
+    /// A file anchor's own leaf as a diff entry: at the anchor's empty segment.
+    #[must_use]
+    pub fn at_anchor(leaf: &LeafEntry) -> Self {
+        Self { relative: CompactString::default(), kind: leaf.kind(), fs_id: leaf.fs_id }
+    }
 }
 
 /// An entry the walk staged on one side of a diff, before renames are paired.
@@ -1319,8 +1270,9 @@ fn stage(
 // ---------------------------------------------------------------------------
 //
 // `all_created` / `all_deleted` are the snapshot ↔ empty transformations. They exist as named methods
-// (rather than `diff_tree(empty, snapshot)` calls) to avoid allocating an empty `DirSnapshot` per
-// invocation; both stage through the depth-first pre-order recursion `diff_tree` stages through.
+// (rather than `diff_dir_pair(empty, snapshot)` calls) to avoid allocating an empty `DirSnapshot`
+// per invocation; both stage through the depth-first pre-order recursion `diff_dir_pair` stages
+// through.
 //
 // **Asymmetry vs `modified` / `renamed`.** The four `Diff` categories do not have symmetric
 // single-snapshot reductions:
@@ -1444,7 +1396,7 @@ fn compose_relative(prefix: &str, name: &CompactString) -> CompactString {
 mod tests {
     use super::{
         ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, LeafEntry, PriorDir,
-        TreeSnapshot, diff_dir_pair, diff_leaf, diff_tree, keeping, listing_at, splice,
+        diff_dir_pair, diff_leaf, keeping, listing_at, splice,
     };
     use crate::diff::{Diff, EntryRef, Rename};
     use crate::inode::FsIdentity;
@@ -1554,8 +1506,6 @@ mod tests {
         assert_sync::<ChildEntry>();
         assert_send::<DirSnapshot>();
         assert_sync::<DirSnapshot>();
-        assert_send::<TreeSnapshot>();
-        assert_sync::<TreeSnapshot>();
         assert_send::<EntryRef>();
         assert_sync::<EntryRef>();
         assert_send::<Rename>();
@@ -2334,32 +2284,6 @@ mod tests {
             keeping(&view, Some(&prior), named, base).expect("the view stands").entries(),
             in_order.entries(),
             "a path named before its directory, and each twice",
-        );
-    }
-
-    // ---------------------------------------------------------------------------
-    // diff_tree
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn diff_tree_across_a_kind_change_deletes_the_old_anchor_and_creates_the_new() {
-        fn relative_paths(entries: &[EntryRef]) -> Vec<&str> {
-            entries.iter().map(|e| e.relative.as_str()).collect()
-        }
-        let listed = TreeSnapshot::Dir(make_dir(
-            metadata(1, 1, 0),
-            BTreeMap::from_iter([(name("a"), ChildEntry::Leaf(leaf(EntryKind::File, 1, 1, 7, 0)))]),
-        ));
-        let filed = TreeSnapshot::File(leaf(EntryKind::File, 1, 1, 9, 0));
-        let forward = diff_tree(&listed, &filed);
-        assert_eq!(
-            (relative_paths(&forward.deleted), relative_paths(&forward.created)),
-            (vec!["a"], vec![""])
-        );
-        let reverse = diff_tree(&filed, &listed);
-        assert_eq!(
-            (relative_paths(&reverse.deleted), relative_paths(&reverse.created)),
-            (vec![""], vec!["a"])
         );
     }
 
@@ -3440,24 +3364,6 @@ mod tests {
             .map(|e| (e.relative.to_string(), e.kind, e.fs_id.inode()))
             .collect();
         assert_eq!(canonical_tuples, short_tuples);
-    }
-
-    // ---------------------------------------------------------------------------
-    // TreeSnapshot::hash
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn tree_snapshot_hash_returns_dir_hash_for_dir_variant() {
-        let listing = make_dir(metadata(1, 100, 1), BTreeMap::new());
-        let tree_snapshot = TreeSnapshot::Dir(Arc::clone(&listing));
-        assert_eq!(tree_snapshot.hash(), listing.dir_hash());
-    }
-
-    #[test]
-    fn tree_snapshot_hash_returns_leaf_hash_for_file_variant() {
-        let leaf = leaf(EntryKind::File, 10, 1, 42, 0);
-        let tree_snapshot = TreeSnapshot::File(leaf.clone());
-        assert_eq!(tree_snapshot.hash(), leaf.leaf_hash());
     }
 
     // ---------------------------------------------------------------------------

@@ -6,13 +6,12 @@
 use crate::testkit::single_exec_program;
 use crate::{
     ActionProgram, ArgPart, ArgTemplate, ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind,
-    FsIdentity, LeafEntry, PathSet, ProbeOutcome, ProofAuthority,
+    FsIdentity, LeafEntry, ProbeOutcome, ProofAuthority,
 };
 use compact_str::CompactString;
 use slotmap::KeyData;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -132,27 +131,6 @@ pub fn dir_snapshot_nested_at(inode: u64, children: &[(&str, ChildEntry)]) -> Ar
         DirMetadata::synthetic(UNIX_EPOCH, FsIdentity::synthetic(inode, 0)),
         entries,
     ))
-}
-
-/// The [`PathSet`] of `paths` — the canonical fixture for a set of paths a burst reads, their LCA
-/// and the root a walk over them takes.
-///
-/// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
-/// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
-/// inert in release (the same discipline as [`dir_snapshot`]'s single-component-name check).
-#[must_use]
-pub fn path_set(paths: &[&str]) -> PathSet {
-    paths
-        .iter()
-        .map(|path| {
-            debug_assert!(
-                path.starts_with('/'),
-                "path_set: '{path}' must be an absolute path \
-                 (production captures a root-materialised Arc<Path>)",
-            );
-            Arc::from(Path::new(path))
-        })
-        .collect()
 }
 
 /// A `Subtree` outcome whose walk discharged its obligation.

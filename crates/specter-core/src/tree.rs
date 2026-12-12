@@ -13,10 +13,13 @@
 //! The public API is `&str`-keyed; segment lookups are allocation-free (`CompactString:
 //! Borrow<str>`), and a segment string is materialised only when a slot is actually created.
 
+mod resource;
+
+pub use resource::{ContribKey, Resource};
+
 use crate::ids::{ProfileId, ResourceId};
-use crate::resource::{ContribKey, Resource};
 use crate::snapshot::ResourceKind;
-use crate::sub::ClassSet;
+use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -172,8 +175,7 @@ impl Tree {
     }
 
     /// Set the probed kind on the slot, from a read that has just observed its inode and classified
-    /// it. No-op for stale `id`. Mirrors the `Resource.kind` field's `pub(crate)` visibility (see
-    /// the rustdoc on [`crate::Resource`]).
+    /// it. No-op for stale `id`.
     pub fn set_kind(&mut self, id: ResourceId, kind: ResourceKind) {
         if let Some(resource) = self.resources.get_mut(id) {
             resource.kind = kind;
@@ -488,10 +490,9 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{Release, Tree, TreePath};
+    use super::{ContribKey, Release, Tree, TreePath};
     use crate::ids::{ProfileId, ResourceId};
-    use crate::resource::ContribKey;
-    use crate::sub::ClassSet;
+    use crate::watcher::ClassSet;
     use proptest::prelude::*;
     use std::path::{Path, PathBuf};
 

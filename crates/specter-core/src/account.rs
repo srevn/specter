@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{LossyPath, WindowTrigger};
 use crate::snapshot::UnwatchableKind;
-use crate::sub::ClassSet;
+use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;

@@ -1,6 +1,6 @@
 //! A slot of the [`crate::Tree`], and the keys of the claims on its watch.
 //!
-//! A slot's fields are the crate's: each is written only by the route that keeps an index in step
+//! A slot's fields are the Tree's: each is written only by the route that keeps an index in step
 //! with it, and a write anywhere else corrupts the Tree. `kind` is read through [`Resource::kind`]
 //! or [`Resource::kind_or_file`], never as the field: readers disagree on what `Unknown` means (a
 //! pattern's bypass, a file's shape, not a directory), so each says which it takes, and it is written
@@ -8,7 +8,7 @@
 
 use crate::ids::{ProfileId, ResourceId};
 use crate::snapshot::ResourceKind;
-use crate::sub::ClassSet;
+use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
@@ -48,21 +48,21 @@ pub enum ContribKey {
 impl ContribKey {
     /// Whether this claim's entry is read before its watch is asked for: a descendant's is, by the
     /// walk whose commit claims it. An anchor's, a parent's and a descent's reads follow their watch.
-    pub(crate) const fn reads_first(self) -> bool {
+    pub(super) const fn reads_first(self) -> bool {
         matches!(self, Self::Descendant(_))
     }
 }
 
 #[derive(Debug)]
 pub struct Resource {
-    pub(crate) parent: Option<ResourceId>,
+    pub(super) parent: Option<ResourceId>,
     /// This slot's own path segment — the second half of the `(parent, segment)` identity. Owned
     /// outright and **write-once**: set in `Resource::new`, never reparented (a rename mints a fresh
     /// slot under a new `ResourceId`; the chain is append-only). The parent's `children` map holds
     /// an equal key — the duplication is the intrusive-tree trade-off that buys O(1) self-naming
     /// ([`crate::Tree::name`]) without a reverse parent-map scan, and it is bounded by the live-slot
     /// count: the segment dies with the slot, so there is no second arena to keep in lockstep.
-    pub(crate) segment: CompactString,
+    pub(super) segment: CompactString,
     /// Path from the root chain down to this slot, materialised once at construction.
     /// **Function-of-data, by construction**: the equality `path == join(root..=self segments)` holds
     /// because `(parent, segment)` are write-once — set only in [`Resource::new`] and never
@@ -72,18 +72,18 @@ pub struct Resource {
     /// `Arc<Path>` so every reader ([`crate::Tree::path_of`], the engine's probe / watch emission)
     /// is an `Arc::clone` refcount bump — never a parent-walk or re-allocation — and the same
     /// allocation ships read-only across the engine→sensor actor boundary.
-    pub(crate) path: Arc<Path>,
+    pub(super) path: Arc<Path>,
     /// Direct children keyed by segment string. Each key equals the child's own `segment`. `BTreeMap`
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
     /// dependency on global Tree attach history.
-    pub(crate) children: BTreeMap<CompactString, ResourceId>,
+    pub(super) children: BTreeMap<CompactString, ResourceId>,
     /// The Profiles anchored at this slot, each beside its `config_hash`: a Profile is one per
     /// `(resource, config_hash)`, and this is where the pair is looked up
     /// ([`crate::Tree::find_profile`]). Written by the Tree's edges alone
     /// ([`crate::Tree::attach_profile`], [`crate::Tree::detach_profile`]). Inline cap 1 covers the
     /// typical case: most Resources have at most one Profile anchored at them; cross-`ScanConfig`
     /// sharing on one slot is rare.
-    pub(crate) profiles: SmallVec<[(u64, ProfileId); 1]>,
+    pub(super) profiles: SmallVec<[(u64, ProfileId); 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine
     /// writes the classified kind via [`crate::Tree::set_kind`] once a probe response or reconcile
@@ -91,7 +91,7 @@ pub struct Resource {
     /// ([`crate::UnwatchableKind`]), so an attach descends to it rather than taking it for an anchor
     /// or a prefix. Read via [`Resource::kind`] (returns `Option<ResourceKind>`, with `Unknown` as
     /// `None`) or [`Resource::kind_or_file`] (Unknown → File).
-    pub(crate) kind: ResourceKind,
+    pub(super) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
     /// `WatchOp::Watch`. Written by the Tree's edges alone ([`crate::Tree::claim`],
@@ -100,11 +100,11 @@ pub struct Resource {
     /// **Source of truth.** Coverage and Profile state are never walked to recompute the union; the
     /// map is directly read. Each call site that bumps or releases a contribution passes the explicit
     /// [`ContribKey`], so removal is O(log k) by key, not O(registry).
-    pub(crate) contributions: BTreeMap<ContribKey, ClassSet>,
+    pub(super) contributions: BTreeMap<ContribKey, ClassSet>,
 }
 
 impl Resource {
-    pub(crate) fn new(parent: Option<ResourceId>, segment: CompactString, path: Arc<Path>) -> Self {
+    pub(super) fn new(parent: Option<ResourceId>, segment: CompactString, path: Arc<Path>) -> Self {
         Self {
             parent,
             segment,

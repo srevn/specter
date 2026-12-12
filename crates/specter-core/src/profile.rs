@@ -13,12 +13,14 @@ use crate::burst::{
 use crate::diagnostic::{AbsorbMode, DescentEntry, DescentWitness, ProfileStateDiscriminant};
 use crate::diff::Diff;
 use crate::effect::Termination;
+use crate::identity::ProfileIdentity;
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, TimerId};
 use crate::probe::ProbeSlot;
-use crate::scan::{ProfileIdentity, ScanConfig};
-use crate::snapshot::{ResourceKind, TreeSnapshot, UnwatchableKind};
-use crate::sub::ClassSet;
+use crate::scan::ScanConfig;
+use crate::snapshot::{ResourceKind, UnwatchableKind};
 use crate::tree::Tree;
+use crate::view::TreeSnapshot;
+use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use std::borrow::Cow;
@@ -1560,7 +1562,7 @@ impl Profile {
             return Diff::default();
         };
         match (&self.baseline, &view) {
-            (Baseline::Snapshot(tree), view) => crate::snapshot::diff_tree(tree, view),
+            (Baseline::Snapshot(tree), view) => crate::view::diff_tree(tree, view),
             (Baseline::Absent | Baseline::Unset, TreeSnapshot::Dir(listing)) => {
                 Diff::all_created(listing)
             }
@@ -2018,8 +2020,9 @@ mod tests {
     use crate::scan::{GlobPattern, SubtreeScan};
     use crate::snapshot::EntryKind;
     use crate::snapshot::ResourceKind;
-    use crate::snapshot::{ChildEntry, DirMetadata, DirSnapshot, LeafEntry, TreeSnapshot};
+    use crate::snapshot::{ChildEntry, DirMetadata, DirSnapshot, LeafEntry};
     use crate::tree::Tree;
+    use crate::view::TreeSnapshot;
     use compact_str::CompactString;
     use std::collections::BTreeMap;
     use std::sync::Arc;

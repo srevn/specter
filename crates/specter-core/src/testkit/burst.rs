@@ -9,6 +9,7 @@ use crate::{
 use smallvec::smallvec;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The timer `number`.
@@ -42,6 +43,28 @@ pub fn held(set: &PathSet) -> Vec<&Path> {
     set.iter().map(AsRef::as_ref).collect()
 }
 
+/// The [`PathSet`] of `paths` — the canonical fixture for a set of paths a burst reads, their LCA
+/// and the root a walk over them takes.
+///
+/// Paths must be **absolute**, as production's are (a slot's root-materialised `Arc<Path>`): an LCA
+/// is shared from the root down, so a relative path is a fixture bug, caught loudly in dev/CI and
+/// inert in release (the same discipline as [`dir_snapshot`](crate::testkit::dir_snapshot)'s
+/// single-component-name check).
+#[must_use]
+pub fn path_set(paths: &[&str]) -> PathSet {
+    paths
+        .iter()
+        .map(|path| {
+            debug_assert!(
+                path.starts_with('/'),
+                "path_set: '{path}' must be an absolute path \
+                 (production captures a root-materialised Arc<Path>)",
+            );
+            Arc::from(Path::new(path))
+        })
+        .collect()
+}
+
 /// A Standard burst told nothing, resting for its close on `timer`.
 #[must_use]
 pub fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
@@ -60,7 +83,9 @@ pub fn batching_burst(timer: TimerId, deadline: TimerId) -> PreFireBurst {
 /// A burst told nothing on `deadline`, in `phase`.
 #[must_use]
 pub fn unit_pre(phase: PreFirePhase, deadline: TimerId) -> PreFireBurst {
-    PreFireBurst { phase, ..batching_burst(deadline, deadline) }
+    let mut burst = batching_burst(deadline, deadline);
+    burst.phase = phase;
+    burst
 }
 
 /// A fired burst awaiting `run`, with nothing left for the burst it restarts.

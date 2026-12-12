@@ -941,9 +941,9 @@ mod tests {
         //
         // Keying entity identity on `(inode, device)` alone would, under inode reuse across a kind
         // flip, conclude "same identity ⇒ no Tree-side delta" and skip both the reap of the old File
-        // slot and the creation of the new Dir slot. Instead, `diff_tree::diff_same_name` routes
-        // kind flips through its `_ =>` arm (pair_eligible: false), which the graft's release and
-        // claim then apply symmetrically.
+        // slot and the creation of the new Dir slot. Instead, the listing diff's `diff_same_name`
+        // routes kind flips through its `_ =>` arm (pair_eligible: false), which the graft's release
+        // and claim then apply symmetrically.
         let (mut tree, mut profiles, root, profile) = anchor(ClassSet::CONTENT);
 
         // Pre-materialise the prior File slot at `(root, "foo")` with a watch contribution matching
