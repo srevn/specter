@@ -1,9 +1,11 @@
 //! Integration tests: parse + validate against TOML fixtures.
 
 use super::{load, validation_errors};
-use specter_config::{Config, ConfigError, IssueKind, WatchTarget};
+use specter_config::{Config, ConfigError, IssueKind};
 use specter_core::program::{BranchTarget, SpawnBody};
-use specter_core::{ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan};
+use specter_core::{
+    ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubAttachTarget, SubtreeScan,
+};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
@@ -75,7 +77,7 @@ fn pending_path_round_trips_via_lenient_canonicalization() {
     let canonical_temp_dir = temp_dir.path().canonicalize().unwrap();
     assert_eq!(
         config.watches[0].target,
-        WatchTarget::Static(canonical_temp_dir.join("missing").join("leaf.txt")),
+        SubAttachTarget::Path(canonical_temp_dir.join("missing").join("leaf.txt")),
     );
 }
 

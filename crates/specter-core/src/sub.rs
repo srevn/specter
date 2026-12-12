@@ -200,7 +200,7 @@ pub struct SubParameters {
 }
 
 /// What a request is addressed to — the one sum a `[[watch]]` is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SubAttachTarget {
     /// One anchor, at an absolute path, on disk or not yet: the Sub fires there.
     Path(PathBuf),

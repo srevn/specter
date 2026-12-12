@@ -1,7 +1,8 @@
 //! Integration tests: every `IssueKind` produced by an explicit fixture.
 
 use super::validation_errors;
-use specter_config::{Config, IssueKind, WatchTarget};
+use specter_config::{Config, IssueKind};
+use specter_core::SubAttachTarget;
 use std::str::FromStr;
 
 const ROOT: &str = "/";
@@ -217,7 +218,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
     let config = Config::from_str(&toml).unwrap();
 
     // Both anchors resolved through the symlink onto the same canonical branch.
-    let WatchTarget::Dynamic(pattern) = &config.watches[0].target else {
+    let SubAttachTarget::Pattern(pattern) = &config.watches[0].target else {
         panic!("a glob path is a dynamic target");
     };
     assert_eq!(
@@ -227,7 +228,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
     );
     assert_eq!(
         config.watches[1].target,
-        WatchTarget::Static(target),
+        SubAttachTarget::Path(target),
         "the static sibling resolves to the same target — they compose",
     );
 }
