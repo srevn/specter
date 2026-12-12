@@ -553,9 +553,9 @@ mod tests {
     use specter_core::testkit::file_leaf;
     use specter_core::{
         ClassSet, ContribKey, DescentState, DescentWitness, Diagnostic, DirMetadata, EntryKind,
-        EntryStat, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource, ResourceId,
-        ResourceRole, Stamp, StateLabel, SubAttachAnchor, SubAttachRequest, Tree, TreeSnapshot,
-        WatchOutcome,
+        EntryStat, FS_ROOT_SEGMENT, FsIdentity, ProbeOutcome, ProbeResponse, ProfileId, Resource,
+        ResourceId, ResourceRole, Stamp, StateLabel, SubAttachAnchor, SubAttachRequest, Tree,
+        TreeSnapshot, WatchOutcome,
     };
     use std::path::{Path, PathBuf};
     use std::time::{Duration, UNIX_EPOCH};
@@ -722,10 +722,12 @@ mod tests {
         assert_eq!(label(&engine, profile), StateLabel::Idle);
     }
 
+    /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::new();
-        let resource = tree.ensure_root("anchor", ResourceRole::User);
-        (tree, resource)
+        let fs_root = tree.ensure_root(FS_ROOT_SEGMENT, ResourceRole::User);
+        let anchor = tree.ensure_child(fs_root, "anchor", ResourceRole::User).expect("a live /");
+        (tree, anchor)
     }
 
     /// A claim the Tree owes an ask is sent as a `Watch` by its key, with the slot's path and union.
@@ -735,11 +737,13 @@ mod tests {
         let mut out = StepOutput::default();
         let key = ContribKey::Anchor(ProfileId::default());
         claim_watch(&mut tree, resource, key, ClassSet::CONTENT, &mut out);
-        assert!(matches!(
-            &out.watch_ops[..],
-            [WatchOp::Watch { resource: r, path, events: ClassSet::CONTENT, asker: Some(asker) }]
-                if *r == resource && **path == *Path::new("anchor") && *asker == key
-        ));
+        let [WatchOp::Watch { resource: watched, path, events, asker }] = &out.watch_ops[..] else {
+            panic!("one watch asked for: {:?}", out.watch_ops)
+        };
+        assert_eq!(
+            (*watched, &**path, *events, *asker),
+            (resource, Path::new("/anchor"), ClassSet::CONTENT, Some(key))
+        );
     }
 
     /// A release that narrows the union asks again by no claim; the last one lets the watch go.
