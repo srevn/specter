@@ -6,6 +6,7 @@
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
     ClassSet, EffectCompletion, EffectOutcome, FsEvent, StateLabel, SubAttachRequest, SubtreeScan,
+    WatchState,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS};
@@ -142,7 +143,10 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "p holds a, through b");
 
     harness.unwant("b");
-    assert_eq!(harness.watch("a").label(), StateLabel::Draining, "b's removal releases nothing");
+    let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
+        panic!("b's removal releases nothing: {:?}", harness.watch("a").label())
+    };
+    assert_eq!(held_by.count, 0, "and takes a off p's chain: no nested watch holds it");
 
     let fired = harness.read("p");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
