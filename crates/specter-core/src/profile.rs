@@ -1646,7 +1646,7 @@ impl Profile {
     /// Because the predicate reads only `state`, every edge flows through the [`ProfileMap`]
     /// chokepoints: [`ProfileMap::transition_state`] / [`ProfileMap::map_state`] (the push and
     /// transform writers) and [`ProfileMap::materialize_anchor`] (the wrapper over
-    /// [`Profile::materialize_anchor`]'s three-field atomic write, whose `Pending → Idle` move is a
+    /// [`Profile::materialize_anchor`]'s two-field atomic write, whose `Pending → Idle` move is a
     /// genuine `true → false` counting edge). [`ProfileMap::attach`] / [`ProfileMap::detach`] derive
     /// the membership edges from the predicate directly.
     #[must_use]
@@ -1855,9 +1855,9 @@ impl ProfileMap {
     pub fn attach(&mut self, tree: &mut Tree, profile: Profile) -> ProfileId {
         let resource = profile.resource;
         let config_hash = profile.config_hash();
-        // Derived from the actual birth state, not assumed: a fresh `Profile::new` is `Idle` with
-        // the anchor absent (nonsteady), but reading the predicate keeps `nonsteady` exact even if
-        // a future construction path births a different state.
+        // Derived from the actual birth state, not assumed: a fresh `Profile::new` is `Idle`, outside
+        // the count, but reading the predicate keeps `nonsteady` exact even if a future construction
+        // path births a different state.
         let born_nonsteady = profile.is_nonsteady();
         let id = self.profiles.insert(profile);
         if born_nonsteady {
