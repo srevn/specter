@@ -116,8 +116,8 @@ impl Resource {
     }
 
     /// Whether anything holds this slot: a child, a Profile anchored at it, or a claim on its watch.
-    /// [`crate::model::Tree::try_reap`] removes a slot iff this is `false`, and nothing else removes
-    /// one: a slot nothing holds stands until a reap reaches it.
+    /// [`crate::model::Tree::try_reap`] removes a slot below `/` iff this is `false`, and nothing
+    /// else removes one: a slot nothing holds stands until a reap reaches it.
     ///
     /// No one of the three stands for the others: a Pending Profile's anchor is held by the Profile
     /// alone until its path is on disk, and a slot between that anchor and its descent's prefix by

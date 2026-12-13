@@ -8,7 +8,7 @@
 //!
 //! Identity model: `(parent, segment)` is the slot. The same `(parent, segment)` always returns the
 //! same `ResourceId`. Recreation at a slot something still holds reuses the id; a reaped slot mints
-//! a fresh id on the next `ensure_root` / `ensure_child`.
+//! a fresh id on the next `ensure_child`.
 //!
 //! Its API is `&str`-keyed; segment lookups are allocation-free (`CompactString: Borrow<str>`), and
 //! a segment string is materialised only when a slot is actually created.
@@ -54,7 +54,8 @@ pub(crate) enum Release {
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
     resources: SlotMap<ResourceId, Resource>,
-    /// The slot of `/`, every other slot's ancestor: `None` while the Tree holds no slot.
+    /// The slot of `/`, every other slot's ancestor: `None` until a walk first makes it, which then
+    /// stands ([`Self::try_reap`]).
     root: Option<ResourceId>,
     /// The claimed slots whose watch is not taken to be on the object under their name, by why. A
     /// claimed slot absent from it is bound; a slot no claim holds is never in it.
@@ -227,59 +228,27 @@ impl Tree {
         })
     }
 
-    /// Remove the slot iff [`Resource::has_anchors`] is `false`, then cascade the same check up the
-    /// parent chain. Returns `true` iff the **caller's** slot was removed (the cascade past it is
-    /// best-effort hygiene); the caller's `ResourceId` becomes stale on a `true` return.
-    ///
-    /// **Why cascade.** Reaping a slot unlinks it from its parent's `children` map. If the parent
-    /// now has no anchors of its own — no remaining children, no profiles, no contributions — it is
-    /// also orphaned and should reap. Without the cascade, every release helper that targets a leaf
-    /// slot would silently leave its now-orphaned ancestor chain behind, since `try_reap` is a local
-    /// op. The cascade is structurally bounded by the tree depth from `id` to the root (filesystem
-    /// path depth, single-digit in practice) and gated at every step by `has_anchors`, so it never
-    /// tears down a slot still claimed by some live owner.
-    ///
-    /// **Cascade stop conditions.** The walk halts as soon as it encounters a parent that still has
-    /// anchors (the normal case — a sibling child, a co-resident Profile, or another contribution
-    /// keeps it alive) or has reaped the root.
+    /// Remove the slot where nothing holds it ([`Resource::has_anchors`]), then each ancestor its
+    /// removal leaves held by nothing. The slot of `/` stands, held or not. Returns whether the
+    /// caller's slot went, its id then stale.
     pub(crate) fn try_reap(&mut self, id: ResourceId) -> bool {
-        let Some(resource) = self.resources.get(id) else {
-            return false;
-        };
-        if resource.has_anchors() {
-            return false;
-        }
-
         let mut current = id;
-        loop {
-            // Invariant: `resources[current]` is live and `has_anchors() == false`. The first
-            // iteration enters here from the gate above; subsequent iterations enter after the
-            // cascade check below.
-            //
-            // Take ownership of the slot out of the slotmap. `parent` and `segment` are then read
-            // off the owned `Resource` with no clone — the segment string dies *with* the slot, which
-            // is exactly why there is no unbounded store of segment strings by construction.
-            // `.expect` pins the loop invariant: a panic here would mean a non-live `current` reached
-            // the body, which the gate above and the cascade re-test below structurally forbid.
-            let removed = self
-                .resources
-                .remove(current)
-                .expect("try_reap loop invariant: `current` names a live slot");
-
-            let Some(parent) = removed.parent else {
-                self.root = None;
-                return true;
-            };
-            // A slot with a child is never reaped, so the parent is live.
-            let Some(parent_resource) = self.resources.get_mut(parent) else {
-                return true;
-            };
-            parent_resource.children.remove(removed.segment.as_str());
-            if parent_resource.has_anchors() {
-                return true;
-            }
+        // One gate, for the caller's slot and for each ancestor. Its last clause is the root's: a
+        // slot is reaped off its parent, and `/` has none, so no step makes it again under another
+        // number and asks its watch there before the first number's let-go.
+        while let Some(resource) = self.resources.get(current)
+            && !resource.has_anchors()
+            && let Some(parent) = resource.parent
+        {
+            let removed = self.resources.remove(current).expect("the gate read it live");
+            self.resources
+                .get_mut(parent)
+                .expect("a slot with a child is never reaped")
+                .children
+                .remove(removed.segment.as_str());
             current = parent;
         }
+        current != id
     }
 
     #[must_use]
@@ -398,13 +367,13 @@ mod tests {
         assert_eq!(tree.len(), 1);
     }
 
+    /// The slot of `/` stands a reap, under its one number, with nothing holding it.
     #[test]
-    fn ensure_root_after_reap_mints_fresh_slot() {
+    fn the_root_stands_a_reap_under_its_one_number() {
         let mut tree = Tree::default();
-        let resource1 = tree.ensure_root();
-        assert!(tree.try_reap(resource1));
-        let resource2 = tree.ensure_root();
-        assert_ne!(resource1, resource2);
+        let root = tree.ensure_root();
+        assert!(!tree.try_reap(root));
+        assert_eq!(tree.ensure_root(), root);
     }
 
     #[test]
@@ -419,7 +388,7 @@ mod tests {
     #[test]
     fn ensure_child_returns_none_for_reaped_id() {
         let mut tree = Tree::default();
-        let parent = tree.ensure_root();
+        let parent = tree.ensure_path(&tree_path("/p"));
         assert!(tree.try_reap(parent));
         assert_eq!(tree.ensure_child(parent, "child"), None);
     }
@@ -598,7 +567,7 @@ mod tests {
     #[test]
     fn a_stale_slot_owes_nothing() {
         let mut tree = Tree::default();
-        let resource = tree.ensure_root();
+        let resource = tree.ensure_path(&tree_path("/a"));
         assert!(tree.try_reap(resource));
         let key = ContribKey::Anchor(ProfileId::default());
         tree.depart(resource);
@@ -677,13 +646,13 @@ mod tests {
             segments.dedup();
 
             let mut tree = Tree::default();
-            let parent = tree.ensure_root();
+            let parent = tree.ensure_path(&tree_path("/p"));
             let _ = tree.claim(
                 parent,
                 ContribKey::Anchor(ProfileId::default()),
                 ClassSet::STRUCTURE,
             );
-            let base_len = tree.len(); // parent only
+            let base_len = tree.len(); // `/` and the parent
 
             for segment in &segments {
                 tree.ensure_child(parent, segment)
@@ -707,7 +676,7 @@ mod tests {
     #[test]
     fn try_reap_refused_with_children() {
         let mut tree = Tree::default();
-        let parent = tree.ensure_root();
+        let parent = tree.ensure_path(&tree_path("/p"));
         let _child = tree.ensure_child(parent, "child").expect("test live parent");
         assert!(!tree.try_reap(parent), "parent with child must not reap");
         assert!(tree.get(parent).is_some());
@@ -716,7 +685,8 @@ mod tests {
     /// Reaping a leaf unlinks it from its parent's `children`, which may orphan the parent. The
     /// cascade walks up and reaps each ancestor that no longer has any anchors, stopping at the first
     /// ancestor that still does. With the slots `ensure_path` made above the leaf held only by the
-    /// chain to it, the cascade frees the whole prefix on a single `try_reap` of the leaf.
+    /// chain to it, the cascade frees every slot of the chain on a single `try_reap` of the leaf,
+    /// and `/` stands.
     #[test]
     fn try_reap_cascades_through_unanchored_ancestors() {
         let mut tree = Tree::default();
@@ -728,7 +698,7 @@ mod tests {
 
         assert!(tree.get(leaf).is_none());
         assert!(tree.get(a).is_none(), "a cascaded — only the leaf held it");
-        assert!(tree.get(root).is_none(), "the root cascaded — only a held it");
+        assert!(tree.get(root).is_some(), "the root stands, held by nothing");
     }
 
     /// The cascade stops at the first ancestor that still has any anchor — here, a sibling subtree.
@@ -753,7 +723,7 @@ mod tests {
     #[test]
     fn try_reap_refused_with_live_contribution() {
         let mut tree = Tree::default();
-        let id = tree.ensure_root();
+        let id = tree.ensure_path(&tree_path("/a"));
         let _ = tree.claim(id, ContribKey::Anchor(ProfileId::default()), ClassSet::STRUCTURE);
         assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
         assert!(tree.get(id).is_some());
@@ -796,7 +766,7 @@ mod tests {
     #[test]
     fn path_of_returns_none_for_stale_id() {
         let mut tree = Tree::default();
-        let id = tree.ensure_root();
+        let id = tree.ensure_path(&tree_path("/a"));
         assert!(tree.try_reap(id));
         assert!(tree.path_of(id).is_none());
     }

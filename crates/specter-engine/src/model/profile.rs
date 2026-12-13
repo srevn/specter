@@ -2114,7 +2114,8 @@ mod tests {
     fn attach_anchors_resource_against_reap() {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
-        let resource = tree.ensure_root();
+        let root = tree.ensure_root();
+        let resource = tree.ensure_child(root, "a").expect("a live /");
         let _profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
 
@@ -2140,7 +2141,8 @@ mod tests {
     fn detach_then_reap_succeeds_when_no_other_anchors() {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
-        let resource = tree.ensure_root();
+        let root = tree.ensure_root();
+        let resource = tree.ensure_child(root, "a").expect("a live /");
         let profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
 

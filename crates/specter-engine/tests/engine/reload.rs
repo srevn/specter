@@ -185,6 +185,7 @@ fn config_diff_modified_identity_same_path_attaches_on_a_tree_anew() {
     assert_eq!(detached(&edit), [(a, DetachReason::ConfigDiffIdentityChanged)]);
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
+    assert_eq!(harness.watcher().held(), ["/"], "`/` let go, then asked again for the look");
     assert_ne!(harness.watch("A").id(), sub, "another watch under the name");
     let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("A").state(harness.now()), looking);
