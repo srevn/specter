@@ -444,9 +444,6 @@ pub type DefaultConfigWatcher = InotifyConfigWatcher;
 /// Returns the same concrete type as [`DefaultConfigWatcher`] — no trait-object overhead. The watcher
 /// canonicalises `path` once at construction; symlink retarget at the leaf (or any path-component
 /// move) is a documented restart-required limitation.
-///
-/// On error (`canonicalize` failure / parent dir unreadable / kqueue or inotify init failure), the
-/// bin warn-logs and continues without auto-reload — SIGHUP still works.
 pub fn default_config_watcher(path: &Path) -> io::Result<DefaultConfigWatcher> {
     DefaultConfigWatcher::new(path)
 }

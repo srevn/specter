@@ -132,10 +132,10 @@ pub struct KqueueConfigWatcher {
 
 impl KqueueConfigWatcher {
     /// A watcher of the config file `path` names, resolved once: a leaf symlink retargeted later is
-    /// restart-required. Every failure is fatal, and the bin then warns and runs on SIGHUP alone:
-    /// `path` resolving to nothing (`ENOENT`) or through a cyclic symlink (`ELOOP`), naming no entry
-    /// of a directory (`InvalidInput`), or a kqueue call failing. A file gone from its name since
-    /// `path` resolved is no failure: the next note on the directory looks for it again.
+    /// restart-required. Every failure is fatal: `path` resolving to nothing (`ENOENT`) or through
+    /// a cyclic symlink (`ELOOP`), naming no entry of a directory (`InvalidInput`), or a kqueue call
+    /// failing. A file gone from its name since `path` resolved is no failure: the next note on the
+    /// directory looks for it again.
     pub fn new(path: &Path) -> io::Result<Self> {
         let canonical = path.canonicalize()?;
         let parent_path = canonical.parent().ok_or_else(|| {
@@ -150,20 +150,8 @@ impl KqueueConfigWatcher {
         let parent_fd = ffi::open_for_watch(parent_path)?;
         ffi::register_vnode(&kqueue, parent_fd.as_fd(), PARENT_UDATA, PARENT_FFLAGS)?;
 
-        // The TOCTOU window here is the price of `Config::from_path_with_metadata` running before
-        // the watcher: bytes captured atomically with `FileMetadata`, then watcher constructed. An
-        // edit landing between the two collapses to "file vanished" → leave `file_fd = None`; the
-        // bin's post-init `FileMetadata::from_path` lstat compares against the captured metadata to
-        // drive an immediate `reload_signal_tx` pulse if the on-disk state diverged.
         let mut watcher = Self { file_fd: None, parent_fd, config_basename, kqueue };
         watcher.file_fd = watcher.open_file()?;
-
-        tracing::debug!(
-            path = %canonical.display(),
-            parent = %parent_path.display(),
-            file_present = watcher.file_fd.is_some(),
-            "kqueue config-watcher initialised"
-        );
         Ok(watcher)
     }
 

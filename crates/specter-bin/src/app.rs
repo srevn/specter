@@ -14,31 +14,33 @@
 //!    init lands in that pipe and surfaces on the first reactor tick's `TOKEN_SIGNAL` drain. Without
 //!    this lift, SIGTERM during config load would fall through to the kernel default (immediate
 //!    process death) and bypass orderly shutdown.
-//! 2. **Config + log** — a config that does not parse, or a log file that does not open, fails the
+//! 2. **The config's watch** — placed before the config is read, so an edit made from then on is a
+//!    note it holds.
+//! 3. **Config + log** — a config that does not parse, or a log file that does not open, fails the
 //!    start; the subscriber installed here takes every later step's lines through `tracing::*` rather
 //!    than `eprintln!`.
-//! 3. **Sensor watcher + config watcher** — kernel fd handles that will register against the
-//!    reactor's [`mio::Poll`]; constructed before the [`Reactor`] takes ownership.
-//! 4. **IPC socket bind** — `resolve::resolve` commits the bind path and
+//! 4. **Sensor watcher** — a kernel fd handle that will register against the reactor's [`mio::Poll`];
+//!    constructed before the [`Reactor`] takes ownership.
+//! 5. **IPC socket bind** — `resolve::resolve` commits the bind path and
 //!    `socket::precheck_bind_parent` checks its parent dir before `socket::bind_socket_atomic` writes
 //!    the socket file with the correct permissions; the returned [`UnlinkGuard`](socket::UnlinkGuard)
 //!    cleans up on graceful shutdown or panic.
-//! 5. **Channels** — [`ActuatorIO::pair`] for the actuator seam, plus two unbounded channels: the
+//! 6. **Channels** — [`ActuatorIO::pair`] for the actuator seam, plus two unbounded channels: the
 //!    prober's answers and the actuator's completions.
-//! 6. **Reactor construction** — [`Reactor::new`] consumes the watcher, config watcher,
+//! 7. **Reactor construction** — [`Reactor::new`] consumes the watcher, config watcher,
 //!    [`signals::SignalPipe`], and the two channel receivers; the Reactor anchors the canonical
 //!    [`WakeHandle`](crate::driver::WakeHandle) internally and emits clones via
 //!    [`Reactor::wake_handle`]. The Hub's [`mio::Registry::try_clone()`] handle is minted by a
 //!    follow-up [`Reactor::registry_clone`] call against the same selector.
-//! 7. **Hub construction** — [`Hub::new`] consumes the bound listener and the Registry clone;
+//! 8. **Hub construction** — [`Hub::new`] consumes the bound listener and the Registry clone;
 //!    registers the listener against the shared selector and owns the per-conn map for every accepted
 //!    client.
-//! 8. **Waking sinks + worker spawns** — a [`WakingSink`] over each channel's sender holds a
+//! 9. **Waking sinks + worker spawns** — a [`WakingSink`] over each channel's sender holds a
 //!    [`WakeHandle`](crate::driver::WakeHandle) clone minted via [`Reactor::wake_handle`]; the prober
 //!    pool and the actuator thread spawn after the Reactor is built, so their sinks hold a clone of
 //!    the one Waker the Reactor anchors.
-//! 9. **Engine driver** — [`EngineDriver::new`] takes ownership of every preceding piece; runs on
-//!    the main thread.
+//! 10. **Engine driver** — [`EngineDriver::new`] takes ownership of every preceding piece; runs on
+//!     the main thread.
 //!
 //! # Single-threaded reactor
 //!
@@ -119,6 +121,11 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let signals = signals::register_signal_handlers()
         .map_err(|error| eprintln!("specter: signal-hook init failed: {error}"))?;
 
+    // The config's watch, placed before its file is read: placed after, it would miss an edit made
+    // between the two. A note it queues before the reactor registers it is read at the reactor's
+    // first poll. What came of it is said once the log stands.
+    let config_watcher = (!no_config_watch).then(|| default_config_watcher(&config));
+
     // Load config (fail-fast, before the log). `from_path_with_metadata` captures `FileMetadata`
     // atomically with the bytes via a single `File` handle — closing the startup TOCTOU between the
     // content read and a separate path-level lstat. The captured value seeds `loader.config_metadata`
@@ -184,19 +191,16 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         None => {}
     }
 
-    // Auto-reload — config-watcher init (default-on; opt-out via `--no-config-watch` /
-    // `SPECTER_NO_CONFIG_WATCH`). A spawn failure under `--no-config-watch` keeps `None` (no
-    // auto-reload); a spawn failure with auto-reload on logs and degrades to SIGHUP-only.
-    let config_watcher = if no_config_watch {
-        tracing::info!("auto-reload disabled via --no-config-watch");
-        None
-    } else {
-        match default_config_watcher(&config) {
-            Ok(w) => Some(w),
-            Err(error) => {
-                tracing::warn!(?error, "config watcher init failed; SIGHUP-only reload");
-                None
-            }
+    // What came of the config's watch, said now the log stands.
+    let config_watcher = match config_watcher {
+        None => {
+            tracing::info!("auto-reload disabled via --no-config-watch");
+            None
+        }
+        Some(Ok(config_watcher)) => Some(config_watcher),
+        Some(Err(error)) => {
+            tracing::warn!(?error, "config watcher init failed; SIGHUP-only reload");
+            None
         }
     };
 

@@ -194,11 +194,10 @@ pub struct InotifyConfigWatcher {
 
 impl InotifyConfigWatcher {
     /// A watcher of the config file `path` names, resolved once: a leaf symlink retargeted later is
-    /// restart-required. Every failure is fatal, and the bin then warns and runs on SIGHUP alone:
-    /// `path` resolving to nothing (`ENOENT`) or through a cyclic symlink (`ELOOP`), naming no entry
-    /// of a directory (`InvalidInput`), or an inotify call failing. A file gone from its name since
-    /// `path` resolved is no failure: the next record of the name in the directory looks for it
-    /// again.
+    /// restart-required. Every failure is fatal: `path` resolving to nothing (`ENOENT`) or through
+    /// a cyclic symlink (`ELOOP`), naming no entry of a directory (`InvalidInput`), or an inotify
+    /// call failing. A file gone from its name since `path` resolved is no failure: the next record
+    /// of the name in the directory looks for it again.
     pub fn new(path: &Path) -> io::Result<Self> {
         let canonical = path.canonicalize()?;
         let parent_path = canonical
@@ -220,11 +219,6 @@ impl InotifyConfigWatcher {
         let inotify_fd = ffi::inotify_init()?;
         let parent_wd = ffi::inotify_add_watch(&inotify_fd, &parent_path, PARENT_MASK)?;
 
-        // The TOCTOU window here is the price of `Config::from_path_with_metadata` running before
-        // the watcher: bytes captured atomically with `FileMetadata`, then watcher constructed. An
-        // edit landing between the two collapses to "file vanished" → leave `file_wd = None`; the
-        // bin's post-init `FileMetadata::from_path` lstat compares against the captured metadata to
-        // drive an immediate reload pulse if the on-disk state diverged.
         let mut watcher = Self {
             inotify_fd,
             file_wd: None,
@@ -234,14 +228,6 @@ impl InotifyConfigWatcher {
             read_buf: vec![0u8; READ_BUF_BYTES],
         };
         watcher.file_wd = watcher.open_file()?;
-
-        tracing::debug!(
-            path = %canonical.display(),
-            parent = %watcher.parent_path.display(),
-            parent_wd,
-            file_present = watcher.file_wd.is_some(),
-            "inotify config-watcher initialised"
-        );
         Ok(watcher)
     }
 
