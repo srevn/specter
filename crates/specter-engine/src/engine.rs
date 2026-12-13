@@ -106,22 +106,11 @@ impl Engine {
             Input::EffectComplete(completion) => {
                 self.on_effect_complete(completion, now, &mut out);
             }
-            Input::ConfigDiff(diff) => {
-                self.on_config_diff(diff, now, &mut out);
-            }
-            Input::Watches(wanted) => self.on_watches(&wanted, now, &mut out),
             Input::SensorOverflow => {
                 self.on_sensor_overflow(now, &mut out);
             }
-            Input::AttachSub(request) => self.attach_sub(&request, now, &mut out),
-            Input::DetachSub(sub) => {
-                // [`Input::DetachSub`] is the engine's public detach surface. Its sole external
-                // producer is the bin's IPC `disable` handler. Hardcode the canonical reason here
-                // so the engine's public input shape stays a single-arg `SubId` rather than widening
-                // with a caller-supplied reason that has exactly one valid value. Internal call sites
-                // (`on_config_diff`, the discovery cascade) call `detach_sub` directly with their
-                // own reason.
-                self.detach_sub(sub, DetachReason::IpcDisabled, &mut out);
+            Input::Watches(wanted) => {
+                self.on_watches(&wanted, now, &mut out);
             }
             Input::ArmAbsorb { sub, duration } => {
                 self.on_arm_absorb(sub, duration, now, &mut out);
@@ -398,18 +387,19 @@ impl Engine {
         floor
     }
 
-    /// Detach a Sub by id. The last Sub to leave a Profile reaps it, at once or at burst end
-    /// ([`DetachLifecycle`]). A stale id narrates [`Diagnostic::DetachUnknownSub`] and changes
-    /// nothing; `reason` rides the [`Diagnostic::SubDetached`] of a Sub that left.
+    /// Detach `sub`, a Sub the registry holds. The last Sub to leave a Profile reaps it, at once or
+    /// at burst end ([`DetachLifecycle`]); `reason` rides its [`Diagnostic::SubDetached`]. A number
+    /// the registry does not hold is a breach, loud in a debug build, and detaches nothing.
     ///
     /// Takes no `now`: nothing here schedules a timer or moves a burst, and a burst on a detached
     /// Profile runs on under its own schedule.
     ///
     /// **A template's minted set follows it**, whatever `reason` removed the template:
     /// [`SubRegistry::remove`] hands back what it minted and [`Self::reap_orphans`] detaches each.
+    /// No other Sub leaves, so a caller may collect the Subs it detaches before the first.
     pub(crate) fn detach_sub(&mut self, sub: SubId, reason: DetachReason, out: &mut StepOutput) {
         let Some(removed) = self.subs.remove(sub) else {
-            out.diagnostics.push(Diagnostic::DetachUnknownSub { sub });
+            debug_assert!(false, "a detach is handed a Sub the registry holds (sub = {sub:?})");
             return;
         };
         let profile = removed.sub.profile();
@@ -766,7 +756,7 @@ mod tests {
     };
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
-        SubAttachRequest, SubId,
+        SubAttachRequest,
     };
     use std::time::Instant;
 
@@ -876,25 +866,5 @@ mod tests {
         let due = engine.pop_expired(held).expect("the deadline pops once due");
         assert_eq!((due.profile, due.kind), (profile, TimerKind::BurstDeadline));
         let _ = engine.cancel_all_probes();
-    }
-
-    #[test]
-    fn detach_unknown_sub_emits_dedicated_diagnostic() {
-        let mut engine = Engine::new();
-        let bogus = SubId::default();
-        let out = engine.dispatch(Input::DetachSub(bogus), Instant::now());
-
-        let saw_dedicated = out.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic,
-                specter_core::Diagnostic::DetachUnknownSub { sub } if *sub == bogus,
-            )
-        });
-        let saw_wrong = out
-            .diagnostics
-            .iter()
-            .any(|d| matches!(d, specter_core::Diagnostic::EffectCompleteForUnknownSub { .. }));
-        assert!(saw_dedicated, "detach miss must emit DetachUnknownSub");
-        assert!(!saw_wrong, "detach miss must NOT emit EffectCompleteForUnknownSub");
     }
 }

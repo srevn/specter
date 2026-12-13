@@ -19,10 +19,9 @@ use crate::watch::reask_watch;
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, Denial, DescentEntry, DetachReason, Diagnostic, EffectCompletion,
-    EffectKey, EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeResponse, ProfileId,
-    ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, SubRegistryDiff, TimerId,
-    WindowTrigger, diff_leaf,
+    AbsorbMode, ClassSet, Denial, DescentEntry, Diagnostic, EffectCompletion, EffectKey,
+    EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeResponse, ProfileId,
+    ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, TimerId, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -710,89 +709,6 @@ impl Engine {
                 outcome,
             },
         });
-    }
-
-    /// Dispatch a [`crate::Input::ConfigDiff`].
-    ///
-    /// Atomic, name-keyed apply of the [`SubRegistryDiff`] buckets in the canonical order. The diff
-    /// carries operator names, never engine ids: name → id resolution is a registry-owner operation
-    /// and homes here against the engine's authoritative `by_name` index, never bin-side off the
-    /// order-unguaranteed diagnostic stream.
-    ///
-    /// # Four buckets
-    ///
-    /// The `modified` bucket is split into two semantically distinct transformations; the engine's
-    /// response collapses to each arm's natural shape:
-    ///
-    /// 1. **Sub `removed`** — resolve the name. `Some` ⇒ `detach_sub` (reap the Profile if its last
-    ///    Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`]: nothing to
-    ///    detach.
-    /// 2. **Sub `modified_parameters`** — target + identity unchanged; only the parameters differ.
-    ///    Resolve the name; on `Some`, the registry rebinds the Sub in place
-    ///    ([`crate::model::SubRegistry::rebind`]), a template with the set it minted — no Profile
-    ///    churn, no kernel-watch flap, no baseline loss — and [`Diagnostic::SubRebound`] says it
-    ///    where its parameters moved. On `None`, no Sub holds the name, and the engine degrades the
-    ///    entry to a fresh attach ([`Diagnostic::ConfigDiffRebindFallbackAttach`] narrates the
-    ///    reason).
-    /// 3. **Sub `modified_identity`** — target / scan / `max_settle` / events changed; the Sub must
-    ///    move to a different Profile partition. The engine detaches the old Sub (if present) and
-    ///    attaches the new.
-    /// 4. **Sub `added`** — `attach_sub` materialises the anchor and registers the Sub.
-    ///
-    /// **Ordering: removed → parameters → identity → added.** `removed` first frees name slots a
-    /// downstream identity-arm might want (defense in depth — the four buckets are name-disjoint by
-    /// diff construction). `modified_parameters` next is the cheapest path (in-place rebind, no
-    /// Profile churn) and locks in the new parameters before any reap could drop the Sub.
-    /// `modified_identity` next, and `added` last, after every detach has freed its name slot. The
-    /// buckets are name-disjoint by diff construction, and each `find_by_name` reads the live
-    /// registry *after* prior mutations in the same step, resolving the current id.
-    ///
-    /// All resulting ops (across every attach / detach / rebind in the diff) merge into a single
-    /// sorted `StepOutput`.
-    pub(crate) fn on_config_diff(
-        &mut self, diff: SubRegistryDiff, now: Instant, out: &mut StepOutput,
-    ) {
-        // removed → modified_parameters → modified_identity → added
-        for name in diff.removed {
-            match self.subs.find_by_name(&name) {
-                Some(sub) => self.detach_sub(sub, DetachReason::Removed, out),
-                None => out.diagnostics.push(Diagnostic::ConfigDiffUnknownSub { name }),
-            }
-        }
-        for request in &diff.modified_parameters {
-            match self.subs.find_by_name(&request.name) {
-                Some(sub) => {
-                    if let Some(rebound) = self.subs.rebind(sub, &request.parameters) {
-                        out.diagnostics.push(Diagnostic::SubRebound {
-                            sub: SubRef {
-                                id: sub,
-                                name: rebound.name.clone(),
-                                minted_by: rebound.minted_by(),
-                            },
-                        });
-                    }
-                }
-                None => {
-                    // No Sub holds the name. Params alone cannot apply to a non-existent Sub —
-                    // degrade to a fresh attach, narrating the *reason* (the fallback attach emits
-                    // its own lifecycle diagnostics).
-                    out.diagnostics.push(Diagnostic::ConfigDiffRebindFallbackAttach {
-                        name: request.name.clone(),
-                    });
-                    self.attach_sub(request, now, out);
-                }
-            }
-        }
-        for request in &diff.modified_identity {
-            if let Some(old) = self.subs.find_by_name(&request.name) {
-                self.detach_sub(old, DetachReason::Replaced, out);
-            }
-            self.attach_sub(request, now, out);
-        }
-        for request in &diff.added {
-            self.attach_sub(request, now, out);
-        }
-        // The output is sealed where `dispatch` ends.
     }
 
     /// The sensor dropped notes (inotify's `IN_Q_OVERFLOW`), and a watch's departure may be among

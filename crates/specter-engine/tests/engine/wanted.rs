@@ -9,8 +9,7 @@ use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
     EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, SpawnSpec, StateLabel,
-    SubAttachRequest, SubAttachTarget, SubParameters, SubRef, SubRegistryDiff, SubtreeScan,
-    Termination, WatchState,
+    SubAttachRequest, SubAttachTarget, SubParameters, SubRef, SubtreeScan, Termination, WatchState,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -102,29 +101,6 @@ fn a_settle_edit_moves_the_next_window() {
         panic!("its look rests the burst: {:?}", harness.watch("A").state(harness.now()))
     };
     assert_eq!(reads_in_ms, 200, "the window closes the new settle after its look");
-}
-
-/// A reload resolves each name it carries against the watches it holds. A removal of a name no watch
-/// holds is said unknown and detaches nothing, by no number; an edit of the parameters of a name no
-/// watch holds attaches it, said so.
-#[test]
-fn config_diff_unknown_removed_diagnoses_unknown_modified_retries_as_attach() {
-    let mut harness = Harness::new([]);
-
-    let removed = harness.step(Input::ConfigDiff(SubRegistryDiff {
-        removed: vec!["ghost".into()],
-        ..SubRegistryDiff::default()
-    }));
-    let edited = harness.step(Input::ConfigDiff(SubRegistryDiff {
-        modified_parameters: vec![request("revenant", "/revenant")],
-        ..SubRegistryDiff::default()
-    }));
-
-    let unknown = Diagnostic::ConfigDiffUnknownSub { name: "ghost".into() };
-    assert_eq!(removed.diagnostics[..], [unknown], "its line alone");
-    let attached = Diagnostic::ConfigDiffRebindFallbackAttach { name: "revenant".into() };
-    assert!(edited.diagnostics.contains(&attached), "{:?}", edited.diagnostics);
-    assert!(harness.engine().watch("revenant").is_some(), "attached");
 }
 
 /// A run's completion that arrives after its watch's tree is gone is said by the watch's number,

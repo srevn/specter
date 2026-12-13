@@ -2,8 +2,7 @@
 
 use crate::model::TimerKind;
 use specter_core::{
-    EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest, SubId,
-    SubRegistryDiff, TimerId, WatchSet,
+    EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubId, TimerId, WatchSet,
 };
 use std::time::Duration;
 
@@ -26,27 +25,11 @@ pub enum Input {
     },
     /// One Effect's completion, as the actuator answers it.
     EffectComplete(EffectCompletion),
-    /// Hot-reload diff payload. **Name-keyed**: the loader carries operator names, never engine ids.
-    /// The engine's `on_config_diff` resolves each name to its live id through the registry's
-    /// `by_name` index, then applies the buckets atomically in one step — removals → modifications
-    /// → additions — all merging into a single sorted [`crate::StepOutput`].
-    ConfigDiff(SubRegistryDiff),
-    /// The watches the operator wants, whole: the engine brings the Subs requests made to them.
-    Watches(WatchSet),
     /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no
     /// view and no watch is vouched for across them.
     SensorOverflow,
-    /// Attach a Sub. The engine resolves the request's anchor, mints a fresh Profile if `(anchor,
-    /// config_hash)` doesn't already index one, registers the Sub, and starts the Seed burst
-    /// (immediate path) or descent (pending path).
-    ///
-    /// The minted [`SubId`] is owned by the engine's registry and resolved by name through its
-    /// `by_name` index. The attach narrates [`specter_core::Diagnostic::SubAttached`].
-    AttachSub(SubAttachRequest),
-    /// Detach a Sub. The engine drops it, and reaps a Profile left with none: at once, or, a burst
-    /// in flight, at the burst's end ([`specter_core::ReapTrigger`]). A stale [`SubId`] yields a
-    /// [`specter_core::Diagnostic::DetachUnknownSub`].
-    DetachSub(SubId),
+    /// The watches the operator wants, whole: the engine brings the Subs requests made to them.
+    Watches(WatchSet),
     /// Arm the operator `absorb` window on each Profile `sub`'s watch fires on, its own or, a dynamic
     /// watch's, each of its matches': its next fireable burst, or the one in flight, advances the
     /// baseline silently instead of firing — an expected replication folded into the settled
