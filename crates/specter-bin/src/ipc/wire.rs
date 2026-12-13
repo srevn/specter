@@ -551,8 +551,8 @@ mod tests {
         );
         assert_words(
             [
-                (DetachReason::ConfigDiffRemoved, "config_diff_removed"),
-                (DetachReason::ConfigDiffIdentityChanged, "config_diff_identity_changed"),
+                (DetachReason::Removed, "removed"),
+                (DetachReason::Replaced, "replaced"),
                 (DetachReason::IpcDisabled, "ipc_disabled"),
                 (DetachReason::MatchVanished, "match_vanished"),
                 (DetachReason::TemplateDetached, "template_detached"),

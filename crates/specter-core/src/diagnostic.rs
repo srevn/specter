@@ -98,11 +98,11 @@ crate::words!(ProfileStateDiscriminant {
 /// Why a Sub was detached from the engine, as [`Diagnostic::SubDetached`] says it, so an operator
 /// tells the lifecycle paths apart without inferring the trigger from the lines around it.
 ///
-/// - [`Self::ConfigDiffRemoved`]: the operator removed its `[[watch]]` from the config.
-/// - [`Self::ConfigDiffIdentityChanged`]: the operator changed its identity (anchor, scan,
-///   `max_settle` or events) in the config: it is detached and attached again, so its name briefly
-///   leaves the engine. An edit of its parameters alone rebinds it in place, and says
-///   [`Diagnostic::SubRebound`] and no `SubDetached`.
+/// - [`Self::Removed`]: the watches the operator wants no longer name it.
+/// - [`Self::Replaced`]: the watches the operator wants name it with another path, kind of path,
+///   scan, `max_settle` or events: it is detached, and a watch of another number attached under its
+///   name. An edit of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`]
+///   and no `SubDetached`.
 /// - [`Self::IpcDisabled`]: the operator disabled it with the `disable` verb.
 /// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this minted Sub anchors
 ///   at, and the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match
@@ -111,16 +111,16 @@ crate::words!(ProfileStateDiscriminant {
 ///   it, and the set it minted follows it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DetachReason {
-    ConfigDiffRemoved,
-    ConfigDiffIdentityChanged,
+    Removed,
+    Replaced,
     IpcDisabled,
     MatchVanished,
     TemplateDetached,
 }
 
 crate::words!(DetachReason {
-    ConfigDiffRemoved: "config_diff_removed",
-    ConfigDiffIdentityChanged: "config_diff_identity_changed",
+    Removed: "removed",
+    Replaced: "replaced",
     IpcDisabled: "ipc_disabled",
     MatchVanished: "match_vanished",
     TemplateDetached: "template_detached"
@@ -563,9 +563,9 @@ pub enum Diagnostic {
     ///   `SubDetached`.
     /// - [`Self::DiscoverySubReaped`] — the template's line for a match it reaps, carrying the path;
     ///   this variant is the reaped Sub's own `(sub, profile, reason)`.
-    /// - [`Self::SubRebound`] — in-place `modified_parameters` rebind; the per-Sub history survives,
-    ///   no `SubDetached`. The `modified_identity` arm IS a detach + attach and DOES emit
-    ///   `SubDetached` with [`DetachReason::ConfigDiffIdentityChanged`].
+    /// - [`Self::SubRebound`] — its parameters rebound in place: its history stands, and it says no
+    ///   `SubDetached`. A replace is a detach and an attach, its `SubDetached` saying
+    ///   [`DetachReason::Replaced`].
     SubDetached {
         #[serde(flatten)]
         sub: SubRef,

@@ -754,7 +754,7 @@ impl Engine {
         // removed → modified_parameters → modified_identity → added
         for name in diff.removed {
             match self.subs.find_by_name(&name) {
-                Some(sub) => self.detach_sub(sub, DetachReason::ConfigDiffRemoved, out),
+                Some(sub) => self.detach_sub(sub, DetachReason::Removed, out),
                 None => out.diagnostics.push(Diagnostic::ConfigDiffUnknownSub { name }),
             }
         }
@@ -774,7 +774,7 @@ impl Engine {
         }
         for request in diff.modified_identity {
             if let Some(old) = self.subs.find_by_name(&request.name) {
-                self.detach_sub(old, DetachReason::ConfigDiffIdentityChanged, out);
+                self.detach_sub(old, DetachReason::Replaced, out);
             }
             self.attach_sub(request, now, out);
         }

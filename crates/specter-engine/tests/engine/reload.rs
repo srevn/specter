@@ -182,7 +182,7 @@ fn config_diff_modified_identity_same_path_attaches_on_a_tree_anew() {
         harness.step(identity_edit(SubAttachRequest { scan: one_level, ..request("A", "/src") }));
 
     let a = SubRef { id: sub, name: "A".into(), minted_by: None };
-    assert_eq!(detached(&edit), [(a, DetachReason::ConfigDiffIdentityChanged)]);
+    assert_eq!(detached(&edit), [(a, DetachReason::Replaced)]);
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
     assert_eq!(harness.watcher().held(), ["/"], "`/` let go, then asked again for the look");
@@ -236,7 +236,7 @@ fn config_diff_modify_template_cascades_and_remints() {
     let x = SubRef { id: minted, name: "disc@/data/x".into(), minted_by: Some(template) };
     assert_eq!(
         detached(&edit),
-        [(disc, DetachReason::ConfigDiffIdentityChanged), (x, DetachReason::TemplateDetached)]
+        [(disc, DetachReason::Replaced), (x, DetachReason::TemplateDetached)]
     );
     assert!(harness.engine().watch("disc@/data/x").is_none(), "its match detached");
     assert_ne!(harness.watch("disc").id(), template, "the replacement attached");
@@ -269,7 +269,7 @@ fn config_diff_remove_dynamic_cascades() {
     assert_eq!(
         detached(&removed),
         [
-            (disc, DetachReason::ConfigDiffRemoved),
+            (disc, DetachReason::Removed),
             (x, DetachReason::TemplateDetached),
             (y, DetachReason::TemplateDetached),
         ],
