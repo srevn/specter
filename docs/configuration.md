@@ -129,19 +129,20 @@ Linux, a file system mounted under the tree, nor another host's writes
 on a network or FUSE mount. Such a change waits for the next one the
 watch hears in the same directory, and goes with it; on a mask that
 leaves out `structure` or `content`, for the next one it hears anywhere.
+On Linux, a write through a memory mapping wakes the watch only when the
+last process holding the file lets it go: where a process a command left
+behind holds it past the command's exit, the watch runs again on its own
+command's write.
 
 **A change of attributes alone runs nothing.** What a read compares is a
 file's size, its modification time and which file it is: a change of
 permissions, owner or extended attributes wakes a `metadata` watch,
 finds the tree as it was, and counts as suppressed (`DEDUP_SUPPRESSED`).
 
-**What no read sees.** On Linux, a write through a memory mapping is seen
-only when the last process holding the file lets it go: where a process a
-command left behind holds it past the command's exit, the watch runs
-again on its own command's write. On macOS a mapped write never synced
-is never seen. On a volume whose times are coarser than a create (HFS+,
-FAT, some network mounts), an entry made in a directory just after the
-watch read it can go unseen until something else changes there.
+**What no read sees.** On macOS a mapped write never synced is never
+seen. On a volume whose times are coarser than a create (HFS+, FAT, some
+network mounts), an entry made in a directory just after the watch read
+it can go unseen until something else changes there.
 
 ## When a watch runs
 
