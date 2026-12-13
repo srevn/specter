@@ -802,6 +802,31 @@ mod tests {
         assert_eq!(reactor.watcher_mut().reads, [(true, true)]);
     }
 
+    /// A note the config's watch holds before the reactor registers its descriptor is read by the
+    /// first poll, which waits for nothing, and read once: a descriptor registered ready is queued
+    /// ready (`lib/linux` `fs/eventpoll.c` `ep_insert`, `lib/freebsd` `sys/kern/kern_event.c`
+    /// `kqueue_register`, `lib/xnu` `bsd/kern/kern_event.c` `kevent_register`).
+    #[test]
+    fn the_first_poll_reads_a_note_the_config_watch_held_before_its_registration() {
+        let temp_dir = tempfile::TempDir::new().expect("tempdir");
+        let config = temp_dir.path().join("specter.toml");
+        std::fs::write(&config, "").expect("write the config");
+        let config_watcher =
+            specter_sensor::default_config_watcher(&config).expect("the config's watch");
+        std::fs::write(&config, "[log]\n").expect("edit the config");
+        let signals = register_signal_handlers().expect("signal pipe init");
+        let (_prober_tx, prober_rx) = unbounded();
+        let (_effect_tx, effect_rx) = unbounded();
+        let mut reactor =
+            Reactor::new(MockFsWatcher::new(), Some(config_watcher), signals, prober_rx, effect_rx)
+                .expect("reactor init");
+
+        let first = reactor.poll_and_drain(Some(Duration::ZERO)).expect("the first poll");
+        assert!(first.config_event_pulse, "the first poll reads the edit");
+        let second = reactor.poll_and_drain(Some(Duration::ZERO)).expect("the second poll");
+        assert!(!second.config_event_pulse, "the edit is read once");
+    }
+
     /// A reactor over a [`PacedMockFsWatcher`], its descriptor on its edge.
     fn paced() -> Reactor<PacedMockFsWatcher> {
         let signals = register_signal_handlers().expect("signal pipe init");
