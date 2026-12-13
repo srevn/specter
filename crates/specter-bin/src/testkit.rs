@@ -10,8 +10,8 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
     DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
     ForcedWindow, FsEvent, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubAttachRequest, SubId, SubRef,
-    Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubId, SubRef, Termination, TimerId,
+    UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -68,30 +68,36 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
     Config::from_str(&text).expect("test config parses")
 }
 
-/// The engine over a disk that holds `/` alone, each watch `config` enables attached in the names'
-/// order: each waits under `/` for its path's first name.
+/// The engine over a disk that holds `/` alone, handed the watches `config` enables as the daemon's
+/// start hands them: each waits under `/` for its path's first name.
+///
+/// Each read is answered from the disk until no watch of `config` has one in flight.
 #[must_use]
 pub fn attached(config: &Config) -> Harness {
     let mut harness = Harness::new([]);
-    for request in config.watches().iter() {
-        harness.attach(SubAttachRequest::clone(request));
+    harness.step(Input::Watches(config.watches().clone()));
+    while let Some(request) =
+        config.watches().iter().find(|request| harness.watch(&request.name).is_probing())
+    {
+        harness.read(&request.name);
     }
     harness
 }
 
-/// The engine over a disk holding `paths`, each watch `config` enables attached in the names' order
-/// and its first read answered.
+/// The engine over a disk holding `paths`, handed the watches `config` enables as the daemon's start
+/// hands them.
 ///
-/// A watch whose anchor the disk holds is idle on its tree; a dynamic watch holds what its walk
-/// matched, each match's first read in flight.
+/// Each read is answered from the disk until no watch of `config` has one in flight. A watch whose
+/// anchor the disk holds is idle on its tree; a dynamic watch holds what its walk matched, each
+/// match's first read in flight.
 #[must_use]
 pub fn idle<const N: usize>(config: &Config, paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    for request in config.watches().iter() {
-        harness.attach(SubAttachRequest::clone(request));
-        if harness.watch(&request.name).is_probing() {
-            harness.read(&request.name);
-        }
+    harness.step(Input::Watches(config.watches().clone()));
+    while let Some(request) =
+        config.watches().iter().find(|request| harness.watch(&request.name).is_probing())
+    {
+        harness.read(&request.name);
     }
     harness
 }
