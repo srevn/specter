@@ -393,13 +393,13 @@ fn the_start_and_a_reload_each_count_the_config_they_take() {
     };
     let start = line("specter starting");
     assert!(
-        start.contains(r#" watches=3 discovery=0 disabled_watches=["logs", "docs"] config="#),
+        start.contains(r#" watches=3 discovery=0 disabled_watches={"docs", "logs"} config="#),
         "{start}",
     );
     let reload = line("config reload applied");
     assert!(
         reload
-            .ends_with(r#"config reload applied watches=4 discovery=1 disabled_watches=["docs"]"#),
+            .ends_with(r#"config reload applied watches=4 discovery=1 disabled_watches={"docs"}"#),
         "{reload}",
     );
 }

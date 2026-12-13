@@ -95,9 +95,9 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.loader.rotate_apply(new_config, applied_log, new_metadata);
         let config = self.loader.current_config();
         tracing::info!(
-            watches = config.watches.len(),
+            watches = config.watches().len() + config.disabled().len(),
             discovery = config.dynamic_count(),
-            disabled_watches = ?config.disabled_names(),
+            disabled_watches = ?config.disabled(),
             "config reload applied",
         );
 

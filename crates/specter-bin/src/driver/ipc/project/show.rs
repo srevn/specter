@@ -25,8 +25,8 @@ use super::{program, project_last_run, project_wall};
 /// Resolution is total:
 /// 1. [`Engine::watch`] finds a watch by `name` — a declared watch, a dynamic one, or a match one
 ///    minted → `Active`.
-/// 2. `disabled_runtime.contains(name)?`  → `Disabled { Runtime }`
-/// 3. `config.watches[*].name == name && !enabled` → `Disabled { Toml }`
+/// 2. `disabled_runtime.contains(name)` → `Disabled { Runtime }`
+/// 3. `config.disabled().contains(name)` → `Disabled { Toml }`
 /// 4. otherwise → `Unknown`
 pub(crate) fn show(
     engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
@@ -40,7 +40,7 @@ pub(crate) fn show(
         return ShowResponse::Disabled { name: name.to_string(), source: DisabledSource::Runtime };
     }
 
-    if config.watches.iter().any(|s| s.name == name && !s.enabled) {
+    if config.disabled().contains(name) {
         return ShowResponse::Disabled { name: name.to_string(), source: DisabledSource::Toml };
     }
 

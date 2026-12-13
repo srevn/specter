@@ -111,7 +111,7 @@ impl SubAttachTarget {
 /// identity of the Profile a Sub fires on travels as its preimage — a subtree scan, a ceiling and a
 /// mask — so no request seats a firing Sub on a chain. A request cannot say "minted": it names no
 /// template.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubAttachRequest {
     pub name: CompactString,
     pub target: SubAttachTarget,
@@ -122,7 +122,7 @@ pub struct SubAttachRequest {
 }
 
 /// The watches an operator wants, whole: one request a name, in the names' order.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WatchSet {
     requests: Vec<Arc<SubAttachRequest>>,
 }
@@ -139,6 +139,18 @@ impl WatchSet {
     /// Each request, in the names' order.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<SubAttachRequest>> {
         self.requests.iter()
+    }
+
+    /// How many requests it holds.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.requests.len()
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.requests.is_empty()
     }
 }
 

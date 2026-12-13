@@ -61,9 +61,8 @@ pub(crate) struct RawWatch {
     pub scope: Option<String>,
     pub max_depth: Option<u32>,
     pub events: Option<Vec<String>>,
-    /// Suppress this entry without removing it from the TOML. Default `true` — present entries are
-    /// effective by default; `false` is structurally equivalent to "absent from the config" (filtered
-    /// by [`crate::Config::active_watches`] before the engine sees anything).
+    /// `false` holds the block off without removing it from the file: the config keeps its name alone
+    /// ([`crate::Config::disabled`]). Default `true`.
     #[serde(default = "default_true")]
     pub enabled: bool,
 }

@@ -37,9 +37,9 @@ pub(crate) fn list(
             .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Runtime));
     }
 
-    for spec in config.watches.iter().filter(|s| !s.enabled) {
-        rows.entry(spec.name.as_str())
-            .or_insert_with(|| disabled_row(spec.name.as_str(), DisabledSource::Toml));
+    for name in config.disabled() {
+        rows.entry(name.as_str())
+            .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Toml));
     }
 
     ListResponse { rows: rows.into_values().collect() }

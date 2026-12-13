@@ -5,7 +5,6 @@ use compact_str::CompactString;
 use specter_config::{Config, FileMetadata, LogConfig};
 use specter_core::WatchSet;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) struct Loader {
@@ -63,9 +62,10 @@ impl Loader {
     #[must_use]
     pub(crate) fn wanted(&self) -> WatchSet {
         self.current_config
-            .active_watches()
-            .filter(|spec| !self.disabled_runtime.contains(spec.name.as_str()))
-            .map(|spec| Arc::new(spec.to_attach_request()))
+            .watches()
+            .iter()
+            .filter(|request| !self.disabled_runtime.contains(request.name.as_str()))
+            .cloned()
             .collect()
     }
 
@@ -74,7 +74,7 @@ impl Loader {
     /// declares later is declared anew, not revived. One whose block the file holds off (`enabled =
     /// false`) stays, held off twice.
     pub(crate) fn rotate_apply(&mut self, config: Config, log: LogConfig, metadata: FileMetadata) {
-        self.disabled_runtime.retain(|name| config.watches.iter().any(|spec| spec.name == *name));
+        self.disabled_runtime.retain(|name| config.holds(name));
         self.current_config = config;
         self.current_log = log;
         self.config_metadata = metadata;
@@ -107,6 +107,7 @@ mod tests {
     use super::Loader;
     use crate::testkit::{config_from_watches, dummy_metadata};
     use specter_config::LogConfig;
+    use std::sync::Arc;
 
     #[test]
     fn wanted_is_each_block_the_file_enables_less_those_disable_holds_off() {
@@ -126,6 +127,11 @@ mod tests {
         assert!(
             wanted.iter().map(|request| request.name.as_str()).eq(["a", "logs"]),
             "the file holds `off` off, and `disable` holds off `held`: {wanted:?}",
+        );
+        let held = loader.current_config().watches().get("a").expect("the file enables `a`");
+        assert!(
+            wanted.get("a").is_some_and(|handed| Arc::ptr_eq(handed, held)),
+            "a step hands the config's own request",
         );
     }
 

@@ -21,7 +21,7 @@ pub use cli::{
     AbsorbArgs, Cli, ClientArgs, ColorWhen, Command, DaemonArgs, ListArgs, NameTargetArgs,
     OutputFormat, ShowArgs, StatusArgs, TailArgs, WaitArgs, WaitKind,
 };
-pub use config::{Config, LogConfig, LogDestination, LogLevel, SubSpec};
+pub use config::{Config, LogConfig, LogDestination, LogLevel};
 pub use duration::DisplayDuration;
 pub use error::{ConfigError, IssueKind, ValidationIssue};
 pub use metadata::FileMetadata;

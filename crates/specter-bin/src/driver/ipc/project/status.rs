@@ -31,10 +31,7 @@ pub(crate) fn status(
         reload_count: driver_state.reload_count,
         last_reload: driver_state.last_reload.map(WireLastReload::from),
         sub_total: engine.watches().count(),
-        // Inline filter+count over `config.watches` rather than `Config::disabled_names()` — the
-        // latter allocates a `Vec<&str>` just to read `.len()`, a heap allocation for what is
-        // structurally a counter.
-        sub_disabled_toml: config.watches.iter().filter(|s| !s.enabled).count(),
+        sub_disabled_toml: config.disabled().len(),
         sub_disabled_runtime: disabled_runtime.len(),
         profile_active: engine.active_profile_count(),
         discovery_active: engine

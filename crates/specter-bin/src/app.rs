@@ -141,14 +141,13 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         log::init(&log_config).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
     // `disabled_watches` names each block the file holds off, `[]` where none rather than a branch
     // in the format: an operator asking why a watch never runs finds its name in the log.
-    let disabled_watches = initial_config.disabled_names();
     tracing::info!(
         level = ?log_config.level,
         destination = ?log_config.destination,
         path = ?log_config.path.as_ref().map(|p| p.display().to_string()),
-        watches = initial_config.watches.len(),
+        watches = initial_config.watches().len() + initial_config.disabled().len(),
         discovery = initial_config.dynamic_count(),
-        ?disabled_watches,
+        disabled_watches = ?initial_config.disabled(),
         config = %config.display(),
         "specter starting"
     );

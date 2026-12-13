@@ -1,6 +1,6 @@
 //! Integration tests: parse + validate against TOML fixtures.
 
-use super::{load, validation_errors};
+use super::{load, lowered, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind};
 use specter_core::program::{BranchTarget, SpawnBody};
 use specter_core::{
@@ -13,8 +13,7 @@ use std::time::Duration;
 #[test]
 fn minimal_fixture_round_trips() {
     let config = load("minimal.toml").unwrap();
-    assert_eq!(config.watches.len(), 1);
-    assert_eq!(config.watches[0].name, "build");
+    assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["build"]));
 }
 
 #[test]
@@ -22,23 +21,22 @@ fn full_fixture_round_trips_every_field() {
     let config = load("full.toml").unwrap();
     assert_eq!(config.log.level, specter_config::LogLevel::Debug);
     assert_eq!(config.log.destination, specter_config::LogDestination::Stderr);
-    assert_eq!(config.watches.len(), 1);
-    let watch = &config.watches[0];
-    assert_eq!(watch.name, "build");
-    assert_eq!(watch.scope, EffectScope::SubtreeRoot);
-    assert_eq!(watch.settle, Duration::from_millis(500));
-    assert_eq!(watch.max_settle, Duration::from_secs(30));
+    assert_eq!(config.watches().len(), 1);
+    let request = config.watches().get("build").expect("the fixture enables `build`");
+    assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+    assert_eq!(request.parameters.settle, Duration::from_millis(500));
+    assert_eq!(request.max_settle, Duration::from_secs(30));
     let glob = |source| GlobPattern::compile(source).expect("fixture glob compiles");
     assert_eq!(
-        watch.scan,
+        request.scan,
         SubtreeScan::builder()
             .pattern(glob("**/*.{c,h,rs}"))
             .excludes([glob("target/**"), glob("**/node_modules/**")])
             .max_depth(NonZeroU32::new(5))
             .build()
     );
-    assert_eq!(watch.events, ClassSet::STRUCTURE | ClassSet::CONTENT);
-    let SpawnBody::Exec(exec) = &watch.program.ops()[0].body() else {
+    assert_eq!(request.events, ClassSet::STRUCTURE | ClassSet::CONTENT);
+    let SpawnBody::Exec(exec) = &request.parameters.spawn.program().ops()[0].body() else {
         panic!("expected SpawnBody::Exec");
     };
     assert_eq!(exec.argv().len(), 3);
@@ -48,21 +46,25 @@ fn full_fixture_round_trips_every_field() {
     assert_eq!(exec.argv()[2].parts()[0], ArgPart::Placeholder(Placeholder::Created));
 }
 
+/// The file writes `build`, `lint`, `fmt`; the set holds them in the names' order.
 #[test]
-fn three_watches_preserves_source_order() {
+fn three_watches_are_held_in_the_names_order() {
     let config = load("three-watches.toml").unwrap();
-    let names: Vec<&str> = config.watches.iter().map(|w| w.name.as_str()).collect();
-    assert_eq!(names, vec!["build", "lint", "fmt"]);
-    assert_eq!(config.watches[2].scope, EffectScope::PerStableFile);
-    assert_eq!(config.watches[0].events, ClassSet::DEFAULT_SUBTREE_ROOT);
-    assert_eq!(config.watches[1].events, ClassSet::DEFAULT_SUBTREE_ROOT);
-    assert_eq!(config.watches[2].events, ClassSet::DEFAULT_PER_FILE);
+    assert!(
+        config.watches().iter().map(|request| request.name.as_str()).eq(["build", "fmt", "lint"]),
+        "{config:?}",
+    );
+    let request = |name: &str| config.watches().get(name).expect("the fixture enables each");
+    assert_eq!(request("fmt").parameters.spawn.scope(), EffectScope::PerStableFile);
+    assert_eq!(request("build").events, ClassSet::DEFAULT_SUBTREE_ROOT);
+    assert_eq!(request("lint").events, ClassSet::DEFAULT_SUBTREE_ROOT);
+    assert_eq!(request("fmt").events, ClassSet::DEFAULT_PER_FILE);
 }
 
 #[test]
 fn unicode_name_preserved_byte_equal() {
     let config = load("unicode-name.toml").unwrap();
-    assert_eq!(config.watches[0].name, "build-🚀");
+    assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["build-🚀"]));
 }
 
 #[test]
@@ -73,9 +75,9 @@ fn pending_path_round_trips_via_lenient_canonicalization() {
         "[[watch]]\nname = \"p\"\npath = \"{}\"\nactions = [{{ exec = [\"echo\"] }}]",
         pending.display(),
     );
-    let config = Config::from_str(&toml).unwrap();
+    let request = lowered(&toml);
     let canonical_temp_dir = temp_dir.path().canonicalize().unwrap();
-    let SubAttachTarget::Path(path) = &config.watches[0].target else {
+    let SubAttachTarget::Path(path) = &request.target else {
         panic!("a literal path is a static target");
     };
     assert_eq!(path.as_path(), canonical_temp_dir.join("missing").join("leaf.txt"));
@@ -111,12 +113,12 @@ fn duplicate_name_fixture_yields_validate_error() {
 #[test]
 fn all_defaults_fixture_applies_documented_defaults() {
     let config = load("all-defaults.toml").unwrap();
-    let watch = &config.watches[0];
-    assert_eq!(watch.scan, SubtreeScan::builder().build());
-    assert_eq!(watch.scope, EffectScope::SubtreeRoot);
-    assert_eq!(watch.settle, Duration::from_millis(200));
-    assert_eq!(watch.max_settle, Duration::from_hours(1));
-    assert_eq!(watch.events, ClassSet::DEFAULT_SUBTREE_ROOT);
+    let request = config.watches().get("minimal").expect("the fixture enables `minimal`");
+    assert_eq!(request.scan, SubtreeScan::builder().build());
+    assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
+    assert_eq!(request.parameters.settle, Duration::from_millis(200));
+    assert_eq!(request.max_settle, Duration::from_hours(1));
+    assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
 }
 
 /// `enabled` is typed as `Option<bool>` in `RawWatch`; toml's standard type-check rejects non-bool
@@ -141,9 +143,10 @@ fn exec_timeout_threads_per_action() {
                   { exec = [\"b\"] },\n\
                   { exec = [\"c\"], timeout = \"30s\" },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let timeouts: Vec<Duration> = config.watches[0]
-        .program
+    let timeouts: Vec<Duration> = lowered(toml)
+        .parameters
+        .spawn
+        .program()
         .ops()
         .iter()
         .map(|op| match op.body() {
@@ -175,8 +178,8 @@ fn exec_zero_timeout_is_validation_error() {
 fn exec_env_placeholder_lowers_into_program() {
     let toml = "[[watch]]\nname = \"e\"\npath = \"/\"\n\
                 actions = [{ exec = [\"echo\", \"${env.HOME:-/tmp}\"] }]";
-    let config = Config::from_str(toml).unwrap();
-    let exec = match config.watches[0].program.ops()[0].body() {
+    let request = lowered(toml);
+    let exec = match request.parameters.spawn.program().ops()[0].body() {
         SpawnBody::Exec(e) => e,
         other @ SpawnBody::Pipe(_) => panic!("expected SpawnBody::Exec, got {other:?}"),
     };
@@ -219,8 +222,8 @@ fn conditional_when_then_lowers_to_predicate_plus_then() {
                 actions = [\n\
                   { when = { exec = [\"check\"] }, then = [{ exec = [\"yes\"] }] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let program = &config.watches[0].program;
+    let request = lowered(toml);
+    let program = request.parameters.spawn.program();
     assert_eq!(program.ops().len(), 2);
     // Predicate op (cursor 0): Exec body; on_ok continues to then-branch (op 1); on_failed = Escape
     // (no-else: terminate Ok without propagation).
@@ -252,8 +255,8 @@ fn conditional_with_else_lowers_to_predicate_then_else_via_edges() {
                     then = [{ exec = [\"yes\"] }], \
                     else = [{ exec = [\"no\"] }] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let program = &config.watches[0].program;
+    let request = lowered(toml);
+    let program = request.parameters.spawn.program();
     assert_eq!(program.ops().len(), 3);
     // op 0: predicate
     assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
@@ -285,10 +288,10 @@ fn conditional_predicate_carries_per_step_timeout() {
                   { when = { exec = [\"check\"], timeout = \"2s\" }, \
                     then = [{ exec = [\"yes\"] }] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
+    let request = lowered(toml);
     // The predicate op (cursor 0) carries an Exec body whose timeout round-trips from TOML through
     // validation into ExecAction.timeout.
-    let program = &config.watches[0].program;
+    let program = request.parameters.spawn.program();
     let SpawnBody::Exec(exec) = &program.ops()[0].body() else {
         panic!("expected SpawnBody::Exec for predicate");
     };
@@ -339,8 +342,8 @@ fn conditional_empty_then_nonempty_else_is_allowed() {
                 actions = [\n\
                   { when = { exec = [\"check\"] }, then = [], else = [{ exec = [\"no\"] }] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let program = &config.watches[0].program;
+    let request = lowered(toml);
+    let program = request.parameters.spawn.program();
     assert_eq!(program.ops().len(), 2);
     // op 0: predicate
     assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
@@ -418,8 +421,8 @@ fn nested_conditional_inside_then_lowers_recursively() {
                     then = [{ when = { exec = [\"inner\"] }, \
                               then = [{ exec = [\"y\"] }] }] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let program = &config.watches[0].program;
+    let request = lowered(toml);
+    let program = request.parameters.spawn.program();
     assert_eq!(program.ops().len(), 3);
     for op in program.ops() {
         assert!(matches!(op.body(), SpawnBody::Exec(_)));
@@ -450,8 +453,8 @@ fn conditional_explicit_empty_else_normalises_to_no_else() {
                   { when = { exec = [\"check\"] }, \
                     then = [{ exec = [\"y\"] }], else = [] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let program = &config.watches[0].program;
+    let request = lowered(toml);
+    let program = request.parameters.spawn.program();
     assert_eq!(program.ops().len(), 2);
     assert!(matches!(program.ops()[0].body(), SpawnBody::Exec(_)));
     // Predicate on_failed escapes (no-else "branch, not guard").
@@ -476,8 +479,8 @@ fn pipe_two_stages_lowers_to_single_op() {
                     { exec = [\"sort\"] },\n\
                   ] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let program = &config.watches[0].program;
+    let request = lowered(toml);
+    let program = request.parameters.spawn.program();
     assert_eq!(program.ops().len(), 1);
     match &program.ops()[0].body() {
         SpawnBody::Pipe(stages) => {
@@ -507,8 +510,8 @@ fn pipe_stage_timeouts_threaded_per_stage() {
                     { exec = [\"c\"], timeout = \"2s\" },\n\
                   ] },\n\
                 ]";
-    let config = Config::from_str(toml).unwrap();
-    let SpawnBody::Pipe(stages) = &config.watches[0].program.ops()[0].body() else {
+    let request = lowered(toml);
+    let SpawnBody::Pipe(stages) = &request.parameters.spawn.program().ops()[0].body() else {
         panic!("expected SpawnBody::Pipe");
     };
     assert_eq!(stages.stages()[0].timeout(), Duration::from_millis(500));

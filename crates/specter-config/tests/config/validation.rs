@@ -199,8 +199,7 @@ fn duplicate_name_across_enabled_and_disabled_rejected() {
 
 /// Dynamic-prefix canonicalisation, the composition payoff: a dynamic pattern's literal prefix is
 /// symlink-resolved at lowering exactly like a static path, so a dynamic watch and a static watch
-/// over the *same* symlinked tree anchor the same Tree branch (they compose). The divergent-anchor
-/// advisory that the verbatim regime needed has nothing left to report.
+/// over the *same* symlinked tree anchor the same Tree branch (they compose).
 #[test]
 fn dynamic_prefix_canonicalises_and_composes_with_static() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -216,9 +215,10 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         link = link.display(),
     );
     let config = Config::from_str(&toml).unwrap();
+    let request = |name: &str| config.watches().get(name).expect("the file enables both");
 
     // Both anchors resolved through the symlink onto the same canonical branch.
-    let SubAttachTarget::Pattern(pattern) = &config.watches[0].target else {
+    let SubAttachTarget::Pattern(pattern) = &request("dynamic").target else {
         panic!("a glob path is a dynamic target");
     };
     assert_eq!(
@@ -226,7 +226,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         target,
         "the dynamic pattern's literal prefix resolves to the link target",
     );
-    let SubAttachTarget::Path(path) = &config.watches[1].target else {
+    let SubAttachTarget::Path(path) = &request("static").target else {
         panic!("a literal path is a static target");
     };
     assert_eq!(

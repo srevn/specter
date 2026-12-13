@@ -10,8 +10,8 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
     DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
     ForcedWindow, FsEvent, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubId, SubRef, Termination, TimerId,
-    UnwatchableKind, WatchFailure, WindowTrigger,
+    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubAttachRequest, SubId, SubRef,
+    Termination, TimerId, UnwatchableKind, WatchFailure, WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -68,18 +68,18 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
     Config::from_str(&text).expect("test config parses")
 }
 
-/// The engine over a disk that holds `/` alone, each active watch in `config` attached in source
+/// The engine over a disk that holds `/` alone, each watch `config` enables attached in the names'
 /// order: each waits under `/` for its path's first name.
 #[must_use]
 pub fn attached(config: &Config) -> Harness {
     let mut harness = Harness::new([]);
-    for spec in config.active_watches() {
-        harness.attach(spec.to_attach_request());
+    for request in config.watches().iter() {
+        harness.attach(SubAttachRequest::clone(request));
     }
     harness
 }
 
-/// The engine over a disk holding `paths`, each active watch in `config` attached in source order
+/// The engine over a disk holding `paths`, each watch `config` enables attached in the names' order
 /// and its first read answered.
 ///
 /// A watch whose anchor the disk holds is idle on its tree; a dynamic watch holds what its walk
@@ -87,10 +87,10 @@ pub fn attached(config: &Config) -> Harness {
 #[must_use]
 pub fn idle<const N: usize>(config: &Config, paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    for spec in config.active_watches() {
-        harness.attach(spec.to_attach_request());
-        if harness.watch(&spec.name).is_probing() {
-            harness.read(&spec.name);
+    for request in config.watches().iter() {
+        harness.attach(SubAttachRequest::clone(request));
+        if harness.watch(&request.name).is_probing() {
+            harness.read(&request.name);
         }
     }
     harness

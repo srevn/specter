@@ -1614,7 +1614,13 @@ actions = [{{ exec = ["{exec}"] }}]
             assert_eq!(logs.id(), template, "the template keeps its id");
             assert_eq!(matches(engine), minted, "and so does every Sub it minted");
             let edited = Config::from_str(&runs("echo")).expect("the edit parses");
-            let new_program = &edited.watches[0].program;
+            let new_program = edited
+                .watches()
+                .get("logs")
+                .expect("the edit enables `logs`")
+                .parameters
+                .spawn
+                .program();
             // What a match runs, and what its template stamps on each.
             let runs_new = |watch: Watch<'_>| match watch.reaction() {
                 WatchReaction::Spawn { parameters, .. }
@@ -2062,7 +2068,7 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
         assert!(rig.driver.engine.watch("a").is_some());
         assert!(rig.driver.engine.watch("b").is_some());
-        assert_eq!(rig.driver.loader.current_config().watches.len(), 2);
+        assert_eq!(rig.driver.loader.current_config().watches().len(), 2);
 
         let _ = rig.driver.begin_shutdown();
     }

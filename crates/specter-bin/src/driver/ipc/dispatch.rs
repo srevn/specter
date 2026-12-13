@@ -428,7 +428,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
             return ControlFlow::Continue(());
         }
-        if self.loader.current_config().find_active_watch(name).is_none() {
+        if self.loader.current_config().disabled().contains(name) {
             self.respond(
                 token,
                 &ResponsePayload::Err {
