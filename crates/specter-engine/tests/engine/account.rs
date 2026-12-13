@@ -5,8 +5,7 @@ use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
     ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachRequest,
-    SubParameters, SubRegistryDiff, UnwatchableKind, UnwatchedAccount, WatchState, WindowAccount,
-    WindowTrigger,
+    SubParameters, UnwatchableKind, UnwatchedAccount, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, discovery_request,
@@ -124,11 +123,7 @@ fn a_resting_burst_says_when_its_read_is_sent() {
 
     let mut harness = woken();
     harness.advance(ms(50));
-    let shortened = SubRegistryDiff {
-        modified_parameters: vec![request(ms(25))],
-        ..SubRegistryDiff::default()
-    };
-    harness.step(Input::ConfigDiff(shortened));
+    harness.want(request(ms(25)));
     harness.advance(ms(10));
     assert_eq!(reads_in_ms(&harness), 40, "a settle shortened");
     harness.advance(ms(39));

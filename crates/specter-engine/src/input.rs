@@ -3,7 +3,7 @@
 use crate::model::TimerKind;
 use specter_core::{
     EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubAttachRequest, SubId,
-    SubRegistryDiff, TimerId,
+    SubRegistryDiff, TimerId, WatchSet,
 };
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ pub enum Input {
     /// `by_name` index, then applies the buckets atomically in one step — removals → modifications
     /// → additions — all merging into a single sorted [`crate::StepOutput`].
     ConfigDiff(SubRegistryDiff),
+    /// The watches the operator wants, whole: the engine brings the Subs requests made to them.
+    Watches(WatchSet),
     /// The sensor dropped notes — a change, or a watch's departure, the kernel had queued — so no
     /// view and no watch is vouched for across them.
     SensorOverflow,

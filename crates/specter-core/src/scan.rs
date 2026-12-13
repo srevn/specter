@@ -184,9 +184,9 @@ impl From<SubtreeScan> for ScanConfig {
 ///
 /// Every consumer goes through the named predicates ([`Self::accepts`], [`Self::accepts_structural`],
 /// [`Self::accepts_kinded`], [`Self::descends_into`], [`Self::exclude_globs`],
-/// [`Self::proof_classes`], [`Self::denial`], [`Self::match_chain`]) or the scan's bytes
-/// ([`Self::encode_into`]); no consumer destructures the variants — shape dispatch lives entirely
-/// in this module, so a new shape is a compile error here and nowhere else.
+/// [`Self::proof_classes`], [`Self::denial`], [`Self::subtree`], [`Self::match_chain`]) or the scan's
+/// bytes ([`Self::encode_into`]); no consumer destructures the variants — shape dispatch lives
+/// entirely in this module, so a new shape is a compile error here and nowhere else.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
@@ -327,6 +327,15 @@ impl ScanConfig {
         match self {
             Self::Subtree(SubtreeScan { exclude, .. }) => exclude,
             Self::MatchChain(_) => &[],
+        }
+    }
+
+    /// The scan iff this is the `Subtree` shape: what a firing Profile's identity was built from.
+    #[must_use]
+    pub const fn subtree(&self) -> Option<&SubtreeScan> {
+        match self {
+            Self::Subtree(scan) => Some(scan),
+            Self::MatchChain(_) => None,
         }
     }
 

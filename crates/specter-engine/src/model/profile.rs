@@ -1441,6 +1441,12 @@ impl Profile {
         self.config.identity.events()
     }
 
+    /// The frozen identity, whole: the scan, the ceiling and the mask the Profile is keyed under.
+    #[must_use]
+    pub(crate) const fn identity(&self) -> &ProfileIdentity {
+        &self.config.identity
+    }
+
     /// The frozen [`ScanConfig`] half of the Profile identity. Borrow for the named scope predicates
     /// (`accepts*` / `descends_into` coverage reads, the witness-class requirement) — consumers never
     /// destructure the shape. Not `const`: the read derefs through the identity's `Arc`. The probe

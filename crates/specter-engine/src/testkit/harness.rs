@@ -7,7 +7,8 @@ use specter_core::testkit::{anchor_ok, proven, segment_observed};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
     FsIdentity, LeafEntry, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
-    ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome, Watcher,
+    ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome,
+    WatchSet, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -31,6 +32,9 @@ pub struct Harness {
     watcher: DiskWatcher,
     /// The read each Profile has in flight, keyed as the prober keys it.
     reads: BTreeMap<ProfileId, ProbeRequest>,
+    /// The watches last stepped as wanted: what [`Self::want`] and [`Self::unwant`] each step one
+    /// request off.
+    wanted: WatchSet,
     now: Instant,
 }
 
@@ -42,6 +46,7 @@ impl Harness {
             engine: Engine::new(),
             watcher: DiskWatcher::new(paths),
             reads: BTreeMap::new(),
+            wanted: WatchSet::default(),
             now: Instant::now(),
         }
     }
@@ -86,8 +91,12 @@ impl Harness {
     /// One step at the clock: the read a response answers — its owner's, at its correlation — taken
     /// out of flight, the step's watch asks answered from the disk, each read it sends held in flight
     /// in place of its owner's last, and each it cancels let go. A response to a read no longer in
-    /// flight takes none out: the engine's gate says it is stale.
+    /// flight takes none out: the engine's gate says it is stale. A set of watches it steps is the
+    /// one [`Self::want`] and [`Self::unwant`] step off from then on.
     pub fn step(&mut self, input: Input) -> StepOutput {
+        if let Input::Watches(wanted) = &input {
+            self.wanted = wanted.clone();
+        }
         // Taken out before the step: a read its answer sends for the owner is held in its place.
         if let Input::ProbeResponse(response) = &input
             && let Entry::Occupied(read) = self.reads.entry(response.owner)
@@ -109,15 +118,20 @@ impl Harness {
         out
     }
 
-    /// `request` attached, and nothing read: a read it sends, its descent's look or its Seed's, waits
+    /// The watches wanted with `request` among them, stepped, and nothing read: it attaches, or the
+    /// watch of its name is brought to it. A read it sends, its descent's look or its Seed's, waits
     /// in flight for the test.
     pub fn want(&mut self, request: SubAttachRequest) -> StepOutput {
-        self.step(Input::AttachSub(request))
+        let wanted = self.wanted.iter().cloned().chain([Arc::new(request)]).collect();
+        self.step(Input::Watches(wanted))
     }
 
-    /// The watch `watch`, one a request made, detached. Panics where no watch is named `watch`.
+    /// The watches wanted less the watch `watch`, stepped. Panics where none of them is named
+    /// `watch`.
     pub fn unwant(&mut self, watch: &str) -> StepOutput {
-        self.step(Input::DetachSub(self.watch(watch).id()))
+        assert!(self.wanted.get(watch).is_some(), "no watch named {watch} is wanted");
+        let wanted = self.wanted.iter().filter(|request| request.name != watch).cloned().collect();
+        self.step(Input::Watches(wanted))
     }
 
     /// `request` attached ([`Self::want`]), and its descent read from the disk a segment at a time:
@@ -259,6 +273,13 @@ pub const fn probe_response(read: &ProbeRequest, outcome: ProbeOutcome) -> Input
     Input::ProbeResponse(response)
 }
 
+/// The watches `requests` say, as the input that hands them whole: a set a test states, where
+/// [`Harness::want`] and [`Harness::unwant`] step one request off the last.
+#[must_use]
+pub fn watches(requests: impl IntoIterator<Item = SubAttachRequest>) -> Input {
+    Input::Watches(requests.into_iter().map(Arc::new).collect())
+}
+
 /// A watcher that answers each ask from a stated disk, as a kernel answers a bind.
 ///
 /// An ask takes the answer set for its path, once ([`Self::answer_next`]). Else nothing at the path
@@ -269,7 +290,9 @@ pub const fn probe_response(read: &ProbeRequest, outcome: ProbeOutcome) -> Input
 ///
 /// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
 /// by the test. No route of the engine asks a watch on a symlink or a special file — a descent that
-/// finds one waits without asking, and a listing's is never asked.
+/// finds one waits without asking, and a listing's is never asked. Nor is a kernel's one watch an
+/// object: a slot asked at an object another slot's watch holds is bound beside it, where inotify
+/// refuses the ask, which is the sensor's to test.
 #[derive(Debug)]
 pub struct DiskWatcher {
     disk: Disk,

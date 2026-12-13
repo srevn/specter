@@ -294,16 +294,17 @@ impl Sub {
 ///   Sub regardless of provenance: the config validator reserves the `@` byte, so a `[[watch]].name`
 ///   never carries one and a minted `<template_name>@<matched_path>` always does — the two
 ///   populations are disjoint by construction and their union is unique. Callers that tell them apart
-///   read [`Sub::minted_by`] on the resolved Sub. The index is load-bearing — hot-reload resolves
-///   every `removed`/`modified` name to an id through [`Self::find_by_name`] (O(log N)).
+///   read [`Sub::minted_by`] on the resolved Sub, as [`Self::requested`] and [`Self::find_requested`]
+///   do.
 /// - `by_template` holds each template's minted set ([`Self::minted`]), keyed on the `minted_by`
 ///   every minted Sub carries. An entry leaves with its last member, or with its template, whose
 ///   removal hands the members back ([`RemovedSub::orphans`]).
 ///
 /// A duplicate name is loud in dev — `insert`'s `debug_assert!` — and unreachable in correct
-/// operation: the validator (static side) and the discovery reconcile's dedup (dynamic side) prevent
-/// it, and the `@`-disjointness keeps the two construction sites from racing each other. A
-/// release-mode breach is contained by `remove`'s id-checked clear of `by_name`: the index is
+/// operation: a set of watches holds one request a name, attached only where no Sub a request made
+/// holds it (static side), the discovery reconcile's dedup does the same for a template's matches
+/// (dynamic side), and the `@`-disjointness keeps the two construction sites from racing each other.
+/// A release-mode breach is contained by `remove`'s id-checked clear of `by_name`: the index is
 /// last-writer-wins, so the name resolves to the later id, and the id-check refuses to clear that
 /// mapping when the earlier (shadowed) id is removed — the *mapping* stays 1:1, the wrong name→id
 /// edge never forms. The shadowed Sub is **not** inert, though: its slotmap entry stays in
@@ -417,6 +418,22 @@ impl SubRegistry {
         self.subs.iter()
     }
 
+    /// Each Sub a request made, by name: a template among them, and no Sub a template minted.
+    pub(crate) fn requested(&self) -> impl Iterator<Item = (SubId, &Sub)> {
+        self.by_name
+            .values()
+            .map(|&id| (id, self.subs.get(id).expect("by_name and the slotmap move in lockstep")))
+            .filter(|(_, sub)| sub.minted_by().is_none())
+    }
+
+    /// The Sub a request made under `name`; `None` where none holds it, or a minted one does.
+    #[must_use]
+    pub(crate) fn find_requested(&self, name: &str) -> Option<SubId> {
+        let id = self.find_by_name(name)?;
+        let sub = self.subs.get(id).expect("by_name and the slotmap move in lockstep");
+        sub.minted_by().is_none().then_some(id)
+    }
+
     /// Resolve a user-facing `name` to its [`SubId`] in O(log N) via `by_name`. `None` if no Sub
     /// holds `name`.
     ///
@@ -424,9 +441,6 @@ impl SubRegistry {
     /// [`Sub::minted_by`] on the resolved Sub. The config validator reserves the `@` byte, so a
     /// declared name and a minted `<template_name>@<matched_path>` cannot collide; uniqueness across
     /// the union is structural.
-    ///
-    /// Load-bearing: the engine's hot-reload shim resolves every `removed`/`modified` name through
-    /// here.
     #[must_use]
     pub(crate) fn find_by_name(&self, name: &str) -> Option<SubId> {
         self.by_name.get(name).copied()
@@ -732,6 +746,23 @@ mod tests {
             "a synthesised minted name resolves",
         );
         assert!(reg.find_by_name("nope").is_none(), "absent name yields None");
+    }
+
+    /// The Subs a request made are each declared Sub and each template, by name, and no Sub a
+    /// template minted, whichever way it is looked for.
+    #[test]
+    fn requested_leaves_out_what_a_template_minted() {
+        let mut reg = SubRegistry::default();
+        let profile = ProfileId::default();
+        let disc = reg.insert(template(profile, "disc"));
+        let x = reg.insert(minted(profile, "disc@/x", disc));
+        let build = reg.insert(declared(profile, "build"));
+
+        let requested: Vec<SubId> = reg.requested().map(|(id, _)| id).collect();
+        assert_eq!(requested, [build, disc], "by name");
+        assert_eq!(reg.find_requested("disc"), Some(disc));
+        assert_eq!(reg.find_by_name("disc@/x"), Some(x), "premise: the match holds its name");
+        assert_eq!(reg.find_requested("disc@/x"), None, "a match");
     }
 
     /// `remove` drops a minted Sub's `by_name` entry just like a declared one's — and `by_profile`

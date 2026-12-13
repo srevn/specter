@@ -109,10 +109,11 @@ impl Engine {
             Input::ConfigDiff(diff) => {
                 self.on_config_diff(diff, now, &mut out);
             }
+            Input::Watches(wanted) => self.on_watches(&wanted, now, &mut out),
             Input::SensorOverflow => {
                 self.on_sensor_overflow(now, &mut out);
             }
-            Input::AttachSub(request) => self.attach_sub(request, now, &mut out),
+            Input::AttachSub(request) => self.attach_sub(&request, now, &mut out),
             Input::DetachSub(sub) => {
                 // [`Input::DetachSub`] is the engine's public detach surface. Its sole external
                 // producer is the bin's IPC `disable` handler. Hardcode the canonical reason here
@@ -144,9 +145,9 @@ impl Engine {
     /// its own Profile takes the chain's identity ([`ProfileIdentity::discovery`]) and is founded
     /// at the discovery debounce.
     ///
-    /// Sole public entry is [`Input::AttachSub`] via [`Self::step`]; `pub(crate)` so
-    /// [`Self::on_config_diff`] can compose detaches and attaches into one [`StepOutput`]. A Sub a
-    /// template mints enters through [`Self::mint_sub`] instead.
+    /// The request is borrowed, a set keeping it: what the Sub keeps is cloned — its name, its
+    /// parameters, and the scan into the identity its Profile is found by, which a join pays too. A
+    /// Sub a template mints enters through [`Self::mint_sub`] instead.
     ///
     /// No path is refused: the target's is one the Tree holds, by its type
     /// ([`specter_core::AttachPath`]).
@@ -161,7 +162,7 @@ impl Engine {
     ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
     ///    ([`Self::enter_descent`]), whose terminus runs the same tail when the anchor appears.
     pub(crate) fn attach_sub(
-        &mut self, request: SubAttachRequest, now: Instant, out: &mut StepOutput,
+        &mut self, request: &SubAttachRequest, now: Instant, out: &mut StepOutput,
     ) {
         let SubAttachRequest { name, target, scan, max_settle, events, parameters } = request;
         let resolved = self.materialize_path(target.path());
@@ -172,9 +173,9 @@ impl Engine {
                     &mut self.profiles,
                     &mut self.tree,
                     anchor,
-                    &ProfileIdentity::new(scan, max_settle, events),
+                    &ProfileIdentity::new(scan.clone(), *max_settle, *events),
                 );
-                self.register_sub(Sub::declared(profile, name, parameters), out);
+                self.register_sub(Sub::declared(profile, name.clone(), parameters.clone()), out);
                 (profile, origin)
             }
             SubAttachTarget::Pattern(pattern) => {
@@ -182,10 +183,10 @@ impl Engine {
                     &mut self.profiles,
                     &mut self.tree,
                     anchor,
-                    &ProfileIdentity::discovery(pattern.chain),
+                    &ProfileIdentity::discovery(Arc::clone(&pattern.chain)),
                 );
-                let spec = MintSpec::new(scan, max_settle, events, parameters);
-                self.register_sub(Sub::template(profile, name, spec), out);
+                let spec = MintSpec::new(scan.clone(), *max_settle, *events, parameters.clone());
+                self.register_sub(Sub::template(profile, name.clone(), spec), out);
                 (profile, origin)
             }
         };
@@ -404,9 +405,8 @@ impl Engine {
     /// Takes no `now`: nothing here schedules a timer or moves a burst, and a burst on a detached
     /// Profile runs on under its own schedule.
     ///
-    /// **A template's minted set follows it**, whatever `reason` removed the template (IPC disable,
-    /// config removal, identity change): [`SubRegistry::remove`] hands back what it minted and
-    /// [`Self::reap_orphans`] detaches each.
+    /// **A template's minted set follows it**, whatever `reason` removed the template:
+    /// [`SubRegistry::remove`] hands back what it minted and [`Self::reap_orphans`] detaches each.
     pub(crate) fn detach_sub(&mut self, sub: SubId, reason: DetachReason, out: &mut StepOutput) {
         let Some(removed) = self.subs.remove(sub) else {
             out.diagnostics.push(Diagnostic::DetachUnknownSub { sub });
@@ -762,11 +762,11 @@ mod tests {
     use crate::input::Input;
     use crate::model::TimerKind;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response,
+        DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response, watches,
     };
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
-        SubAttachRequest, SubId, SubRegistryDiff,
+        SubAttachRequest, SubId,
     };
     use std::time::Instant;
 
@@ -814,9 +814,9 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_config_diff_with_empty_diff_is_noop() {
+    fn an_empty_set_over_an_empty_engine_says_and_asks_nothing() {
         let mut engine = Engine::new();
-        let out = engine.dispatch(Input::ConfigDiff(SubRegistryDiff::default()), Instant::now());
+        let out = engine.dispatch(watches([]), Instant::now());
         assert!(out.watch_ops.is_empty());
         assert!(out.probe_ops().is_empty());
         assert!(out.effects().is_empty());

@@ -20,6 +20,7 @@ mod path;
 mod probe;
 mod timer;
 mod transitions;
+mod wanted;
 mod watch;
 
 pub use account::{Watch, WatchReaction};

@@ -18,8 +18,8 @@ mod pending;
 mod profiles;
 mod refcounts;
 mod refusal;
-mod reload;
 mod seed;
+mod wanted;
 
 use specter_core::testkit::target_path;
 use specter_core::{

@@ -804,7 +804,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
 
     assert_eq!(
         detached(&out),
-        [(disc1_ref, DetachReason::IpcDisabled), (x1, DetachReason::TemplateDetached)],
+        [(disc1_ref, DetachReason::Removed), (x1, DetachReason::TemplateDetached)],
     );
     assert!(
         !out.diagnostics.iter().any(|line| matches!(line, Diagnostic::ProfileReaped { .. })),

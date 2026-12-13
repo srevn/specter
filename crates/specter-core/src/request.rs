@@ -104,7 +104,7 @@ impl SubAttachTarget {
     }
 }
 
-/// Public-API request to attach a Sub: its target, and a watch's knobs said once.
+/// One watch an operator wants, by its name: its target, and its knobs said once.
 ///
 /// At an anchor the knobs describe the one Sub the request attaches; for a pattern, each Sub its
 /// template mints, while the template's own Profile takes its identity from the pattern alone. The

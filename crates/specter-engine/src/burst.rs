@@ -975,7 +975,7 @@ mod tests {
     use crate::output::StepOutput;
     use crate::testkit::{
         Harness, MAX_SETTLE, NO_EVENTS, SETTLE, anchor_request, first_probe_correlation,
-        probe_requests, seed_to_idle_with,
+        probe_requests, seed_to_idle_with, watches,
     };
     use crate::transitions::NoteOrigin;
     use specter_core::testkit::{
@@ -1677,8 +1677,7 @@ mod tests {
         // Stale `ProfileId` is a benign post-detach race — no diagnostic. The precondition
         // discriminates "live but wrong state" (loud) from "no longer exists" (silent).
         let (mut engine, profile) = engine_with_profile();
-        let sub = engine.watch("w").expect("attached").id();
-        let _ = engine.dispatch(Input::DetachSub(sub), Instant::now());
+        let _ = engine.dispatch(watches([]), Instant::now());
         let mut out = StepOutput::default();
 
         engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);

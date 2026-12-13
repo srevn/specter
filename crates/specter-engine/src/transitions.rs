@@ -759,7 +759,7 @@ impl Engine {
                 None => out.diagnostics.push(Diagnostic::ConfigDiffUnknownSub { name }),
             }
         }
-        for request in diff.modified_parameters {
+        for request in &diff.modified_parameters {
             match self.subs.find_by_name(&request.name) {
                 Some(sub) => {
                     if let Some(rebound) = self.subs.rebind(sub, &request.parameters) {
@@ -783,13 +783,13 @@ impl Engine {
                 }
             }
         }
-        for request in diff.modified_identity {
+        for request in &diff.modified_identity {
             if let Some(old) = self.subs.find_by_name(&request.name) {
                 self.detach_sub(old, DetachReason::Replaced, out);
             }
             self.attach_sub(request, now, out);
         }
-        for request in diff.added {
+        for request in &diff.added {
             self.attach_sub(request, now, out);
         }
         // The output is sealed where `dispatch` ends.

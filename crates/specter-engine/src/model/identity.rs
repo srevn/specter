@@ -29,8 +29,9 @@ const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nan
 ///
 /// The inputs whose canonical hash decides which Profile a Sub joins (equal hash ⇒ shared
 /// Profile/snapshot/burst). Deliberately neither `Hash` nor `Eq`/`Ord`: [`Self::config_hash`] is
-/// the sole identity operation — a structural derive would be a second identity route that could
-/// diverge from the hash the partition actually keys on.
+/// the partition's key, and a structural derive would be a second key that could diverge from it.
+/// [`Self::seals`] asks another question, whether given knobs built this identity, and parts from
+/// the key only where two knob sets share one hash.
 ///
 /// Sealed: private fields, two constructors, and the hash computed once inside them. "The hash agrees
 /// with its preimage" is thereby a structural property, not a documented convention — no construction
@@ -107,6 +108,17 @@ impl ProfileIdentity {
     #[must_use]
     pub(crate) const fn events(&self) -> ClassSet {
         self.events
+    }
+
+    /// Whether [`Self::new`] built this identity from `scan`, `max_settle` and `events`: by the
+    /// preimage, so two knob sets under one key are told apart.
+    #[must_use]
+    pub(crate) fn seals(&self, scan: &SubtreeScan, max_settle: Duration, events: ClassSet) -> bool {
+        // Whole, as `seal` writes it: a new axis is compared before it compiles.
+        let Self { config, max_settle: sealed_max_settle, events: sealed_events, hash: _ } = self;
+        config.subtree() == Some(scan)
+            && *sealed_max_settle == max_settle
+            && *sealed_events == events
     }
 
     /// Canonical hash of this identity — the single public hashing route for Profile partitioning.
@@ -204,6 +216,23 @@ mod tests {
             config_hash(scan, max_settle, ClassSet::CONTENT),
             "events must discriminate"
         );
+    }
+
+    /// `seals` beside `seal`: an identity seals the knobs that built it, and no knob set with one
+    /// of its axes moved.
+    #[test]
+    fn seals_discriminates_every_axis() {
+        let scan = SubtreeScan::builder().build();
+        let max_settle = Duration::from_secs(7);
+        let events = ClassSet::CONTENT | ClassSet::METADATA;
+        let identity = ProfileIdentity::new(scan.clone(), max_settle, events);
+
+        assert!(identity.seals(&scan, max_settle, events), "the knobs that built it");
+        let hidden = SubtreeScan::builder().hidden(true).build();
+        assert!(!identity.seals(&hidden, max_settle, events), "the scan must discriminate");
+        let longer = Duration::from_secs(8);
+        assert!(!identity.seals(&scan, longer, events), "max_settle must discriminate");
+        assert!(!identity.seals(&scan, max_settle, ClassSet::CONTENT), "events must discriminate");
     }
 
     /// A chain's identity is the chain alone: STRUCTURE, the classes that witness a match set, under

@@ -572,9 +572,8 @@ pub enum Diagnostic {
         profile: ProfileId,
         reason: DetachReason,
     },
-    /// A Sub's [`crate::SubParameters`] were rebound in place — the `modified_parameters` bucket of
-    /// [`crate::SubRegistryDiff`] — so its next fire runs the new program. Symmetric with
-    /// [`Self::SubAttached`]; pure operator narration.
+    /// A Sub's [`crate::SubParameters`] were rebound in place: the watches the operator wants name
+    /// it where it sits with others, so its next fire runs them.
     ///
     /// A template's rebind reaches every Sub it minted at once and makes one line, naming the
     /// template: a count of the Subs it reached would repeat the minted set's size at that instant,

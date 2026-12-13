@@ -23,7 +23,7 @@ pub(crate) use dispatch::{
     answer_probe, conclude_with, deadline_timer, drain_due, first_probe_correlation,
     probe_requests, probes, seed_to_idle, seed_to_idle_with, settle_timer,
 };
-pub use harness::{Disk, DiskWatcher, Harness, probe_response};
+pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 
 use specter_core::{
     AttachPath, ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
