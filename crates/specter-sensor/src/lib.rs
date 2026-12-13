@@ -239,28 +239,6 @@ pub trait FsWatcher: Watcher + Send + AsFd {
 /// was about the config file" without a syscall. The driver's lstat-vs-`FileMetadata` filter is the
 /// natural place to suppress noise *and* the place that owns the prior-metadata-known state, so the
 /// watcher stays a minimal kernel-event pump.
-///
-/// # Caller pattern (illustrative)
-///
-/// ```ignore
-/// poll.registry().register(
-///     &mut SourceFd(&watcher.as_fd().as_raw_fd()),
-///     CONFIG_TOKEN,
-///     Interest::READABLE,
-/// )?;
-/// loop {
-///     poll.poll(&mut events, None)?;
-///     for event in &events {
-///         if event.token() == CONFIG_TOKEN {
-///             match watcher.drain_ready() {
-///                 Ok(true)   => { let _ = config_event_tx.try_send(()); }
-///                 Ok(false)  => { /* spurious wake / non-substantive */ }
-///                 Err(error) => { tracing::error!(?error, "config-watcher exit"); return; }
-///             }
-///         }
-///     }
-/// }
-/// ```
 pub trait ConfigWatcher: Send + AsFd {
     /// Drain every record currently queued on the underlying inotify / kqueue fd. Returns `true`
     /// iff at least one substantive event was observed (file-side record, or a basename-matched
