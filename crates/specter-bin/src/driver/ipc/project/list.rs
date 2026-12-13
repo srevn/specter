@@ -1,10 +1,8 @@
 //! `specter list` projection — union three populations (engine-attached, runtime-disabled,
 //! TOML-disabled) into one alphabetically-sorted row set.
 //!
-//! [`BTreeMap`]-keyed by name: insertion-time conflict-resolution (engine wins) AND alphabetic
-//! iteration are both structural to the data structure, not the algorithm. The map allocates once
-//! per request and drops on send; the cost is operator-paced (single requests, human-latency
-//! tolerance), not per-tick.
+//! [`BTreeMap`]-keyed by name: the first population to name a row keeps it, and the rows come out
+//! in the names' order. The map allocates once a request, at an operator's pace, and drops on send.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,16 +16,10 @@ use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKi
 
 use super::{project_last_run, project_wall};
 
-/// Project the three populations into a [`ListResponse`].
-///
-/// Order of insertion mirrors the engine-wins conflict-resolution rule (a name in the engine *and*
-/// the runtime-disabled set can only race during an in-flight IPC `disable`):
-/// 1. The engine's watches first — declared, dynamic and minted. [`BTreeMap::insert`] semantics
-///    overwrite by key, but no other insertion follows for the same name; the engine row is the
-///    authoritative one.
-/// 2. Runtime-disabled rows — <code>[BTreeMap::entry].or_insert_with</code> skips when the engine
-///    already claimed the name.
-/// 3. TOML-disabled rows — same [`BTreeMap::entry`] rule.
+/// Project the three populations into a [`ListResponse`], read in turn: the engine's watches —
+/// declared, dynamic and minted — then the names `disable` holds off, then the blocks the file holds
+/// off. A name held off by both is the override's row: `enable` clears that one, and the file's is
+/// said once it has.
 ///
 /// A key borrows its name from its source, each of which outlives the map; a row owns its own.
 pub(crate) fn list(
@@ -156,24 +148,19 @@ mod tests {
         assert!(toml.sub.is_none());
     }
 
-    /// On name conflict between engine and the runtime-disabled set (the operator disable IPC raced
-    /// with the projection), the engine row wins — its insertion comes first and the runtime row's
-    /// `or_insert_with` is a no-op.
+    /// A watch disabled at runtime whose block a reload then holds off is held off twice: its one
+    /// row is the override's.
     #[test]
-    fn list_engine_wins_on_name_conflict_with_runtime_set() {
-        let config = config_from_watches(&[("alpha", "/tmp/a", true)]);
+    fn list_row_says_a_name_held_off_twice_is_the_overrides() {
+        let config = config_from_watches(&[("twice", "/w", false)]);
         let harness = attached(&config);
         let mut disabled = BTreeSet::new();
-        // Same name in the runtime-disabled set — should NOT shadow the engine row.
-        disabled.insert(CompactString::const_new("alpha"));
+        disabled.insert(CompactString::const_new("twice"));
 
         let response = list(harness.engine(), &fresh_state(), &disabled, &config);
 
-        assert_eq!(response.rows.len(), 1, "engine row absorbs the conflict");
-        let row = &response.rows[0];
-        assert_eq!(row.name, "alpha");
-        assert!(row.disabled.is_none(), "engine row wins; disabled stays None");
-        assert!(row.sub.is_some(), "engine row carries SubId");
+        let [row] = &response.rows[..] else { panic!("one row a name: {:?}", response.rows) };
+        assert_eq!(row.disabled, Some(DisabledSource::Runtime));
     }
 
     /// Insertion order across sources does not break sort — the `BTreeMap` reorders

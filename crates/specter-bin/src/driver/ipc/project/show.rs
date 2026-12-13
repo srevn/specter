@@ -279,23 +279,20 @@ mod tests {
         }
     }
 
-    /// With a name present in the engine AND the runtime-disabled set AND TOML-disabled, resolution
-    /// returns Active — engine wins the precedence ladder. Pins the resolution order.
+    /// A watch disabled at runtime whose block a reload then holds off is held off twice, and is
+    /// shown as the override's.
     #[test]
-    fn show_engine_wins_over_disabled_sources_on_name_conflict() {
-        // The TOML carries `engaged` enabled, so engine attaches it.
-        let config = config_from_watches(&[("engaged", "/w", true)]);
+    fn show_says_a_name_held_off_twice_is_the_overrides() {
+        let config = config_from_watches(&[("twice", "/w", false)]);
         let harness = attached(&config);
         let mut disabled = BTreeSet::new();
-        // Hypothetical race: operator pushed `disable engaged` and the projection raced ahead of
-        // the engine's detach.
-        disabled.insert(CompactString::const_new("engaged"));
+        disabled.insert(CompactString::const_new("twice"));
 
         let response =
-            show(harness.engine(), &fresh_state(), &disabled, &config, "engaged", Instant::now());
+            show(harness.engine(), &fresh_state(), &disabled, &config, "twice", Instant::now());
         assert!(
-            matches!(response, ShowResponse::Active(_)),
-            "engine row wins precedence over the runtime-disabled set",
+            matches!(response, ShowResponse::Disabled { source: DisabledSource::Runtime, .. }),
+            "{response:?}",
         );
     }
 
