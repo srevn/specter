@@ -1,6 +1,6 @@
 //! What the watcher makes of what each operation on a watched regular file raises, under each of
 //! the three registrations that hear a file: the kernel's own notes, judged against the kernel's
-//! own stats.
+//! own stats, on the volume the test runs on.
 
 use crate::drain_for;
 use specter_core::testkit::key;
@@ -66,12 +66,31 @@ impl Op {
 }
 
 /// Each operation, and what the watcher makes of it under `content`, under `metadata`, and under
-/// both.
-fn corpus() -> [(Op, [Option<FsEvent>; 3]); 16] {
+/// both, on a volume whose file system is `file_system`.
+fn corpus(file_system: &str) -> [(Op, [Option<FsEvent>; 3]); 16] {
     let content = Some(FsEvent::Changed(ClassSet::CONTENT));
     let metadata = Some(FsEvent::Changed(ClassSet::METADATA));
     let both = Some(FsEvent::Changed(ClassSet::CONTENT | ClassSet::METADATA));
     let renamed = Some(FsEvent::Gone(Departure::Renamed));
+    // An access time set alone and an extended attribute set each raise the attribute note, which
+    // stands where the stat shows the status change time moved: ZFS and UFS move it for both, APFS
+    // for the attribute alone, and tmpfs for neither.
+    let accessed = match file_system {
+        "zfs" | "ufs" => [None, metadata, metadata],
+        _ => [None, None, None],
+    };
+    let xattr = match file_system {
+        "tmpfs" => [None, None, None],
+        _ => [None, metadata, metadata],
+    };
+    // A store through a shared mapping raises the write note where the volume writes its pages back
+    // through the file system's write: APFS's, beside the attribute note the mapping raised, and
+    // UFS's. ZFS and tmpfs move the file's stamps and raise nothing.
+    let mapped = match file_system {
+        "zfs" | "tmpfs" => [None, None, None],
+        "ufs" => [content, None, content],
+        _ => [content, metadata, both],
+    };
     [
         (Op::Nothing, [None, None, None]),
         (Op::OpenAndClose, [None, None, None]),
@@ -80,14 +99,14 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 16] {
         (Op::Truncate, [content, metadata, both]),
         (Op::OpenTruncating, [content, metadata, both]),
         (Op::SetModified, [content, metadata, both]),
-        (Op::SetAccessed, [None, None, None]),
+        (Op::SetAccessed, accessed),
         (Op::Chmod, [None, metadata, metadata]),
-        (Op::SetXattr, [None, metadata, metadata]),
+        (Op::SetXattr, xattr),
         (Op::Link, [None, metadata, metadata]),
         (Op::UnlinkSecond, [None, metadata, metadata]),
         (Op::Rename, [renamed, renamed, renamed]),
         (Op::MapRead, [None, None, None]),
-        (Op::MapWrite, [content, metadata, both]),
+        (Op::MapWrite, mapped),
         (Op::Run, [None, None, None]),
     ]
 }
@@ -96,9 +115,10 @@ fn corpus() -> [(Op, [Option<FsEvent>; 3]); 16] {
 /// corpus's `column`.
 fn run_the_corpus(events: ClassSet, column: usize) {
     let temp_dir = tempfile::tempdir().unwrap();
+    let file_system = kernel::file_system(temp_dir.path()).unwrap();
     let mut watcher = KqueueWatcher::new(usize::MAX).unwrap();
     let cases: Vec<(Op, PathBuf, PathBuf, ResourceId, Option<FsEvent>)> = (0..)
-        .zip(corpus())
+        .zip(corpus(&file_system))
         .map(|(index, (op, expected))| {
             let f = temp_dir.path().join(format!("o{index:02}"));
             let f2 = temp_dir.path().join(format!("o{index:02}-second"));
@@ -133,7 +153,10 @@ fn run_the_corpus(events: ClassSet, column: usize) {
             (got != Vec::from_iter(expected)).then_some((op, expected, got))
         })
         .collect();
-    assert!(wrong.is_empty(), "under {events:?}, (operation, expected, drawn): {wrong:#?}");
+    assert!(
+        wrong.is_empty(),
+        "on {file_system}, under {events:?}, (operation, expected, drawn): {wrong:#?}"
+    );
 }
 
 #[test]

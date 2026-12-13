@@ -354,8 +354,8 @@ pub enum Op {
     MapRead {
         path: CompactString,
     },
-    /// Map `path` shared and writable, write its first byte through the mapping, sync it, and let
-    /// it go.
+    /// Map `path` shared and writable, write its first byte through the mapping, sync the mapping,
+    /// let it go, and sync the file.
     MapWrite {
         path: CompactString,
     },

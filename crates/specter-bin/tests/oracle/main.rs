@@ -48,6 +48,22 @@ fn per_watcher<T>(kqueue: T, inotify: T) -> T {
     if cfg!(target_os = "linux") { inotify } else { kqueue }
 }
 
+/// A pin where the volume decides it: one whose kernel raises a note for a write through a shared
+/// mapping, or FreeBSD's ZFS or tmpfs, which move the file's stamps and raise nothing.
+fn per_volume<T>(heard: T, unheard: T) -> T {
+    // The world's root is made in the temp dir.
+    #[cfg(target_os = "freebsd")]
+    let silent = matches!(
+        specter_sensor::testkit::kernel::file_system(&std::env::temp_dir())
+            .expect("the temp dir's volume answers statfs")
+            .as_str(),
+        "zfs" | "tmpfs"
+    );
+    #[cfg(not(target_os = "freebsd"))]
+    let silent = false;
+    if silent { unheard } else { heard }
+}
+
 /// What replaces the directory `dir` with a new one holding `files`, one byte each: the new one made
 /// beside it, the old one removed, the new one moved to its name. The new object holds an inode
 /// number before the old one's is freed, so no file system can hand that number back to the name,

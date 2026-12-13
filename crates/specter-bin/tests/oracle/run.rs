@@ -1,6 +1,6 @@
 //! While the command runs.
 
-use super::{DEFAULT, STRUCTURE, hung, on, replacing, running_for_two_seconds, watch};
+use super::{DEFAULT, STRUCTURE, hung, on, per_volume, replacing, running_for_two_seconds, watch};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
@@ -473,14 +473,20 @@ fn a_command_writing_a_file_through_a_mapping() {
     running_for_two_seconds(watch(DEFAULT).with(Op::mkdir("w/d")).with(Op::write("w/d/m.bin", 10)))
         .at(At::fire(1, 100), Op::map_write("w/d/m.bin"))
         .run()
-        .pins(
+        .pins(per_volume(
             "
             4 idle
             2004 #1 held {d/{m.bin=10} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
             ",
-        );
+            "
+            4 idle
+            2004 #1 held {d/{m.bin=10} trig=1} diff c:[trig]
+            4004 idle
+            end: idle; disk {d/{m.bin=10} trig=1}; view ~ disk; reference ~ disk
+            ",
+        ));
 }
 
 /// A file watch on `f`, appended at 1000, whose two-second command writes `f` through a shared
@@ -494,14 +500,20 @@ fn a_command_writing_the_file_it_watches_through_a_mapping() {
         .command(1, Command::lasting(2000))
         .at(At::fire(1, 100), Op::map_write("f"))
         .run()
-        .pins(
+        .pins(per_volume(
             "
             4 idle
             2002 #1 held file=11 diff m:[.]
             4004 idle
             end: idle; view = disk; reference = disk
             ",
-        );
+            "
+            4 idle
+            2002 #1 held file=11 diff m:[.]
+            4002 idle
+            end: idle; disk file=11; view ~ disk; reference ~ disk
+            ",
+        ));
 }
 
 /// The command makes `out/a/b/c` 50 to 80 ms in, appends to it at 500 and makes `out/a/x` at 600:

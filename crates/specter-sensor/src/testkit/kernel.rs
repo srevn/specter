@@ -1,9 +1,10 @@
-//! What a test makes the kernel do that `std` has no call for: a FIFO, a mapping read or written,
-//! and an extended attribute.
+//! What a test asks of the kernel that `std` has no call for.
 
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -26,7 +27,7 @@ pub fn make_fifo(path: &Path) -> io::Result<()> {
 }
 
 /// Map `path` read-only and shared, read its first byte through the mapping, and let the mapping
-/// go: the note a mapping raises, with nothing of the file moved but its access time.
+/// go: nothing of the file moved but its access time, which macOS raises the attribute note for.
 ///
 /// # Errors
 ///
@@ -49,12 +50,16 @@ pub fn map_read(path: &Path) -> io::Result<()> {
     if unsafe { libc::munmap(at, len) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Map `path` shared and writable, write its first byte through the mapping, sync the mapping to
-/// the file, and let it go: a change to the file's bytes that no `write(2)` makes.
+/// Map `path` shared and writable, and write its first byte through the mapping: a change to the
+/// file's bytes that no `write(2)` makes.
+///
+/// The mapping is synced to the file and let go, and the file synced: its stamps have moved on every
+/// volume once this returns.
 ///
 /// # Errors
 ///
-/// The open, `mmap(2)`, `msync(2)` or `munmap(2)` failure; an empty file cannot be mapped (`EINVAL`).
+/// The open, `mmap(2)`, `msync(2)`, `munmap(2)` or `fsync(2)` failure; an empty file cannot be mapped
+/// (`EINVAL`).
 #[expect(unsafe_code, reason = "a mapping is memory another process may change")]
 pub fn map_write(path: &Path) -> io::Result<()> {
     let file = OpenOptions::new().read(true).write(true).open(path)?;
@@ -88,7 +93,10 @@ pub fn map_write(path: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     };
-    synced.and(unmapped)
+    synced.and(unmapped)?;
+    // tmpfs on FreeBSD moves the file's stamps at its sync, or when the syncer passes a second or
+    // two later (`sys/fs/tmpfs/tmpfs_vnops.c tmpfs_fsync`); every other volume has moved them by now.
+    file.sync_all()
 }
 
 /// Set an extended attribute of `path`, not following it: a change to the file's attributes alone.
@@ -135,4 +143,25 @@ pub fn set_xattr(path: &Path) -> io::Result<()> {
         )
     } < 0;
     if failed { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// The file system of the volume `path` is on, by the name `statfs(2)` gives it: `apfs`, `zfs`,
+/// `tmpfs`, `ufs`.
+///
+/// # Errors
+///
+/// A `path` holding a NUL byte, or the `statfs(2)` failure.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[expect(unsafe_code, reason = "std has no statfs, and the sensor may not take nix")]
+pub fn file_system(path: &Path) -> io::Result<String> {
+    let cstr = CString::new(path.as_os_str().as_bytes())?;
+    let mut volume = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `cstr` is a NUL-terminated string that outlives the call, and `volume` is a `statfs`
+    // the call writes.
+    if unsafe { libc::statfs(cstr.as_ptr(), volume.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it wrote `volume` whole.
+    let name = unsafe { volume.assume_init() }.f_fstypename;
+    Ok(name.iter().map(|c| char::from(c.to_ne_bytes()[0])).take_while(|&c| c != '\0').collect())
 }

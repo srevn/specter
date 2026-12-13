@@ -1,6 +1,6 @@
 //! What a quiet window may be read as.
 
-use super::{DEFAULT, STRUCTURE, on, per_watcher, primed, watch};
+use super::{DEFAULT, STRUCTURE, on, per_volume, per_watcher, primed, watch};
 use specter_bin::testkit::world::{At, Op, Scenario, Watch};
 use specter_core::ClassSet;
 
@@ -419,7 +419,7 @@ fn a_mapping_of_a_watched_file_under_content_and_metadata() {
 /// A write through a shared mapping, a change no `write(2)` makes; a read through one makes none.
 #[test]
 fn a_write_through_a_mapping_of_a_watched_file_under_content() {
-    after_a_run(Mask::Content, Op::map_write("w/f.txt")).run().pins(
+    after_a_run(Mask::Content, Op::map_write("w/f.txt")).run().pins(per_volume(
         "
         4 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
@@ -428,7 +428,13 @@ fn a_write_through_a_mapping_of_a_watched_file_under_content() {
         7302 idle
         end: idle; view = disk; reference = disk
         ",
-    );
+        "
+        4 idle
+        2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
+        2304 idle
+        end: idle; disk {f.txt=4 prime.txt=1}; view ~ disk; reference ~ disk
+        ",
+    ));
 }
 
 /// A second name made for a watched file at 6000, and removed at 8000. inotify refuses the second
