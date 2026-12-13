@@ -82,8 +82,11 @@ to the attributes of a directory, a symlink or a special file.
 
 The platforms differ:
 
-- On macOS, a truncation and a modification time set by hand wake a
-  `metadata` watch as well.
+- On macOS and FreeBSD, a truncation and a modification time set by hand
+  wake a `metadata` watch as well.
+- On FreeBSD, an access time set by hand wakes a `metadata` watch as
+  well, but not on tmpfs, where a change of extended attributes wakes no
+  watch either.
 - On Linux, a `touch`, which sets both times, wakes a `metadata` watch as
   well, and a watch with `metadata` but not `content` hears neither a
   truncation nor a modification time set alone: the kernel reports both as
@@ -125,11 +128,15 @@ thousand.
 **Some changes run only beside another.** A symlink's own modification
 time set by hand wakes no watch, nor, on macOS, space preallocated in a
 file or a hole punched in it (`F_PREALLOCATE`, `F_PUNCHHOLE`), nor, on
-Linux, a file system mounted under the tree, nor another host's writes
-on a network or FUSE mount. Such a change waits for the next one the
-watch hears in the same directory, and goes with it; on a mask that
-leaves out `structure` or `content`, for the next one it hears anywhere.
-On Linux, a write through a memory mapping wakes the watch only when the
+FreeBSD, a write through a memory mapping on ZFS or tmpfs, a hole
+punched in a file on ZFS (`fspacectl`) or a range copied into one where
+ZFS clones its blocks (`copy_file_range`), nor, on Linux, a file system
+mounted under the tree, nor another host's writes on a network or FUSE
+mount. Such a change waits for the next one the watch hears in the same
+directory, and goes with it; on a mask that leaves out `structure` or
+`content`, for the next one it hears anywhere. A mapped write on tmpfs
+goes only with a change heard some 30 seconds or more after it. On
+Linux, a write through a memory mapping wakes the watch only when the
 last process holding the file lets it go: where a process a command left
 behind holds it past the command's exit, the watch runs again on its own
 command's write.
@@ -139,8 +146,9 @@ file's size, its modification time and which file it is: a change of
 permissions, owner or extended attributes wakes a `metadata` watch,
 finds the tree as it was, and counts as suppressed (`DEDUP_SUPPRESSED`).
 
-**What no read sees.** On macOS a mapped write never synced is never
-seen. On a volume whose times are coarser than a create (HFS+, FAT, some
+**What no read sees.** On macOS, and on FreeBSD's ZFS, a mapped write
+never synced is never seen, nor, on FreeBSD's tmpfs, a hole punched in a
+file. On a volume whose times are coarser than a create (HFS+, FAT, some
 network mounts), an entry made in a directory just after the watch read
 it can go unseen until something else changes there.
 
