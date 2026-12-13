@@ -185,8 +185,7 @@ finds: what changed while it was disabled does not run. Two failure modes:
 - `not_disabled` — `<name>` is not in the runtime-disable set (a match's
   name never is).
 - `toml_disabled` — the override clears, but the watch is also
-  TOML-disabled (or missing from the file). Edit the config and reload
-  to attach.
+  TOML-disabled. Edit the config and reload to attach.
 
 A dynamic watch enabled again finds its matches afresh; being present when
 it attaches, they do not run its actions.
@@ -444,7 +443,7 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |
 | `sub_attached` | info, debug for a match | A watch was attached: its name, its number (`sub`) and its tree's (`profile`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
-| `sub_detached` | info | A watch was detached (`reason`: removed or replaced by a reload, disabled, its match gone, its dynamic watch gone). |
+| `sub_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). |
 | `sub_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `sub_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 | `walker_contract_violated` | error | A daemon fault in a read's answer, recovered. Report it. |
@@ -455,7 +454,7 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 A failed verb returns a structured error:
 
 ```json
-{"kind":"err","code":"toml_disabled","error":"runtime override cleared, but the watch is not active in the current TOML (enabled = false or removed); edit config and reload to re-attach"}
+{"kind":"err","code":"toml_disabled","error":"runtime override cleared, but the watch is not active in the current TOML (enabled = false); edit config and reload to re-attach"}
 ```
 
 | Code                 | Meaning                                                          |

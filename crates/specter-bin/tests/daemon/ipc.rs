@@ -1024,8 +1024,8 @@ fn disable_suppresses_fires_enable_restores_them() {
         );
     }
 
-    // Enable. The re-attach drives a fresh `Input::AttachSub` through the engine; the new Sub starts
-    // with no runs, over a Profile whose first read is its baseline.
+    // Enable. The watches wanted hold the name again, and it attaches anew: the new Sub starts with
+    // no runs, over a Profile whose first read is its baseline.
     let reply = one_shot(&sb.socket, r#"{"op":"enable","name":"cycler"}"#).expect("enable");
     assert!(matches!(
         serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
@@ -1049,7 +1049,7 @@ fn disable_suppresses_fires_enable_restores_them() {
 // ---------- IPC disable emission order: SubDetached then ProfileReaped ----------
 
 /// IPC `disable` of a single-Sub Profile drives two diagnostics in causal order:
-/// `SubDetached(IpcDisabled)` first, then `ProfileReaped`. The engine emits them at adjacent sites
+/// `SubDetached(Removed)` first, then `ProfileReaped`. The engine emits them at adjacent sites
 /// (`detach_sub` → `reap_profile`) and the broker's dispatch loop preserves insertion order; the
 /// contract holds end-to-end at the streamed subscriber.
 ///
@@ -1093,8 +1093,8 @@ fn disable_streams_sub_detached_before_profile_reaped() {
     );
     assert_eq!(
         first.get("reason").and_then(serde_json::Value::as_str),
-        Some("ipc_disabled"),
-        "SubDetached carries the IpcDisabled reason: {lines:?}",
+        Some("removed"),
+        "SubDetached carries the Removed reason: {lines:?}",
     );
     assert_eq!(
         second.get("diag").and_then(serde_json::Value::as_str),
@@ -1335,9 +1335,8 @@ enabled   = false
 
 // ---------- reload filter blocks re-attach of disabled sub ----------
 
-/// A TOML edit that produces a `modified_parameters` diff entry for a runtime-disabled Sub gets
-/// filtered out by `watch_diff`: the engine never sees the rebind, so the Sub stays detached. Pins
-/// the `watch_diff` filter at the integration level.
+/// A watch `disable` holds off stays detached across a reload that edits its block: the watches the
+/// reload steps leave it out.
 #[test]
 fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
     let sb = Sandbox::new();
@@ -1353,8 +1352,7 @@ fn reload_filter_blocks_reattach_for_runtime_disabled_sub() {
         ResponseSnapshot::Ok,
     ));
 
-    // Edit the settle window. `settle` is a per-Sub param, so the unfiltered diff would surface
-    // `modified_parameters` for foo. The filter must strip it so the engine never re-attaches.
+    // Edit the settle window, which a watch held is rebound to in place.
     fs::write(&sb.config, one_watch_config("foo", &anchor, 200)).expect("write config v2");
     let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload");
     assert!(matches!(

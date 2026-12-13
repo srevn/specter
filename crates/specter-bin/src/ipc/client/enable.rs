@@ -1,5 +1,5 @@
-//! `specter enable <name>` client handler — clears a runtime disable override and (when the TOML
-//! entry is active) drives a fresh attach of the static Sub.
+//! `specter enable <name>` client handler — clears a runtime disable override, and the watch attaches
+//! anew where the file holds its block enabled.
 //!
 //! The override is cleared even on the [`crate::ipc::protocol::WireErrorCode::TomlDisabled`] path:
 //! the operator's "no longer want this disabled" intent is honoured regardless of whether the daemon

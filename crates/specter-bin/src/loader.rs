@@ -3,7 +3,9 @@
 
 use compact_str::CompactString;
 use specter_config::{Config, FileMetadata, LogConfig};
+use specter_core::WatchSet;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) struct Loader {
@@ -57,6 +59,16 @@ impl Loader {
         &self.disabled_runtime
     }
 
+    /// The watches the operator wants: each block the file enables, less those `disable` holds off.
+    #[must_use]
+    pub(crate) fn wanted(&self) -> WatchSet {
+        self.current_config
+            .active_watches()
+            .filter(|spec| !self.disabled_runtime.contains(spec.name.as_str()))
+            .map(|spec| Arc::new(spec.to_attach_request()))
+            .collect()
+    }
+
     /// Take the file a reload read: its config, the log applied from it, and the lstat taken with
     /// its bytes. An override whose block the file lacks is let go: a block of the name the file
     /// declares later is declared anew, not revived. One whose block the file holds off (`enabled =
@@ -95,6 +107,27 @@ mod tests {
     use super::Loader;
     use crate::testkit::{config_from_watches, dummy_metadata};
     use specter_config::LogConfig;
+
+    #[test]
+    fn wanted_is_each_block_the_file_enables_less_those_disable_holds_off() {
+        let mut loader = Loader::new(
+            config_from_watches(&[
+                ("a", "/w", true),
+                ("held", "/w", true),
+                ("off", "/w", false),
+                ("logs", "/srv/*", true),
+            ]),
+            LogConfig::default(),
+            dummy_metadata(),
+        );
+        loader.disable("held".into());
+
+        let wanted = loader.wanted();
+        assert!(
+            wanted.iter().map(|request| request.name.as_str()).eq(["a", "logs"]),
+            "the file holds `off` off, and `disable` holds off `held`: {wanted:?}",
+        );
+    }
 
     #[test]
     fn rotate_apply_lets_go_of_each_override_whose_block_left_the_file() {

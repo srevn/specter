@@ -23,9 +23,8 @@
 //!   ([`ipc::project`]) — all registered against the same Poll selector as the Reactor via a
 //!   [`mio::Registry::try_clone()`] handle.
 //!
-//! `run_initial_attach` walks `loader.current_config` in source order, attaching each Sub and
-//! forwarding the resulting output immediately so the watcher / prober see work as it lands. `run`
-//! wraps [`EngineDriver::tick`] until shutdown. All file I/O is on this thread — no Mutex.
+//! `run_initial_attach` hands the engine the watches the loader wants, whole. `run` wraps
+//! [`EngineDriver::tick`] until shutdown. All file I/O is on this thread — no Mutex.
 
 mod forward;
 mod ipc;
@@ -40,7 +39,6 @@ use crate::app::CliLogOverrides;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
-use specter_config::SubSpec;
 use specter_engine::{Engine, Input};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
 use std::ops::ControlFlow;
@@ -213,43 +211,22 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// Attach every active Sub from `loader.current_config` in source order — static watches and
-    /// discovery templates ride the same list. Disabled entries are filtered out via
-    /// [`Config::active_watches`](specter_config::Config::active_watches) — they remain in the raw
-    /// `Vec` for introspection but never reach the engine, mirroring the "disabled = absent"
-    /// discipline the diff layer applies to hot-reload.
+    /// The start: the engine stepped to the watches the loader wants ([`Self::step_watches`]).
     ///
-    /// Each [`StepOutput`](specter_engine::StepOutput) is forwarded as we go so the watcher / prober
-    /// receive ops as the engine emits them — a single startup-sized `ConfigDiff` would batch the
-    /// entire attach into one output and stall the watcher behind the post-call `forward`. Hot-reload
-    /// (in `reload.rs`) deliberately uses the inverse pattern — a single batched `Input::ConfigDiff`
-    /// — because reload diffs are typically small. Revisit if those diffs grow large enough to stall
-    /// the watcher behind a single `forward`.
-    ///
-    /// No bin-side reconciliation: the engine owns `name → id` resolution through its registry's
-    /// `by_name` index. The `SubAttached` diagnostics are pure operator narration, logged via
-    /// `forward`.
-    ///
-    /// Returns [`ControlFlow::Break`] if any `forward` observed a downstream channel disconnect
-    /// (actuator-thread death surfaces as `effects_tx` returning `Err(Disconnected)`). On `Break`
-    /// we run [`Self::begin_shutdown`] before returning — an attached Sub leaves the Profile in a
-    /// Seed-Verifying state with an armed `ProbeSlot`, and a caller that just drops the driver would
-    /// trip `ProbeSlot::drop`'s linear-edge tripwire. Containing the probe drain inside
-    /// `run_initial_attach` keeps the lifecycle discipline encapsulated; the caller (`app.rs`) stays
-    /// a thin branch on the `ControlFlow` return.
+    /// `Break` is a shutdown the step's `forward` met: the reads the step armed are drained
+    /// ([`Self::begin_shutdown`]) before it returns, so the caller may drop the driver on it, where
+    /// an engine dropped with a read armed trips its probe slot.
     pub(crate) fn run_initial_attach(&mut self) -> ControlFlow<()> {
-        let now = Instant::now();
-        // Built up front: `self.step` needs `&mut self`, so the `&self` borrow on
-        // `loader.current_config` cannot be held across the loop.
-        let requests: Vec<_> =
-            self.loader.current_config().active_watches().map(SubSpec::to_attach_request).collect();
-        for request in requests {
-            if self.step(Input::AttachSub(request), now).is_break() {
-                let _ = self.begin_shutdown();
-                return ControlFlow::Break(());
-            }
+        let outcome = self.step_watches(Instant::now());
+        if outcome.is_break() {
+            let _ = self.begin_shutdown();
         }
-        ControlFlow::Continue(())
+        outcome
+    }
+
+    /// Step the engine to the watches the loader wants.
+    fn step_watches(&mut self, now: Instant) -> ControlFlow<()> {
+        self.step(Input::Watches(self.loader.wanted()), now)
     }
 
     /// Loop wrapping [`Self::tick`] until shutdown.
@@ -1188,8 +1165,7 @@ settle    = "50ms"
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Mixed static + dynamic config: the initial-attach loop walks the one spec list and registers
-    /// both kinds as Subs in one run.
+    /// Mixed static + dynamic config: the start's one set holds both kinds, and both attach.
     #[test]
     fn run_initial_attach_handles_mixed_static_and_dynamic() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1736,10 +1712,11 @@ actions = [{{ exec = ["{exec}"] }}]
             let _ = rig.driver.begin_shutdown();
         }
 
-        /// Of two watches a reload trades the paths of at rest, the first by name takes the tree
-        /// the other stood on, and the other looks for its anchor afresh.
+        /// Two watches a reload trades the paths of at rest both start from the tree they find: each
+        /// leaves before either arrives, so neither takes the tree the other stood on, and each looks
+        /// for its anchor from `/`.
         #[test]
-        fn of_two_watches_trading_paths_at_rest_the_first_by_name_takes_the_others_tree() {
+        fn two_watches_trading_paths_at_rest_both_start_from_the_tree_they_find() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let traded = block("a", "/srv/x", &[]) + &block("b", "/srv/y", &[]);
@@ -1751,19 +1728,18 @@ actions = [{{ exec = ["{exec}"] }}]
             let a = watch(&rig, "a");
             assert_eq!(
                 (a.profile() == stood, a.state(now)),
-                (true, WatchState::Idle { left_unread: None }),
-                "a takes the tree b stood on"
+                (false, pending("srv", "/")),
+                "a takes no tree b stood on"
             );
-            assert_eq!(watch(&rig, "b").state(now), pending("x", "/srv"), "b looks afresh");
+            assert_eq!(watch(&rig, "b").state(now), pending("srv", "/"), "b looks afresh");
 
             let _ = rig.driver.begin_shutdown();
         }
 
-        /// Siblings alone under their parent, both edited by one reload, each look from that parent:
-        /// the first from the parent the other still holds, the second from the one the first's look
-        /// holds.
+        /// Siblings alone under their parent, both edited by one reload, each look from `/`: each
+        /// leaves before either arrives, their parent with them, and no watch stands below `/`.
         #[test]
-        fn siblings_alone_under_their_parent_both_edited_each_look_from_it() {
+        fn siblings_alone_under_their_parent_both_edited_each_look_from_the_root() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let siblings = block("a", "/srv/p/a", &[]) + &block("b", "/srv/p/b", &[]);
@@ -1773,8 +1749,8 @@ actions = [{{ exec = ["{exec}"] }}]
             let edited = block("a", "/srv/p/a", &hidden) + &block("b", "/srv/p/b", &hidden);
             reload_to(&mut rig, &edited);
             let now = Instant::now();
-            assert_eq!(watch(&rig, "a").state(now), pending("a", "/srv/p"));
-            assert_eq!(watch(&rig, "b").state(now), pending("b", "/srv/p"));
+            assert_eq!(watch(&rig, "a").state(now), pending("srv", "/"));
+            assert_eq!(watch(&rig, "b").state(now), pending("srv", "/"));
 
             let _ = rig.driver.begin_shutdown();
         }
@@ -1824,57 +1800,10 @@ actions = [{{ exec = ["{exec}"] }}]
     // Reload: meta rotation discipline
     // ============================================================
 
-    /// Apply-branch reload rotates `loader.config_metadata` to the post-edit lstat AND attaches the
-    /// added Sub.
+    /// A reload of an unchanged file takes its lstat: the auto-reload's filter would read the file
+    /// as moved at every settle otherwise.
     #[test]
-    fn reload_rotates_config_metadata_on_apply_branch() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let text_v1 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let text_v2 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "b"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "100ms"
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &text_v1).unwrap();
-        let initial = Config::from_str(&text_v1).expect("v1 parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        assert_eq!(rig.driver.loader.config_metadata(), dummy_metadata());
-
-        std::fs::write(&config_path, &text_v2).unwrap();
-        let expected_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
-
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert_eq!(rig.driver.loader.config_metadata(), expected_metadata);
-        assert!(rig.driver.engine.watch("b").is_some());
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Empty-diff reload must still rotate `loader.config_metadata` — otherwise the auto-reload
-    /// settle filter would loop against an already-applied edit.
-    #[test]
-    fn reload_rotates_config_metadata_on_empty_diff_branch() {
+    fn reload_of_an_unchanged_file_takes_its_lstat() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config_text = format!(
@@ -2280,16 +2209,9 @@ actions   = [{{ exec = ["true"] }}]
     // Boot-order lifecycle — initial-attach BEFORE startup-TOCTOU reload
     // ============================================================
 
-    /// [`EngineDriver::run_initial_attach`] runs against the loader's initial config *before* any
-    /// [`EngineDriver::reload`] (`Startup`) call. Initial-attach observes an empty engine and
-    /// attaches each Sub directly. A subsequent `reload(Startup)` then sees an engine in sync with
-    /// the loader — the diff's `added` bucket attaches new entries cleanly, never colliding in
-    /// `SubRegistry::insert`'s `by_name` index.
-    ///
-    /// Reversing the order would attach the diff's `added` Subs against an empty engine, rotate the
-    /// loader to the post-TOCTOU config, and then `run_initial_attach` would walk the rotated loader
-    /// and double-attach those entries — tripping the registry's `debug_assert!` on the duplicate
-    /// `by_name` insert.
+    /// The start's set, then the reload of a file that drifted while the daemon came up
+    /// ([`EngineDriver::reload`], `Startup`): each watch the file gained attaches once, beside the
+    /// one the start attached.
     ///
     /// The test exercises both watch kinds in one pass: the initial config holds one static Sub;
     /// the on-disk drift adds another static Sub AND a dynamic `[[watch]]` (a template). The
@@ -2344,9 +2266,7 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.watch("bar").is_none());
         assert_eq!(rig.driver.engine.watches().count(), 1);
 
-        // Step 2 — startup-TOCTOU reload sees the drifted file, computes `diff(boot, drift)` =
-        // `{added: [bar, logs]}`, and applies. With the engine in sync with the loader's pre-rotation
-        // boot state, the `added` bucket dispatches cleanly.
+        // Step 2 — startup-TOCTOU reload takes the drifted file, whose set adds `bar` and `logs`.
         let _ = rig.driver.reload(ReloadTrigger::Startup, Instant::now());
 
         assert!(rig.driver.engine.watch("foo").is_some());
@@ -2480,111 +2400,6 @@ actions   = [{{ exec = ["true"] }}]
         );
         assert_eq!(rig.driver.engine.watch("a").map(Watch::label), Some(StateLabel::Parked));
         let _ = rig.driver.begin_shutdown();
-    }
-
-    // ============================================================
-    // disabled_runtime: the diff's filter
-    // ============================================================
-
-    #[test]
-    fn watch_diff_filters_disabled_runtime_from_all_four_buckets() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let anchor = temp_dir.path().display();
-
-        let old_text = format!(
-            r#"
-[[watch]]
-name      = "to_be_removed"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "50ms"
-max_settle = "500ms"
-
-[[watch]]
-name      = "to_be_modified_identity"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "50ms"
-max_settle = "500ms"
-
-[[watch]]
-name      = "to_be_modified_params"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "50ms"
-max_settle = "500ms"
-"#,
-        );
-        let old = Config::from_str(&old_text).expect("old config parses");
-
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "to_be_modified_identity"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "50ms"
-max_settle = "1s"
-
-[[watch]]
-name      = "to_be_modified_params"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "100ms"
-max_settle = "500ms"
-
-[[watch]]
-name      = "to_be_added"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "50ms"
-max_settle = "500ms"
-"#,
-        );
-        let new = Config::from_str(&new_text).expect("new config parses");
-
-        let mut rig = rig_for(old, config_path);
-
-        let unfiltered = specter_config::diff(rig.driver.loader.current_config(), &new);
-        assert_eq!(unfiltered.added.len(), 1);
-        assert_eq!(unfiltered.removed.len(), 1);
-        assert_eq!(unfiltered.modified_identity.len(), 1);
-        assert_eq!(unfiltered.modified_parameters.len(), 1);
-
-        for name in
-            ["to_be_added", "to_be_removed", "to_be_modified_identity", "to_be_modified_params"]
-        {
-            rig.driver.loader.disable(CompactString::const_new(name));
-        }
-
-        let filtered = rig.driver.watch_diff(&new);
-        assert!(filtered.added.is_empty());
-        assert_eq!(filtered.removed, [] as [CompactString; 0]);
-        assert!(filtered.modified_identity.is_empty());
-        assert!(filtered.modified_parameters.is_empty());
-    }
-
-    #[test]
-    fn watch_diff_with_empty_disabled_runtime_passes_diff_through() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let initial = Config::from_str("").expect("empty config parses");
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "added"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let new = Config::from_str(&new_text).expect("new config parses");
-
-        let rig = rig_for(initial, config_path);
-        let diff = rig.driver.watch_diff(&new);
-        assert_eq!(diff.added.len(), 1);
-        assert_eq!(diff.added[0].name, "added");
     }
 
     // ============================================================
@@ -3309,7 +3124,7 @@ actions = [{ exec = ["true"] }]
         let _ = rig.driver.begin_shutdown();
     }
 
-    /// Enable happy path: clears the override AND re-attaches via `Input::AttachSub`.
+    /// Enable happy path: clears the override AND re-attaches.
     #[test]
     fn ipc_enable_clears_override_and_reattaches() {
         let temp_dir = tempfile::TempDir::new().unwrap();

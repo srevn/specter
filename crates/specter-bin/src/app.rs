@@ -317,14 +317,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         reactor,
     );
 
-    // 14. Initial attach against the boot-parsed config.
-    //
-    //     MUST precede the startup-TOCTOU close (#15): `reload`'s contract is "engine and loader
-    //     are in sync; rotate them both forward atomically." Calling it before initial-attach
-    //     violates that precondition — the diff's `added` bucket would attach Subs against an empty
-    //     engine, rotate the loader to the post-TOCTOU config, then `run_initial_attach` would walk
-    //     the rotated loader and double-attach those Subs, tripping `SubRegistry::insert`'s
-    //     `debug_assert!`.
+    // 14. The watches the boot's config wants, handed to the engine.
     //
     //     On `Break` (downstream `effects_tx` disconnect mid-attach), `run_initial_attach` internally
     //     drains in-flight probes via `begin_shutdown` before returning — the lifecycle discipline
@@ -334,9 +327,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_metadata`
     //     capture (step 2) and the config-watcher's registration (the `Reactor::new` return). A
     //     single `lstat` here catches the drift; on inequality the driver runs `reload(Startup)`
-    //     directly. Initial-attach has already run (#14), so the engine is in sync with the loader's
-    //     pre-rotation state and the diff's `added` / `removed` / `modified` buckets dispatch
-    //     cleanly. Attribution via [`ReloadTrigger::Startup`] so operators see "boot-time drift
+    //     directly. Attribution via [`ReloadTrigger::Startup`] so operators see "boot-time drift
     //     caught and applied" in `status.last_reload_via`.
     //
     //     The lstat-Err branch is "no drift": a missing config at startup is unusual but recovers
@@ -344,8 +335,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //
     //     The `!initial_attach_break` guard is load-bearing: the prior call drained probes through
     //     `begin_shutdown` on its `Break` path; re-arming probes mid-shutdown via `reload` would
-    //     violate the linear-edge invariant. On a `Break` from `reload`'s own apply-branch `forward`,
-    //     the inner drain runs symmetrically (see the [`EngineDriver::reload`] rustdoc).
+    //     violate the linear-edge invariant. On a `Break` from `reload`'s own `forward`, the inner
+    //     drain runs symmetrically (see the [`EngineDriver::reload`] rustdoc).
     let drift_break = if !initial_attach_break
         && let Ok(post_metadata) = FileMetadata::from_path(driver.config_path())
         && post_metadata != initial_metadata

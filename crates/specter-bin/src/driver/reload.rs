@@ -1,11 +1,11 @@
-//! The reload pipeline — the config file read again, refused whole or applied as a diff, whatever
-//! asked for it: a SIGHUP, `specter reload`, the auto-reload's settled edit, or the startup's check
-//! that the file did not move while the daemon came up.
+//! The reload pipeline — the config file read again, and refused whole or taken, the engine then
+//! stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter reload`, the
+//! auto-reload's settled edit, or the startup's check that the file did not move while the daemon
+//! came up.
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
 use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
-use specter_engine::Input;
 use specter_sensor::FsWatcher;
 use std::ops::ControlFlow;
 use std::time::Instant;
@@ -55,11 +55,11 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// Read the config file again and apply what moved: `Err` where the loader refuses it —
-    /// unreadable, not TOML, or invalid — logged here, the running config kept; `Ok` once the loader
-    /// took it, an unchanged file too, counted under `trigger`.
+    /// Read the config file again, and step the engine to the watches it wants: `Err` where the
+    /// loader refuses it — unreadable, not TOML, or invalid — logged here, the running config kept;
+    /// `Ok` once the loader took it, an unchanged file too, counted under `trigger`.
     ///
-    /// `Break` is a shutdown the apply's `forward` met; the probes the apply armed are drained before
+    /// `Break` is a shutdown the step's `forward` met; the reads the step armed are drained before
     /// it returns, so a caller may drop the driver on it.
     pub(crate) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
@@ -89,42 +89,16 @@ impl<W: FsWatcher> EngineDriver<W> {
             }
         };
 
-        // Counted whatever the apply then meets: the loader took the file, an unchanged one too,
-        // and rotates below even where the apply's `forward` meets a shutdown.
+        // Taken and counted before the step, whatever the step then meets.
         self.driver_state.record_reload(trigger);
-
         let applied_log = self.apply_log_reload(&new_config);
-
-        // Filter the diff against `disabled_runtime` BEFORE the engine sees it: any attach /
-        // re-attach / re-bind / detach for a runtime-disabled Sub is dropped so the engine stays
-        // consistent with the operator's "off" preference across the apply.
-        let diff = self.watch_diff(&new_config);
-        let outcome = if diff.is_empty() {
-            tracing::info!("config reload: no watch changes");
-            ControlFlow::Continue(())
-        } else {
-            // The two modified counts apart, so triage sees at a glance whether a reload tore
-            // Profiles down (identity) or only rebound a Sub's fields in place (parameters).
-            tracing::info!(
-                added = diff.added.len(),
-                removed = diff.removed.len(),
-                modified_identity = diff.modified_identity.len(),
-                modified_params = diff.modified_parameters.len(),
-                "config reload applied",
-            );
-            self.step(Input::ConfigDiff(diff), now)
-        };
-
         self.loader.rotate_apply(new_config, applied_log, new_metadata);
+        tracing::info!("config reload applied");
 
-        // Cancel-first probe drain on `Break`, symmetric with `run_initial_attach`'s internal drain.
-        // The apply-branch `engine.step` may have transitioned freshly-added Subs to Seed-Verifying
-        // with armed `ProbeSlot`s; on a `Break` from `forward` the engine retains those probes.
-        // Without this drain a caller that does not loop back through `tick` (the boot-time call
-        // from `App::run`) would drop the driver with armed probes and trip `ProbeSlot::drop`'s
-        // linear-edge tripwire. The drain is idempotent — tick-layer callers also call
-        // `begin_shutdown` on the propagated `Break`, and the second pass iterates over an empty
-        // in-flight set.
+        let outcome = self.step_watches(now);
+        // A caller outside the tick drops the driver on `Break` (the start's check, `app::try_run`),
+        // where a read the step armed would trip its probe slot: the reads are drained here. A tick
+        // drains again on the `Break` it is handed, over none.
         if outcome.is_break() {
             let _ = self.begin_shutdown();
         }
@@ -191,26 +165,5 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
 
         LogConfig { level: requested.level, ..running.clone() }
-    }
-
-    /// Compute the name-keyed diff between the running and freshly-parsed config, then strip every
-    /// bucket of any Sub whose name the loader holds off
-    /// ([`Loader::disabled_runtime`](crate::loader::Loader::disabled_runtime)).
-    ///
-    /// The unfiltered diff is the raw `specter_config::diff` output; the filter is the negative side
-    /// of the `disabled_runtime ↔ engine` invariant — an attach / re-attach / re-bind / detach for
-    /// a runtime-disabled Sub would re-introduce or churn the engine on a Sub the operator has
-    /// disabled. The four buckets (`added`, `removed`, `modified_identity`, `modified_parameters`)
-    /// are name-disjoint by construction, so retaining by name on each is exhaustive. Discovery
-    /// templates are ordinary operator-named Subs here, so the runtime-disable override covers them
-    /// uniformly.
-    pub(super) fn watch_diff(&self, new_config: &Config) -> specter_core::SubRegistryDiff {
-        let mut diff = specter_config::diff(self.loader.current_config(), new_config);
-        let disabled = self.loader.disabled_runtime();
-        diff.added.retain(|r| !disabled.contains(r.name.as_str()));
-        diff.modified_identity.retain(|r| !disabled.contains(r.name.as_str()));
-        diff.modified_parameters.retain(|r| !disabled.contains(r.name.as_str()));
-        diff.removed.retain(|n| !disabled.contains(n.as_str()));
-        diff
     }
 }

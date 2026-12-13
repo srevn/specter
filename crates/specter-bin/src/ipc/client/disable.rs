@@ -1,6 +1,6 @@
-//! `specter disable <name>` client handler — runtime override that detaches a static Sub by name.
-//! The override survives until cleared by `enable`, or until the operator removes the `[[watch]]`
-//! entry and reloads (a subsequent reload's prune drops the override).
+//! `specter disable <name>` client handler — a runtime override that holds a watch off by name, a
+//! dynamic one with its matches. The override stands until `enable` clears it, or until a reload
+//! takes a file without the watch's `[[watch]]` block.
 //!
 //! Exit-code discipline matches the other unit-ack verbs (`enable` / `reload`): `0` on `Ok`, `1` on
 //! any structured failure (connect / send / receive / daemon-side `Err`). The structured `code:`

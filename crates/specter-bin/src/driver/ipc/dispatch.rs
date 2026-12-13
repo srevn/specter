@@ -22,8 +22,8 @@
 //! The IPC pipeline is single-threaded: the mio reactor drains per-conn bytes inline, parses one
 //! [`WireRequest`] per line, and writes the response into the conn's `write_queue`. There is no
 //! [`crossbeam::channel`] envelope, no `bounded(1)` reply channel (the same thread that parsed the
-//! line also writes the response), and no per-request `Arc<AtomicBool>` shutdown gate (the driver's
-//! signal handler arms `begin_shutdown` directly).
+//! line also writes the response), and no per-request `Arc<AtomicBool>` shutdown gate (a mutating
+//! verb is gated on the driver's own `first_termination`, where each line is dispatched).
 //!
 //! # Engine in-unwind silence
 //!
@@ -372,17 +372,14 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Two precondition gates ahead of the apply, in this order:
     ///
-    /// 1. A name already in `disabled_runtime` is refused with [`WireErrorCode::NotDisabled`] — the
-    ///    verb's precondition (the watch is runtime-enabled) is violated. It goes first: a
-    ///    runtime-disabled watch is detached, so the engine holds no Sub by its name, and the
-    ///    admission would answer that no watch holds it.
+    /// 1. A name the loader holds off already is refused with [`WireErrorCode::NotDisabled`] — the
+    ///    verb's precondition (the watch is runtime-enabled) is violated. It goes first: a watch
+    ///    held off is detached, so the engine holds no Sub by its name, and the admission would
+    ///    answer that no watch holds it.
     /// 2. [`Self::admit_watch`] admits a watch.
     ///
-    /// On the apply path, the override-set insert runs BEFORE the engine's [`Input::DetachSub`] step.
-    /// The ordering binds the `disabled_runtime ↔ engine` invariant across the engine step: any
-    /// same-tick observer that reads `disabled_runtime` membership sees the override in place before
-    /// the detach emission, so a reload running on the same tick refuses to re-attach in the same
-    /// pass.
+    /// The loader then holds the name off, and the engine is stepped to the watches it wants, which
+    /// lack it.
     ///
     /// The reply is acked unconditionally after the work. State mutations happen before
     /// [`Self::forward`], so the `Ok` ack is truthful regardless of whether `forward` observes
@@ -399,30 +396,25 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
             return ControlFlow::Continue(());
         }
-        let Some(sub) = self.admit_watch(token, &name) else {
+        if self.admit_watch(token, &name).is_none() {
             return ControlFlow::Continue(());
-        };
+        }
         self.loader.disable(name);
-        let outcome = self.step(Input::DetachSub(sub), now);
+        let outcome = self.step_watches(now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
     }
 
-    /// Operator-requested clear of a runtime disable, with best-effort re-attach.
+    /// Operator-requested clear of a runtime disable, the watch attached again.
     ///
-    /// Two-step semantics:
-    ///
-    /// 1. **Clear the override.** [`std::collections::BTreeSet::remove`] returns the membership flag
-    ///    atomically with the removal; a `false` return surfaces as [`WireErrorCode::NotDisabled`].
-    ///    The override IS cleared before step 2 runs, so even on the [`WireErrorCode::TomlDisabled`]
-    ///    failure path the runtime state is consistent: the operator's "no longer want this disabled"
-    ///    intent is honoured regardless of whether the TOML can re-attach.
-    /// 2. **Re-attach iff the TOML carries the entry active.**
-    ///    [`specter_config::Config::find_active_watch`] returns `None` for both "entry has `enabled =
-    ///    false`" AND "entry left the TOML entirely"; both surface the same
-    ///    [`WireErrorCode::TomlDisabled`] to the operator. On a hit, a fresh [`Input::AttachSub`]
-    ///    step drives re-attach, and per-anchor outcomes (a pending descent) surface via diagnostic
-    ///    fan-out ([`super::Hub::dispatch_to_subscribers`]), not the verb ack.
+    /// 1. **Clear the override.** [`Loader::enable`](crate::loader::Loader::enable) answers whether
+    ///    one held the name off; where none did, [`WireErrorCode::NotDisabled`]. It is cleared before
+    ///    step 2, so the operator's "no longer disabled" is honoured whether or not the file lets
+    ///    the watch attach.
+    /// 2. **Step the watches wanted**, which hold the name again: the watch attaches, and what comes
+    ///    of it (a pending descent) is said on the stream ([`super::Hub::dispatch_to_subscribers`]),
+    ///    not in the ack. Where the file holds the block off (`enabled = false`), the set is as it
+    ///    was: nothing is stepped, and [`WireErrorCode::TomlDisabled`] says why.
     ///
     /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`].
     fn on_enable(&mut self, token: Token, name: &str, now: Instant) -> ControlFlow<()> {
@@ -436,20 +428,20 @@ impl<W: FsWatcher> EngineDriver<W> {
             );
             return ControlFlow::Continue(());
         }
-        let Some(spec) = self.loader.current_config().find_active_watch(name) else {
+        if self.loader.current_config().find_active_watch(name).is_none() {
             self.respond(
                 token,
                 &ResponsePayload::Err {
                     code: WireErrorCode::TomlDisabled,
                     error: "runtime override cleared, but the watch is not active in the \
-                            current TOML (enabled = false or removed); edit config and \
-                            reload to re-attach"
+                            current TOML (enabled = false); edit config and reload to \
+                            re-attach"
                         .into(),
                 },
             );
             return ControlFlow::Continue(());
-        };
-        let outcome = self.step(Input::AttachSub(spec.to_attach_request()), now);
+        }
+        let outcome = self.step_watches(now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
     }
