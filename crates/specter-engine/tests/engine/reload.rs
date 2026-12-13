@@ -90,8 +90,10 @@ fn config_diff_modified_parameters_mid_burst_rebinds_in_place() {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     let asked = harness.watcher().asks().len();
+    let watch = request("A", "/src");
+    let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
 
-    let edit = harness.step(parameters_edit(request("A", "/src")));
+    let edit = harness.step(parameters_edit(SubAttachRequest { parameters, ..watch }));
 
     let rebound =
         Diagnostic::SubRebound { sub: SubRef { id: sub, name: "A".into(), minted_by: None } };

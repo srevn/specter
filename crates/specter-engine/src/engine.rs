@@ -16,7 +16,7 @@ use compact_str::format_compact;
 use specter_core::{
     ClassSet, CorrelationId, DescentEntry, DescentWitness, DetachReason, Diagnostic, FsEvent,
     MintEntry, ProbeCorrelation, ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath,
-    SubAttachRequest, SubAttachTarget, SubId, SubParameters, SubRef, TimerId, Watcher,
+    SubAttachRequest, SubAttachTarget, SubId, SubRef, TimerId, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -458,31 +458,6 @@ impl Engine {
             // A live Sub's Profile is live by the attach invariant.
             None => {}
         }
-    }
-
-    /// In-place rebind — the `modified_parameters` arm of [`Self::on_config_diff`]: `sub` runs
-    /// `parameters`, and so, for a template, does every Sub it minted ([`SubRegistry::rebind`]);
-    /// ids, Profiles, names and fire histories stand.
-    ///
-    /// Touches no Tree slot and no kernel watch: the silent biggest win over the `modified_identity`
-    /// detach+attach path is that every anchor's `watch_demand` stays installed throughout the rebind
-    /// — there is no brief "no watcher" window.
-    ///
-    /// An armed settle timer keeps its deadline; the next window each Profile the watch fires on
-    /// opens uses the new floor ([`Engine::settle_floor`]).
-    ///
-    /// On a stale [`SubId`] (the dispatcher just resolved it through `find_by_name`, so this is
-    /// structurally unexpected), emits [`Diagnostic::RebindUnknownSub`] and changes nothing.
-    pub(crate) fn rebind_sub(
-        &mut self, sub: SubId, parameters: SubParameters, out: &mut StepOutput,
-    ) {
-        let Some(rebound) = self.subs.rebind(sub, parameters) else {
-            out.diagnostics.push(Diagnostic::RebindUnknownSub { sub });
-            return;
-        };
-        out.diagnostics.push(Diagnostic::SubRebound {
-            sub: SubRef { id: sub, name: rebound.name.clone(), minted_by: rebound.minted_by() },
-        });
     }
 
     /// Reap a Profile: release every contribution it holds (anchor watch, watch-root parent watch,

@@ -143,6 +143,14 @@ pub(crate) enum Reaction {
 
 impl Reaction {
     /// The parameters an edit of this Sub replaces: a firing Sub's own, or those a template stamps.
+    const fn parameters(&self) -> &SubParameters {
+        match self {
+            Self::Spawn { parameters, .. } => parameters,
+            Self::Mint { spec, .. } => &spec.parameters,
+        }
+    }
+
+    /// Mutable counterpart to [`Self::parameters`].
     const fn parameters_mut(&mut self) -> &mut SubParameters {
         match self {
             Self::Spawn { parameters, .. } => parameters,
@@ -481,36 +489,37 @@ impl SubRegistry {
         }
     }
 
-    /// Replace `id`'s parameters in place, and those of every Sub it minted — the
-    /// `modified_parameters` arm of hot-reload's [`specter_core::SubRegistryDiff`] split. A
-    /// template's edit reaches its minted set in the one edge, so no Sub of the set runs parameters
-    /// its template no longer holds.
+    /// Have `id` run `parameters`, and each Sub it minted with it, so no Sub of a template's set
+    /// runs parameters its template no longer holds. `Some` where they moved: the Sub, rebound.
+    /// `None` where it runs them already, or `id` names no Sub.
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
     /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
     /// dedup's key outlives every rebind. Ids and Profile joins are invariants of a Sub's lifetime,
-    /// and a request carries no provenance to change `minted_by` with; `name` is the key the caller
-    /// found `id` by ([`Self::find_by_name`]), and parameters carry none. A Sub's run history records
-    /// its runs under its operator-facing name, which a program swap leaves. A template's enumeration
-    /// stands as it was, so a match that appears after the edit is still an appearance.
+    /// and parameters carry no provenance to change `minted_by` with; `name` is the key the caller
+    /// found `id` by. A Sub's run history records its runs under its operator-facing name, which a
+    /// program swap leaves. A template's enumeration stands as it was, so a match that appears after
+    /// the edit is still an appearance.
     ///
     /// **Replaces**: the [`SubParameters`] wholesale — a firing Sub's own, or a template's spec's
     /// and each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived
     /// at [`SpawnSpec::new`], so there is no recompute here to forget.
-    ///
-    /// Returns the Sub, rebound; `None` for a stale id.
     #[must_use]
-    pub(crate) fn rebind(&mut self, id: SubId, parameters: SubParameters) -> Option<&Sub> {
+    pub(crate) fn rebind(&mut self, id: SubId, parameters: &SubParameters) -> Option<&Sub> {
+        // By value: a program lowered again is equal by its ops, one shared by its pointer first.
+        if self.subs.get(id)?.reaction.parameters() == parameters {
+            return None;
+        }
         for &minted in self.by_template.get(&id).into_iter().flatten() {
             self.subs
                 .get_mut(minted)
                 .expect("a minted set holds live Subs")
                 .reaction
                 .parameters_mut()
-                .clone_from(&parameters);
+                .clone_from(parameters);
         }
-        let rebound = self.subs.get_mut(id)?;
-        *rebound.reaction.parameters_mut() = parameters;
+        let rebound = self.subs.get_mut(id).expect("read live above");
+        rebound.reaction.parameters_mut().clone_from(parameters);
         Some(rebound)
     }
 
@@ -855,7 +864,7 @@ mod tests {
         let rebound = reg
             .rebind(
                 sub,
-                SubParameters {
+                &SubParameters {
                     settle: new_settle,
                     spawn: SpawnSpec::new(Arc::clone(&new_program), EffectScope::PerStableFile),
                 },
@@ -884,17 +893,17 @@ mod tests {
         );
     }
 
-    /// Stale `SubId` returns `None`. The dispatcher resolves through `find_by_name` in the same step
-    /// as the rebind, so this surface is rarely hit in production; the engine wraps it in a
-    /// `RebindUnknownSub` diagnostic when it does.
+    /// A rebind to the parameters a Sub runs moves nothing, its program lowered again equal by its
+    /// ops; nor does one of a stale id.
     #[test]
-    fn rebind_returns_none_on_stale_sub_id() {
+    fn rebind_of_the_parameters_a_sub_runs_or_of_a_stale_id_moves_nothing() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let sub = reg.insert(declared(profile, "build"));
+        let sub = reg.insert(declared(ProfileId::default(), "build"));
+        let runs = params(anchor_only_program(), EffectScope::SubtreeRoot);
+        assert!(reg.rebind(sub, &runs).is_none(), "the parameters it runs");
         let _ = reg.remove(sub).expect("removed");
-        let rebound = reg.rebind(sub, params(anchor_only_program(), EffectScope::SubtreeRoot));
-        assert!(rebound.is_none(), "stale SubId yields None");
+        let moved = params(anchor_only_program(), EffectScope::PerStableFile);
+        assert!(reg.rebind(sub, &moved).is_none(), "a stale id");
     }
 
     /// A mint spec over an arbitrary subtree scan, its mints running the fixture program at `scope`
@@ -989,7 +998,7 @@ mod tests {
         let program = anchor_only_program();
         let rebound = reg.rebind(
             disc,
-            SubParameters {
+            &SubParameters {
                 settle: SETTLE * 2,
                 spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot),
             },

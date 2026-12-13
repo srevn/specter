@@ -24,7 +24,7 @@ use std::time::Duration;
 /// way to swap `program` or `scope` without re-deriving. One derivation per *spec*: a request's is
 /// sealed at config lowering, and every copy of it is a clone of the sealed value — an Arc bump plus
 /// `Copy` fields.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpawnSpec {
     program: Arc<ActionProgram>,
     scope: EffectScope,
@@ -74,7 +74,7 @@ impl SpawnSpec {
 /// use specter_core::SubParameters;
 /// let _ = |p: SubParameters| p.settle;
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubParameters {
     /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its Profile's
     /// identity: Subs whose settles alone differ share one Profile.

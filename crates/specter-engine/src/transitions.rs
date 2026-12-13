@@ -728,11 +728,12 @@ impl Engine {
     ///    Sub left, defer if active). `None` ⇒ [`Diagnostic::ConfigDiffUnknownSub`]: nothing to
     ///    detach.
     /// 2. **Sub `modified_parameters`** — target + identity unchanged; only the parameters differ.
-    ///    Resolve the name; on `Some`, [`Self::rebind_sub`] rebinds the Sub in place via the
-    ///    [`crate::model::SubRegistry::rebind`] edge, a template with the set it minted — no Profile
-    ///    churn, no kernel-watch flap, no baseline loss. On `None`, no Sub holds the name, and the
-    ///    engine degrades the entry to a fresh attach ([`Diagnostic::ConfigDiffRebindFallbackAttach`]
-    ///    narrates the reason).
+    ///    Resolve the name; on `Some`, the registry rebinds the Sub in place
+    ///    ([`crate::model::SubRegistry::rebind`]), a template with the set it minted — no Profile
+    ///    churn, no kernel-watch flap, no baseline loss — and [`Diagnostic::SubRebound`] says it
+    ///    where its parameters moved. On `None`, no Sub holds the name, and the engine degrades the
+    ///    entry to a fresh attach ([`Diagnostic::ConfigDiffRebindFallbackAttach`] narrates the
+    ///    reason).
     /// 3. **Sub `modified_identity`** — target / scan / `max_settle` / events changed; the Sub must
     ///    move to a different Profile partition. The engine detaches the old Sub (if present) and
     ///    attaches the new.
@@ -760,7 +761,17 @@ impl Engine {
         }
         for request in diff.modified_parameters {
             match self.subs.find_by_name(&request.name) {
-                Some(sub) => self.rebind_sub(sub, request.parameters, out),
+                Some(sub) => {
+                    if let Some(rebound) = self.subs.rebind(sub, &request.parameters) {
+                        out.diagnostics.push(Diagnostic::SubRebound {
+                            sub: SubRef {
+                                id: sub,
+                                name: rebound.name.clone(),
+                                minted_by: rebound.minted_by(),
+                            },
+                        });
+                    }
+                }
                 None => {
                     // No Sub holds the name. Params alone cannot apply to a non-existent Sub —
                     // degrade to a fresh attach, narrating the *reason* (the fallback attach emits
