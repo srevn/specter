@@ -50,15 +50,6 @@ pub(crate) use reactor::Reactor;
 pub(crate) use state::DriverState;
 pub(crate) use wake::{WakeHandle, WakingSink};
 
-/// Outcome of a single [`EngineDriver::tick`] call; an explicit enum is friendlier than a bool.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum TickOutcome {
-    /// Inputs drained; loop again.
-    Continue,
-    /// The reactor failed, or the actuator's thread is gone: the daemon ends.
-    Shutdown,
-}
-
 /// Engine driver — see module rustdoc.
 ///
 /// **Generic over `W: FsWatcher`** so tests can substitute the sensor crate's `MockFsWatcher` (whose
@@ -218,7 +209,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching it here
     /// would let the daemon carry on with a probe-bearing state torn down mid-flight.
     pub(crate) fn run(&mut self) {
-        while self.tick() == TickOutcome::Continue {}
+        while self.tick().is_continue() {}
     }
 
     /// One signal the reactor read off its pipe: a SIGHUP reloads the config, a first SIGINT or
@@ -330,7 +321,7 @@ mod tests {
     use super::WakingSink;
     use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
-    use super::{EngineDriver, Hub, Reactor, TickOutcome};
+    use super::{EngineDriver, Hub, Reactor};
     use crate::actuator::ActuatorIO;
     use crate::app::CliLogOverrides;
     use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
@@ -355,6 +346,7 @@ mod tests {
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
+    use std::ops::ControlFlow;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
@@ -650,10 +642,9 @@ settle    = "50ms"
 
     /// The first SIGINT keeps the loop running. After [`EngineDriver::dispatch_signal`] arms
     /// `first_termination` and pulses `shutdown_actuator_tx`, a subsequent [`EngineDriver::tick`]
-    /// returns [`TickOutcome::Continue`] (NOT `Shutdown`) — the driver stays alive through the
-    /// actuator's grace pipeline. The shutdown only closes the loop via the actuator-gone signal
-    /// ([`super::reactor::DrainedTick::actuator_gone`]), exercised by
-    /// [`effect_complete_disconnect_with_wake_surfaces_tick_outcome_shutdown`].
+    /// goes on — the driver stays alive through the actuator's grace pipeline. The shutdown only
+    /// closes the loop via the actuator-gone signal ([`super::reactor::DrainedTick::actuator_gone`]),
+    /// exercised by [`the_actuators_end_stops_the_tick`].
     #[test]
     fn first_sigint_does_not_close_tick_loop() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -665,10 +656,9 @@ settle    = "50ms"
         assert!(rig.driver.first_termination.is_some(), "first SIGINT arms first_termination");
 
         arm_zero_timeout(&mut rig);
-        let tick_outcome = rig.driver.tick();
         assert_eq!(
-            tick_outcome,
-            TickOutcome::Continue,
+            rig.driver.tick(),
+            ControlFlow::Continue(()),
             "post-SIGINT tick continues — the actuator-gone signal has not landed",
         );
     }
@@ -767,11 +757,11 @@ settle    = "50ms"
 
     /// The actuator-gone signal: dropping the actuator's sink, which closes its channel and then
     /// pulses the wake as the actuator thread's exit does, surfaces as
-    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which returns
-    /// [`TickOutcome::Shutdown`]. This is the load-bearing close edge that makes
-    /// [`EngineDriver::run`] exit when the actuator thread terminates.
+    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which stops. This
+    /// is the load-bearing close edge that makes [`EngineDriver::run`] exit when the actuator thread
+    /// terminates.
     #[test]
-    fn effect_complete_disconnect_with_wake_surfaces_tick_outcome_shutdown() {
+    fn the_actuators_end_stops_the_tick() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
@@ -780,11 +770,10 @@ settle    = "50ms"
         rig.drop_effect_sink();
 
         arm_zero_timeout(&mut rig);
-        let outcome = rig.driver.tick();
         assert_eq!(
-            outcome,
-            TickOutcome::Shutdown,
-            "actuator-gone via channel-disconnect resolves to Shutdown",
+            rig.driver.tick(),
+            ControlFlow::Break(()),
+            "actuator-gone via channel-disconnect stops the tick",
         );
     }
 
@@ -870,7 +859,7 @@ settle    = "50ms"
         let held: Vec<std::fs::File> =
             std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
         arm_zero_timeout(&mut rig);
-        assert_eq!(rig.driver.tick(), TickOutcome::Continue, "the daemon lives");
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
         assert!(
             matches!(
                 run_until_response(&mut rig, &mut refused),
@@ -913,7 +902,7 @@ settle    = "50ms"
         while start.elapsed() < Duration::from_millis(600) {
             // A bound of its own, so a tick returns though nothing else is due.
             rig.driver.config_settle_until = Some(Instant::now() + Duration::from_millis(300));
-            assert_eq!(rig.driver.tick(), TickOutcome::Continue, "the daemon lives");
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
             ticks += 1;
         }
         assert!(ticks <= 12, "{ticks} ticks in 600 ms: the driver spins on the listener");
@@ -3282,8 +3271,7 @@ actions = [{ exec = ["true"] }]
         // enforced inside `tick`; observation is the absence of a panic / hang and the tick returning
         // Continue.
         arm_zero_timeout(&mut rig);
-        let outcome = rig.driver.tick();
-        assert_eq!(outcome, TickOutcome::Continue);
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
     }
 
     /// An overflow the watcher reads reaches the engine in the tick that drains it: the watch it
@@ -3306,7 +3294,7 @@ actions = [{ exec = ["true"] }]
         rig.driver.reactor.watcher_mut().inject_overflow();
 
         arm_zero_timeout(&mut rig);
-        assert_eq!(rig.driver.tick(), TickOutcome::Continue);
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
         let walks = rig.prober.take_submitted();
         assert!(
@@ -3331,7 +3319,7 @@ actions = [{ exec = ["true"] }]
         for _ in 0..2 {
             let content = FsEvent::Changed(ClassSet::CONTENT);
             rig.driver.reactor.watcher_mut().0.inject(ResourceId::default(), content);
-            assert_eq!(rig.driver.tick(), TickOutcome::Continue);
+            assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
         }
         let timeout = rig.driver.block_timeout(Instant::now());
         assert!(timeout.is_some_and(|t| t <= PacedMockFsWatcher::PACE), "{timeout:?}");
@@ -3369,7 +3357,7 @@ actions = [{ exec = ["true"] }]
         let departure = FsEvent::Gone(Departure::Renamed);
         rig.driver.reactor.watcher_mut().owe(ResourceId::default(), departure);
         assert_eq!(rig.driver.block_timeout(now), Some(Duration::ZERO));
-        assert_eq!(rig.driver.tick(), TickOutcome::Continue);
+        assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
         assert_eq!(rig.driver.block_timeout(Instant::now()), None, "the tick handed it over");
     }
 

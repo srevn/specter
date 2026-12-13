@@ -69,10 +69,11 @@
 //!   send, once the actuator's run is over and before its sink drops: the step's later Effects go
 //!   unsent, its lines are said, and the tick goes on to the gate above, this one or the next.
 
+use super::EngineDriver;
 use super::ipc::hub;
-use super::{EngineDriver, TickOutcome};
 use specter_engine::{Input, TimerEntry};
 use specter_sensor::{FsWatcher, WatcherEvent};
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 /// Auto-reload settle window. Each config-event pulse arms
@@ -86,17 +87,13 @@ use std::time::{Duration, Instant};
 const CONFIG_SETTLE: Duration = Duration::from_millis(100);
 
 impl<W: FsWatcher> EngineDriver<W> {
-    /// One pass through the drain order. Public for unit tests (sibling tests drive a single tick
-    /// with synthetic Hub state).
-    ///
-    /// [`TickOutcome::Shutdown`] where the reactor fails, or where step 5b reads the actuator's end;
-    /// the driver's drop cancels what is then in flight.
+    /// One pass through the drain order. `Break` where the reactor fails, or where step 5b reads
+    /// the actuator's end: the daemon ends, and the driver's drop cancels what is in flight.
     ///
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching one
     /// would resume on torn-down probe state.
-    #[must_use]
-    pub(crate) fn tick(&mut self) -> TickOutcome {
+    pub(super) fn tick(&mut self) -> ControlFlow<()> {
         let now = Instant::now();
 
         // Compute the block-until timeout. `None` blocks forever (mio honors `None` directly);
@@ -112,7 +109,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             Ok(d) => d,
             Err(error) => {
                 tracing::error!(?error, "the reactor failed; shutting down");
-                return TickOutcome::Shutdown;
+                return ControlFlow::Break(());
             }
         };
         // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and
@@ -169,7 +166,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // the Reactor lives on this driver — the second-SIGINT escalation reaches `resolve_signal`'s
         // HardExit arm naturally.
         if drained.actuator_gone {
-            return TickOutcome::Shutdown;
+            return ControlFlow::Break(());
         }
 
         // 6. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
@@ -195,7 +192,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         //    stays alive.
         self.ipc.arm_writable_interests();
 
-        TickOutcome::Continue
+        ControlFlow::Continue(())
     }
 
     /// Compute the block-until duration handed to [`super::Reactor::poll_and_drain`].
