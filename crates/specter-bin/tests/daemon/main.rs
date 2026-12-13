@@ -154,18 +154,12 @@ where
     ))
 }
 
-/// Wait until the daemon's socket file appears on disk. The bin's init order guarantees the socket
-/// exists by the time the engine driver starts the main loop — `bind_socket_atomic` runs before
-/// `run_initial_attach` in `App::run`.
+/// Wait until the daemon's socket takes a connection, or `deadline` elapses.
 fn wait_for_socket(socket: &Path, deadline: Duration) -> bool {
     let stop = Instant::now() + deadline;
     while Instant::now() < stop {
-        if socket.exists() {
-            // Belt-and-braces: confirm we can also actually connect. The daemon may have bound the
-            // listener but not yet spawned the accept thread; one rapid connect-and-drop proves both.
-            if let Ok(_stream) = UnixStream::connect(socket) {
-                return true;
-            }
+        if UnixStream::connect(socket).is_ok() {
+            return true;
         }
         thread::sleep(POLL);
     }
@@ -270,7 +264,6 @@ enum ReloadTriggerSnapshot {
     Sighup,
     Auto,
     Ipc,
-    Startup,
 }
 
 /// `ResponsePayload`'s kinds the tests read, internally tagged on `kind`: an answer of another kind

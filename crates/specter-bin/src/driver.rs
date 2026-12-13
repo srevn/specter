@@ -4,9 +4,8 @@
 //! facts: start instants + reload counters + socket path), the actuator-coordination channels, the
 //! prober [`Arc`] clone, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC
 //! sources) and [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct
-//! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run_initial_attach`],
-//! [`EngineDriver::run`], and its drop, which cancels the reads in flight). The load-bearing work
-//! lives next to it:
+//! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run`], and its drop, which cancels the
+//! reads in flight). The load-bearing work lives next to it:
 //!
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
@@ -23,8 +22,7 @@
 //!   ([`ipc::project`]) — all registered against the same Poll selector as the Reactor via a
 //!   [`mio::Registry::try_clone()`] handle.
 //!
-//! `run_initial_attach` hands the engine the watches the loader wants, whole. `run` wraps
-//! [`EngineDriver::tick`] until shutdown. All file I/O is on this thread — no Mutex.
+//! All file I/O is on this thread — no Mutex.
 
 mod forward;
 mod ipc;
@@ -152,13 +150,6 @@ impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
 }
 
 impl<W: FsWatcher> EngineDriver<W> {
-    /// Borrow the config file path this driver was constructed against. The path lives for the
-    /// driver's lifetime — `App::run` consumes `args.config` into the constructor below, so the
-    /// boot-time startup-TOCTOU lstat reads it back through this accessor.
-    pub(crate) fn config_path(&self) -> &std::path::Path {
-        &self.config_path
-    }
-
     /// Build the driver from preconstructed pieces.
     ///
     /// The [`Reactor`] is constructed in `App::run` first because it anchors the canonical
@@ -193,22 +184,19 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// The start: the engine stepped to the watches the loader wants ([`Self::step_watches`]).
-    pub(crate) fn run_initial_attach(&mut self) {
-        self.step_watches(Instant::now());
-    }
-
     /// Step the engine to the watches the loader wants.
     fn step_watches(&mut self, now: Instant) {
         self.step(Input::Watches(self.loader.wanted()), now);
     }
 
-    /// Loop wrapping [`Self::tick`] until shutdown.
+    /// The driver's life: the engine stepped to the watches the loader wants, then a tick at a time
+    /// until one stops.
     ///
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching it here
     /// would let the daemon carry on with a probe-bearing state torn down mid-flight.
     pub(crate) fn run(&mut self) {
+        self.step_watches(Instant::now());
         while self.tick().is_continue() {}
     }
 
@@ -390,10 +378,10 @@ mod tests {
         rig_with(MockFsWatcher::new(), config, config_path)
     }
 
-    /// [`rig_for`] `config`, its watches attached as the daemon's start attaches them.
+    /// [`rig_for`] `config`, its watches stepped as [`EngineDriver::run`] steps them first.
     fn rig_started(config: Config, config_path: PathBuf) -> TestRig {
         let mut rig = rig_for(config, config_path);
-        rig.driver.run_initial_attach();
+        rig.driver.step_watches(Instant::now());
         rig
     }
 
@@ -1864,87 +1852,6 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     // ============================================================
-    // Boot-order lifecycle — initial-attach BEFORE startup-TOCTOU reload
-    // ============================================================
-
-    /// The start's set, then the reload of a file that drifted while the daemon came up
-    /// ([`EngineDriver::reload`], `Startup`): each watch the file gained attaches once, beside the
-    /// one the start attached.
-    ///
-    /// The test exercises both watch kinds in one pass: the initial config holds one static Sub;
-    /// the on-disk drift adds another static Sub AND a dynamic `[[watch]]` (a template). The
-    /// `last_reload_via = Startup` assertion is the secondary behavioural pin on the `Startup`
-    /// attribution.
-    #[test]
-    fn startup_drift_after_initial_attach_does_not_double_attach() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let anchor = temp_dir.path().display();
-
-        // Loader's initial config (pre-TOCTOU read).
-        let boot_text = format!(
-            r#"
-[[watch]]
-name      = "foo"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-        );
-        let boot_config = Config::from_str(&boot_text).expect("boot config parses");
-
-        // On-disk config — TOCTOU drift adds a static Sub `bar` AND a dynamic `[[watch]]` `logs`
-        // (lowered to a template). Both kinds exercise the registry `debug_assert!` site under a
-        // buggy boot order.
-        let drift_text = format!(
-            r#"
-[[watch]]
-name      = "foo"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "bar"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "logs"
-path      = "{anchor}/{{a,b}}/access.log"
-actions   = [{{ exec = ["true"] }}]
-"#,
-        );
-        std::fs::write(&config_path, &drift_text).unwrap();
-
-        let mut rig = rig_for(boot_config, config_path);
-
-        // Step 1 — initial-attach against the loader's boot config. Engine ends with just `foo`
-        // attached.
-        rig.driver.run_initial_attach();
-        assert!(rig.driver.engine.watch("foo").is_some());
-        assert!(rig.driver.engine.watch("bar").is_none());
-        assert_eq!(rig.driver.engine.watches().count(), 1);
-
-        // Step 2 — startup-TOCTOU reload takes the drifted file, whose set adds `bar` and `logs`.
-        let _ = rig.driver.reload(ReloadTrigger::Startup, Instant::now());
-
-        assert!(rig.driver.engine.watch("foo").is_some());
-        assert!(rig.driver.engine.watch("bar").is_some());
-        let logs = rig.driver.engine.watch("logs").expect("template 'logs' attached exactly once");
-        assert!(matches!(logs.reaction(), WatchReaction::Mint { .. }));
-        assert_eq!(
-            rig.driver.engine.watches().count(),
-            3,
-            "foo + bar + logs each attached exactly once"
-        );
-
-        // The trigger surfaces as `Startup` on the next `status` query — operators distinguish
-        // boot-time drift apply from a later SIGHUP / IPC reload.
-        let last_reload =
-            rig.driver.driver_state.last_reload.expect("Startup reload populated the pair");
-        assert_eq!(last_reload.via, ReloadTrigger::Startup);
-    }
-
-    // ============================================================
     // forward: the effects channel
     // ============================================================
 
@@ -2711,8 +2618,8 @@ actions = [{ exec = ["true"] }]
 
     /// A discovery **template** is an operator-declared Sub and carries the full disable/enable
     /// surface — only the minted set is the refusal class. Disable detaches it (cascading any minted
-    /// Subs engine-side) and records the override; enable clears the override and re-attaches a
-    /// template through the same lowering the initial attach used.
+    /// Subs engine-side) and records the override; enable clears the override and attaches it again
+    /// as a template, as the start's step did.
     #[test]
     fn ipc_disable_and_enable_discovery_template_round_trip() {
         let temp_dir = tempfile::TempDir::new().unwrap();

@@ -1,7 +1,6 @@
 //! The reload pipeline — the config file read again, and refused whole or taken, the engine then
-//! stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter reload`, the
-//! auto-reload's settled edit, or the startup's check that the file did not move while the daemon
-//! came up.
+//! stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter reload` or the
+//! auto-reload's settled edit.
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
@@ -50,7 +49,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Read the config file again, and step the engine to the watches it wants: `Err` where the
     /// loader refuses it — unreadable, not TOML, or invalid — logged here, the running config kept;
     /// `Ok` once the loader took it, an unchanged file too, counted under `trigger`.
-    pub(crate) fn reload(
+    pub(super) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
     ) -> Result<(), ConfigError> {
         // A SIGHUP or `specter reload` takes the edit the auto-reload's window would have taken; a

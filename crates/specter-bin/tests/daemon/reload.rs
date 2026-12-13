@@ -54,6 +54,16 @@ fn wait_for_start(socket: &Path) -> StatusResponseSnapshot {
     status(socket)
 }
 
+/// Read the log with no pause until the daemon says it has read its config (`specter starting`). A
+/// change made on the return follows the read and lands while the daemon comes up: its socket answers
+/// only once the start is done, and [`wait_for_log`]'s pause lands a change after it.
+fn wait_for_read(log: &Path) {
+    let stop = Instant::now() + PATIENCE;
+    while !fs::read_to_string(log).is_ok_and(|text| text.contains("specter starting")) {
+        assert!(Instant::now() < stop, "the daemon reads its config");
+    }
+}
+
 /// Poll `status` until its answer holds `predicate`, or `deadline` elapses. Returns the answer that
 /// held, `None` on timeout.
 fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(
@@ -134,23 +144,29 @@ fn sighup_still_works_with_auto_reload_on() {
 
 // ---------- 3. --no-config-watch suppresses auto-reload --------------
 
-/// `--no-config-watch` opt-out: a config edit does NOT trigger the auto-reload pipeline. SIGHUP still
-/// works (proves the SIGHUP path is independent of the watcher backend).
+/// `--no-config-watch` opt-out: a config edit does NOT trigger the auto-reload pipeline, one made
+/// while the daemon comes up among them: the daemon holds the config it read until a SIGHUP, which
+/// still reloads (proves the SIGHUP path is independent of the watcher backend).
 #[test]
 fn disabled_via_flag_doesnt_pulse_on_edit() {
     let sb = Sandbox::new();
     write_one_watch(&sb, "a");
     let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
-    assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
+    wait_for_read(&sb.log);
+    write_two_watches(&sb, "a", "b");
+    wait_for_start(&sb.socket);
     // Confirm the disable path log line landed.
     wait_for_log(&sb.log, |s| s.contains("auto-reload disabled via --no-config-watch"), PATIENCE)
         .expect("opt-out info-log present");
 
-    write_two_watches(&sb, "a", "b");
-
     // No reload within the absorption window.
     thread::sleep(NO_RELOAD_WINDOW);
-    assert_eq!(status(&sb.socket).reload_count, 0, "auto-reload fired despite --no-config-watch");
+    let held = status(&sb.socket);
+    assert_eq!(
+        (held.reload_count, held.sub_total),
+        (0, 1),
+        "auto-reload fired despite --no-config-watch"
+    );
 
     // SIGHUP still triggers reload — proves the disable applies only to the auto-reload watcher,
     // not the SIGHUP pipeline.
@@ -233,41 +249,24 @@ fn concurrent_sighup_and_edit_coalesces() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- 6. Startup-TOCTOU edit triggers a reload -----------------
+// ---------- 6. An edit during the start is taken by the auto-reload --
 
-/// Startup TOCTOU: an edit that lands during the bin's startup window (between
-/// `Config::from_path_with_metadata` and the post-init lstat) is still observed. The bin handles
-/// this via *either*:
-///
-/// 1. The post-init lstat sees the file moved and reloads at once (trigger `startup`).
-/// 2. The config's watch, armed by then, takes the edit (trigger `auto`).
-///
-/// `tracing::info!("specter starting", ...)` is emitted *after* `Config::from_path_with_metadata`
-/// but *before* the watcher init and the post-init lstat — that's the precise TOCTOU window. Waiting
-/// for the log line guarantees the bin already captured `initial_metadata` against configA; the
-/// immediate `write_two_watches` rotates the on-disk identity to configB, which one of the two takes.
-///
-/// (Editing *before* "specter starting" would race the bin's initial
-/// `Config::from_path_with_metadata`; if the edit lands first, the bin reads configB directly and
-/// no reload ever fires — no TOCTOU window to traverse.)
-///
-/// The assertion is configB's watches held, by either trigger: an lstat taken while the write is
-/// under way can reload what the file held part-way, and the reload of the whole file follows.
+/// An edit made while the daemon comes up, once it has read its config, is a note its config's watch
+/// holds: the auto-reload takes it once the daemon is up, as it takes any edit. The edit is waited
+/// on whole: a reload taken while the write is under way holds what the file held part-way, and the
+/// reload of the whole file follows it.
 #[test]
-fn startup_toctou_edit_triggers_reload() {
+fn an_edit_during_the_start_is_taken_by_the_auto_reload() {
     let sb = Sandbox::new();
     write_one_watch(&sb, "a");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    // Wait for the bin to be past Config::from_path_with_metadata but before the post-init lstat —
-    // "specter starting" sits exactly in that window.
-    wait_for_log(&sb.log, |s| s.contains("specter starting"), PATIENCE)
-        .expect("startup logged (TOCTOU window now open)");
+    wait_for_read(&sb.log);
     write_two_watches(&sb, "a", "b");
 
     assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon binds its socket");
-    let taken = poll_status_until(&sb.socket, |s| s.sub_total == 2, PATIENCE)
-        .expect("startup-window edit produced a reload");
-    assert!(taken.reload_count >= 1, "configB came by a reload");
+    let taken =
+        poll_status_until(&sb.socket, |s| s.sub_total == 2, PATIENCE).expect("the edit is taken");
+    assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Auto));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");

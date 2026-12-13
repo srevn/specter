@@ -1,8 +1,8 @@
-//! `App::run` — the bin's lifecycle entry point.
+//! [`run`] — the bin's lifecycle entry point.
 //!
 //! Builds the reactor surface, spawns the one surviving worker thread (the actuator), constructs
-//! the [`EngineDriver`] on the main thread, runs initial attach, enters the main loop, and runs the
-//! shutdown sequence on exit.
+//! the [`EngineDriver`] on the main thread and runs it ([`EngineDriver::run`]), then runs the
+//! shutdown sequence.
 //!
 //! # Init order
 //!
@@ -54,13 +54,12 @@
 
 use crate::actuator::ActuatorIO;
 use crate::driver::{EngineDriver, Hub, Reactor, WakingSink};
-use crate::ipc::protocol::ReloadTrigger;
 use crate::ipc::{resolve, socket};
 use crate::loader::Loader;
 use crate::log;
 use crate::signals;
 use specter_actuator::{RunWiring, SubprocessActuator};
-use specter_config::{Config, DaemonArgs, FileMetadata};
+use specter_config::{Config, DaemonArgs};
 use specter_core::EffectCompletion;
 use specter_engine::Engine;
 use specter_sensor::{Descriptors, WorkerProber, default_config_watcher, default_watcher};
@@ -69,7 +68,6 @@ use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
 
 /// What the daemon holds beside its watches, its walks, its spawn and its clients: its stdio, its
 /// log, its poll, its signal pipe, its socket and the config's own watch — fourteen at most — and
@@ -95,13 +93,6 @@ pub(crate) fn run(args: DaemonArgs) -> ExitCode {
 /// [`run`], `Err` where a step refused the start, having said why: on stderr before the log stands,
 /// through it after.
 fn try_run(args: DaemonArgs) -> Result<(), ()> {
-    // Destructure at the function head — every field is consumed by the lifecycle below: `config`
-    // moves into the driver constructor; `log_path` moves into `CliLogOverrides`; `socket` is
-    // borrowed by `resolve::resolve` (`as_deref`); `log_level`, `log_destination`, `concurrency`,
-    // `probe_concurrency`, and `no_config_watch` are `Copy`. The bare bindings avoid any
-    // `args.<field>.clone()` at the driver-constructor and merge_cli sites — the driver consumes
-    // `config` directly and the boot-time TOCTOU lstat reads back through
-    // [`EngineDriver::config_path`].
     let DaemonArgs {
         config,
         socket,
@@ -299,9 +290,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     )
     .map_err(|error| tracing::error!(?error, "failed to spawn actuator thread"))?;
 
-    // Engine driver — main thread. `config` and `log_path` move into the driver here; subsequent
-    // reads of the config path (the boot-time TOCTOU lstat below) go through
-    // [`EngineDriver::config_path`].
+    // Engine driver — main thread.
     let cli_log_overrides =
         CliLogOverrides { level: log_level, destination: log_destination, path: log_path };
     let mut driver = EngineDriver::new(
@@ -316,25 +305,6 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         ipc,
         reactor,
     );
-
-    // The watches the boot's config wants, handed to the engine.
-    driver.run_initial_attach();
-
-    // Startup-TOCTOU close — the config can change between the initial `from_path_with_metadata`
-    // capture and the config-watcher's registration (the `Reactor::new` return). A single `lstat`
-    // here catches the drift; on inequality the driver runs `reload(Startup)` directly. Attribution
-    // via [`ReloadTrigger::Startup`] so operators see "boot-time drift caught and applied" in
-    // `status.last_reload_via`.
-    //
-    // The lstat-Err branch is "no drift": a missing config at startup is unusual but recovers via
-    // the auto-reload settle pipeline on the next config-watcher pulse. A refused file is said by
-    // the log alone.
-    if let Ok(post_metadata) = FileMetadata::from_path(driver.config_path())
-        && post_metadata != initial_metadata
-    {
-        tracing::info!("config changed during startup; running reload now");
-        let _ = driver.reload(ReloadTrigger::Startup, Instant::now());
-    }
 
     // Run, until a tick stops ([`EngineDriver::run`]). A hard exit leaves from inside it, and nothing
     // below runs.

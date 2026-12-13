@@ -286,16 +286,9 @@ pub(crate) enum ReloadTrigger {
     Auto,
     /// `specter reload`.
     Ipc,
-    /// The config file changed between its first read at boot and the placing of its watch.
-    Startup,
 }
 
-specter_core::words!(ReloadTrigger {
-    Sighup: "sighup",
-    Auto: "auto",
-    Ipc: "ipc",
-    Startup: "startup"
-});
+specter_core::words!(ReloadTrigger { Sighup: "sighup", Auto: "auto", Ipc: "ipc" });
 
 /// `specter list` response — every attached Sub, each match of a dynamic watch under its
 /// `<template_name>@<matched_path>` among them, and every runtime- and TOML-disabled watch: one row

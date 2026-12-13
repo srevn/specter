@@ -628,7 +628,6 @@ mod tests {
                 (ReloadTrigger::Sighup, "sighup"),
                 (ReloadTrigger::Auto, "auto"),
                 (ReloadTrigger::Ipc, "ipc"),
-                (ReloadTrigger::Startup, "startup"),
             ],
             ReloadTrigger::ALL,
         );
