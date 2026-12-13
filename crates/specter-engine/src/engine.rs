@@ -24,10 +24,6 @@ use std::time::{Duration, Instant};
 
 /// `pub(crate)` field visibility lets sibling modules read/write engine state directly. External
 /// consumers go through the public methods.
-///
-/// Per-Profile descent state lives inline on the Profile's state enum
-/// (`ProfileState::Pending(DescentState)`), read through `Engine::descent_state`; per-event fan-out
-/// lives next to its sole consumer (`Engine::classify_event_carriers` in `transitions.rs`).
 #[derive(Debug, Default)]
 pub struct Engine {
     pub(crate) tree: Tree,
@@ -69,13 +65,8 @@ impl Engine {
         Self::default()
     }
 
-    /// Descent-state accessor. Returns the `DescentState` payload of the Profile's
-    /// `ProfileState::Pending` variant; `None` for Profiles not currently descending, stale ids, or
-    /// any other state.
-    ///
-    /// Sole reader API for the descent-state payload outside the routing match sites in
-    /// `on_*_probe_response`; the state-type projection ([`ProfileState::descent_state`]) owns the
-    /// in-variant payload match, so the dispatcher here stays a thin route.
+    /// The descent `owner` is in: its Pending state's payload. `None` where it is in another state,
+    /// or gone.
     #[must_use]
     pub(crate) fn descent_state(&self, owner: ProfileId) -> Option<&DescentState> {
         self.profiles.get(owner)?.state().descent_state()

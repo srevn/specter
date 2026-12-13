@@ -154,8 +154,8 @@ impl Reaction {
 #[derive(Debug)]
 pub(crate) struct Sub {
     pub(crate) name: CompactString,
-    /// The Profile this Sub attaches to — the join axis of the per-Sub fire bookkeeping onto a
-    /// `(Resource, ScanConfig)` partition.
+    /// The Profile this Sub attaches to: the one its anchor's slot holds under the scan, the ceiling
+    /// and the mask it is read under ([`crate::model::ProfileIdentity`]).
     ///
     /// **Write-once** at construction: re-assigning this would orphan [`SubRegistry::by_profile`]
     /// (the secondary index by `ProfileId`), break the `Sub`-to-`Profile` lifetime presupposition
