@@ -1,8 +1,5 @@
-//! Per-input dispatch handlers.
-//!
-//! Each `on_*` method handles one [`crate::Input`] variant for one Profile. Logic that fits in one
-//! row of the transition table stays inline; logic shared across rows (e.g., emit Effects on Standard
-//! stable verdict) is factored into private helpers within this module.
+//! What a step does with an event, an overflow, a walk's answer, a timer, a run's end or an `absorb`,
+//! at each Profile it reaches: through its burst, or to its anchor's loss and a park.
 
 use crate::Engine;
 use crate::coverage::CoverageClass;
