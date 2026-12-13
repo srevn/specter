@@ -48,6 +48,7 @@ pub use prober::{
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
 pub use request::{
     EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistryDiff,
+    WatchSet,
 };
 pub use scan::{
     Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan, SubtreeScanBuilder,

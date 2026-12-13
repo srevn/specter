@@ -1,4 +1,5 @@
-//! What a watch is asked to be: its target, its scan knobs and what it runs, said once.
+//! What a watch is asked to be — its target, its scan knobs and what it runs, said once — and the
+//! watches an operator wants, whole.
 //!
 //! A request ([`SubAttachRequest`]) is addressed to one anchor or to every match of a pattern
 //! ([`SubAttachTarget`]). What it runs ([`SubParameters`]) is a program at a scope ([`SpawnSpec`]):
@@ -120,6 +121,40 @@ pub struct SubAttachRequest {
     pub parameters: SubParameters,
 }
 
+/// The watches an operator wants, whole: one request a name, in the names' order.
+#[derive(Clone, Debug, Default)]
+pub struct WatchSet {
+    requests: Vec<Arc<SubAttachRequest>>,
+}
+
+impl WatchSet {
+    /// The request of `name`, where the set holds one.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Arc<SubAttachRequest>> {
+        let index =
+            self.requests.binary_search_by(|request| request.name.as_str().cmp(name)).ok()?;
+        Some(&self.requests[index])
+    }
+
+    /// Each request, in the names' order.
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<SubAttachRequest>> {
+        self.requests.iter()
+    }
+}
+
+/// In the names' order; of two requests of one name the later is kept, as a map keeps a key's.
+impl FromIterator<Arc<SubAttachRequest>> for WatchSet {
+    fn from_iter<I: IntoIterator<Item = Arc<SubAttachRequest>>>(requests: I) -> Self {
+        let mut requests: Vec<_> = requests.into_iter().collect();
+        // Reversed, the stable sort puts the later of two requests of one name first, and the dedup
+        // keeps the first.
+        requests.reverse();
+        requests.sort_by(|a, b| a.name.cmp(&b.name));
+        requests.dedup_by(|a, b| a.name == b.name);
+        Self { requests }
+    }
+}
+
 /// Hot-reload diff, computed by the TOML loader.
 ///
 /// Name-keyed: `removed` carries operator watch names; `added`, `modified_identity`, and
@@ -176,6 +211,7 @@ crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_sta
 mod tests {
     use super::{
         EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistryDiff,
+        WatchSet,
     };
     use crate::path::AttachPath;
     use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
@@ -189,6 +225,21 @@ mod tests {
     /// A program whose one argument is `placeholder`.
     fn program_with(placeholder: Placeholder) -> Arc<ActionProgram> {
         single_exec_program([ArgTemplate::new([ArgPart::Placeholder(placeholder)])], Duration::MAX)
+    }
+
+    /// A request of `name` at `/a`, debounced at `settle`.
+    fn request(name: &str, settle: Duration) -> SubAttachRequest {
+        SubAttachRequest {
+            name: name.into(),
+            target: SubAttachTarget::Path(AttachPath::parse("/a").expect("absolute")),
+            scan: SubtreeScan::builder().build(),
+            max_settle: Duration::from_hours(1),
+            events: ClassSet::DEFAULT_SUBTREE_ROOT,
+            parameters: SubParameters {
+                settle,
+                spawn: SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot),
+            },
+        }
     }
 
     #[test]
@@ -216,34 +267,39 @@ mod tests {
     fn sub_registry_diff_is_empty_per_bucket() {
         assert!(SubRegistryDiff::default().is_empty(), "default is empty");
 
-        let request = || SubAttachRequest {
-            name: "a".into(),
-            target: SubAttachTarget::Path(AttachPath::parse("/a").expect("absolute")),
-            scan: SubtreeScan::builder().build(),
-            max_settle: Duration::from_hours(1),
-            events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            parameters: SubParameters {
-                settle: Duration::ZERO,
-                spawn: SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot),
-            },
-        };
+        let request = request("a", Duration::ZERO);
 
         for (label, diff) in [
-            ("added", SubRegistryDiff { added: vec![request()], ..Default::default() }),
+            ("added", SubRegistryDiff { added: vec![request.clone()], ..Default::default() }),
             (
                 "removed",
                 SubRegistryDiff { removed: vec![CompactString::from("a")], ..Default::default() },
             ),
             (
                 "modified_identity",
-                SubRegistryDiff { modified_identity: vec![request()], ..Default::default() },
+                SubRegistryDiff { modified_identity: vec![request.clone()], ..Default::default() },
             ),
             (
                 "modified_parameters",
-                SubRegistryDiff { modified_parameters: vec![request()], ..Default::default() },
+                SubRegistryDiff { modified_parameters: vec![request], ..Default::default() },
             ),
         ] {
             assert!(!diff.is_empty(), "populating `{label}` must flip is_empty to false");
         }
+    }
+
+    /// A set holds one request a name, in the names' order: of two of one name, the later.
+    #[test]
+    fn a_set_holds_the_later_request_of_a_name_in_the_names_order() {
+        let ms = Duration::from_millis;
+        let set: WatchSet = [request("b", ms(1)), request("a", ms(1)), request("b", ms(2))]
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let held: Vec<(&str, Duration)> =
+            set.iter().map(|request| (request.name.as_str(), request.parameters.settle)).collect();
+        assert_eq!(held, [("a", ms(1)), ("b", ms(2))]);
+        assert_eq!(set.get("b").map(|request| request.parameters.settle), Some(ms(2)));
+        assert!(set.get("c").is_none());
     }
 }
