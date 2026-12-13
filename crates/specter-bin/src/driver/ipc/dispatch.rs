@@ -218,7 +218,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 let response = project::status(
                     &self.engine,
                     &self.driver_state,
-                    &self.disabled_runtime,
+                    self.loader.disabled_runtime(),
                     self.loader.current_config(),
                     &self.config_path,
                     self.reactor.watcher().count(),
@@ -230,7 +230,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 let response = project::list(
                     &self.engine,
                     &self.driver_state,
-                    &self.disabled_runtime,
+                    self.loader.disabled_runtime(),
                     self.loader.current_config(),
                 );
                 self.respond(token, &ResponsePayload::List(response));
@@ -240,7 +240,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 let response = project::show(
                     &self.engine,
                     &self.driver_state,
-                    &self.disabled_runtime,
+                    self.loader.disabled_runtime(),
                     self.loader.current_config(),
                     name.as_str(),
                     now,
@@ -389,7 +389,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// shutdown mid-flight; the [`ControlFlow`] return propagates the shutdown signal so the tick
     /// can resolve cleanly.
     fn on_disable(&mut self, token: Token, name: CompactString, now: Instant) -> ControlFlow<()> {
-        if self.disabled_runtime.contains(name.as_str()) {
+        if self.loader.disabled_runtime().contains(name.as_str()) {
             self.respond(
                 token,
                 &ResponsePayload::Err {
@@ -402,7 +402,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         let Some(sub) = self.admit_watch(token, &name) else {
             return ControlFlow::Continue(());
         };
-        self.disabled_runtime.insert(name);
+        self.loader.disable(name);
         let outcome = self.step(Input::DetachSub(sub), now);
         self.respond(token, &ResponsePayload::Ok);
         outcome
@@ -426,7 +426,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// The reply is acked unconditionally after the work — same discipline as [`Self::on_disable`].
     fn on_enable(&mut self, token: Token, name: &str, now: Instant) -> ControlFlow<()> {
-        if !self.disabled_runtime.remove(name) {
+        if !self.loader.enable(name) {
             self.respond(
                 token,
                 &ResponsePayload::Err {

@@ -117,12 +117,6 @@ impl<W: FsWatcher> EngineDriver<W> {
 
         self.loader.rotate_apply(new_config, applied_log, new_metadata);
 
-        // Prune `disabled_runtime` AFTER the loader rotation so the helper reads the freshly-applied
-        // TOML. The prune runs on every successful parse (both empty-diff and apply-diff branches
-        // converge here) — an edit that removes a runtime-disabled entry must clear the override on
-        // the same pulse, even when no other diff bits moved.
-        self.prune_disabled_runtime();
-
         // Cancel-first probe drain on `Break`, symmetric with `run_initial_attach`'s internal drain.
         // The apply-branch `engine.step` may have transitioned freshly-added Subs to Seed-Verifying
         // with armed `ProbeSlot`s; on a `Break` from `forward` the engine retains those probes.
@@ -200,7 +194,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 
     /// Compute the name-keyed diff between the running and freshly-parsed config, then strip every
-    /// bucket of any Sub whose name lives in [`Self::disabled_runtime`].
+    /// bucket of any Sub whose name the loader holds off
+    /// ([`Loader::disabled_runtime`](crate::loader::Loader::disabled_runtime)).
     ///
     /// The unfiltered diff is the raw `specter_config::diff` output; the filter is the negative side
     /// of the `disabled_runtime ↔ engine` invariant — an attach / re-attach / re-bind / detach for
@@ -211,31 +206,11 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// uniformly.
     pub(super) fn watch_diff(&self, new_config: &Config) -> specter_core::SubRegistryDiff {
         let mut diff = specter_config::diff(self.loader.current_config(), new_config);
-        let disabled = &self.disabled_runtime;
+        let disabled = self.loader.disabled_runtime();
         diff.added.retain(|r| !disabled.contains(r.name.as_str()));
         diff.modified_identity.retain(|r| !disabled.contains(r.name.as_str()));
         diff.modified_parameters.retain(|r| !disabled.contains(r.name.as_str()));
         diff.removed.retain(|n| !disabled.contains(n.as_str()));
         diff
-    }
-
-    /// Retain only those `disabled_runtime` entries whose `[[watch]]` entry still exists in the
-    /// freshly-applied TOML (regardless of the per-row `enabled` flag).
-    ///
-    /// A name that left the TOML entirely is structurally invalid as a runtime override: the
-    /// operator's "off" preference cannot anchor against a missing entry, and a future re-declaration
-    /// is a fresh operator decision, not a revival. A `enabled = false` row stays operator-declared,
-    /// so the runtime override stacked over it is preserved (the operator's "off twice" choice).
-    ///
-    /// Reads through the FULL [`Config::watches`] list so the TOML-disabled retention case works
-    /// correctly — filtering through [`Config::active_watches`] would drop those entries.
-    ///
-    /// Sole production caller is [`Self::reload`] *after* [`crate::loader::Loader::rotate_apply`] —
-    /// so `current_config` is the newly-applied state. `pub(super)` so the driver's own tests can
-    /// exercise the helper directly without driving the full reload pipeline.
-    pub(super) fn prune_disabled_runtime(&mut self) {
-        self.disabled_runtime.retain(|name| {
-            self.loader.current_config().watches.iter().any(|s| s.name.as_str() == name.as_str())
-        });
     }
 }

@@ -30,6 +30,24 @@ pub(crate) fn fresh_state() -> crate::driver::DriverState {
     crate::driver::DriverState::new("/tmp/specter-test.sock".into())
 }
 
+/// The lstat of no file: inode 0, which every supported kernel reserves, and mode 0, which no lstat
+/// returns, since a file's type bits are always set. It never equals a
+/// [`FileMetadata::from_path`](specter_config::FileMetadata::from_path) capture, so a test that
+/// reloads can tell the lstat a reload took from it.
+#[cfg(test)]
+pub(crate) const fn dummy_metadata() -> specter_config::FileMetadata {
+    specter_config::FileMetadata {
+        inode: 0,
+        device: 0,
+        mtime_sec: 0,
+        mtime_nsec: 0,
+        size: 0,
+        mode: 0,
+        uid: 0,
+        gid: 0,
+    }
+}
+
 /// One `[[watch]]` per `(name, path, enabled)`, each running `true`. A path holding a glob lowers
 /// to a dynamic watch, as in any config.
 #[must_use]

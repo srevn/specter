@@ -154,10 +154,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         config = %config.display(),
         "specter starting"
     );
-    // 4. Bin-side reload state — handed to the engine driver and mutated only via
-    //    `Loader::rotate_apply` / `rotate_metadata_only` (the sole-writer claim on `Loader`'s module
-    //    rustdoc). Fields are private; `Loader::new` is the one production construction site that
-    //    touches them.
+    // 4. What the operator asked, as the daemon takes it at the start: the file's config, its log
+    //    as applied, and the lstat taken with its bytes.
     let loader = Loader::new(initial_config, log_config, initial_metadata);
 
     // 5. Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which

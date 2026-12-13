@@ -1,12 +1,12 @@
 //! Engine driver — the bin's main-thread loop, split across focused submodules with the spine here.
 //!
 //! [`EngineDriver`] owns the [`Engine`], the [`Loader`], a [`state::DriverState`] (process-level
-//! facts: start instants + reload counters + socket path), an operator-runtime disable override set,
-//! the actuator-coordination channels, the prober [`Arc`] clone, and the two mio-reactor halves:
-//! [`reactor::Reactor`] (kernel-driven non-IPC sources) and [`ipc::Hub`] (the operator-IPC listener +
-//! per-conn map). This module holds the struct and its lifecycle ([`EngineDriver::new`],
-//! [`EngineDriver::run_initial_attach`], [`EngineDriver::run`]) plus the cancel-first shutdown drain
-//! (`begin_shutdown`). The load-bearing work lives next to it:
+//! facts: start instants + reload counters + socket path), the actuator-coordination channels, the
+//! prober [`Arc`] clone, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC
+//! sources) and [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct
+//! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run_initial_attach`],
+//! [`EngineDriver::run`]) plus the cancel-first shutdown drain (`begin_shutdown`). The load-bearing
+//! work lives next to it:
 //!
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
@@ -40,11 +40,9 @@ use crate::app::CliLogOverrides;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
 use crate::log::LogHandle;
-use compact_str::CompactString;
 use specter_config::SubSpec;
 use specter_engine::{Engine, Input};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
-use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -118,12 +116,6 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// - [`Self::apply_config_settle_expiry`] gates the lstat call on `now >= deadline` so the engine
     ///   thread never lstats before the settle window has elapsed.
     config_settle_until: Option<Instant>,
-    /// Operator-IPC runtime disable overrides — names of Subs the operator disabled via `specter
-    /// disable` and has not yet re-enabled. Empty at boot — the set is process-local and not
-    /// persisted across restarts. Read by the IPC `status` projection (`len()`) and the IPC
-    /// `list`/`show` projections (set membership); mutated by the IPC `disable` / `enable` handlers
-    /// (which also filter the next reload's diff so a runtime-disabled Sub is not re-attached).
-    disabled_runtime: BTreeSet<CompactString>,
     /// Driver-side actuator-coordination channels — effects pipe + the three shutdown handshake legs.
     /// Wired in by [`Self::new`] from `App::run`'s [`ActuatorIO::pair`] allocation;
     /// [`Self::dispatch_signal_with`] pulses `shutdown_actuator_tx` / `hard_shutdown_actuator_tx`
@@ -173,7 +165,6 @@ impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
             .field("cli_log_overrides", &self.cli_log_overrides)
             .field("log_handle", &self.log_handle)
             .field("driver_state", &self.driver_state)
-            .field("disabled_runtime", &self.disabled_runtime)
             .field("ipc", &self.ipc)
             .field("reactor", &self.reactor)
             .finish_non_exhaustive()
@@ -215,7 +206,6 @@ impl<W: FsWatcher> EngineDriver<W> {
             driver_state: DriverState::new(socket_path),
             prober,
             config_settle_until: None,
-            disabled_runtime: BTreeSet::new(),
             actuator_io,
             first_termination: None,
             ipc,
@@ -457,7 +447,7 @@ mod tests {
     use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
     use crate::ipc::wire::{WireLine, WireTime};
     use crate::loader::Loader;
-    use crate::testkit::{idle, minted};
+    use crate::testkit::{dummy_metadata, idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
@@ -484,25 +474,6 @@ mod tests {
     // ============================================================
     // Fixtures + rig
     // ============================================================
-
-    /// Sentinel meta used in fixtures whose config file may not exist on disk. Inode 0 is reserved
-    /// by every supported kernel and `mode = 0` cannot occur in a real lstat (the kernel always sets
-    /// file-type bits); this value never compares equal to a real [`FileMetadata::from_path`]
-    /// capture, so tests that *do* exercise the meta-rotation path can assert "rotated to a real
-    /// value" by comparing against a fresh [`FileMetadata::from_path`] (which differs from this
-    /// sentinel in every field).
-    fn dummy_metadata() -> FileMetadata {
-        FileMetadata {
-            inode: 0,
-            device: 0,
-            mtime_sec: 0,
-            mtime_nsec: 0,
-            size: 0,
-            mode: 0,
-            uid: 0,
-            gid: 0,
-        }
-    }
 
     /// Bundle of handles a test holds to drive [`EngineDriver`] without the [`crate::app`]
     /// orchestration layer.
@@ -881,7 +852,7 @@ settle    = "50ms"
             "Disable refused without touching engine state",
         );
         assert!(
-            rig.driver.disabled_runtime.is_empty(),
+            rig.driver.loader.disabled_runtime().is_empty(),
             "Disable refused without recording an override",
         );
 
@@ -1941,6 +1912,32 @@ actions = [{{ exec = ["true"] }}]
             let _ = rig.driver.begin_shutdown();
         }
 
+        /// A watch `disable` holds off whose block a reload then holds off in the file is attached
+        /// by no `enable`: the override is let go, and the answer says the file holds it off.
+        #[test]
+        fn a_watch_enabled_after_the_file_held_its_block_off_answers_toml_disabled() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut client = ipc_connect(&rig);
+            let disable = WireRequest::Disable { name: CompactString::const_new("w") };
+            let reply = ipc_round_trip(&mut rig, &mut client, &disable);
+            assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+
+            reload_to(&mut rig, &block("w", "/srv/w", &["enabled = false"]));
+
+            let mut client = ipc_connect(&rig);
+            let enable = WireRequest::Enable { name: CompactString::const_new("w") };
+            match ipc_round_trip(&mut rig, &mut client, &enable) {
+                ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::TomlDisabled),
+                other => panic!("expected Err(TomlDisabled), got {other:?}"),
+            }
+            assert!(rig.driver.loader.disabled_runtime().is_empty(), "the override is let go");
+            assert!(rig.driver.engine.watch("w").is_none(), "and nothing attaches");
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
         /// A watch renamed at rest is another watch: the old name leaves, its tree with it, and the
         /// new one looks for its anchor from `/`.
         #[test]
@@ -2726,7 +2723,7 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     // ============================================================
-    // disabled_runtime: diff filter + post-apply prune
+    // disabled_runtime: the diff's filter
     // ============================================================
 
     #[test]
@@ -2798,7 +2795,7 @@ max_settle = "500ms"
         for name in
             ["to_be_added", "to_be_removed", "to_be_modified_identity", "to_be_modified_params"]
         {
-            rig.driver.disabled_runtime.insert(CompactString::const_new(name));
+            rig.driver.loader.disable(CompactString::const_new(name));
         }
 
         let filtered = rig.driver.watch_diff(&new);
@@ -2828,69 +2825,6 @@ actions   = [{{ exec = ["true"] }}]
         let diff = rig.driver.watch_diff(&new);
         assert_eq!(diff.added.len(), 1);
         assert_eq!(diff.added[0].name, "added");
-    }
-
-    #[test]
-    fn prune_disabled_runtime_retains_toml_entries_drops_removed_names() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let anchor = temp_dir.path().display();
-        let initial_text = format!(
-            r#"
-[[watch]]
-name      = "kept_active"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "kept_toml_disabled"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-enabled   = false
-"#,
-        );
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_for(initial, config_path);
-
-        for name in ["kept_active", "kept_toml_disabled", "gone_from_toml"] {
-            rig.driver.disabled_runtime.insert(CompactString::const_new(name));
-        }
-
-        rig.driver.prune_disabled_runtime();
-
-        assert!(rig.driver.disabled_runtime.contains(&CompactString::const_new("kept_active")));
-        assert!(
-            rig.driver.disabled_runtime.contains(&CompactString::const_new("kept_toml_disabled"))
-        );
-        assert!(!rig.driver.disabled_runtime.contains(&CompactString::const_new("gone_from_toml")));
-        assert_eq!(rig.driver.disabled_runtime.len(), 2);
-    }
-
-    /// `reload` runs the prune AFTER `rotate_apply`.
-    #[test]
-    fn reload_runs_prune_against_post_rotation_config() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let anchor = temp_dir.path().display();
-        let text_v1 = format!(
-            r#"
-[[watch]]
-name      = "doomed"
-path      = "{anchor}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-        );
-        std::fs::write(&config_path, &text_v1).unwrap();
-        let initial = Config::from_str(&text_v1).expect("v1 parses");
-
-        let mut rig = rig_for(initial, config_path.clone());
-        rig.driver.disabled_runtime.insert(CompactString::const_new("doomed"));
-
-        std::fs::write(&config_path, "").unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert!(rig.driver.disabled_runtime.is_empty());
     }
 
     // ============================================================
@@ -3468,7 +3402,7 @@ actions    = [{{ exec = ["true"] }}]
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
 
         assert!(rig.driver.engine.watch("build").is_none());
-        assert!(rig.driver.disabled_runtime.contains(&CompactString::const_new("build")));
+        assert!(rig.driver.loader.disabled_runtime().contains("build"));
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3493,7 +3427,7 @@ actions    = [{{ exec = ["true"] }}]
             }
             other => panic!("expected Err, got {other:?}"),
         }
-        assert!(rig.driver.disabled_runtime.is_empty());
+        assert!(rig.driver.loader.disabled_runtime().is_empty());
     }
 
     #[test]
@@ -3516,7 +3450,7 @@ actions    = [{{ exec = ["true"] }}]
             }
             other => panic!("expected Err, got {other:?}"),
         }
-        assert!(rig.driver.disabled_runtime.is_empty());
+        assert!(rig.driver.loader.disabled_runtime().is_empty());
     }
 
     /// Disable against a minted Sub refuses with [`WireErrorCode::MintedSubNoOp`], naming the dynamic
@@ -3544,7 +3478,7 @@ actions    = [{{ exec = ["true"] }}]
             }
             other => panic!("expected Err, got {other:?}"),
         }
-        assert!(rig.driver.disabled_runtime.is_empty());
+        assert!(rig.driver.loader.disabled_runtime().is_empty());
         assert_eq!(rig.driver.engine.watch(&name).map(Watch::id), Some(a));
 
         let _ = rig.driver.begin_shutdown();
@@ -3575,7 +3509,7 @@ actions    = [{{ exec = ["true"] }}]
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         assert!(rig.driver.engine.watch("logs").is_none());
-        assert!(rig.driver.disabled_runtime.contains(&CompactString::const_new("logs")));
+        assert!(rig.driver.loader.disabled_runtime().contains("logs"));
 
         let mut client_b = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -3584,7 +3518,7 @@ actions    = [{{ exec = ["true"] }}]
             &WireRequest::Enable { name: CompactString::const_new("logs") },
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
-        assert!(rig.driver.disabled_runtime.is_empty());
+        assert!(rig.driver.loader.disabled_runtime().is_empty());
         let logs = rig.driver.engine.watch("logs").expect("template re-attached");
         assert!(
             matches!(logs.reaction(), WatchReaction::Mint { .. }),
@@ -3634,7 +3568,7 @@ actions    = [{{ exec = ["true"] }}]
             &WireRequest::Disable { name: CompactString::const_new("build") },
         );
         assert!(rig.driver.engine.watch("build").is_none());
-        assert_eq!(rig.driver.disabled_runtime.len(), 1);
+        assert_eq!(rig.driver.loader.disabled_runtime().len(), 1);
 
         let mut client_b = ipc_connect(&rig);
         let reply = ipc_round_trip(
@@ -3644,7 +3578,7 @@ actions    = [{{ exec = ["true"] }}]
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         assert!(rig.driver.engine.watch("build").is_some());
-        assert!(rig.driver.disabled_runtime.is_empty());
+        assert!(rig.driver.loader.disabled_runtime().is_empty());
 
         let _ = rig.driver.begin_shutdown();
     }
@@ -3666,29 +3600,6 @@ actions    = [{{ exec = ["true"] }}]
             ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::NotDisabled),
             other => panic!("expected Err, got {other:?}"),
         }
-    }
-
-    /// Enable against a runtime-disabled name whose TOML entry no longer exists clears the override
-    /// AND returns [`WireErrorCode::TomlDisabled`].
-    #[test]
-    fn ipc_enable_toml_disabled_clears_override_returns_err() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-        rig.driver.disabled_runtime.insert(CompactString::const_new("orphan"));
-
-        let mut client = ipc_connect(&rig);
-        let reply = ipc_round_trip(
-            &mut rig,
-            &mut client,
-            &WireRequest::Enable { name: CompactString::const_new("orphan") },
-        );
-        match reply {
-            ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::TomlDisabled),
-            other => panic!("expected Err, got {other:?}"),
-        }
-        assert!(rig.driver.disabled_runtime.is_empty());
     }
 
     /// `absorb` against a name absent from the engine registry refuses with
