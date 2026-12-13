@@ -528,8 +528,8 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
             "
             4 w idle
             6 in idle
-            2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
             2004 in gone
+            2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
             2304 w idle
             end w: idle; view = disk; reference = disk
             ",

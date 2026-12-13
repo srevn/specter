@@ -526,20 +526,20 @@ fn a_rotated_log_under_two_watches_of_two_masks() {
         .run()
         .pins(
             "
-            4 w idle
             4 per idle
-            1502 w #1 held {app.log=11} diff m:[app.log]
+            4 w idle
             1502 per #1 held {app.log=11} per-file[app.log]
-            1802 w idle
+            1502 w #1 held {app.log=11} diff m:[app.log]
             1802 per idle
-            4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
+            1802 w idle
             4004 per #2 held {app.log=3 app.log.1=11} per-file[app.log,app.log.1]
+            4004 w #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
             4304 w idle
             4604 per idle
-            8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
             8702 per #3 held {app.log=8 app.log.1=11} per-file[app.log]
-            9002 w idle
+            8702 w #3 held {app.log=8 app.log.1=11} diff m:[app.log]
             9002 per idle
+            9002 w idle
             end w: idle; view = disk; reference = disk
             end per: idle; view = disk; reference = disk
             ",
