@@ -155,49 +155,6 @@ impl FromIterator<Arc<SubAttachRequest>> for WatchSet {
     }
 }
 
-/// Hot-reload diff, computed by the TOML loader.
-///
-/// Name-keyed: `removed` carries operator watch names; `added`, `modified_identity`, and
-/// `modified_parameters` carry pre-id [`SubAttachRequest`]s, each naming its Sub. The engine resolves
-/// each name to its [`SubId`](crate::SubId) as it applies the diff: resolving a name is the
-/// registry's, not the loader's.
-///
-/// **The `modified` bucket is split.** Two semantically distinct transformations live behind a
-/// "modified watch":
-///
-/// - **Identity change** (`modified_identity`): the target, the scan, `max_settle` or the events
-///   mask differs from the prior spec, for either kind of target. Any of these moves the Sub to
-///   another Profile, so the Sub is replaced.
-/// - **Params change** (`modified_parameters`): the target and identity are unchanged; only the
-///   [`SubParameters`] differ. The live Sub is rebound in place, a template with the set it minted,
-///   keeping its Profile.
-///
-/// The four buckets are name-disjoint by diff construction.
-#[derive(Clone, Debug, Default)]
-pub struct SubRegistryDiff {
-    /// Fresh attaches.
-    pub added: Vec<SubAttachRequest>,
-    /// Detaches by operator watch name.
-    pub removed: Vec<CompactString>,
-    /// Identity changes: each replaces the Sub of its name.
-    pub modified_identity: Vec<SubAttachRequest>,
-    /// Params changes: each rebinds the Sub of its name in place.
-    pub modified_parameters: Vec<SubAttachRequest>,
-}
-
-impl SubRegistryDiff {
-    /// True iff every bucket is empty — the "no Sub-side changes" short-circuit the reload pipeline
-    /// tests before handing the diff to the engine. Single point of truth: every bucket future or
-    /// present is named here.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.added.is_empty()
-            && self.removed.is_empty()
-            && self.modified_identity.is_empty()
-            && self.modified_parameters.is_empty()
-    }
-}
-
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub enum EffectScope {
     #[default]
@@ -210,15 +167,13 @@ crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_sta
 #[cfg(test)]
 mod tests {
     use super::{
-        EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, SubRegistryDiff,
-        WatchSet,
+        EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, WatchSet,
     };
     use crate::path::AttachPath;
     use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
     use crate::scan::SubtreeScan;
     use crate::testkit::single_exec_program;
     use crate::watcher::ClassSet;
-    use compact_str::CompactString;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -258,34 +213,6 @@ mod tests {
     fn needs_diff_false_for_anchor_subtree_combo() {
         let spec = SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot);
         assert!(!spec.needs_diff());
-    }
-
-    /// Diff is plain data — pins the `Default` shape and the [`SubRegistryDiff::is_empty`] contract
-    /// in one place. **Each** of the four buckets independently flips the predicate, so a future
-    /// bucket addition that forgets to extend `is_empty` is caught here.
-    #[test]
-    fn sub_registry_diff_is_empty_per_bucket() {
-        assert!(SubRegistryDiff::default().is_empty(), "default is empty");
-
-        let request = request("a", Duration::ZERO);
-
-        for (label, diff) in [
-            ("added", SubRegistryDiff { added: vec![request.clone()], ..Default::default() }),
-            (
-                "removed",
-                SubRegistryDiff { removed: vec![CompactString::from("a")], ..Default::default() },
-            ),
-            (
-                "modified_identity",
-                SubRegistryDiff { modified_identity: vec![request.clone()], ..Default::default() },
-            ),
-            (
-                "modified_parameters",
-                SubRegistryDiff { modified_parameters: vec![request], ..Default::default() },
-            ),
-        ] {
-            assert!(!diff.is_empty(), "populating `{label}` must flip is_empty to false");
-        }
     }
 
     /// A set holds one request a name, in the names' order: of two of one name, the later.

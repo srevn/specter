@@ -1,7 +1,6 @@
 //! The config end to end: each module loads a `Config` from TOML, inline or one of `fixtures/`, and
-//! pins what it parses, refuses or diffs.
+//! pins what it parses or refuses.
 
-mod diff;
 mod parse;
 mod validation;
 

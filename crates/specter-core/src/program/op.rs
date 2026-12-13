@@ -28,9 +28,7 @@ use std::sync::Arc;
 /// through [`Self::target`] (semantic, outcome-routed) or the structural [`Self::body`] /
 /// [`Self::on_ok`] / [`Self::on_failed`] accessors.
 ///
-/// Structural `Eq` propagates from [`SpawnBody`] and [`BranchTarget`]; consumed by `SubRegistryDiff`
-/// for hot-reload no-op suppression (two `Arc<ActionProgram>`s with byte-equal ops compare equal
-/// even when the Arc allocations differ).
+/// Structural `Eq` propagates from [`SpawnBody`] and [`BranchTarget`].
 ///
 /// ```compile_fail
 /// use specter_core::program::{ProgramOp, SpawnBody, ExecAction, ArgTemplate, ArgPart, BranchTarget};
@@ -359,9 +357,6 @@ mod tests {
         }
     }
 
-    /// Two equal-shape ops compare equal — structural `Eq` is preserved across `ProgramOp` /
-    /// `SpawnBody` / `BranchTarget`. The `SubRegistryDiff` hot-reload no-op suppression relies on
-    /// this.
     #[test]
     fn program_op_eq_is_structural() {
         let first = op_with_edges(

@@ -45,8 +45,7 @@ pub use op::{BranchIndex, BranchTarget, MultiStage, ProgramOp, SpawnBody};
 /// cursors.
 ///
 /// Structural `Eq` propagates from [`ProgramOp`]: two programs with byte-equal ops compare equal
-/// even when their Arc allocations differ. Consumed by hot-reload diffing to suppress no-op
-/// replacements.
+/// even when their Arc allocations differ.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActionProgram {
     pub(super) ops: Box<[ProgramOp]>,
@@ -117,8 +116,6 @@ mod tests {
         }
     }
 
-    /// Structural `Eq` across the program — equal-shape programs from independent builders compare
-    /// equal. Hot-reload no-op suppression depends on this.
     #[test]
     fn action_program_structural_equality() {
         let make = || {

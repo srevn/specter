@@ -141,8 +141,8 @@ pub enum LogDestination {
 pub struct SubSpec {
     pub name: CompactString,
     pub target: SubAttachTarget,
-    /// Lowered bytecode IR, built once at validation. Equality is structural over the instruction
-    /// sequence, so a cosmetic edit of the TOML — whitespace, a comment, key order — is no reload.
+    /// Lowered bytecode IR, built once at validation: a cosmetic edit of the TOML — whitespace, a
+    /// comment, key order — lowers to an equal one.
     pub program: Arc<ActionProgram>,
     pub scope: EffectScope,
     pub settle: Duration,
@@ -177,18 +177,6 @@ impl SubSpec {
             },
         }
     }
-
-    /// True iff the edit from `self` to `other` moves the watch to another Profile: its target, or
-    /// one of the three axes a firing Profile's identity folds. What is left lowers to the request's
-    /// [`SubParameters`] and rebinds in place; `name` is the diff's key and `enabled` its filter,
-    /// so neither reaches here. Field-derived, so no identity is built to be compared and dropped.
-    #[must_use]
-    pub(crate) fn requires_new_profile(&self, other: &Self) -> bool {
-        self.target != other.target
-            || self.scan != other.scan
-            || self.max_settle != other.max_settle
-            || self.events != other.events
-    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default, clap::ValueEnum)]
@@ -215,18 +203,9 @@ impl LogLevel {
 }
 
 impl Config {
-    /// Iterator over enabled static watches in source order.
-    ///
-    /// Sole authority for "what's effective right now": every runtime consumer ([`crate::diff()`],
-    /// the bin's initial-attach pass, [`crate::Config`] drain-window derivation, the startup / reload
-    /// load logs) goes through this helper. Iterating the raw [`Self::watches`] field directly
-    /// bypasses the per-entry `enabled` filter and is almost always wrong outside config
-    /// introspection / round-trip serialization.
-    ///
-    /// Discipline: `enabled = false ⇔ entry absent from the effective config`. Every Add/Remove
-    /// transition the engine handles flows from a flip in this iterator's output, so disabled entries
-    /// never reach the engine — they remain in `self.watches` for introspection but are otherwise
-    /// inert.
+    /// Each block the file enables, static and dynamic, in the file's order. [`Self::watches`] holds
+    /// the blocks it holds off too ([`SubSpec::enabled`]): read raw, it is an account of the file,
+    /// never what the daemon watches.
     pub fn active_watches(&self) -> impl Iterator<Item = &SubSpec> + '_ {
         self.watches.iter().filter(|s| s.enabled)
     }
