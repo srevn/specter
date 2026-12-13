@@ -223,10 +223,10 @@ impl Config {
         self.active_watches().find(|s| s.name == name)
     }
 
-    /// How many entries are dynamic, disabled ones included.
+    /// How many of the watches the file enables are dynamic.
     #[must_use]
     pub fn dynamic_count(&self) -> usize {
-        self.watches.iter().filter(|s| matches!(s.target, SubAttachTarget::Pattern(_))).count()
+        self.active_watches().filter(|s| matches!(s.target, SubAttachTarget::Pattern(_))).count()
     }
 
     /// Names of every operator-suppressed entry — the complement of [`Self::active_watches`]
@@ -262,8 +262,7 @@ impl Config {
         let config = Self::from_toml(&text, Some(path))?;
         // `disabled_watches` names the entries `enabled = false` suppressed, `[]` when none rather
         // than a branch in the format: an operator asking why a watch never fires finds its name in
-        // the log rather than re-reading the TOML. `discovery` counts the dynamic entries, the
-        // operator's "how many patterns" view.
+        // the log rather than re-reading the TOML.
         let disabled_watches = config.disabled_names();
         tracing::info!(
             path = %path.display(),
@@ -1338,6 +1337,17 @@ mod tests {
         assert_eq!(config.disabled_names(), vec!["b", "d", "e"]);
         let active: Vec<&str> = config.active_watches().map(|s| s.name.as_str()).collect();
         assert_eq!(active, vec!["a", "c", "f"]);
+    }
+
+    #[test]
+    fn a_config_counts_the_dynamic_watches_its_file_enables() {
+        let toml = "\
+            [[watch]]\nname = \"site\"\npath = \"/srv/site\"\nactions = [{ exec = [\"echo\"] }]\n\
+            [[watch]]\nname = \"logs\"\npath = \"/srv/*/log\"\nactions = [{ exec = [\"echo\"] }]\n\
+            [[watch]]\nname = \"docs\"\npath = \"/srv/*/doc\"\nactions = [{ exec = [\"echo\"] }]\n\
+            enabled = false\n\
+        ";
+        assert_eq!(Config::from_str(toml).unwrap().dynamic_count(), 1);
     }
 
     /// `find_active_watch` returns the `SubSpec` for an enabled name, `None` for a `enabled = false`

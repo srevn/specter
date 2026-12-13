@@ -141,8 +141,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         log::init(&log_config).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
     // Emit the same `disabled_watches` summary as the config-loaded log so an operator booting
     // Specter with a mostly-disabled config sees *which* entries are disabled at startup, not just
-    // a watch count that omits them. `discovery` counts the dynamic entries of `watches` — the
-    // operator's "how many patterns" view.
+    // a watch count that omits them.
     let disabled_watches = initial_config.disabled_names();
     tracing::info!(
         level = ?log_config.level,
