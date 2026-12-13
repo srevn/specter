@@ -190,10 +190,9 @@ impl ClassSet {
     pub const WORDS: [(Self, &'static str); 3] =
         [(Self::STRUCTURE, "structure"), (Self::CONTENT, "content"), (Self::METADATA, "metadata")];
 
-    /// Default for [`crate::EffectScope::SubtreeRoot`] — STRUCTURE | CONTENT. CONTENT implies
-    /// per-file FDs, so in-place edits surface as events instead of going unseen until the next
-    /// probe.
-    pub const DEFAULT_SUBTREE_ROOT: Self = Self(0b011);
+    /// Default for [`crate::EffectScope::SubtreeRoot`]: `content` puts a watch on each file, so an
+    /// in-place write is heard rather than left for the next read.
+    pub const DEFAULT_SUBTREE_ROOT: Self = Self(Self::STRUCTURE.0 | Self::CONTENT.0);
 
     /// Default for [`crate::EffectScope::PerStableFile`]: a file's attributes are part of its state,
     /// and its directory's STRUCTURE is what hears it arrive.
@@ -212,7 +211,7 @@ impl ClassSet {
     /// [`leaf_hash`](crate::LeafEntry::leaf_hash) folds `(kind, size, mtime, fs_id)`, so a same-size
     /// in-place write landing inside one mtime-granularity window is invisible to any walk — an
     /// inherent platform limit, not a mask choice.
-    pub const SUBTREE_CHANGES: Self = Self(0b011);
+    pub const SUBTREE_CHANGES: Self = Self(Self::STRUCTURE.0 | Self::CONTENT.0);
 
     /// The classes a match set's proof object holds: its members' coming and going at chain positions
     /// (`structure`), for the shape whose proof is a match set (`ScanConfig::MatchChain`). A matched
