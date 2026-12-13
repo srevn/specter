@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn classify_fire_observes_detach_returns_detach_before_fire() {
         assert!(matches!(
-            classify(WaitKind::Fire, Some(&sub_detached(DetachReason::IpcDisabled)), key(TARGET)),
+            classify(WaitKind::Fire, Some(&sub_detached(DetachReason::Removed)), key(TARGET)),
             Match::DetachBeforeFire,
         ));
     }
@@ -255,9 +255,8 @@ mod tests {
         assert!(matches!(classify(WaitKind::Detach, Some(&sub_fired()), key(TARGET)), Match::Skip));
     }
 
-    /// `SubRebound` (a `modified_parameters` rebind, per-Sub but neither a fire nor a detach) is
-    /// `Skip` for both kinds — the Sub is alive and in the engine, the operator's wait should
-    /// continue.
+    /// `SubRebound` (a watch's parameters rebound in place, neither a fire nor a detach) is `Skip`
+    /// for both kinds — the Sub is alive and in the engine, the operator's wait should continue.
     #[test]
     fn classify_subrebound_is_skip_for_both_kinds() {
         assert!(matches!(classify(WaitKind::Fire, Some(&sub_rebound()), key(TARGET)), Match::Skip));

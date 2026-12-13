@@ -143,9 +143,7 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         }
 
         // A Sub the engine no longer holds names no template.
-        D::DetachUnknownSub { sub }
-        | D::RebindUnknownSub { sub }
-        | D::EffectCompleteForUnknownSub { sub, .. } => {
+        D::EffectCompleteForUnknownSub { sub, .. } => {
             Some(DiagnosticSub { sub: *sub, minted_by: None })
         }
 
@@ -164,8 +162,6 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
 
         D::StaleProbeResponse { .. }
         | D::StaleTimer { .. }
-        | D::ConfigDiffUnknownSub { .. }
-        | D::ConfigDiffRebindFallbackAttach { .. }
         | D::ProbeVanished { .. }
         | D::ProbeFailed { .. }
         | D::EventClassDropped { .. }
@@ -316,17 +312,14 @@ mod tests {
             assert_eq!(diagnostic_sub(&line), about(sub, Some(template)), "{line:?}");
         }
         // A Sub the engine no longer holds names no template.
-        for gone in [
-            Diagnostic::DetachUnknownSub { sub },
-            Diagnostic::RebindUnknownSub { sub },
-            Diagnostic::EffectCompleteForUnknownSub {
+        assert_eq!(
+            diagnostic_sub(&Diagnostic::EffectCompleteForUnknownSub {
                 sub,
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
-            },
-        ] {
-            assert_eq!(diagnostic_sub(&gone), about(sub, None), "{gone:?}");
-        }
+            }),
+            about(sub, None),
+        );
         let path = LossyPath::from(Path::new("/srv/a"));
         assert_eq!(
             diagnostic_sub(&Diagnostic::DiscoverySubReaped { template, sub, path: path.clone() }),

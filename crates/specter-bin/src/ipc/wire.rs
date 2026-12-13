@@ -282,7 +282,6 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         Diagnostic::StaleTimer { .. }
         | Diagnostic::EffectCompleteUnawaited { .. }
         | Diagnostic::EffectCompleteForUnknownSub { .. }
-        | Diagnostic::DetachUnknownSub { .. }
         | Diagnostic::ProbeVanished { .. }
         | Diagnostic::ProbeFailed { .. }
         | Diagnostic::EventOnUnwatchedResource { .. }
@@ -298,16 +297,13 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::QuiescenceUnreadable { .. }
         | Diagnostic::SensorOverflow
         | Diagnostic::RunFailed { .. }
-        | Diagnostic::RebindUnknownSub { .. }
         | Diagnostic::DiscoveryUnsupportedAnchorKind { .. }
         | Diagnostic::DiscoveryFanoutThreshold { .. }
         | Diagnostic::DiscoveryDenied { .. }
         | Diagnostic::InvalidBurstTransition { .. } => WireLevel::Warn,
 
         // A watch's life: attached, fired, folded, rebound, detached, its anchor found.
-        Diagnostic::ConfigDiffUnknownSub { .. }
-        | Diagnostic::ConfigDiffRebindFallbackAttach { .. }
-        | Diagnostic::PendingPathMaterialized {
+        Diagnostic::PendingPathMaterialized {
             entry: DescentEntry::Loss | DescentEntry::Park,
             ..
         }
@@ -553,7 +549,6 @@ mod tests {
             [
                 (DetachReason::Removed, "removed"),
                 (DetachReason::Replaced, "replaced"),
-                (DetachReason::IpcDisabled, "ipc_disabled"),
                 (DetachReason::MatchVanished, "match_vanished"),
                 (DetachReason::TemplateDetached, "template_detached"),
             ],

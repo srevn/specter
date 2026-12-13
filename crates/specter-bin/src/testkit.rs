@@ -222,21 +222,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "sub=4294967309  correlation=42  outcome=signal(9)",
         ),
         (
-            Diagnostic::DetachUnknownSub { sub: key(17) },
-            json!({"diag": "detach_unknown_sub", "level": "warn", "sub": id(17)}),
-            "sub=4294967313",
-        ),
-        (
-            Diagnostic::ConfigDiffUnknownSub { name: "foo".into() },
-            json!({"diag": "config_diff_unknown_sub", "level": "info", "name": "foo"}),
-            "name=foo",
-        ),
-        (
-            Diagnostic::ConfigDiffRebindFallbackAttach { name: "baz".into() },
-            json!({"diag": "config_diff_rebind_fallback_attach", "level": "info", "name": "baz"}),
-            "name=baz",
-        ),
-        (
             Diagnostic::ProbeVanished { profile: key(31) },
             json!({"diag": "probe_vanished", "level": "warn", "profile": id(31)}),
             "profile=4294967327",
@@ -690,19 +675,15 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "watch=watch@/srv/d  profile=4294967450  reason=template_detached",
         ),
         (
+            // A watch a request made: a match is rebound with its dynamic watch, under its line.
             Diagnostic::SubRebound {
-                sub: SubRef { id: key(155), name: "watch@/srv/e".into(), minted_by: Some(key(162)) },
+                sub: SubRef { id: key(155), name: "watch".into(), minted_by: None },
             },
             json!({
                 "diag": "sub_rebound", "level": "info",
-                "sub": id(155), "name": "watch@/srv/e", "minted_by": id(162),
+                "sub": id(155), "name": "watch", "minted_by": null,
             }),
-            "watch=watch@/srv/e",
-        ),
-        (
-            Diagnostic::RebindUnknownSub { sub: key(156) },
-            json!({"diag": "rebind_unknown_sub", "level": "warn", "sub": id(156)}),
-            "sub=4294967452",
+            "watch=watch",
         ),
         (
             Diagnostic::DiscoveryMinted {

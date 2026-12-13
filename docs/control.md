@@ -405,9 +405,6 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `absorb_armed` | info | `absorb` armed a window: the next change (`consume_on_first`), or each change until the window ends (`persist_until`), is taken in without running the watch. |
 | `anchor_kind_mismatch` | error | A read found the watched path a file where the daemon held a directory, or the reverse: a daemon fault, recovered by reading the path afresh. Report it. |
 | `bound_not_as_read` | debug | A watch, once placed, found its entry not as the last read saw it; the next read takes it in. |
-| `config_diff_rebind_fallback_attach` | info | A reload changed a watch the daemon did not hold; it is attached afresh. |
-| `config_diff_unknown_sub` | info | A reload removed a watch the daemon did not hold; nothing to detach. |
-| `detach_unknown_sub` | warn | A detach named a watch the daemon does not hold; dropped. |
 | `discovery_denied` | warn | A dynamic watch may not read the directory at `path`: its matches there stay unknown until it can, and those it holds beneath it stay. |
 | `discovery_fanout_threshold` | warn | A dynamic watch holds more than 1000 matches (`count`); its pattern may be broader than meant. Said once. |
 | `discovery_minted` | debug | A dynamic watch matched `path` and holds a watch there: one found by a listing (`enumerated`) starts from what it finds, one that appeared under watch (`appeared`) runs. |
@@ -436,7 +433,6 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
 | `reap_pending_cancelled` | debug | A watch attached to a tree being let go; the tree stays. |
-| `rebind_unknown_sub` | warn | A reload changed a watch the daemon does not hold: a daemon fault. Report it. |
 | `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), or `internal` (it could not be started or waited on). The watch runs what they were handed again at its next change. |
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |

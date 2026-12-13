@@ -103,7 +103,6 @@ crate::words!(ProfileStateDiscriminant {
 ///   scan, `max_settle` or events: it is detached, and a watch of another number attached under its
 ///   name. An edit of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`]
 ///   and no `SubDetached`.
-/// - [`Self::IpcDisabled`]: the operator disabled it with the `disable` verb.
 /// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this minted Sub anchors
 ///   at, and the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match
 ///   replaced under its name is still found, so its Sub outlives the replace with its run history.
@@ -113,7 +112,6 @@ crate::words!(ProfileStateDiscriminant {
 pub enum DetachReason {
     Removed,
     Replaced,
-    IpcDisabled,
     MatchVanished,
     TemplateDetached,
 }
@@ -121,7 +119,6 @@ pub enum DetachReason {
 crate::words!(DetachReason {
     Removed: "removed",
     Replaced: "replaced",
-    IpcDisabled: "ipc_disabled",
     MatchVanished: "match_vanished",
     TemplateDetached: "template_detached"
 });
@@ -325,22 +322,8 @@ pub enum Diagnostic {
         outcome: EffectOutcome,
     },
     /// An `EffectComplete` no run awaits for a Sub the registry no longer holds, and how its command
-    /// ended. Distinct from [`Self::DetachUnknownSub`] (a stale-id detach attempt) — the triggering
-    /// input is an `EffectComplete`, not a detach request.
+    /// ended.
     EffectCompleteForUnknownSub { sub: SubId, correlation: CorrelationId, outcome: EffectOutcome },
-    /// A detach targeted a `SubId` not in the registry — an external caller submitted a stale id.
-    /// Hot reload does not reach here: its names resolve through the registry's own `by_name` index,
-    /// so an unresolved `removed` name surfaces as [`Self::ConfigDiffUnknownSub`] instead. Distinct
-    /// from [`Self::EffectCompleteForUnknownSub`] — that variant fires on a stray completion arrival,
-    /// not on a detach miss.
-    DetachUnknownSub { sub: SubId },
-    /// A [`crate::SubRegistryDiff`]'s `removed` list named a watch the engine has no record of: there
-    /// is nothing to detach.
-    ConfigDiffUnknownSub { name: CompactString },
-    /// A [`crate::SubRegistryDiff`]'s `modified_parameters` bucket named a watch the engine has no
-    /// record of. No Sub is there to rebind, so the entry attaches afresh: this line says why, and
-    /// the attach says its own [`Self::SubAttached`].
-    ConfigDiffRebindFallbackAttach { name: CompactString },
     /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
     /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
     /// burst, or the one a rebase restarts, reads the listing that held it.
@@ -559,8 +542,6 @@ pub enum Diagnostic {
     /// [`Self::SubRebound`].
     ///
     /// Distinct from siblings:
-    /// - [`Self::DetachUnknownSub`] — a *failed* detach (stale id); no Sub was removed, no
-    ///   `SubDetached`.
     /// - [`Self::DiscoverySubReaped`] — the template's line for a match it reaps, carrying the path;
     ///   this variant is the reaped Sub's own `(sub, profile, reason)`.
     /// - [`Self::SubRebound`] — its parameters rebound in place: its history stands, and it says no
@@ -582,11 +563,6 @@ pub enum Diagnostic {
         #[serde(flatten)]
         sub: SubRef,
     },
-    /// A rebind named a stale [`SubId`]. A rebind's name resolves to its id in the step that rebinds,
-    /// so a stale id is a routing breach rather than a benign no-op. Distinct from
-    /// [`Self::DetachUnknownSub`] (a stale-id detach attempt) and from
-    /// [`Self::EffectCompleteForUnknownSub`] (a stray completion arrival).
-    RebindUnknownSub { sub: SubId },
     /// `template`'s pass matched `path` and minted a Sub for it. `kind` is the kind the Tree stamped
     /// on the match's slot; `entry` is how the match entered the template's set — an enumeration
     /// pins cold, an appearance owes its first fire — so the line answers "why did / didn't this
@@ -678,9 +654,6 @@ tags!(Diagnostic {
     StaleTimer: "stale_timer",
     EffectCompleteUnawaited: "effect_complete_unawaited",
     EffectCompleteForUnknownSub: "effect_complete_for_unknown_sub",
-    DetachUnknownSub: "detach_unknown_sub",
-    ConfigDiffUnknownSub: "config_diff_unknown_sub",
-    ConfigDiffRebindFallbackAttach: "config_diff_rebind_fallback_attach",
     ProbeVanished: "probe_vanished",
     ProbeFailed: "probe_failed",
     EventClassDropped: "event_class_dropped",
@@ -712,7 +685,6 @@ tags!(Diagnostic {
     AbsorbArmed: "absorb_armed",
     SubDetached: "sub_detached",
     SubRebound: "sub_rebound",
-    RebindUnknownSub: "rebind_unknown_sub",
     DiscoveryMinted: "discovery_minted",
     DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
     DiscoveryFanoutThreshold: "discovery_fanout_threshold",

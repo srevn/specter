@@ -134,9 +134,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
-        Diagnostic::DetachUnknownSub { sub } => field(out, styler, "sub", sub),
-        Diagnostic::ConfigDiffUnknownSub { name }
-        | Diagnostic::ConfigDiffRebindFallbackAttach { name } => field(out, styler, "name", name),
         Diagnostic::ProbeVanished { profile } => field(out, styler, "profile", profile),
         Diagnostic::ProbeFailed { profile, failure } => {
             field(out, styler, "profile", profile)?;
@@ -263,7 +260,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "reason", reason)
         }
         Diagnostic::SubRebound { sub: SubRef { name, .. } } => field(out, styler, "watch", name),
-        Diagnostic::RebindUnknownSub { sub } => field(out, styler, "sub", sub),
         Diagnostic::DiscoveryMinted { template, path, kind, entry } => {
             field(out, styler, "template", template)?;
             field(out, styler, "path", path)?;
