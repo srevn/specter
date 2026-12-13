@@ -11,6 +11,15 @@
 //! directory registers it under no mask: its own attributes are no part of what a read compares.
 //! The link flag is a file's link count, and on a directory the `..` of a subdirectory its listing
 //! gained or lost.
+//!
+//! A store through a shared mapping raises the write flag where the mapping's pages are written back:
+//! on macOS at `msync` or by the pager (xnu `bsd/vfs/kpi_vfs.c VNOP_PAGEOUT`); on FreeBSD only where
+//! the volume writes them back through its write, whose post hook alone raises the flag
+//! (`sys/sys/vnode.h vop_write_post`) — UFS, at `msync` or when the syncer flushes them
+//! (`sys/kern/vfs_default.c vop_stdputpages`). ZFS and tmpfs move the file's stamps and raise
+//! nothing: ZFS at `msync`, tmpfs when its syncer passes. Neither is the flag raised for a hole ZFS
+//! punches or a range it clones into a file (`sys/kern/vfs_subr.c vop_deallocate_post`,
+//! `vop_copy_file_range_post`).
 
 use crate::bind::WatchKind;
 use libc::{

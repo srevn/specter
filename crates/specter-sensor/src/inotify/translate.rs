@@ -13,6 +13,12 @@
 //! directory watch adds `IN_ONLYDIR` at install, a flag of the add and no event
 //! (`super::watcher::install_mask`).
 //!
+//! A store through a shared mapping raises no record of its own: the file's stamps move at the
+//! store's write fault (`mm/memory.c fault_dirty_shared_page`, or the file system's own
+//! `page_mkwrite`), and `IN_CLOSE_WRITE` is its one record, raised when the file's last reference
+//! goes (`fs/file_table.c __fput`), which the mapping holds: at the close, at the `munmap` where
+//! the descriptor closed first, at the writer's exit, or when a process it left behind lets go.
+//!
 //! ## Why no `IN_DONT_FOLLOW`
 //!
 //! kqueue's `O_NOFOLLOW` symlink defense lives at the file-open seam, and the inotify port preserves
