@@ -65,16 +65,14 @@
 //! - **`prober_response_rx` Disconnected** is benign — the prober pool's workers disconnect only at
 //!   pool shutdown, which happens during App teardown *after* the driver is gone. The drain absorbs
 //!   the variant silently.
-//! - **`effects_tx`'s `Disconnected`** in [`super::EngineDriver::forward`] is the producer-side
-//!   mirror: the actuator's `effects_rx` is gone, so the driver can't ship work. Propagates
-//!   `ControlFlow::Break` upward and the tick routes through [`super::EngineDriver::begin_shutdown`]
-//!   — the redundant-but-idempotent path that converges with the `actuator_gone` arm above.
+//! - **`effects_tx`'s `Disconnected`** in [`super::EngineDriver::forward`] is the same end met by a
+//!   send, once the actuator's run is over and before its sink drops: the step's later Effects go
+//!   unsent, its lines are said, and the tick goes on to the gate above, this one or the next.
 
 use super::ipc::hub;
 use super::{EngineDriver, TickOutcome};
 use specter_engine::{Input, TimerEntry};
 use specter_sensor::{FsWatcher, WatcherEvent};
-use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 /// Auto-reload settle window. Each config-event pulse arms
@@ -91,9 +89,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// One pass through the drain order. Public for unit tests (sibling tests drive a single tick
     /// with synthetic Hub state).
     ///
-    /// When the pass resolves to shutdown (operator signal or a downstream channel disconnect) it
-    /// runs [`Self::begin_shutdown`] before returning [`TickOutcome::Shutdown`], so the engine is
-    /// probe-drained whether the daemon ([`Self::run`]) or a test drove the tick.
+    /// When the pass resolves to shutdown (the reactor's failure, or the actuator's end at step 5b)
+    /// it runs [`Self::begin_shutdown`] before returning [`TickOutcome::Shutdown`], so the engine
+    /// is probe-drained whether the daemon ([`Self::run`]) or a test drove the tick.
     ///
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — the graceful
@@ -134,26 +132,18 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
 
         // 1. Sensor inputs — fs events + overflows + probe responses.
-        if self.drain_sensor_inputs(&mut drained, now).is_break() {
-            return self.begin_shutdown();
-        }
+        self.drain_sensor_inputs(&mut drained, now);
 
         // 2. Expired timers — the engine hands back a `TimerEntry` pre-validated against the owning
         //    Profile's burst slot; forward (profile, kind, id) verbatim so the engine's dispatch
         //    routes directly without re-deriving owner/role.
         while let Some(TimerEntry { profile, kind, id, .. }) = self.engine.pop_expired(now) {
-            if self.step(Input::TimerExpired { profile, kind, id }, now).is_break() {
-                return self.begin_shutdown();
-            }
+            self.step(Input::TimerExpired { profile, kind, id }, now);
         }
 
-        // 3. Signals — iterate the batch; short-circuit on first Break (SIGINT/SIGTERM observed).
-        //    SIGHUP routes through `reload` and continues; the second SIGINT/SIGTERM within
-        //    `HARD_EXIT_WINDOW` escalates inside `dispatch_signal_with`.
+        // 3. Signals, in arrival order.
         for signal in drained.signals.iter().copied() {
-            if self.dispatch_signal(signal, now).is_break() {
-                return self.begin_shutdown();
-            }
+            self.dispatch_signal(signal, now);
         }
 
         // 4. Config-event pulse + settle expiry. Order matters: arm the deadline BEFORE checking
@@ -163,16 +153,12 @@ impl<W: FsWatcher> EngineDriver<W> {
         if drained.config_event_pulse {
             self.config_settle_until = Some(now + CONFIG_SETTLE);
         }
-        if self.apply_config_settle_expiry(now).is_break() {
-            return self.begin_shutdown();
-        }
+        self.apply_config_settle_expiry(now);
 
         // 5. Effect completions — already drained off the TOKEN_WAKER arm into
         //    `drained.effect_completions`.
         for completion in drained.effect_completions.drain(..) {
-            if self.step(Input::EffectComplete(completion), now).is_break() {
-                return self.begin_shutdown();
-            }
+            self.step(Input::EffectComplete(completion), now);
         }
 
         // 5b. Actuator-gone signal. The drain above set `drained.actuator_gone` iff
@@ -192,9 +178,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // 6. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
         //    line, enqueue responses. Sits last in the engine-input drain order so every projection
         //    observes the freshest engine state.
-        if self.drain_ipc_lines(&drained.ready_reads, now).is_break() {
-            return self.begin_shutdown();
-        }
+        self.drain_ipc_lines(&drained.ready_reads, now);
 
         // 7. WRITABLE drain — flush write_queue residue for conns whose WRITABLE fired this tick. A
         //    conn whose drain reaches `Terminate` (close-after-flush or peer-gone) is closed
@@ -247,9 +231,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// burst the reseed supersedes the walk in flight and its late answer is fenced by the
     /// correlation gate; for a Pending descent the reseed latches a re-probe the answer's dispatch
     /// repays, so the descent holds in either order.
-    fn drain_sensor_inputs(
-        &mut self, drained: &mut super::reactor::DrainedTick, now: Instant,
-    ) -> ControlFlow<()> {
+    fn drain_sensor_inputs(&mut self, drained: &mut super::reactor::DrainedTick, now: Instant) {
         drained
             .watcher_events
             .drain(..)
@@ -258,6 +240,6 @@ impl<W: FsWatcher> EngineDriver<W> {
                 WatcherEvent::Overflow => Input::SensorOverflow,
             })
             .chain(drained.probe_responses.drain(..).map(Input::ProbeResponse))
-            .try_for_each(|input| self.step(input, now))
+            .for_each(|input| self.step(input, now));
     }
 }

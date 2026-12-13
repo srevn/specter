@@ -6,11 +6,6 @@
 //! `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` → [`log`], each at its level, and,
 //! where an IPC subscriber stands, a [`WireLine`] each, which
 //! [`crate::driver::Hub::dispatch_to_subscribers`] sends.
-//!
-//! **No `shutdown_engine_rx` arm.** Signals dispatch inline on the reactor thread via
-//! [`super::EngineDriver::dispatch_signal`], and a send on the effects channel, which has no bound,
-//! never blocks the reactor mid-tick. Per-channel disconnect policy is explicit at the call site;
-//! the rationale lives on the method.
 
 use super::EngineDriver;
 use super::ipc::conns::DiagnosticSub;
@@ -19,22 +14,22 @@ use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use specter_core::Diagnostic;
 use specter_engine::{Input, ProbeOp, StepOutput};
 use specter_sensor::FsWatcher;
-use std::ops::ControlFlow;
 use std::time::{Instant, SystemTime};
 
 impl<W: FsWatcher> EngineDriver<W> {
     /// Step `input` at `now`, lent the watcher the driver thread owns — no channel between them
     /// ([`specter_engine::Engine::step`]) — and hand on what the step hands back ([`Self::forward`]).
-    pub(super) fn step(&mut self, input: Input, now: Instant) -> ControlFlow<()> {
+    pub(super) fn step(&mut self, input: Input, now: Instant) {
         let out = self.engine.step(input, now, self.reactor.watcher_mut());
-        self.forward(out)
+        self.forward(out);
     }
 
     /// Push a [`StepOutput`] to its downstream consumers.
     ///
-    /// **Every Effect reaches `effects_tx`, in the step's order.** The channel has no bound
-    /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops; its one
-    /// error, `Disconnected`, is terminal (the actuator thread is gone — no recovery possible).
+    /// **Every Effect reaches `effects_tx`, in the step's order, until a send fails; the step's lines
+    /// are said whatever its sends met.** The channel has no bound
+    /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops: it fails
+    /// only once the actuator's run is over.
     ///
     /// **Probe ops dispatch directly.** [`StepOutput::into_parts`] yields an owner-keyed map (at
     /// most one op per owner by construction), the producer-side image of the prober's own `expected`
@@ -45,7 +40,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// **Diagnostic fan-out lives on [`Self::forward_diagnostics`].** The wall-clock + per-subscriber
     /// byte-identical `at` contract is documented there; the call site below is one line so the
     /// terminal-drain ordering above is unobstructed by it.
-    pub(super) fn forward(&mut self, out: StepOutput) -> ControlFlow<()> {
+    pub(super) fn forward(&mut self, out: StepOutput) {
         // Terminal-consumer drain: `out` is already resealed (every `StepOutput`-returning entry
         // point sorts before returning), so a single by-value destructure preserves the sort and
         // the dispatch order below without one clone per Effect.
@@ -60,14 +55,14 @@ impl<W: FsWatcher> EngineDriver<W> {
 
         for effect in effects {
             if self.actuator_io.effects_tx.send(effect).is_err() {
+                // Each later send fails too: the actuator's run is over. Its sink drops next, closing
+                // the completions' channel, and the tick stops where it reads that.
                 tracing::error!("actuator disconnected; shutting down");
-                return ControlFlow::Break(());
+                break;
             }
         }
 
         self.forward_diagnostics(&diagnostics);
-
-        ControlFlow::Continue(())
     }
 
     /// Log each [`Diagnostic`] as `tail` prints it after its time and level, and send its line to

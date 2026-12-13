@@ -7,7 +7,6 @@ use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
 use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_sensor::FsWatcher;
-use std::ops::ControlFlow;
 use std::time::Instant;
 
 impl<W: FsWatcher> EngineDriver<W> {
@@ -18,19 +17,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// log alone: nothing asked that could be answered.
     ///
     /// `pub(super)` so the driver's tests pass a synthetic `now` across the window; `tick` passes
-    /// `Instant::now()`. `Break` is [`Self::reload`]'s.
-    pub(super) fn apply_config_settle_expiry(&mut self, now: Instant) -> ControlFlow<()> {
-        let Some(deadline) = self.config_settle_until else {
-            return ControlFlow::Continue(());
-        };
-        if now < deadline {
-            return ControlFlow::Continue(());
-        }
-        self.config_settle_until = None;
-        if self.config_metadata_differs() {
-            self.reload(ReloadTrigger::Auto, now).unwrap_or(ControlFlow::Continue(()))
-        } else {
-            ControlFlow::Continue(())
+    /// `Instant::now()`.
+    pub(super) fn apply_config_settle_expiry(&mut self, now: Instant) {
+        if self.config_settle_until.take_if(|deadline| *deadline <= now).is_some()
+            && self.config_metadata_differs()
+        {
+            let _ = self.reload(ReloadTrigger::Auto, now);
         }
     }
 
@@ -58,12 +50,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// Read the config file again, and step the engine to the watches it wants: `Err` where the
     /// loader refuses it — unreadable, not TOML, or invalid — logged here, the running config kept;
     /// `Ok` once the loader took it, an unchanged file too, counted under `trigger`.
-    ///
-    /// `Break` is a shutdown the step's `forward` met; the reads the step armed are drained before
-    /// it returns, so a caller may drop the driver on it.
     pub(crate) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
-    ) -> Result<ControlFlow<()>, ConfigError> {
+    ) -> Result<(), ConfigError> {
         // A SIGHUP or `specter reload` takes the edit the auto-reload's window would have taken; a
         // deadline left armed would apply it again, or race an edit made inside the window.
         self.config_settle_until = None;
@@ -89,7 +78,6 @@ impl<W: FsWatcher> EngineDriver<W> {
             }
         };
 
-        // Taken and counted before the step, whatever the step then meets.
         self.driver_state.record_reload(trigger);
         let applied_log = self.apply_log_reload(&new_config);
         self.loader.rotate_apply(new_config, applied_log, new_metadata);
@@ -101,15 +89,8 @@ impl<W: FsWatcher> EngineDriver<W> {
             "config reload applied",
         );
 
-        let outcome = self.step_watches(now);
-        // A caller outside the tick drops the driver on `Break` (the start's check, `app::try_run`),
-        // where a read the step armed would trip its probe slot: the reads are drained here. A tick
-        // drains again on the `Break` it is handed, over none.
-        if outcome.is_break() {
-            let _ = self.begin_shutdown();
-        }
-
-        Ok(outcome)
+        self.step_watches(now);
+        Ok(())
     }
 
     /// Resolve `new_config.log` with CLI overrides re-applied (CLI wins, matching startup precedence)

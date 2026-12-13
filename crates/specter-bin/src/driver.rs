@@ -41,7 +41,6 @@ use crate::loader::Loader;
 use crate::log::LogHandle;
 use specter_engine::{Engine, Input};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -78,18 +77,19 @@ pub(crate) enum TickOutcome {
 /// channel-sender clone the driver holds — a stray send-to-disconnected from a midway drop can't
 /// fire on a partially-torn-down reactor.
 ///
-/// **Shutdown is co-owned with the actuator.** [`Self::run`] exits only when (a) `effect_complete_rx`
-/// observes [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator thread exited — clean
-/// or crashed — and its [`wake::WakingSink`] dropped, closing the channel before it pulsed the wake),
-/// or (b) the operator escalates a second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`]
-/// and [`resolve_signal`] reaches the `HardExit` arm. The first SIGINT/SIGTERM pulses
-/// `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb gate); the driver keeps
-/// ticking — mutating IPC verbs refuse with [`crate::ipc::protocol::WireErrorCode::ShuttingDown`];
-/// effect completions and probe responses arriving during the actuator's SIGTERM → grace → SIGKILL
-/// → reap-drain pipeline continue to flow through [`EngineDriver::forward`].
-/// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
-/// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
-/// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
+/// **Shutdown is co-owned with the actuator.** [`Self::run`] returns once a tick stops: where
+/// `effect_complete_rx` observes [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator
+/// thread exited — clean or crashed — and its [`wake::WakingSink`] dropped, closing the channel
+/// before it pulsed the wake), or where the reactor fails. A second SIGINT/SIGTERM within
+/// [`crate::signals::HARD_EXIT_WINDOW`] exits the process ([`resolve_signal`]). The first
+/// SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb
+/// gate); the driver keeps ticking — mutating IPC verbs refuse with
+/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]; effect completions and probe responses
+/// arriving during the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline continue to flow
+/// through [`EngineDriver::forward`]. [`crate::signals::SignalPipe`] lives inside
+/// [`reactor::Reactor`] lives inside this driver — all three stay alive until the actuator-gone
+/// signal lands — so the second-tap hard-exit handshake stays installed across the entire
+/// actuator-grace window, leaving no handshake orphaned mid-grace.
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
@@ -114,11 +114,6 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// - [`Self::apply_config_settle_expiry`] gates the lstat call on `now >= deadline` so the engine
     ///   thread never lstats before the settle window has elapsed.
     config_settle_until: Option<Instant>,
-    /// Driver-side actuator-coordination channels — effects pipe + the three shutdown handshake legs.
-    /// Wired in by [`Self::new`] from `App::run`'s [`ActuatorIO::pair`] allocation;
-    /// [`Self::dispatch_signal_with`] pulses `shutdown_actuator_tx` / `hard_shutdown_actuator_tx`
-    /// and waits on `hard_shutdown_done_rx`. [`Self::forward`] dispatches every emitted
-    /// [`Effect`](specter_core::Effect) through `effects_tx`.
     actuator_io: ActuatorIO,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
@@ -212,21 +207,13 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 
     /// The start: the engine stepped to the watches the loader wants ([`Self::step_watches`]).
-    ///
-    /// `Break` is a shutdown the step's `forward` met: the reads the step armed are drained
-    /// ([`Self::begin_shutdown`]) before it returns, so the caller may drop the driver on it, where
-    /// an engine dropped with a read armed trips its probe slot.
-    pub(crate) fn run_initial_attach(&mut self) -> ControlFlow<()> {
-        let outcome = self.step_watches(Instant::now());
-        if outcome.is_break() {
-            let _ = self.begin_shutdown();
-        }
-        outcome
+    pub(crate) fn run_initial_attach(&mut self) {
+        self.step_watches(Instant::now());
     }
 
     /// Step the engine to the watches the loader wants.
-    fn step_watches(&mut self, now: Instant) -> ControlFlow<()> {
-        self.step(Input::Watches(self.loader.wanted()), now)
+    fn step_watches(&mut self, now: Instant) {
+        self.step(Input::Watches(self.loader.wanted()), now);
     }
 
     /// Loop wrapping [`Self::tick`] until shutdown.
@@ -238,68 +225,22 @@ impl<W: FsWatcher> EngineDriver<W> {
         while self.tick() == TickOutcome::Continue {}
     }
 
-    /// Inline dispatch for a single signal value drained off the Reactor's `TOKEN_SIGNAL` arm.
-    ///
-    /// Production wrapper: delegates to [`Self::dispatch_signal_with`] with the real
-    /// `std::process::exit` as the escalation closure. Tests call the `_with_exit_fn` variant
-    /// directly with a recording closure so the test process survives the assertion.
-    ///
-    /// Returns [`ControlFlow::Continue`] for SIGHUP (the reload either applies or fails — both are
-    /// non-terminal) AND for the first SIGINT/SIGTERM (shutdown initiated; the driver stays alive
-    /// through the actuator's grace and exits via [`reactor::DrainedTick::actuator_gone`] when the
-    /// actuator-thread closure drops its sender). Returns [`ControlFlow::Break`] only for the
-    /// second-within-window (hard-exit escalation) — only reachable from tests because production's
-    /// `exit_fn` does not return.
-    ///
-    /// Called from [`tick`]'s signal-drain pass: the Reactor's `TOKEN_SIGNAL` arm hands every queued
-    /// signum to this method in arrival order. No cross-thread coordination, no global-handler racing
-    /// — the dispatch runs on the same thread that owns the engine.
-    pub(crate) fn dispatch_signal(&mut self, signal: i32, now: Instant) -> ControlFlow<()> {
-        self.dispatch_signal_with(signal, now, |code| std::process::exit(code))
-    }
-
-    /// Test-friendly variant of [`Self::dispatch_signal`] that takes an injectable `exit_fn` closure
-    /// in place of [`std::process::exit`]. Production calls this with `|code|
-    /// std::process::exit(code)`; tests pass a closure that records the requested exit code so the
-    /// test runner survives the hard-exit branch.
-    ///
-    /// The pure signal-classification work runs in [`resolve_signal`] against `&mut
-    /// self.first_termination` and `&self.actuator_io`; this method then resolves the action's outer
-    /// effect (the SIGHUP arm calls [`Self::reload`]; the first SIGINT/SIGTERM arm continues — the
-    /// driver stays alive through the actuator's grace and exits via the actuator-gone signal on
-    /// `effect_complete_rx`; the second-within-window arm escalates to `exit_fn` and returns `Break`
-    /// for test sanity). Splitting the work this way lets the inner function take field references
-    /// that don't conflict with the `&mut self` the reload arm needs — the borrow checker is
-    /// satisfied because the two borrows are disjoint in time.
-    ///
-    /// **`SignalAction::Shutdown` returns `Continue`.** The first termination signal pulses
-    /// `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb gate; see
-    /// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]) but does NOT exit the loop. The driver
-    /// keeps ticking through the actuator's SIGTERM → grace → SIGKILL → reap-drain phases; the
-    /// actuator's eventual exit drops its `WakingSink`, closing the channel, which surfaces on the
-    /// driver's next `try_recv` as Disconnected → `DrainedTick.actuator_gone = true` → tick body
-    /// routes through [`Self::begin_shutdown`]. `SignalPipe` lives inside the Reactor (inside this
-    /// driver), so the second-tap hard-exit handshake stays installed across the entire
-    /// actuator-grace window — no handshake is orphaned mid-grace.
-    pub(crate) fn dispatch_signal_with<F: FnOnce(i32)>(
-        &mut self, signal: i32, now: Instant, exit_fn: F,
-    ) -> ControlFlow<()> {
-        let action =
-            resolve_signal(signal, now, &mut self.first_termination, &self.actuator_io, exit_fn);
-        match action {
-            SignalAction::None | SignalAction::Shutdown => ControlFlow::Continue(()),
+    /// One signal the reactor read off its pipe: a SIGHUP reloads the config, a first SIGINT or
+    /// SIGTERM starts the actuator's stop, and a second within [`crate::signals::HARD_EXIT_WINDOW`]
+    /// exits the process ([`resolve_signal`]).
+    fn dispatch_signal(&mut self, signal: i32, now: Instant) {
+        match resolve_signal(signal, now, &mut self.first_termination, &self.actuator_io) {
+            SignalAction::None | SignalAction::Shutdown => {}
+            // A refused file is said by the log alone: a signal has no one to answer.
             SignalAction::Reload => {
-                // A refused file is said by the log alone: a signal has no one to answer. The only
-                // way out of `Continue` here is the apply's `forward` meeting a shutdown — its
-                // `Break` returns through this method so the outer tick resolves to `Shutdown`.
-                self.reload(ReloadTrigger::Sighup, now).unwrap_or(ControlFlow::Continue(()))
+                let _ = self.reload(ReloadTrigger::Sighup, now);
             }
-            SignalAction::HardExit => ControlFlow::Break(()),
+            SignalAction::HardExit => std::process::exit(crate::signals::HARD_EXIT_CODE),
         }
     }
 
-    /// Cancel-first shutdown teardown, run once when [`Self::tick`] resolves to shutdown (operator
-    /// signal or sensor disconnect).
+    /// Cancel-first shutdown teardown, run once when [`Self::tick`] resolves to shutdown (the
+    /// reactor's failure or the actuator's end).
     ///
     /// The linear `ProbeSlot` Drop tripwire panics if the `Engine` is dropped (the bin's
     /// `drop(driver)`) with a probe still armed, and a graceful shutdown routinely coincides with
@@ -311,56 +252,37 @@ impl<W: FsWatcher> EngineDriver<W> {
     #[must_use]
     fn begin_shutdown(&mut self) -> TickOutcome {
         let out = self.engine.cancel_all_probes();
-        // INVARIANT: cancel_all_probes emits exclusively `ProbeOp::Cancel` ops (see
-        // `engine::probe::cancel_owner_probe` — the disarm-then-`Cancel` choke this drain iterates
-        // over), so it sends nothing to the actuator: `forward`'s `ControlFlow` is structurally
-        // `Continue`. The cancels dispatch through `forward`'s probe arm directly to the prober (no
-        // channel, no shutdown race), so the discard is intentional. A future refactor adding Effects
-        // to `cancel_all_probes` must thread `Break` here.
-        debug_assert!(out.effects().is_empty(), "cancel_all_probes must emit only ProbeOp::Cancel");
-        let _ = self.forward(out);
+        self.forward(out);
         TickOutcome::Shutdown
     }
 }
 
-/// Outcome of [`resolve_signal`]: what side effect the caller owes the engine driver after the inner
-/// function's classification + actuator-coord pulse has run.
-///
-/// The pure inner function returns this discriminator; the wrapping method
-/// ([`EngineDriver::dispatch_signal_with`]) then runs the lifecycle effect tied to each arm. This
-/// split keeps the inner function pure (only touches `first_termination` + `actuator_io`) so unit
-/// tests can exercise every branch without constructing a full [`EngineDriver`].
+/// What [`resolve_signal`] made of a signal, once it has done what needs no driver: what the driver
+/// does next.
 #[derive(Debug, Eq, PartialEq)]
 enum SignalAction {
-    /// Unknown signal. The dispatch caller returns [`ControlFlow::Continue`].
+    /// A signal the daemon does not handle: nothing.
     None,
-    /// SIGHUP. The dispatch caller runs `reload` with [`ReloadTrigger::Sighup`].
+    /// SIGHUP: the driver reloads the config, under [`ReloadTrigger::Sighup`].
     Reload,
-    /// First SIGINT/SIGTERM observed (or first after the [`crate::signals::HARD_EXIT_WINDOW`]
-    /// expired). The inner function has already armed `first_termination`, logged the observation,
-    /// and pulsed `shutdown_actuator_tx`. The dispatch caller returns [`ControlFlow::Continue`] —
-    /// the driver stays alive through the actuator's grace and exits via the actuator-gone signal
-    /// on `effect_complete_rx` (see [`reactor::DrainedTick::actuator_gone`]).
+    /// A first SIGINT or SIGTERM, or a first since the last left
+    /// [`crate::signals::HARD_EXIT_WINDOW`]: `first_termination` armed and the actuator told to stop.
+    /// The driver ticks on until the actuator's end ([`reactor::DrainedTick::actuator_gone`]).
     Shutdown,
-    /// Second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`]. The inner function
-    /// pre-empted the actuator's grace, waited on the confirm pulse, and called
-    /// `exit_fn(HARD_EXIT_CODE)`. Production's `exit_fn` does not return; this variant is only
-    /// reachable from tests passing a recording closure. The dispatch caller returns
-    /// [`ControlFlow::Break`] so the test's outer loop can observe the hard-exit intent and resolve
-    /// to [`TickOutcome::Shutdown`].
+    /// A second SIGINT or SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`]: the actuator told to
+    /// kill its children and its answer waited on. The driver exits the process, with
+    /// [`crate::signals::HARD_EXIT_CODE`].
     HardExit,
 }
 
-/// Pure dispatch core for [`EngineDriver::dispatch_signal_with`].
-///
-/// Separated from the method so the borrow checker can hold `&mut first_termination` + `&io`
-/// simultaneously without conflicting with the `&mut self` that the SIGHUP arm's outer effect
-/// ([`EngineDriver::reload`]) needs — the inner function returns its action discriminator, then drops
-/// every borrow before the caller takes the `&mut self` it needs for the reload step.
-fn resolve_signal<F: FnOnce(i32)>(
-    signal: i32, now: Instant, first_termination: &mut Option<Instant>, io: &ActuatorIO, exit_fn: F,
+/// What a signal does that needs no driver, answered as what the driver does next: a termination
+/// arms `first_termination` and tells the actuator to stop, and a second within
+/// [`crate::signals::HARD_EXIT_WINDOW`] tells it to kill its children and waits on its answer. Apart
+/// from the driver, so its tests reach every arm with no driver built.
+fn resolve_signal(
+    signal: i32, now: Instant, first_termination: &mut Option<Instant>, io: &ActuatorIO,
 ) -> SignalAction {
-    use crate::signals::{HARD_EXIT_CODE, HARD_EXIT_WINDOW, HARD_SHUTDOWN_CONFIRM_TIMEOUT};
+    use crate::signals::{HARD_EXIT_WINDOW, HARD_SHUTDOWN_CONFIRM_TIMEOUT};
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     match signal {
         SIGHUP => {
@@ -389,7 +311,6 @@ fn resolve_signal<F: FnOnce(i32)>(
                 //   - `Err(Timeout)` — a wedged actuator: the daemon exits, and a command the fanout
                 //     missed runs on, reparented.
                 let _ = io.hard_shutdown_done_rx.recv_timeout(HARD_SHUTDOWN_CONFIRM_TIMEOUT);
-                exit_fn(HARD_EXIT_CODE);
                 SignalAction::HardExit
             } else {
                 *first_termination = Some(now);
@@ -443,7 +364,6 @@ mod tests {
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
-    use std::ops::ControlFlow;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
@@ -490,11 +410,7 @@ mod tests {
     /// [`rig_for`] `config`, its watches attached as the daemon's start attaches them.
     fn rig_started(config: Config, config_path: PathBuf) -> TestRig {
         let mut rig = rig_for(config, config_path);
-        assert_eq!(
-            rig.driver.run_initial_attach(),
-            ControlFlow::Continue(()),
-            "the start meets no shutdown"
-        );
+        rig.driver.run_initial_attach();
         rig
     }
 
@@ -695,35 +611,46 @@ settle    = "50ms"
         run_until_response(rig, client).expect("IPC response within test deadline")
     }
 
-    // ============================================================
-    // Empty-tick + shutdown semantics
-    // ============================================================
+    /// A client subscribed to every line the daemon says, its ack read: a line said from here reaches
+    /// it.
+    fn subscribe(rig: &mut TestRig) -> UnixStream {
+        let mut client = ipc_connect(rig);
+        let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name: None });
+        assert!(matches!(ack, ResponsePayload::SubscribeAck { .. }), "got {ack:?}");
+        client
+    }
 
-    /// First SIGTERM dispatched directly via [`EngineDriver::dispatch_signal`] returns
-    /// [`ControlFlow::Continue`] (NOT `Break`) and arms [`EngineDriver::first_termination`]. The
-    /// first termination signal keeps the loop running — the actuator's grace pipeline runs to
-    /// completion, and the loop only closes via the actuator-gone signal
-    /// ([`super::reactor::DrainedTick::actuator_gone`]), surfaced when the actuator thread's
-    /// `WakingSink` drops, closing the effect-completion channel, and `try_recv` observes
-    /// Disconnected. The pure dispatch-classification path is also pinned by `resolve_signal` below;
-    /// this test covers the method-level wrapper from the rig's surface.
-    #[test]
-    fn dispatch_signal_first_sigterm_continues_loop_and_arms_first_termination() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        let outcome = rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
-        assert_eq!(outcome, ControlFlow::Continue(()));
-        assert!(
-            rig.driver.first_termination.is_some(),
-            "first SIGTERM arms first_termination (the IPC-mutating-verb gate)",
-        );
-        // Probe drain has no work (no Sub attached). begin_shutdown is safe to call regardless —
-        // pins that the cancel-first drain is idempotent when no probes are armed and silences the
-        // linear ProbeSlot Drop tripwire on rig teardown.
-        let _ = rig.driver.begin_shutdown();
+    /// The first `count` lines `stream` carries of the kinds `kinds`, each as its kind and the name
+    /// of the watch it is about, in the order said.
+    fn watch_lines(
+        rig: &mut TestRig, stream: &mut UnixStream, kinds: &[&str], count: usize,
+    ) -> Vec<(String, String)> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut bytes = Vec::new();
+        let mut said = Vec::new();
+        while said.len() < count && Instant::now() < deadline {
+            arm_zero_timeout(rig);
+            let _ = rig.driver.tick();
+            let mut chunk = [0u8; 4096];
+            match stream.read(&mut chunk) {
+                Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(error) => panic!("the stream reads: {error}"),
+            }
+            while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+                let line: Vec<u8> = bytes.drain(..=end).collect();
+                let value: serde_json::Value =
+                    serde_json::from_slice(&line).expect("a line is JSON");
+                let kind = value["diag"].as_str().expect("a line says its kind");
+                if kinds.contains(&kind) {
+                    let name = value["name"].as_str().expect("a watch's line names it");
+                    said.push((kind.to_owned(), name.to_owned()));
+                }
+            }
+        }
+        said
     }
 
     // ============================================================
@@ -743,8 +670,7 @@ settle    = "50ms"
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        let outcome = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
-        assert_eq!(outcome, ControlFlow::Continue(()));
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some(), "first SIGINT arms first_termination");
 
         arm_zero_timeout(&mut rig);
@@ -772,7 +698,7 @@ settle    = "50ms"
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -806,7 +732,7 @@ settle    = "50ms"
         let mut rig = rig_started(config, config_path);
         assert!(rig.driver.engine.watch("build").is_some());
 
-        let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -1093,7 +1019,7 @@ settle    = "50ms"
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
 
-        let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -1117,7 +1043,7 @@ settle    = "50ms"
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
 
         assert!(rig.driver.engine.watch("build").is_some(), "static Sub 'build' attached");
 
@@ -1139,7 +1065,7 @@ settle    = "50ms"
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
 
         assert!(rig.driver.engine.watch("build").is_some(), "static Sub 'build' attached");
 
@@ -1154,7 +1080,7 @@ settle    = "50ms"
         let config = config_with_one_discovery(temp_dir.path());
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
 
         let logs = rig.driver.engine.watch("logs").expect("template 'logs' registered");
         assert!(
@@ -1192,7 +1118,7 @@ settle    = "50ms"
         let config = Config::from_str(&config_text).expect("mixed config parses");
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
 
         assert!(rig.driver.engine.watch("build").is_some());
         assert!(rig.driver.engine.watch("logs").is_some());
@@ -1242,7 +1168,7 @@ enabled   = false
         let config = Config::from_str(&config_text).expect("disabled mix parses");
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
 
         let engine = &rig.driver.engine;
         assert!(engine.watch("build").is_some());
@@ -1275,11 +1201,7 @@ actions = [{{ exec = ["true"] }}]
         /// `text` written over the rig's config file and reloaded, as a SIGHUP reloads it.
         fn reload_to(rig: &mut TestRig, text: &str) {
             std::fs::write(&rig.driver.config_path, text).expect("write the config");
-            let taken = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-            assert!(
-                matches!(taken, Ok(ControlFlow::Continue(()))),
-                "the reload is taken: {taken:?}"
-            );
+            rig.driver.reload(ReloadTrigger::Sighup, Instant::now()).expect("the reload is taken");
         }
 
         /// The watch `name` the rig's engine holds. Panics where it holds none.
@@ -1317,48 +1239,6 @@ actions = [{{ exec = ["true"] }}]
                 under: Path::new(under).into(),
                 unwatchable: None,
             }
-        }
-
-        /// A client subscribed to every line the daemon says, its ack read: a line said from here
-        /// reaches it.
-        fn subscribe(rig: &mut TestRig) -> UnixStream {
-            let mut client = ipc_connect(rig);
-            let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name: None });
-            assert!(matches!(ack, ResponsePayload::SubscribeAck { .. }), "got {ack:?}");
-            client
-        }
-
-        /// The first `count` lines `stream` carries of a watch attached, detached or rebound, each
-        /// as its kind and the watch's name, in the order said.
-        fn watch_lines(
-            rig: &mut TestRig, stream: &mut UnixStream, count: usize,
-        ) -> Vec<(String, String)> {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut bytes = Vec::new();
-            let mut said = Vec::new();
-            while said.len() < count && Instant::now() < deadline {
-                arm_zero_timeout(rig);
-                let _ = rig.driver.tick();
-                let mut chunk = [0u8; 4096];
-                match stream.read(&mut chunk) {
-                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            || error.kind() == std::io::ErrorKind::TimedOut => {}
-                    Err(error) => panic!("the stream reads: {error}"),
-                }
-                while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
-                    let line: Vec<u8> = bytes.drain(..=end).collect();
-                    let value: serde_json::Value =
-                        serde_json::from_slice(&line).expect("a line is JSON");
-                    let kind = value["diag"].as_str().expect("a line says its kind");
-                    if matches!(kind, "sub_attached" | "sub_detached" | "sub_rebound") {
-                        let name = value["name"].as_str().expect("a watch's line names it");
-                        said.push((kind.to_owned(), name.to_owned()));
-                    }
-                }
-            }
-            said
         }
 
         /// An edit of what a watch runs applies in place, the watch keeping its number: its `settle`,
@@ -1791,7 +1671,12 @@ actions = [{{ exec = ["{exec}"] }}]
             }
 
             assert_eq!(
-                watch_lines(&mut rig, &mut stream, 3),
+                watch_lines(
+                    &mut rig,
+                    &mut stream,
+                    &["sub_attached", "sub_detached", "sub_rebound"],
+                    3
+                ),
                 ["sub_detached", "sub_attached", "sub_detached"]
                     .map(|kind| (kind.to_owned(), "toggled".to_owned())),
                 "the stream says the toggles alone"
@@ -1937,7 +1822,7 @@ level       = "info"
         let mut rig = rig_for(config.clone(), config_path);
 
         let snapshot_metadata = rig.driver.loader.config_metadata();
-        let _ = rig.driver.apply_config_settle_expiry(Instant::now());
+        rig.driver.apply_config_settle_expiry(Instant::now());
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), snapshot_metadata);
         assert_eq!(rig.driver.loader.current_config(), &config);
@@ -1955,7 +1840,7 @@ level       = "info"
         let deadline = now + Duration::from_millis(50);
         rig.driver.config_settle_until = Some(deadline);
 
-        let _ = rig.driver.apply_config_settle_expiry(now);
+        rig.driver.apply_config_settle_expiry(now);
 
         assert_eq!(rig.driver.config_settle_until, Some(deadline));
     }
@@ -1976,7 +1861,7 @@ level       = "info"
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
 
-        let _ = rig.driver.apply_config_settle_expiry(deadline);
+        rig.driver.apply_config_settle_expiry(deadline);
 
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
@@ -2007,7 +1892,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
-        let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
+        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
@@ -2062,7 +1947,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
-        let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
+        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
@@ -2084,7 +1969,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
-        let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
+        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.config_settle_until, None);
         assert_eq!(rig.driver.loader.config_metadata(), pre_metadata);
@@ -2185,7 +2070,7 @@ actions   = [{{ exec = ["true"] }}]
 
         let deadline = Instant::now();
         rig.driver.config_settle_until = Some(deadline);
-        let _ = rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
+        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
 
         assert_eq!(rig.driver.driver_state.reload_count, 1);
         let last_reload =
@@ -2267,7 +2152,7 @@ actions   = [{{ exec = ["true"] }}]
 
         // Step 1 — initial-attach against the loader's boot config. Engine ends with just `foo`
         // attached.
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
         assert!(rig.driver.engine.watch("foo").is_some());
         assert!(rig.driver.engine.watch("bar").is_none());
         assert_eq!(rig.driver.engine.watches().count(), 1);
@@ -2333,11 +2218,37 @@ actions   = [{{ exec = ["true"] }}]
             out.effects().iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
 
-        assert_eq!(rig.driver.forward(out), ControlFlow::Continue(()));
+        rig.driver.forward(out);
 
         let sent: Vec<u64> =
             take_effects(&rig).iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(sent, emitted);
+    }
+
+    /// A step whose Effects meet the actuator gone says its lines all the same: the fire's line
+    /// reaches the stream, though its run reaches no actuator.
+    #[test]
+    fn a_step_that_meets_the_actuator_gone_says_its_lines() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let mut rig =
+            rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
+        let mut stream = subscribe(&mut rig);
+        let mut harness = Harness::new(["/w/"]);
+        harness.attach(request("w", "/w"));
+        harness.read("w");
+        harness.disk_mut().create("/w/a");
+        harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+        let fired = harness.conclude("w");
+        assert_eq!(fired.effects().len(), 1, "the watch fires");
+        // The actuator's run is over: its side of each channel goes, its sink not yet dropped.
+        rig.actuator_side = ActuatorIO::pair().1;
+
+        rig.driver.forward(fired);
+
+        assert_eq!(
+            watch_lines(&mut rig, &mut stream, &["sub_fired"], 1),
+            [("sub_fired".to_owned(), "w".to_owned())],
+        );
     }
 
     // ============================================================
@@ -2355,7 +2266,7 @@ actions   = [{{ exec = ["true"] }}]
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_for(config, config_path);
 
-        let _ = rig.driver.run_initial_attach();
+        rig.driver.run_initial_attach();
         // The Seed burst left a probe armed on the attached Profile.
         assert!(
             rig.driver.engine.watch("build").expect("attached").is_probing(),
@@ -2387,7 +2298,7 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
         let attach = watches([request("a", "/a")]);
-        assert_eq!(rig.driver.step(attach, now), ControlFlow::Continue(()));
+        rig.driver.step(attach, now);
         let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
         let submitted = rig.prober.take_submitted();
         let [look @ ProbeRequest::Descent { .. }] = submitted.as_slice() else {
@@ -2396,7 +2307,7 @@ actions   = [{{ exec = ["true"] }}]
         rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
 
         let found = probe_response(look, segment_observed(Some(EntryKind::Dir)));
-        assert_eq!(rig.driver.step(found, now), ControlFlow::Continue(()));
+        rig.driver.step(found, now);
 
         assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
         assert_eq!(
@@ -3266,7 +3177,7 @@ actions = [{ exec = ["true"] }]
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        let _ = rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
+        rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some());
 
         let mut client = ipc_connect(&rig);
@@ -3363,7 +3274,7 @@ actions = [{ exec = ["true"] }]
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         });
-        let _ = rig.driver.forward(out);
+        rig.driver.forward(out);
 
         // Drive ticks to flush the diagnostic.
         let deadline_diagnostic = Instant::now() + Duration::from_secs(2);
@@ -3575,7 +3486,7 @@ actions = [{ exec = ["true"] }]
         assert_eq!(fired.effects().len(), 1, "the watch fires");
         let fired_at = harness.now();
         rig.driver.engine = harness.into_engine();
-        assert_eq!(rig.driver.forward(fired), ControlFlow::Continue(()));
+        rig.driver.forward(fired);
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 
@@ -3605,7 +3516,6 @@ actions = [{ exec = ["true"] }]
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1};
         use specter_actuator::RunWiring;
         use specter_core::Effect;
-        use std::sync::Mutex;
         use std::time::Duration;
 
         /// Fixture: fresh [`ActuatorIO`] paired with the receiver halves the test asserts against.
@@ -3638,61 +3548,29 @@ actions = [{ exec = ["true"] }]
             }
         }
 
-        /// Recording closure for the injectable `exit_fn` — the test asserts the code recorded here
-        /// matches `HARD_EXIT_CODE`. The `Mutex` guards against multi-threaded tests; the inner
-        /// function runs synchronously so there is no contention.
-        struct ExitRecorder {
-            code: Mutex<Option<i32>>,
-        }
-
-        impl ExitRecorder {
-            fn new() -> Self {
-                Self { code: Mutex::new(None) }
-            }
-            fn record(&self, code: i32) {
-                *self.code.lock().expect("ExitRecorder mutex poisoned") = Some(code);
-            }
-            fn taken(&self) -> Option<i32> {
-                *self.code.lock().expect("ExitRecorder mutex poisoned")
-            }
-        }
-
         /// SIGHUP returns `Reload` without touching the actuator-coord channels — the inner function
         /// defers the apply effect to the caller; the only side effect inside the inner function is
         /// the `tracing::info!` log.
         #[test]
         fn sighup_returns_reload_without_pulsing_actuator() {
             let fixture = fixture();
-            let recorder = ExitRecorder::new();
             let mut first_termination: Option<Instant> = None;
-            let action = resolve_signal(
-                SIGHUP,
-                Instant::now(),
-                &mut first_termination,
-                &fixture.io,
-                |code| {
-                    recorder.record(code);
-                },
-            );
+            let action =
+                resolve_signal(SIGHUP, Instant::now(), &mut first_termination, &fixture.io);
             assert_eq!(action, SignalAction::Reload);
             assert!(first_termination.is_none(), "SIGHUP must not arm first_termination");
             assert!(fixture.shutdown_actuator_rx.is_empty());
             assert!(fixture.hard_shutdown_actuator_rx.is_empty());
-            assert_eq!(recorder.taken(), None, "exit_fn not invoked on SIGHUP");
         }
 
         /// First SIGTERM: arms `first_termination`, pulses `shutdown_actuator_tx`, returns
-        /// `Shutdown`. Does NOT pulse `hard_shutdown_actuator_tx` or invoke `exit_fn`.
+        /// `Shutdown`. Does NOT pulse `hard_shutdown_actuator_tx`.
         #[test]
         fn first_sigterm_arms_first_termination_and_pulses_shutdown() {
             let fixture = fixture();
-            let recorder = ExitRecorder::new();
             let mut first_termination: Option<Instant> = None;
             let now = Instant::now();
-            let action =
-                resolve_signal(SIGTERM, now, &mut first_termination, &fixture.io, |code| {
-                    recorder.record(code);
-                });
+            let action = resolve_signal(SIGTERM, now, &mut first_termination, &fixture.io);
             assert_eq!(action, SignalAction::Shutdown);
             assert_eq!(first_termination, Some(now));
             assert!(!fixture.shutdown_actuator_rx.is_empty(), "shutdown pulse queued");
@@ -3700,7 +3578,6 @@ actions = [{ exec = ["true"] }]
                 fixture.hard_shutdown_actuator_rx.is_empty(),
                 "hard-shutdown must NOT fire on first observation",
             );
-            assert_eq!(recorder.taken(), None);
         }
 
         /// First SIGINT mirrors first SIGTERM — pinned separately because the dispatch branches on
@@ -3709,28 +3586,19 @@ actions = [{ exec = ["true"] }]
         #[test]
         fn first_sigint_arms_first_termination_and_pulses_shutdown() {
             let fixture = fixture();
-            let recorder = ExitRecorder::new();
             let mut first_termination: Option<Instant> = None;
-            let action = resolve_signal(
-                SIGINT,
-                Instant::now(),
-                &mut first_termination,
-                &fixture.io,
-                |code| {
-                    recorder.record(code);
-                },
-            );
+            let action =
+                resolve_signal(SIGINT, Instant::now(), &mut first_termination, &fixture.io);
             assert_eq!(action, SignalAction::Shutdown);
             assert!(first_termination.is_some());
             assert!(!fixture.shutdown_actuator_rx.is_empty());
         }
 
         /// Second SIGINT within the hard-exit window: pulses `hard_shutdown_actuator_tx`, waits for
-        /// the planted confirm pulse, and invokes `exit_fn(HARD_EXIT_CODE)`. Returns `HardExit`.
+        /// the planted confirm pulse, and returns `HardExit`.
         #[test]
         fn second_sigint_within_window_triggers_hard_exit() {
             let fixture = fixture();
-            let recorder = ExitRecorder::new();
             // Plant the actuator's "phase 3 done" pulse so the inner function's `recv_timeout`
             // returns `Ok(())` immediately rather than waiting the full
             // HARD_SHUTDOWN_CONFIRM_TIMEOUT.
@@ -3738,17 +3606,15 @@ actions = [{ exec = ["true"] }]
             let mut first_termination: Option<Instant> = None;
 
             let t0 = Instant::now();
-            let _ = resolve_signal(SIGINT, t0, &mut first_termination, &fixture.io, |code| {
-                recorder.record(code);
-            });
-            assert_eq!(recorder.taken(), None, "first SIGINT does not escalate");
+            assert_eq!(
+                resolve_signal(SIGINT, t0, &mut first_termination, &fixture.io),
+                SignalAction::Shutdown,
+                "first SIGINT does not escalate"
+            );
 
             let t1 = t0 + Duration::from_millis(100);
-            let action = resolve_signal(SIGINT, t1, &mut first_termination, &fixture.io, |code| {
-                recorder.record(code);
-            });
+            let action = resolve_signal(SIGINT, t1, &mut first_termination, &fixture.io);
             assert_eq!(action, SignalAction::HardExit);
-            assert_eq!(recorder.taken(), Some(crate::signals::HARD_EXIT_CODE));
             assert!(
                 !fixture.hard_shutdown_actuator_rx.is_empty(),
                 "second SIGINT must fire hard-shutdown pulse",
@@ -3761,26 +3627,20 @@ actions = [{ exec = ["true"] }]
         #[test]
         fn second_sigterm_outside_window_does_not_escalate() {
             let fixture = fixture();
-            let recorder = ExitRecorder::new();
             let mut first_termination: Option<Instant> = None;
 
             let t0 = Instant::now();
-            let _ = resolve_signal(SIGTERM, t0, &mut first_termination, &fixture.io, |code| {
-                recorder.record(code);
-            });
+            let _ = resolve_signal(SIGTERM, t0, &mut first_termination, &fixture.io);
             // Drain the first shutdown pulse so the channel has room for the second (bounded(1)).
             let _ = fixture.shutdown_actuator_rx.try_recv();
 
             // 3s later — outside the 2s HARD_EXIT_WINDOW.
             let t1 = t0 + Duration::from_secs(3);
-            let action = resolve_signal(SIGTERM, t1, &mut first_termination, &fixture.io, |code| {
-                recorder.record(code);
-            });
+            let action = resolve_signal(SIGTERM, t1, &mut first_termination, &fixture.io);
             assert_eq!(action, SignalAction::Shutdown);
             assert_eq!(first_termination, Some(t1), "first_termination re-armed to t1");
             assert!(!fixture.shutdown_actuator_rx.is_empty());
             assert!(fixture.hard_shutdown_actuator_rx.is_empty());
-            assert_eq!(recorder.taken(), None);
         }
 
         /// An unknown signal value returns `None` without side effects — the production signal-hook
@@ -3789,22 +3649,13 @@ actions = [{ exec = ["true"] }]
         #[test]
         fn unknown_signum_returns_none() {
             let fixture = fixture();
-            let recorder = ExitRecorder::new();
             let mut first_termination: Option<Instant> = None;
-            let action = resolve_signal(
-                SIGUSR1,
-                Instant::now(),
-                &mut first_termination,
-                &fixture.io,
-                |code| {
-                    recorder.record(code);
-                },
-            );
+            let action =
+                resolve_signal(SIGUSR1, Instant::now(), &mut first_termination, &fixture.io);
             assert_eq!(action, SignalAction::None);
             assert!(first_termination.is_none());
             assert!(fixture.shutdown_actuator_rx.is_empty());
             assert!(fixture.hard_shutdown_actuator_rx.is_empty());
-            assert_eq!(recorder.taken(), None);
         }
     }
 }

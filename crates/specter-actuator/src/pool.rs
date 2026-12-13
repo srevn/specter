@@ -588,12 +588,12 @@ mod tests {
 
     #[test]
     fn hard_shutdown_skips_grace_and_sigkills_immediately() {
-        // Operator double-Ctrl-C: the signal thread fires `hard_shutdown_actuator_tx` *before*
-        // `exit_fn(130)`. The actuator must SIGTERM all running children (phase 1), bypass the 5s
-        // grace wait (phase 2), SIGKILL stragglers (phase 3), and emit the `hard_shutdown_done_tx`
-        // pulse so the signal thread can proceed with `process::exit` instead of relying on a sleep
-        // heuristic. With a long grace (5s) configured, this test asserts that SIGKILL lands *well*
-        // before the grace would have elapsed.
+        // Operator double-Ctrl-C: the bin's hard exit fires `hard_shutdown_actuator_tx` before it
+        // exits. The actuator must SIGTERM all running children (phase 1), bypass the 5s grace wait
+        // (phase 2), SIGKILL stragglers (phase 3), and emit the `hard_shutdown_done_tx` pulse so
+        // the hard exit can proceed instead of relying on a sleep heuristic. With a long grace (5s)
+        // configured, this test asserts that SIGKILL lands *well* before the grace would have
+        // elapsed.
         let mut harness = Harness::over(SubprocessActuator {
             stop_grace: Duration::from_secs(5),
             ..actuator(non_zero(4))

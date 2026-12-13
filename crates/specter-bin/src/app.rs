@@ -315,11 +315,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     );
 
     // 14. The watches the boot's config wants, handed to the engine.
-    //
-    //     On `Break` (downstream `effects_tx` disconnect mid-attach), `run_initial_attach` internally
-    //     drains in-flight probes via `begin_shutdown` before returning — the lifecycle discipline
-    //     lives on the method, not on this caller.
-    let initial_attach_break = driver.run_initial_attach().is_break();
+    driver.run_initial_attach();
 
     // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_metadata`
     //     capture (step 2) and the config-watcher's registration (the `Reactor::new` return). A
@@ -328,42 +324,19 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     //     caught and applied" in `status.last_reload_via`.
     //
     //     The lstat-Err branch is "no drift": a missing config at startup is unusual but recovers
-    //     via the auto-reload settle pipeline on the next config-watcher pulse.
-    //
-    //     The `!initial_attach_break` guard is load-bearing: the prior call drained probes through
-    //     `begin_shutdown` on its `Break` path; re-arming probes mid-shutdown via `reload` would
-    //     violate the linear-edge invariant. On a `Break` from `reload`'s own `forward`, the inner
-    //     drain runs symmetrically (see the [`EngineDriver::reload`] rustdoc).
-    let drift_break = if !initial_attach_break
-        && let Ok(post_metadata) = FileMetadata::from_path(driver.config_path())
+    //     via the auto-reload settle pipeline on the next config-watcher pulse. A refused file is
+    //     said by the log alone.
+    if let Ok(post_metadata) = FileMetadata::from_path(driver.config_path())
         && post_metadata != initial_metadata
     {
         tracing::info!("config changed during startup; running reload now");
-        driver
-            .reload(ReloadTrigger::Startup, Instant::now())
-            .is_ok_and(|outcome| outcome.is_break())
-    } else {
-        false
-    };
-
-    // 16. Run. Skip the main loop on any `Break` observed above — both `run_initial_attach` and
-    //     `reload` drain their own in-flight probes through `begin_shutdown` on `Break`, so the
-    //     engine is probe-free and the driver is safe to drop below.
-    //
-    //     `driver.run()` returns only when (a) the actuator's `WakingSink` dropped (closing its
-    //     channel) and the driver's next tick observed `DrainedTick.actuator_gone == true`, OR (b)
-    //     a second-within-window SIGINT/SIGTERM escalated through `resolve_signal`'s HardExit arm
-    //     (production's `exit_fn` is `std::process::exit`, which does not return — the join below
-    //     is unreachable in that arm). The first SIGINT does not break the loop; the driver keeps
-    //     ticking through the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline so
-    //     `SignalPipe` stays installed for the entire window — no second-tap handshake is orphaned
-    //     mid-grace.
-    if initial_attach_break || drift_break {
-        tracing::info!("shutdown observed during boot; engine drained");
-    } else {
-        driver.run();
-        tracing::info!("engine driver exited");
+        let _ = driver.reload(ReloadTrigger::Startup, Instant::now());
     }
+
+    // 16. Run, until a tick stops ([`EngineDriver::run`]). A hard exit leaves from inside it, and
+    //     nothing below runs.
+    driver.run();
+    tracing::info!("engine driver exited");
 
     // 17. Shutdown sequence. By the time we get here the actuator thread has already exited (its
     //     sink's drop was the load-bearing edge that unblocked `driver.run()` via

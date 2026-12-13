@@ -11,20 +11,20 @@
 //! Two channel-bundle types pair through one [`ActuatorIO::pair`] call:
 //!
 //! - [`ActuatorIO`] — driver-side handles. Lives on [`crate::driver::EngineDriver`] for the daemon's
-//!   lifetime; [`crate::driver::EngineDriver::dispatch_signal_with`] pulses `shutdown_actuator_tx`
-//!   / `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`. `effects_tx` carries every
+//!   lifetime; [`crate::driver::EngineDriver::dispatch_signal`] pulses `shutdown_actuator_tx` /
+//!   `hard_shutdown_actuator_tx` and waits on `hard_shutdown_done_rx`. `effects_tx` carries every
 //!   emitted [`Effect`].
 //! - [`RunWiring`] — actuator-thread handles. Owned by the actuator's
 //!   [`specter_actuator::SubprocessActuator::run`] for the lifetime of the call. There is no bin-side
 //!   mirror name: the actuator's own contract is the one struct that crosses the seam.
 //!
-//! `effect_complete_tx` is NOT in either struct — `App::run` puts it in a
+//! `effect_complete_tx` is NOT in either struct — `app::try_run` puts it in a
 //! [`crate::driver::WakingSink`], the actuator's [`specter_actuator::EffectCompleteSender`], which
 //! is passed alongside the [`RunWiring`] into the actuator-thread spawn.
 //!
 //! Prober traffic does NOT live here. The prober's response channel pairs the driver's
 //! [`crate::driver::Reactor`] `prober_response_rx` with a [`crate::driver::WakingSink`] — the pair
-//! is allocated inline in `App::run`, where the sender is put in its sink before it crosses any
+//! is allocated inline in `app::try_run`, where the sender is put in its sink before it crosses any
 //! constructor boundary.
 //!
 //! # Capacities
@@ -45,10 +45,6 @@ use specter_core::Effect;
 /// Holds the four channel halves the driver thread uses to talk to the actuator: the effects pipe
 /// and the three shutdown-handshake legs (soft pulse, hard pulse, confirm-receive). Constructed by
 /// [`Self::pair`] paired with [`RunWiring`].
-///
-/// Threaded into [`crate::driver::EngineDriver::new`] at `App::run` time; the soft / hard / confirm
-/// legs are pulsed from [`crate::driver::EngineDriver::dispatch_signal_with`] on observed SIGINT /
-/// SIGTERM.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct ActuatorIO {
