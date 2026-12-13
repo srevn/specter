@@ -5,10 +5,11 @@
 
 use super::{detached, path};
 use proptest::prelude::*;
+use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, SpawnSpec, StateLabel,
+    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, ScanConfig, SpawnSpec, StateLabel,
     SubAttachRequest, SubAttachTarget, SubParameters, SubRef, SubtreeScan, Termination, WatchState,
 };
 use specter_engine::testkit::{
@@ -449,43 +450,48 @@ fn a_path_edited_across_the_patterns_boundary_is_replaced_each_way() {
     assert_eq!(detached(&to_path), [(dynamic, DetachReason::Replaced)], "to a path");
 }
 
-/// Where the property's watches are: two paths on the disk, one under a name it lacks, and two
-/// patterns of one prefix, each matching one of the two.
-const TARGETS: [&str; 5] = ["/x/y", "/x/z", "/x/q", "/x/y*", "/x/z*"];
-/// The names the property's sets draw from.
-const NAMES: [&str; 3] = ["a", "b", "c"];
-
-/// A request the property draws: one of [`TARGETS`], and each knob at one of two values, in the order
-/// settle, scan, `max_settle`, events.
-#[derive(Clone, Copy, Debug)]
-struct Drawn {
-    target: usize,
-    knobs: [bool; 4],
+/// What the property draws of a watch: the fields of its request it moves.
+#[derive(Clone, Debug)]
+struct DrawnWatch {
+    target: &'static str,
+    scan: SubtreeScan,
+    max_settle: Duration,
+    events: ClassSet,
+    settle: Duration,
 }
 
-fn any_drawn() -> impl Strategy<Value = Drawn> {
-    (0..TARGETS.len(), any::<[bool; 4]>()).prop_map(|(target, knobs)| Drawn { target, knobs })
+/// A set the property draws: each of `a`, `b` and `c` wanted or not, at one of the disk's two
+/// directories, a path it lacks, or a pattern of their parent matching one of the two.
+fn any_set() -> impl Strategy<Value = BTreeMap<&'static str, DrawnWatch>> {
+    let watch = (
+        select(vec!["/x/y", "/x/z", "/x/q", "/x/y*", "/x/z*"]),
+        select(vec![SubtreeScan::builder().build(), one_level()]),
+        select(vec![MAX_SETTLE, MAX_SETTLE * 2]),
+        select(vec![NO_EVENTS, DEFAULT_EVENTS]),
+        select(vec![SETTLE, SETTLE * 2]),
+    )
+        .prop_map(|(target, scan, max_settle, events, settle)| DrawnWatch {
+            target,
+            scan,
+            max_settle,
+            events,
+            settle,
+        });
+    prop::collection::btree_map(select(vec!["a", "b", "c"]), watch, 0..=3)
 }
 
-/// The requests a drawn set names, a [`NAMES`] index each.
-fn requests(drawn: &BTreeMap<usize, Drawn>) -> Vec<SubAttachRequest> {
+/// The requests a drawn set says, each under its name.
+fn requests(drawn: BTreeMap<&'static str, DrawnWatch>) -> Vec<SubAttachRequest> {
     drawn
-        .iter()
-        .map(|(&name, &Drawn { target, knobs: [settle, scan, max_settle, events] })| {
-            let (name, target) = (NAMES[name], TARGETS[target]);
+        .into_iter()
+        .map(|(name, DrawnWatch { target, scan, max_settle, events, settle })| {
             let base = if PatternSpec::is_dynamic(target) {
                 discovery_request(name, target)
             } else {
                 anchor_request(name, target)
             };
-            let settle = if settle { SETTLE * 2 } else { SETTLE };
-            SubAttachRequest {
-                scan: if scan { one_level() } else { SubtreeScan::builder().build() },
-                max_settle: if max_settle { MAX_SETTLE * 2 } else { MAX_SETTLE },
-                events: if events { DEFAULT_EVENTS } else { NO_EVENTS },
-                parameters: SubParameters { settle, ..base.parameters.clone() },
-                ..base
-            }
+            let parameters = SubParameters { settle, ..base.parameters };
+            SubAttachRequest { scan, max_settle, events, parameters, ..base }
         })
         .collect()
 }
@@ -506,66 +512,59 @@ fn read_all(harness: &mut Harness) {
 }
 
 proptest! {
-    /// A set stepped over an engine brought to another, at rest or with its reads in flight, leaves
-    /// the watches requests made the set's, name for name, each sitting as asked, read through the
-    /// door; and the set stepped again says nothing, asks no watch and sends no read.
+    /// A set stepped over an engine another set brought, at rest or with its reads in flight, leaves
+    /// the watches requests declared the set's, name for name, each sitting as asked, read through
+    /// the door; and the set stepped again says nothing, sends no read, and asks no watch and lets
+    /// none go.
     #[test]
     fn a_set_holds_each_watch_as_asked_and_a_second_step_of_it_is_silent(
-        before in prop::collection::btree_map(0..NAMES.len(), any_drawn(), 0..=NAMES.len()),
-        after in prop::collection::btree_map(0..NAMES.len(), any_drawn(), 0..=NAMES.len()),
+        before in any_set(),
+        after in any_set(),
         at_rest: bool,
     ) {
         let mut harness = Harness::new(["/x/y/f", "/x/z/"]);
-        harness.step(watches(requests(&before)));
+        harness.step(watches(requests(before)));
         if at_rest {
             read_all(&mut harness);
         }
-        let wanted = requests(&after);
+        let wanted = requests(after);
 
         harness.step(watches(wanted.clone()));
 
-        let mut held: Vec<&str> = harness
+        let mut declared: Vec<&str> = harness
             .engine()
             .watches()
             .filter(|watch| watch.template().is_none())
             .map(Watch::name)
             .collect();
-        held.sort_unstable();
-        let named: Vec<&str> = after.keys().map(|&name| NAMES[name]).collect();
-        prop_assert_eq!(held, named);
+        declared.sort_unstable();
+        let named: Vec<&str> = wanted.iter().map(|request| request.name.as_str()).collect();
+        prop_assert_eq!(declared, named);
         for request in &wanted {
             let watch = harness.watch(&request.name);
-            prop_assert_eq!(&*watch.anchor(), request.target.path().as_path());
-            let (parameters, max_settle, events) = match (watch.reaction(), &request.target) {
-                (
-                    WatchReaction::Spawn { parameters, max_settle, events, .. },
-                    SubAttachTarget::Path(_),
-                ) => {
-                    prop_assert_eq!(watch.scan_config().subtree(), Some(&request.scan));
-                    (parameters, max_settle, events)
-                }
-                (
-                    WatchReaction::Mint { parameters, max_settle, events, .. },
-                    SubAttachTarget::Pattern(pattern),
-                ) => {
-                    prop_assert_eq!(watch.scan_config().match_chain(), Some(&pattern.chain));
-                    (parameters, max_settle, events)
-                }
-                (reaction, target) => {
-                    return Err(TestCaseError::fail(format!("{reaction:?} for {target:?}")));
+            // A path's watch reads its tree under its scan, and a pattern's the chain; a pattern's
+            // scan is its matches', which the door does not say.
+            let scan_config = match &request.target {
+                SubAttachTarget::Path(_) => ScanConfig::Subtree(request.scan.clone()),
+                SubAttachTarget::Pattern(pattern) => {
+                    ScanConfig::MatchChain(Arc::clone(&pattern.chain))
                 }
             };
+            let (WatchReaction::Spawn { parameters, max_settle, events, .. }
+            | WatchReaction::Mint { parameters, max_settle, events, .. }) = watch.reaction();
+            prop_assert_eq!(&*watch.anchor(), request.target.path().as_path());
+            prop_assert_eq!(&**watch.scan_config(), &scan_config);
             prop_assert_eq!(parameters, &request.parameters);
             prop_assert_eq!((max_settle, events), (request.max_settle, request.events));
         }
 
         let asked = harness.watcher().asks().len();
-        let watched: Vec<PathBuf> =
+        let held: Vec<PathBuf> =
             harness.watcher().held().into_iter().map(Path::to_path_buf).collect();
         let again = harness.step(watches(wanted));
         prop_assert!(again.diagnostics.is_empty(), "{:?}", again.diagnostics);
         prop_assert!(again.probe_ops().is_empty(), "{:?}", again.probe_ops());
         prop_assert_eq!(harness.watcher().asks().len(), asked, "no watch asked");
-        prop_assert_eq!(harness.watcher().held(), watched, "none let go");
+        prop_assert_eq!(harness.watcher().held(), held, "none let go");
     }
 }
