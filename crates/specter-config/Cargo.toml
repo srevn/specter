@@ -10,7 +10,6 @@ specter-core = { path = "../specter-core" }
 serde.workspace            = true
 toml.workspace             = true
 clap.workspace             = true
-tracing.workspace          = true
 compact_str.workspace      = true
 globset.workspace          = true
 smallvec.workspace         = true

@@ -229,11 +229,7 @@ impl Config {
         self.active_watches().filter(|s| matches!(s.target, SubAttachTarget::Pattern(_))).count()
     }
 
-    /// Names of every operator-suppressed entry — the complement of [`Self::active_watches`]
-    /// flattened to the names the runtime needs for tracing, in source order. Sole consumers are
-    /// the startup-info log and the per-load `"config loaded"` summary — both want the same
-    /// `?disabled_watches` payload, so routing them through one helper keeps the two surfaces from
-    /// drifting apart when the underlying spec shape evolves.
+    /// The name of each block the file holds off, in the file's order.
     #[must_use]
     pub fn disabled_names(&self) -> Vec<&str> {
         self.watches.iter().filter(|s| !s.enabled).map(|s| s.name.as_str()).collect()
@@ -259,19 +255,7 @@ impl Config {
         let mut text = String::new();
         file.read_to_string(&mut text)
             .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        let config = Self::from_toml(&text, Some(path))?;
-        // `disabled_watches` names the entries `enabled = false` suppressed, `[]` when none rather
-        // than a branch in the format: an operator asking why a watch never fires finds its name in
-        // the log rather than re-reading the TOML.
-        let disabled_watches = config.disabled_names();
-        tracing::info!(
-            path = %path.display(),
-            watches = config.watches.len(),
-            discovery = config.dynamic_count(),
-            ?disabled_watches,
-            "config loaded",
-        );
-        Ok((config, metadata))
+        Self::from_toml(&text, Some(path)).map(|config| (config, metadata))
     }
 
     fn from_toml(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {

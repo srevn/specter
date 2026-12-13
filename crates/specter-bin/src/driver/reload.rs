@@ -93,7 +93,13 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.driver_state.record_reload(trigger);
         let applied_log = self.apply_log_reload(&new_config);
         self.loader.rotate_apply(new_config, applied_log, new_metadata);
-        tracing::info!("config reload applied");
+        let config = self.loader.current_config();
+        tracing::info!(
+            watches = config.watches.len(),
+            discovery = config.dynamic_count(),
+            disabled_watches = ?config.disabled_names(),
+            "config reload applied",
+        );
 
         let outcome = self.step_watches(now);
         // A caller outside the tick drops the driver on `Break` (the start's check, `app::try_run`),

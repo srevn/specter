@@ -5,7 +5,8 @@
 //!   via `nix::sys::signal::kill`.
 //! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
 //!   took and says what asked for the last, and `sub_total` and `list` what it holds. A file the
-//!   daemon refuses is said by its log alone.
+//!   daemon refuses is said by its log alone, and so is the config the start and a reload each took,
+//!   read once the daemon has exited.
 
 use super::{
     ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
@@ -348,4 +349,57 @@ fn chmod_triggers_empty_reload() {
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
+}
+
+// ---------- 9. The log says each config taken ------------------------
+
+/// The start and a reload each say the config they took: every block, the dynamic watches the file
+/// enables, and the names it holds off.
+#[test]
+fn the_start_and_a_reload_each_count_the_config_they_take() {
+    let sb = Sandbox::new();
+    let anchor = watched_anchor(&sb);
+    let block = |name: &str, path: &str, enabled: bool| {
+        format!(
+            "[[watch]]\nname = \"{name}\"\npath = \"{}/{path}\"\n\
+             actions = [{{ exec = [\"true\"] }}]\nenabled = {enabled}\n",
+            anchor.display(),
+        )
+    };
+    let started =
+        [block("site", "site", true), block("logs", "*/log", false), block("docs", "docs", false)];
+    fs::write(&sb.config, started.concat()).expect("write config");
+    let daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    wait_for_start(&sb.socket);
+
+    let reloaded = [
+        block("site", "site", true),
+        block("logs", "*/log", true),
+        block("build", "build", true),
+        block("docs", "docs", false),
+    ];
+    fs::write(&sb.config, reloaded.concat()).expect("write config");
+    let reply = one_shot(&sb.socket, r#"{"op":"reload"}"#).expect("reload request");
+    let response: ResponseSnapshot = serde_json::from_str(reply.trim_end()).expect("parse reload");
+    assert!(matches!(response, ResponseSnapshot::Ok), "the reload is taken: {response:?}");
+
+    // A clean exit writes every line the daemon logged.
+    assert!(terminate(daemon).success(), "clean exit");
+    let log = sb.log_contents();
+    let line = |message: &str| {
+        log.lines()
+            .find(|line| line.contains(message))
+            .unwrap_or_else(|| panic!("no `{message}` line in:\n{log}"))
+    };
+    let start = line("specter starting");
+    assert!(
+        start.contains(r#" watches=3 discovery=0 disabled_watches=["logs", "docs"] config="#),
+        "{start}",
+    );
+    let reload = line("config reload applied");
+    assert!(
+        reload
+            .ends_with(r#"config reload applied watches=4 discovery=1 disabled_watches=["docs"]"#),
+        "{reload}",
+    );
 }

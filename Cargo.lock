@@ -787,7 +787,6 @@ dependencies = [
  "specter-core",
  "tempfile",
  "toml",
- "tracing",
 ]
 
 [[package]]

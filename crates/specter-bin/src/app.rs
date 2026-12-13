@@ -139,9 +139,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // it has written what was queued.
     let (log_handle, _log_guard) =
         log::init(&log_config).map_err(|error| eprintln!("specter: log init failed: {error}"))?;
-    // Emit the same `disabled_watches` summary as the config-loaded log so an operator booting
-    // Specter with a mostly-disabled config sees *which* entries are disabled at startup, not just
-    // a watch count that omits them.
+    // `disabled_watches` names each block the file holds off, `[]` where none rather than a branch
+    // in the format: an operator asking why a watch never runs finds its name in the log.
     let disabled_watches = initial_config.disabled_names();
     tracing::info!(
         level = ?log_config.level,
