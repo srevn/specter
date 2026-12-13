@@ -41,7 +41,7 @@ use std::time::{Instant, SystemTime};
 #[derive(Debug)]
 pub(crate) struct DriverState {
     /// Monotonic startup instant — `Instant::now()` at [`Self::new`]. Elapsed-since-boot arithmetic
-    /// reads off this via `Instant::elapsed()`.
+    /// reads off this.
     pub(crate) start_instant: Instant,
     /// Wall-clock startup time — `SystemTime::now()` at [`Self::new`]. Operator-meaningful boot
     /// display reads off this; sampled at the same physical moment as `start_instant`.

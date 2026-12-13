@@ -11,22 +11,16 @@ use specter_engine::{Engine, WatchReaction};
 use specter_sensor::WatchCount;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::Instant;
 
-/// Project the engine + driver state into a [`StatusResponse`].
-///
-/// The projection is **pure** — every read is a borrow off its source and every owned field on the
-/// response is a fresh allocation (mostly `WireTime` strings, and a copy of each of the two
-/// filesystem paths).
-///
-/// **`sub_total` semantics** — every watch the engine holds, *including* each match of a dynamic
-/// watch. An operator wanting "only declared, only attached" derives it from `list`. The minimal
-/// `status` shape avoids carrying multiple counts that would skew interpretation at a glance.
+/// Project the engine and the driver's state into a [`StatusResponse`], its uptime read at `now`,
+/// the instant the request is answered.
 pub(crate) fn status(
     engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
-    config: &Config, config_path: &Path, kernel_watches: WatchCount,
+    config: &Config, config_path: &Path, kernel_watches: WatchCount, now: Instant,
 ) -> StatusResponse {
     StatusResponse {
-        uptime_secs: driver_state.start_instant.elapsed().as_secs(),
+        uptime_secs: now.saturating_duration_since(driver_state.start_instant).as_secs(),
         start_wall: WireTime::from(driver_state.start_wall),
         reload_count: driver_state.reload_count,
         last_reload: driver_state.last_reload.map(WireLastReload::from),
@@ -59,8 +53,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
-    use std::thread::sleep;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// What a watcher that holds no watch and keeps no share says.
     const NONE_HELD: WatchCount = WatchCount { held: 0, share: None };
@@ -79,6 +72,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
 
         assert_eq!(response.reload_count, 0);
@@ -106,34 +100,24 @@ mod tests {
             &Config::from_str("").expect("empty config parses"),
             &PathBuf::from("/etc/specter.toml"),
             held,
+            Instant::now(),
         );
         assert_eq!((response.kernel_watch_held, response.kernel_watch_share), (205, Some(16_349)));
     }
 
     #[test]
-    fn status_uptime_advances() {
-        let engine = Engine::new();
+    fn status_uptime_is_the_seconds_since_the_start() {
         let driver_state = fresh_state();
-        let disabled = BTreeSet::<CompactString>::new();
-        let config = Config::from_str("").expect("empty config parses");
-
-        // Sleep a measurable amount so `start_instant.elapsed()` is non-zero in seconds with extreme
-        // tolerance for CI scheduler jitter — the projection's wiring is "did we read
-        // `start_instant.elapsed().as_secs()`?", not "is the clock moving?". A boolean witness keeps
-        // the test deterministic.
-        sleep(Duration::from_millis(5));
         let response = status(
-            &engine,
+            &Engine::new(),
             &driver_state,
-            &disabled,
-            &config,
+            &BTreeSet::new(),
+            &Config::from_str("").expect("empty config parses"),
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            driver_state.start_instant + Duration::from_secs(90),
         );
-        // u64 is unsigned; the constraint reduces to "this read didn't panic and we got a number".
-        // A regression that swapped `start_instant.elapsed()` for, say, `start_wall.elapsed()` would
-        // fail at compile time (different methods).
-        let _: u64 = response.uptime_secs;
+        assert_eq!(response.uptime_secs, 90);
     }
 
     #[test]
@@ -151,6 +135,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
 
         assert_eq!(response.reload_count, 1);
@@ -173,6 +158,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
         let last_reload = response.last_reload.expect("record_reload populated the pair");
         assert_eq!(last_reload.via, ReloadTrigger::Ipc);
@@ -194,6 +180,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
         assert_eq!(response.sub_disabled_runtime, 2);
     }
@@ -212,6 +199,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
         assert_eq!(response.sub_disabled_toml, 1, "one TOML-disabled watch");
     }
@@ -235,6 +223,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
         assert_eq!(response.discovery_active, 2, "one per template");
         assert_eq!(response.sub_total, 3, "templates count in the registry total too");
@@ -254,6 +243,7 @@ mod tests {
             &config,
             &PathBuf::from("/etc/specter.toml"),
             NONE_HELD,
+            Instant::now(),
         );
         assert_eq!(response.socket_path, LossyPath::from(Path::new("/run/user/1000/custom.sock")));
     }

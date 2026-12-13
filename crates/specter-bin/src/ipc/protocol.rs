@@ -222,7 +222,7 @@ specter_core::words!(DisabledSource { Runtime: "runtime", Toml: "toml" });
 /// Profile / discovery counts, and the canonical paths the daemon is currently bound to.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct StatusResponse {
-    /// Seconds since daemon boot — `DriverState.start_instant.elapsed()`.
+    /// Seconds since the daemon started, at the instant the request is answered.
     pub(crate) uptime_secs: u64,
     /// Wall-clock of daemon boot — sampled in the same constructor as `start_instant` so the two
     /// anchors agree.
