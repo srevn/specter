@@ -459,8 +459,10 @@ mod tests {
         ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubId, SubParameters,
         SubRef, WatchFailure, WatchOutcome,
     };
-    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request, probe_response};
-    use specter_engine::{Engine, Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
+    use specter_engine::testkit::{
+        DEFAULT_EVENTS, Harness, anchor_request, probe_response, watches,
+    };
+    use specter_engine::{Engine, StepOutput, TreeSnapshot, Watch, WatchReaction};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
@@ -1276,348 +1278,6 @@ enabled   = false
         let _ = rig.driver.begin_shutdown();
     }
 
-    // ============================================================
-    // Reload pipeline: SIGHUP → reload
-    // ============================================================
-
-    /// Reload against an invalid path keeps the running config — the parse early-return preserves
-    /// `loader.current_config`.
-    #[test]
-    fn reload_with_invalid_path_logs_and_keeps_config() {
-        // `/dev/null/no/such` returns ENOTDIR on lstat; the parse never sees the bytes; the
-        // early-return preserves running state.
-        let config_path = PathBuf::from("/dev/null/no/such/file.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), config_path);
-
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert_eq!(rig.driver.loader.current_config(), &config);
-    }
-
-    /// Empty-diff reload preserves Sub identity: re-saving the same TOML bytes runs the reload
-    /// pipeline but the engine's `by_name` resolves to the same `SubId` across the rotation.
-    #[test]
-    fn reload_with_no_changes_rotates_config_silently() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_text = format!(
-            r#"
-[[watch]]
-name      = "build"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &config_text).unwrap();
-        let initial = Config::from_str(&config_text).expect("test config");
-
-        let mut rig = rig_started(initial.clone(), config_path);
-        let sub_before =
-            rig.driver.engine.watch("build").expect("static Sub 'build' attached").id();
-
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
-        assert_eq!(sub_before, sub_after);
-        assert_eq!(rig.driver.loader.current_config(), &initial);
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Reload that adds a Sub attaches it through the diff-driven `Input::ConfigDiff` step.
-    #[test]
-    fn reload_added_watch_attaches_in_engine() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let initial_text = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "b"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-settle    = "100ms"
-"#,
-            temp_dir.path().display(),
-        );
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        assert!(rig.driver.engine.watch("a").is_some());
-        assert!(rig.driver.engine.watch("b").is_none());
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert!(rig.driver.engine.watch("a").is_some());
-        assert!(rig.driver.engine.watch("b").is_some());
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    #[test]
-    fn reload_removed_watch_detaches_in_engine() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let initial_text = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "b"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        assert!(rig.driver.engine.watch("a").is_some());
-        assert!(rig.driver.engine.watch("b").is_some());
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert!(rig.driver.engine.watch("a").is_some());
-        assert!(rig.driver.engine.watch("b").is_none());
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Reload that adds a dynamic [[watch]] attaches its template.
-    #[test]
-    fn reload_added_dynamic_watch_attaches_its_template() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let initial_text = String::new();
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "logs"
-path      = "{}/{{a,b}}/access.log"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        assert!(rig.driver.engine.watches().next().is_none());
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        let logs = rig.driver.engine.watch("logs").expect("template 'logs' attached on reload");
-        assert!(matches!(logs.reaction(), WatchReaction::Mint { .. }));
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Reload that removes a dynamic [[watch]] detaches its template.
-    #[test]
-    fn reload_removed_dynamic_watch_detaches_its_template() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let initial_text = format!(
-            r#"
-[[watch]]
-name      = "logs"
-path      = "{}/{{a,b}}/access.log"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let new_text = String::new();
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        assert!(rig.driver.engine.watch("logs").is_some());
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert!(rig.driver.engine.watch("logs").is_none());
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Reload editing a dynamic [[watch]]'s command classifies `modified_parameters`, and the real
-    /// pipeline rebinds in place: the template and every Sub it minted keep their ids, and each runs
-    /// — or stamps — the new program.
-    #[test]
-    fn reload_modified_dynamic_watch_rebinds_in_place() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let block = |exec: &str| {
-            format!(
-                r#"
-[[watch]]
-name      = "logs"
-path      = "/srv/{{a,b}}/access.log"
-actions   = [{{ exec = ["{exec}"] }}]
-"#
-            )
-        };
-        let (initial_text, new_text) = (block("true"), block("echo"));
-        let config_path = temp_dir.path().join("specter.toml");
-        // What the config's first attach leaves: the template's walk found both matches and minted
-        // a watch each.
-        let mut rig = rig_over(
-            ["/srv/a/access.log", "/srv/b/access.log"],
-            &initial_text,
-            config_path.clone(),
-        );
-        let template = rig.driver.engine.watch("logs").expect("template attached").id();
-        // The template's matches, in id order.
-        let matches = |engine: &Engine| -> Vec<SubId> {
-            engine
-                .watches()
-                .filter(|watch| watch.template().is_some_and(|logs| logs.id() == template))
-                .map(Watch::id)
-                .collect()
-        };
-        let minted = matches(&rig.driver.engine);
-        assert_eq!(minted.len(), 2, "premise: the walk mints both matches");
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        let engine = &rig.driver.engine;
-        let logs = engine.watch("logs").expect("the template stays");
-        assert_eq!(logs.id(), template, "the template keeps its id");
-        assert_eq!(matches(engine), minted, "and so does every Sub it minted");
-        let new_text_config = Config::from_str(&new_text).expect("new parses");
-        let new_program = &new_text_config.watches[0].program;
-        // What a match runs, and what its template stamps on each.
-        let runs_new = |watch: Watch<'_>| match watch.reaction() {
-            WatchReaction::Spawn { parameters, .. } | WatchReaction::Mint { parameters, .. } => {
-                parameters.spawn.program() == new_program
-            }
-        };
-        assert!(runs_new(logs), "the template stamps the new program");
-        assert!(
-            engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
-            "and each match runs it",
-        );
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Static→dynamic migration via path edit. The target differs across the pair, so the diff
-    /// classifies `modified_identity`; the engine swaps the static Sub for a template under the same
-    /// name.
-    #[test]
-    fn reload_static_to_dynamic_migration_swaps_sub_kind() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let initial_text = format!(
-            r#"
-[[watch]]
-name      = "foo"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "foo"
-path      = "{}/*"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        let foo = rig.driver.engine.watch("foo").expect("static Sub 'foo' attached");
-        assert!(matches!(foo.reaction(), WatchReaction::Spawn { .. }));
-        let static_sub = foo.id();
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        let foo = rig.driver.engine.watch("foo").expect("template 'foo' attached post-migration");
-        assert_ne!(foo.id(), static_sub, "wholesale replace, not a rebind");
-        assert!(matches!(foo.reaction(), WatchReaction::Mint { .. }));
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
-    /// Dynamic→static migration via path edit — the reverse swap under the same name.
-    #[test]
-    fn reload_dynamic_to_static_migration_swaps_sub_kind() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let initial_text = format!(
-            r#"
-[[watch]]
-name      = "foo"
-path      = "{}/*"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let new_text = format!(
-            r#"
-[[watch]]
-name      = "foo"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, &initial_text).unwrap();
-        let initial = Config::from_str(&initial_text).expect("initial parses");
-
-        let mut rig = rig_started(initial, config_path.clone());
-        let foo = rig.driver.engine.watch("foo").expect("template 'foo' attached");
-        assert!(matches!(foo.reaction(), WatchReaction::Mint { .. }));
-        let dynamic_sub = foo.id();
-
-        std::fs::write(&config_path, &new_text).unwrap();
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        let foo = rig.driver.engine.watch("foo").expect("static Sub 'foo' attached post-migration");
-        assert_ne!(foo.id(), dynamic_sub, "wholesale replace, not a rebind");
-        assert!(matches!(foo.reaction(), WatchReaction::Spawn { .. }));
-
-        let _ = rig.driver.begin_shutdown();
-    }
-
     mod reload {
         use super::*;
         use specter_core::WatchState;
@@ -1934,6 +1594,106 @@ actions = [{{ exec = ["true"] }}]
             }
             assert!(rig.driver.loader.disabled_runtime().is_empty(), "the override is let go");
             assert!(rig.driver.engine.watch("w").is_none(), "and nothing attaches");
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// An edit of what a dynamic watch runs applies in place: the watch and each match it minted
+        /// keep their numbers, and each match runs the new program, which the watch stamps on it.
+        #[test]
+        fn an_edit_of_a_dynamic_watchs_command_rebinds_it_and_each_match() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            // The dynamic watch `logs`, running `exec`.
+            let runs = |exec: &str| {
+                format!(
+                    r#"
+[[watch]]
+name    = "logs"
+path    = "/srv/{{a,b}}/access.log"
+actions = [{{ exec = ["{exec}"] }}]
+"#
+                )
+            };
+            // What the config's first attach leaves: the template's walk found both matches and
+            // minted a watch each.
+            let mut rig =
+                rig_over(["/srv/a/access.log", "/srv/b/access.log"], &runs("true"), config_path);
+            let template = watch(&rig, "logs").id();
+            // The template's matches, in id order.
+            let matches = |engine: &Engine| -> Vec<SubId> {
+                engine
+                    .watches()
+                    .filter(|watch| watch.template().is_some_and(|logs| logs.id() == template))
+                    .map(Watch::id)
+                    .collect()
+            };
+            let minted = matches(&rig.driver.engine);
+            assert_eq!(minted.len(), 2, "premise: the walk mints both matches");
+
+            reload_to(&mut rig, &runs("echo"));
+
+            let engine = &rig.driver.engine;
+            let logs = engine.watch("logs").expect("the template stays");
+            assert_eq!(logs.id(), template, "the template keeps its id");
+            assert_eq!(matches(engine), minted, "and so does every Sub it minted");
+            let edited = Config::from_str(&runs("echo")).expect("the edit parses");
+            let new_program = &edited.watches[0].program;
+            // What a match runs, and what its template stamps on each.
+            let runs_new = |watch: Watch<'_>| match watch.reaction() {
+                WatchReaction::Spawn { parameters, .. }
+                | WatchReaction::Mint { parameters, .. } => {
+                    parameters.spawn.program() == new_program
+                }
+            };
+            assert!(runs_new(logs), "the template stamps the new program");
+            assert!(
+                engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
+                "and each match runs it",
+            );
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A watch whose path is edited across the pattern's boundary is replaced by the other kind
+        /// of watch, each way.
+        #[test]
+        fn a_path_edited_across_the_patterns_boundary_replaces_the_watch_each_way() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let mut held = watch(&rig, "w").id();
+
+            for (path, dynamic) in [("/srv/w/*", true), ("/srv/w", false)] {
+                reload_to(&mut rig, &block("w", path, &[]));
+                let w = watch(&rig, "w");
+                assert_eq!(
+                    (w.id() == held, matches!(w.reaction(), WatchReaction::Mint { .. })),
+                    (false, dynamic),
+                    "edited to {path}, the watch is replaced by the other kind"
+                );
+                held = w.id();
+            }
+
+            let _ = rig.driver.begin_shutdown();
+        }
+
+        /// A file the daemon refuses leaves what it holds as it was: the config it last took, and
+        /// each watch at its number. Here the file is gone.
+        #[test]
+        fn a_file_the_daemon_refuses_leaves_its_config_and_every_watch_as_they_were() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let mut rig = rig_over(["/srv/w/"], &block("w", "/srv/w", &[]), config_path);
+            let config = rig.driver.loader.current_config().clone();
+            let held = watch(&rig, "w").id();
+
+            std::fs::remove_file(&rig.driver.config_path).expect("remove the config");
+            let refused = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
+
+            assert!(refused.is_err(), "the reload is refused: {refused:?}");
+            assert_eq!(rig.driver.loader.current_config(), &config, "the config stands");
+            assert_eq!(watch(&rig, "w").id(), held, "and so does its watch");
 
             let _ = rig.driver.begin_shutdown();
         }
@@ -2700,7 +2460,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let now = Instant::now();
-        let attach = Input::AttachSub(request("a", "/a"));
+        let attach = watches([request("a", "/a")]);
         assert_eq!(rig.driver.step(attach, now), ControlFlow::Continue(()));
         let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
         let submitted = rig.prober.take_submitted();
@@ -3343,30 +3103,25 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     /// IPC `Reload` of a config the loader refuses answers why, as the loader says it, and leaves
-    /// the running config in place and uncounted.
+    /// the running config and its watch in place, the reload uncounted.
     #[test]
     fn ipc_reload_of_a_refused_config_answers_why_and_keeps_the_running_one() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(
-            &config_path,
-            format!(
-                r#"
+        let w = r#"
 [[watch]]
-name       = "build"
-path       = "{}"
-settle     = "500ms"
-max_settle = "1s"
-actions    = [{{ exec = ["true"] }}]
-"#,
-                temp_dir.path().display(),
-            ),
-        )
-        .expect("write a config under the max_settle floor");
+name    = "w"
+path    = "/srv/w"
+actions = [{ exec = ["true"] }]
+"#;
+        let mut rig = rig_over(["/srv/w/"], w, config_path.clone());
+        let config = rig.driver.loader.current_config().clone();
+        let held = rig.driver.engine.watch("w").expect("the start holds the watch").id();
+        std::fs::write(&config_path, format!("{w}settle = \"500ms\"\nmax_settle = \"1s\"\n"))
+            .expect("write a config under the max_settle floor");
         let refusal =
             Config::from_path_with_metadata(&config_path).expect_err("the floor refuses it");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), config_path.clone());
+        // The refused file's lstat, so no auto-reload of it runs in the round trip's ticks.
         rig.driver
             .loader
             .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("lstat ok"));
@@ -3381,7 +3136,10 @@ actions    = [{{ exec = ["true"] }}]
         }
 
         assert_eq!(rig.driver.loader.current_config(), &config);
+        assert_eq!(rig.driver.engine.watch("w").map(Watch::id), Some(held));
         assert_eq!(rig.driver.driver_state.reload_count, 0);
+
+        let _ = rig.driver.begin_shutdown();
     }
 
     /// Disable happy path over IPC: removes the Sub from the engine and records the runtime override.
