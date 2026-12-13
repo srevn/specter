@@ -194,8 +194,8 @@ pub(super) struct DrainedTick {
     /// The actuator thread owns its [`super::WakingSink`]: when the thread's closure exits (clean
     /// or panic), the sink drops, closing the channel before it pulses the wake edge. The driver's
     /// next `try_recv` on the paired `effect_complete_rx` returns Disconnected, surfacing here as
-    /// `true`. The tick body then routes through [`super::EngineDriver::begin_shutdown`] — the
-    /// actuator-gone signal that closes the [`super::EngineDriver::run`] loop end-to-end.
+    /// `true`, and the tick stops there — the actuator-gone signal that closes the
+    /// [`super::EngineDriver::run`] loop end-to-end.
     ///
     /// `false` in steady state and after a no-op drain (Empty arm). The drain visits queued
     /// completions FIRST (Ok arm) and only sets this flag when the Disconnected variant lands, so a
@@ -479,9 +479,8 @@ impl<W: FsWatcher> Reactor<W> {
     /// Queued completions drain BEFORE the flag is set — the loop continues until `try_recv` reports
     /// either `Empty` (steady-state pause) or `Disconnected` (the actuator's sink has dropped). A
     /// post-disconnect tick that observes any leftover Ok arms first is the correct behavior: the
-    /// actuator's late completions are still valid engine input, and the tick body routes the
-    /// shutdown decision through [`super::EngineDriver::begin_shutdown`] after the standard drain
-    /// pass anyway.
+    /// actuator's late completions are still valid engine input, and the tick steps them before it
+    /// stops.
     ///
     /// Takes `&self` because [`crossbeam::channel::Receiver::try_recv`] only needs a shared borrow
     /// — the receiver's internal state is thread-safe. The `&mut DrainedTick` is the only mutable

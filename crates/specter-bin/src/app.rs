@@ -338,21 +338,17 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     driver.run();
     tracing::info!("engine driver exited");
 
-    // 17. Shutdown sequence. By the time we get here the actuator thread has already exited (its
-    //     sink's drop was the load-bearing edge that unblocked `driver.run()` via
-    //     `DrainedTick.actuator_gone`). The drop chain below is pure cleanup — no further
-    //     cross-thread coordination.
+    // 17. Shutdown sequence. `drop(driver)` cancels the reads in flight, telling the prober of each,
+    //     then drops the driver's fields in order: `actuator_io` → `ipc` (Hub's Drop deregisters
+    //     listener + conns from the still-live Poll selector) → `reactor` (deregisters watcher /
+    //     config-watcher / signal pipe; closes the Poll). Where the actuator's end stopped the loop,
+    //     its thread has exited; where the reactor failed, the close of `effects_tx` starts the
+    //     actuator's stop, which the join below waits out. The waker drop decrements the `Arc<Waker>`
+    //     refcount; the prober's sink still holds its clone, but it's inert once Poll is gone (mio's
+    //     `wake()` returns Err on a destroyed Poll, which the sink ignores).
     //
-    //     `drop(driver)` runs the driver's field-order drop: `actuator_io` (its `effects_tx` clone)
-    //     → `ipc` (Hub's Drop deregisters listener + conns from the still-live Poll selector) →
-    //     `reactor` (deregisters watcher / config-watcher / signal pipe; closes the Poll). The waker
-    //     drop decrements the `Arc<Waker>` refcount; the prober's sink still holds its clone, but
-    //     it's inert once Poll is gone (mio's `wake()` returns Err on a destroyed Poll, which the
-    //     sink ignores).
-    //
-    //     `effects_tx` dropping after the actuator already exited is moot — there's no receiver to
-    //     disconnect. The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released,
-    //     leaving only this scope's `prober` Arc; the `try_unwrap` below succeeds.
+    //     The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released, leaving only
+    //     this scope's `prober` Arc; the `try_unwrap` below succeeds.
     drop(driver);
 
     // Unlink the bound socket path. Safe to do now: the listener fd closed when the Hub dropped (as
@@ -361,12 +357,10 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // `unlink_guard`'s Drop runs and cleans up.
     unlink_guard.unlink_now();
 
-    // Actuator: `join()` is immediate here on every non-panic path. The actuator-gone signal that
-    // closed `driver.run()` IS the thread's exit — the closure has already returned by the time we
-    // reach this join. On a panic that unwound the closure, the unwind also drops the thread's sink,
-    // so the closed-channel edge surfaces identically and `driver.run()` exits the same way. Either
-    // way, `join()` returns immediately — clean exits return `Ok(())`; panics return `Err(payload)`
-    // so the operator log carries the actual panic text rather than a Debug-formatted `Box<dyn Any>`
+    // Actuator: where its end stopped the loop, `join()` is immediate — the actuator-gone signal
+    // that closed `driver.run()` IS the thread's exit, and a panic that unwound the closure drops
+    // the thread's sink the same way. Clean exits return `Ok(())`; panics return `Err(payload)` so
+    // the operator log carries the actual panic text rather than a Debug-formatted `Box<dyn Any>`
     // shell.
     if let Err(payload) = actuator_handle.join() {
         let message = payload

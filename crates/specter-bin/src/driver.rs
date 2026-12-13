@@ -5,8 +5,8 @@
 //! prober [`Arc`] clone, and the two mio-reactor halves: [`reactor::Reactor`] (kernel-driven non-IPC
 //! sources) and [`ipc::Hub`] (the operator-IPC listener + per-conn map). This module holds the struct
 //! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run_initial_attach`],
-//! [`EngineDriver::run`]) plus the cancel-first shutdown drain (`begin_shutdown`). The load-bearing
-//! work lives next to it:
+//! [`EngineDriver::run`], and its drop, which cancels the reads in flight). The load-bearing work
+//! lives next to it:
 //!
 //! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
 //!   effects → ipc → block). The hot loop; new inbound-path work lands there.
@@ -55,9 +55,7 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 pub(crate) enum TickOutcome {
     /// Inputs drained; loop again.
     Continue,
-    /// Operator signal or sensor disconnect. The tick has already run the cancel-first probe drain
-    /// ([`EngineDriver::begin_shutdown`]), so the engine holds no armed probe: tearing the driver
-    /// down (the bin's `drop(driver)`) will not trip the linear `ProbeSlot` Drop guard.
+    /// The reactor failed, or the actuator's thread is gone: the daemon ends.
     Shutdown,
 }
 
@@ -69,13 +67,11 @@ pub(crate) enum TickOutcome {
 /// call sites free of `<DefaultWatcher>` boilerplate (inference fills the type from the `Reactor<W>`
 /// passed to [`Self::new`]).
 ///
-/// **Field order is the drop order.** [`Engine`] FIRST so the probe tripwire
-/// (`specter_engine::model::probe`) runs against a fully-armed engine until [`Self::begin_shutdown`]
-/// has drained it. [`ipc::Hub`] drops BEFORE [`reactor::Reactor`] so its explicit `Drop` impl can
-/// deregister the listener + every live conn stream against the still-live Poll selector;
-/// [`reactor::Reactor`] drops LAST so the mio reactor fds (watcher, signal pipe, waker) outlive every
-/// channel-sender clone the driver holds — a stray send-to-disconnected from a midway drop can't
-/// fire on a partially-torn-down reactor.
+/// **The drop cancels every read in flight, then the fields drop in their order.** [`ipc::Hub`] drops
+/// BEFORE [`reactor::Reactor`] so its explicit `Drop` impl can deregister the listener + every live
+/// conn stream against the still-live Poll selector; [`reactor::Reactor`] drops LAST so the mio
+/// reactor fds (watcher, signal pipe, waker) outlive every channel-sender clone the driver holds —
+/// a stray send-to-disconnected from a midway drop can't fire on a partially-torn-down reactor.
 ///
 /// **Shutdown is co-owned with the actuator.** [`Self::run`] returns once a tick stops: where
 /// `effect_complete_rx` observes [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator
@@ -238,22 +234,17 @@ impl<W: FsWatcher> EngineDriver<W> {
             SignalAction::HardExit => std::process::exit(crate::signals::HARD_EXIT_CODE),
         }
     }
+}
 
-    /// Cancel-first shutdown teardown, run once when [`Self::tick`] resolves to shutdown (the
-    /// reactor's failure or the actuator's end).
-    ///
-    /// The linear `ProbeSlot` Drop tripwire panics if the `Engine` is dropped (the bin's
-    /// `drop(driver)`) with a probe still armed, and a graceful shutdown routinely coincides with
-    /// one in flight (settle / verify / rebase / descent). Disarm every owner's slot and forward
-    /// the resulting `Cancel`s to the prober — the same disarm-then-`Cancel` discipline the engine
-    /// applies to its internal abandon sites, now at the process boundary. After this returns the
-    /// engine holds no armed probe, so dropping it is silent and [`TickOutcome::Shutdown`] means
-    /// "drained, safe to tear down".
-    #[must_use]
-    fn begin_shutdown(&mut self) -> TickOutcome {
-        let out = self.engine.cancel_all_probes();
-        self.forward(out);
-        TickOutcome::Shutdown
+/// An engine dropped with a read in flight trips its probe slot: every read is cancelled first, and
+/// the prober told of each.
+impl<W: FsWatcher> Drop for EngineDriver<W> {
+    fn drop(&mut self) {
+        // In an unwind the slots are silent, and the engine a panic left mid-step is asked nothing.
+        if !std::thread::panicking() {
+            let out = self.engine.cancel_all_probes();
+            self.forward(out);
+        }
     }
 }
 
@@ -680,8 +671,6 @@ settle    = "50ms"
             TickOutcome::Continue,
             "post-SIGINT tick continues — the actuator-gone signal has not landed",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// After the driver observes a SIGINT, mutating IPC verbs (`Reload`, `Disable`, `Enable`) refuse
@@ -713,8 +702,6 @@ settle    = "50ms"
             }
             other => panic!("expected Err(WireErrorCode::ShuttingDown), got {other:?}"),
         }
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// `Disable` and `Enable` mid-shutdown both refuse with [`WireErrorCode::ShuttingDown`]. Pinned
@@ -776,16 +763,13 @@ settle    = "50ms"
             }
             other => panic!("expected Err(WireErrorCode::ShuttingDown) for Enable, got {other:?}"),
         }
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// The actuator-gone signal: dropping the actuator's sink, which closes its channel and then
     /// pulses the wake as the actuator thread's exit does, surfaces as
-    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which routes
-    /// through [`EngineDriver::begin_shutdown`] and returns [`TickOutcome::Shutdown`]. This is the
-    /// load-bearing close edge that makes [`EngineDriver::run`] exit when the actuator thread
-    /// terminates — the structural foundation of the driver-owns-shutdown-lifecycle refactor.
+    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which returns
+    /// [`TickOutcome::Shutdown`]. This is the load-bearing close edge that makes
+    /// [`EngineDriver::run`] exit when the actuator thread terminates.
     #[test]
     fn effect_complete_disconnect_with_wake_surfaces_tick_outcome_shutdown() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -802,8 +786,6 @@ settle    = "50ms"
             TickOutcome::Shutdown,
             "actuator-gone via channel-disconnect resolves to Shutdown",
         );
-        // No `begin_shutdown` call: `TickOutcome::Shutdown` already ran the cancel-first probe drain
-        // inside the tick body.
     }
 
     // ============================================================
@@ -865,8 +847,6 @@ settle    = "50ms"
             }
         }
         assert_eq!(held(&rig), 0, "all conns drained after client disconnect");
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Set the soft open-file limit to `soft`, the hard one kept. A test process is its own: nextest
@@ -910,8 +890,6 @@ settle    = "50ms"
             matches!(reply, ResponsePayload::Status(_)),
             "the next client is answered: {reply:?}"
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// An accept that goes on failing holds the listener back a pause at a time, where reading it
@@ -946,8 +924,6 @@ settle    = "50ms"
             matches!(reply, ResponsePayload::Status(_)),
             "the queued client is answered: {reply:?}"
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================
@@ -965,8 +941,6 @@ settle    = "50ms"
         let mut rig = rig_for(config, config_path);
 
         let _: () = rig.driver.ipc.arm_writable_interests();
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     #[cfg(target_os = "linux")]
@@ -1005,8 +979,6 @@ settle    = "50ms"
 
         assert!(rig.driver.ipc.conn_ref(token_a).is_none(), "conn A terminated on rearm failure");
         assert!(rig.driver.ipc.conn_ref(token_b).is_some(), "conn B unaffected by A's failure");
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// `Subscribe` stays accessible after the driver observes shutdown — its mutation is bin-local
@@ -1028,8 +1000,6 @@ settle    = "50ms"
             ResponsePayload::SubscribeAck { sub: None } => {}
             other => panic!("expected SubscribeAck(None) mid-shutdown, got {other:?}"),
         }
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================
@@ -1051,10 +1021,6 @@ settle    = "50ms"
         // descent's walk.
         let submitted = rig.prober.take_submitted();
         assert_eq!(submitted.len(), 1, "the descent's walk");
-
-        // begin_shutdown drains the armed descent probe so the rig drops silently; production loops
-        // to a Shutdown tick which would do the same.
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Static-only config attaches one Sub per `[[watch]]` into the engine's `by_name` index.
@@ -1068,8 +1034,6 @@ settle    = "50ms"
         rig.driver.run_initial_attach();
 
         assert!(rig.driver.engine.watch("build").is_some(), "static Sub 'build' attached");
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// A config with a dynamic `[[watch]]` lowers to a template in the one registry.
@@ -1087,8 +1051,6 @@ settle    = "50ms"
             matches!(logs.reaction(), WatchReaction::Mint { .. }),
             "dynamic watch lowers to a template",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Mixed static + dynamic config: the start's one set holds both kinds, and both attach.
@@ -1122,8 +1084,6 @@ settle    = "50ms"
 
         assert!(rig.driver.engine.watch("build").is_some());
         assert!(rig.driver.engine.watch("logs").is_some());
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Disabled entries of either kind are skipped at initial attach — the engine's registry never
@@ -1176,8 +1136,6 @@ enabled   = false
         assert!(engine.watch("logs").is_some());
         assert!(engine.watch("logs_off").is_none());
         assert_eq!(engine.watches().count(), 2);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     mod reload {
@@ -1263,8 +1221,6 @@ actions = [{{ exec = ["true"] }}]
                 (held, EffectScope::PerStableFile),
                 "a scope edit, events written"
             );
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// An edit of where a watch watches, or of what its tree is read under, replaces it: each
@@ -1290,8 +1246,6 @@ actions = [{{ exec = ["true"] }}]
                 assert_ne!(replaced, held, "an edit of {edit} replaces the watch");
                 held = replaced;
             }
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// Where `events` is left out, a `scope` edit moves the default mask, and so replaces the
@@ -1310,8 +1264,6 @@ actions = [{{ exec = ["true"] }}]
                 (false, ClassSet::DEFAULT_PER_FILE),
                 "the mask moved with the scope, and the watch was replaced"
             );
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// Where `max_settle` is left out, it is an hour or four `settle`, whichever is longer: a
@@ -1340,8 +1292,6 @@ actions = [{{ exec = ["true"] }}]
                 (false, Duration::from_mins(80)),
                 "past fifteen minutes the ceiling is four settle, and the watch was replaced"
             );
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// `events` written as the default their scope gives leave the watch as it was.
@@ -1354,8 +1304,6 @@ actions = [{{ exec = ["true"] }}]
 
             reload_to(&mut rig, &block("w", "/srv/w", &[r#"events = ["structure", "content"]"#]));
             assert_eq!(watch(&rig, "w").id(), held);
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A dynamic watch is replaced by an edit of its pattern, or of a scan setting its matches'
@@ -1375,8 +1323,6 @@ actions = [{{ exec = ["true"] }}]
                 assert_ne!(replaced, held, "an edit of {edit} replaces the dynamic watch");
                 held = replaced;
             }
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A block the file holds off (`enabled = false`) reaches no engine, edited or not; enabled,
@@ -1394,8 +1340,6 @@ actions = [{{ exec = ["true"] }}]
 
             reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "2s""#]));
             assert_eq!(watch(&rig, "w").settle(), Duration::from_secs(2), "it attaches as edited");
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A watch `disable` holds off is edited by no reload; `enable` attaches it as the file the
@@ -1424,8 +1368,6 @@ actions = [{{ exec = ["true"] }}]
                 (false, Duration::from_secs(2)),
                 "enable attaches it anew, as edited"
             );
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A watch `disable` holds off whose block a reload then holds off in the file is attached
@@ -1450,8 +1392,6 @@ actions = [{{ exec = ["true"] }}]
             }
             assert!(rig.driver.loader.disabled_runtime().is_empty(), "the override is let go");
             assert!(rig.driver.engine.watch("w").is_none(), "and nothing attaches");
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// An edit of what a dynamic watch runs applies in place: the watch and each match it minted
@@ -1513,8 +1453,6 @@ actions = [{{ exec = ["{exec}"] }}]
                 engine.watches().filter(|watch| minted.contains(&watch.id())).all(runs_new),
                 "and each match runs it",
             );
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A watch whose path is edited across the pattern's boundary is replaced by the other kind
@@ -1536,8 +1474,6 @@ actions = [{{ exec = ["{exec}"] }}]
                 );
                 held = w.id();
             }
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A file the daemon refuses leaves what it holds as it was: the config it last took, and
@@ -1556,8 +1492,6 @@ actions = [{{ exec = ["{exec}"] }}]
             assert!(refused.is_err(), "the reload is refused: {refused:?}");
             assert_eq!(rig.driver.loader.current_config(), &config, "the config stands");
             assert_eq!(watch(&rig, "w").id(), held, "and so does its watch");
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A watch renamed at rest is another watch: the old name leaves, its tree with it, and the
@@ -1577,8 +1511,6 @@ actions = [{{ exec = ["{exec}"] }}]
                 (false, pending("srv", "/")),
                 "the new name looks for a tree of its own"
             );
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A watch added at the seat a reload moves another watch off takes no tree of it: both look
@@ -1594,8 +1526,6 @@ actions = [{{ exec = ["{exec}"] }}]
             let now = Instant::now();
             assert_eq!(watch(&rig, "a").state(now), pending("srv", "/"), "the added watch");
             assert_eq!(watch(&rig, "z").state(now), pending("srv", "/"), "the edited one");
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// Two watches a reload trades the paths of at rest both start from the tree they find: each
@@ -1618,8 +1548,6 @@ actions = [{{ exec = ["{exec}"] }}]
                 "a takes no tree b stood on"
             );
             assert_eq!(watch(&rig, "b").state(now), pending("srv", "/"), "b looks afresh");
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// Siblings alone under their parent, both edited by one reload, each look from `/`: each
@@ -1637,8 +1565,6 @@ actions = [{{ exec = ["{exec}"] }}]
             let now = Instant::now();
             assert_eq!(watch(&rig, "a").state(now), pending("srv", "/"));
             assert_eq!(watch(&rig, "b").state(now), pending("srv", "/"));
-
-            let _ = rig.driver.begin_shutdown();
         }
 
         /// A reload of a file whose blocks moved but not changed, and a `disable` then an `enable`
@@ -1682,8 +1608,6 @@ actions = [{{ exec = ["{exec}"] }}]
                 "the stream says the toggles alone"
             );
             assert_eq!(numbers(&rig), held, "every other watch keeps its number");
-
-            let _ = rig.driver.begin_shutdown();
         }
     }
 
@@ -1722,8 +1646,6 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.loader.current_config(), &initial);
         let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
         assert_eq!(sub_before, sub_after);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Parse-fail with a successful post-fail lstat rotates `loader.config_metadata` (closes the
@@ -1899,8 +1821,6 @@ actions   = [{{ exec = ["true"] }}]
         assert_eq!(rig.driver.loader.current_config(), &initial);
         let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
         assert_eq!(sub_snapshot, sub_after);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Settle expiry whose lstat detects drift triggers `reload`, rotating config and meta.
@@ -1954,8 +1874,6 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.driver.engine.watch("a").is_some());
         assert!(rig.driver.engine.watch("b").is_some());
         assert_eq!(rig.driver.loader.current_config().watches().len(), 2);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Lstat error routes through the "treat-as-changed" branch: `reload` runs but fails to read;
@@ -2023,8 +1941,6 @@ actions   = [{{ exec = ["true"] }}]
         let last_reload =
             rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
         assert_eq!(last_reload.via, ReloadTrigger::Sighup);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Auto-reload settle expiry threads `ReloadTrigger::Auto` into `reload`.
@@ -2076,8 +1992,6 @@ actions   = [{{ exec = ["true"] }}]
         let last_reload =
             rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
         assert_eq!(last_reload.via, ReloadTrigger::Auto);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Parse-fail reload does NOT bump the counters — the early return short-circuits before
@@ -2175,8 +2089,6 @@ actions   = [{{ exec = ["true"] }}]
         let last_reload =
             rig.driver.driver_state.last_reload.expect("Startup reload populated the pair");
         assert_eq!(last_reload.via, ReloadTrigger::Startup);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================
@@ -2252,35 +2164,24 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     // ============================================================
-    // Drop-order discipline + initial-attach probe drain
+    // The drop: each read in flight cancelled
     // ============================================================
 
-    /// Drop-order test: probe armed via initial-attach, `begin_shutdown` drains it, then dropping
-    /// the rig is silent. A rig drop with an armed probe would trip `ProbeSlot::drop`'s linear-edge
-    /// tripwire (panic in every build) — the test asserts the cancel-first drain holds even when
-    /// the Profile started its life with a Seed-Verifying burst.
+    /// A driver dropped with a read in flight cancels it, and tells the prober: its engine drops
+    /// with no slot armed. The driver is dropped out of its rig, so no drop but its own runs first.
     #[test]
-    fn drop_after_begin_shutdown_is_silent_with_armed_probe() {
+    fn a_driver_dropped_with_a_read_in_flight_cancels_it() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
-        let config = config_with_one_watch(temp_dir.path());
-        let mut rig = rig_for(config, config_path);
+        let rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
+        let build = rig.driver.engine.watch("build").expect("the watch attached");
+        assert!(build.is_probing(), "the start's step sends the watch's first read");
+        let profile = build.profile();
 
-        rig.driver.run_initial_attach();
-        // The Seed burst left a probe armed on the attached Profile.
-        assert!(
-            rig.driver.engine.watch("build").expect("attached").is_probing(),
-            "Seed-Verifying probe armed at attach time",
-        );
+        let TestRig { driver, prober, .. } = rig;
+        drop(driver);
 
-        let _ = rig.driver.begin_shutdown();
-        assert!(
-            !rig.driver.engine.watch("build").expect("attached").is_probing(),
-            "begin_shutdown drained the probe"
-        );
-
-        // Drop is silent — no `ProbeSlot::drop` tripwire panic. Test passing IS the assertion.
-        drop(rig);
+        assert_eq!(prober.take_cancelled(), [profile], "the prober is told");
     }
 
     // ============================================================
@@ -2316,7 +2217,6 @@ actions   = [{{ exec = ["true"] }}]
             "its cancel reaches the prober in its place"
         );
         assert_eq!(rig.driver.engine.watch("a").map(Watch::label), Some(StateLabel::Parked));
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================
@@ -2429,8 +2329,6 @@ actions   = [{{ exec = ["true"] }}]
         assert!(
             matches!(conn.role, ConnRole::Sub { filter: Some(sub), .. } if sub == expected_sub)
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// A second `Subscribe` on a conn that already flipped to [`ConnRole::Sub`] is a precondition
@@ -2494,8 +2392,6 @@ actions   = [{{ exec = ["true"] }}]
             "the first subscription's state survives; got {:?}",
             conn.role,
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Regression sibling of [`subscribe_twice_returns_err_already_subscribed`]: when a missed window
@@ -2555,8 +2451,6 @@ actions   = [{{ exec = ["true"] }}]
             }
             ConnRole::Requests => panic!("conn unexpectedly fell back to Requests"),
         }
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// An oversize response refused against a previously-empty queue queues the structured
@@ -2647,8 +2541,6 @@ actions   = [{{ exec = ["true"] }}]
             rig.driver.ipc.conn_ref(token).is_none(),
             "flushed-then-terminated within a handful of ticks",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// An oversize response refused against a queue that already holds bytes (a normal response from
@@ -2702,8 +2594,6 @@ actions   = [{{ exec = ["true"] }}]
             rig.driver.ipc.conn_ref(token).is_none(),
             "flushed-then-terminated within a handful of ticks",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// End-to-end witness: the Missed marker carries the first dropped line's time, not the flush's.
@@ -2802,8 +2692,6 @@ actions   = [{{ exec = ["true"] }}]
             expected_at_flush,
             "marker MUST NOT carry flush-time",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// IPC `Reload` routes through the driver-side reload pipeline and records `last_reload_via =
@@ -2870,8 +2758,6 @@ actions = [{ exec = ["true"] }]
         assert_eq!(rig.driver.loader.current_config(), &config);
         assert_eq!(rig.driver.engine.watch("w").map(Watch::id), Some(held));
         assert_eq!(rig.driver.driver_state.reload_count, 0);
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Disable happy path over IPC: removes the Sub from the engine and records the runtime override.
@@ -2893,8 +2779,6 @@ actions = [{ exec = ["true"] }]
 
         assert!(rig.driver.engine.watch("build").is_none());
         assert!(rig.driver.loader.disabled_runtime().contains("build"));
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     #[test]
@@ -2970,8 +2854,6 @@ actions = [{ exec = ["true"] }]
         }
         assert!(rig.driver.loader.disabled_runtime().is_empty());
         assert_eq!(rig.driver.engine.watch(&name).map(Watch::id), Some(a));
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// A discovery **template** is an operator-declared Sub and carries the full disable/enable
@@ -3014,8 +2896,6 @@ actions = [{ exec = ["true"] }]
             matches!(logs.reaction(), WatchReaction::Mint { .. }),
             "re-attach went through the discovery lowering",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// A second `disable` of a watch is refused as already disabled, though the first detached it
@@ -3037,8 +2917,6 @@ actions = [{ exec = ["true"] }]
             ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::NotDisabled),
             other => panic!("expected Err(NotDisabled), got {other:?}"),
         }
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// Enable happy path: clears the override AND re-attaches.
@@ -3069,8 +2947,6 @@ actions = [{ exec = ["true"] }]
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         assert!(rig.driver.engine.watch("build").is_some());
         assert!(rig.driver.loader.disabled_runtime().is_empty());
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     #[test]
@@ -3135,8 +3011,6 @@ actions = [{ exec = ["true"] }]
             ResponsePayload::Err { code, .. } => assert_eq!(code, WireErrorCode::MintedSubNoOp),
             other => panic!("expected Err(MintedSubNoOp), got {other:?}"),
         }
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// `absorb` against a live static Sub acks `Ok` and arms a window on the Sub's Profile — the
@@ -3164,8 +3038,6 @@ actions = [{ exec = ["true"] }]
         );
         assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
         assert!(absorbing(&rig), "absorb verb armed a window on the Sub's Profile");
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     /// `absorb` is shutdown-gated: after a SIGINT arms `first_termination`, the verb refuses with
@@ -3198,8 +3070,6 @@ actions = [{ exec = ["true"] }]
             build.absorb_windows(Instant::now()).next().is_none(),
             "absorb refused without arming a window",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================
@@ -3310,8 +3180,6 @@ actions = [{ exec = ["true"] }]
             Some("sub_attached"),
             "second wire line is the diagnostic; got {diagnostic:?}",
         );
-
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================
@@ -3445,7 +3313,6 @@ actions = [{ exec = ["true"] }]
             matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == profile),
             "w reads its tree again: {walks:?}",
         );
-        let _ = rig.driver.begin_shutdown();
     }
 
     // ============================================================

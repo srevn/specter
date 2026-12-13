@@ -59,9 +59,9 @@
 //! - **`effect_complete_rx` Disconnected** is the load-bearing actuator-gone signal. The actuator
 //!   thread owns a [`super::WakingSink`], whose drop closes the channel BEFORE pulsing the wake edge
 //!   (the close-then-wake symmetry of the send-then-wake protocol). The Reactor's drain surfaces
-//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`]; the tick body routes through
-//!   [`super::EngineDriver::begin_shutdown`]. This is how a clean actuator exit (its `run` returned)
-//!   AND a crash (panic unwound the closure) converge on one shutdown path.
+//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`], and the tick stops there.
+//!   This is how a clean actuator exit (its `run` returned) AND a crash (panic unwound the closure)
+//!   converge on one shutdown path.
 //! - **`prober_response_rx` Disconnected** is benign — the prober pool's workers disconnect only at
 //!   pool shutdown, which happens during App teardown *after* the driver is gone. The drain absorbs
 //!   the variant silently.
@@ -89,14 +89,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// One pass through the drain order. Public for unit tests (sibling tests drive a single tick
     /// with synthetic Hub state).
     ///
-    /// When the pass resolves to shutdown (the reactor's failure, or the actuator's end at step 5b)
-    /// it runs [`Self::begin_shutdown`] before returning [`TickOutcome::Shutdown`], so the engine
-    /// is probe-drained whether the daemon ([`Self::run`]) or a test drove the tick.
+    /// [`TickOutcome::Shutdown`] where the reactor fails, or where step 5b reads the actuator's end;
+    /// the driver's drop cancels what is then in flight.
     ///
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
-    /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — the graceful
-    /// drain above is the *only* sanctioned path to a probe-free engine; catching a `step` panic
-    /// would bypass it and resume on torn-down probe state.
+    /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching one
+    /// would resume on torn-down probe state.
     #[must_use]
     pub(crate) fn tick(&mut self) -> TickOutcome {
         let now = Instant::now();
@@ -114,7 +112,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             Ok(d) => d,
             Err(error) => {
                 tracing::error!(?error, "the reactor failed; shutting down");
-                return self.begin_shutdown();
+                return TickOutcome::Shutdown;
             }
         };
         // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and
@@ -165,14 +163,13 @@ impl<W: FsWatcher> EngineDriver<W> {
         // `effect_complete_rx` observed Disconnected (the actuator thread's sink dropped, closing
         // its channel). The check sits AFTER the completion drain so any in-flight completions queued
         // ahead of the disconnect still flow through `engine.step` — losing those would orphan
-        // post-fire transitions on the way out. `begin_shutdown` is idempotent over an empty
-        // in-flight probe set; the same path covers both the clean exit (actuator finished shutdown
-        // phases naturally) and the crash exit (actuator panic). The hard-exit handshake stays
-        // installed up to and through this point because the SignalPipe lives on the Reactor lives
-        // on this driver — the second-SIGINT escalation reaches `resolve_signal`'s HardExit arm
-        // naturally.
+        // post-fire transitions on the way out. The same stop covers both the clean exit (actuator
+        // finished shutdown phases naturally) and the crash exit (actuator panic). The hard-exit
+        // handshake stays installed up to and through this point because the SignalPipe lives on
+        // the Reactor lives on this driver — the second-SIGINT escalation reaches `resolve_signal`'s
+        // HardExit arm naturally.
         if drained.actuator_gone {
-            return self.begin_shutdown();
+            return TickOutcome::Shutdown;
         }
 
         // 6. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
