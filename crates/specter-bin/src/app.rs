@@ -95,9 +95,9 @@ pub(crate) fn run(args: DaemonArgs) -> ExitCode {
 fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // Destructure at the function head — every field is consumed by the lifecycle below: `config`
     // moves into the driver constructor; `log_path` moves into `CliLogOverrides`; `socket` is
-    // borrowed by `resolve::resolve` (`as_deref`) at step 7; `log_level`, `log_destination`,
-    // `concurrency`, `probe_concurrency`, and `no_config_watch` are `Copy`. The bare bindings avoid
-    // any `args.<field>.clone()` at the driver-constructor and merge_cli sites — the driver consumes
+    // borrowed by `resolve::resolve` (`as_deref`); `log_level`, `log_destination`, `concurrency`,
+    // `probe_concurrency`, and `no_config_watch` are `Copy`. The bare bindings avoid any
+    // `args.<field>.clone()` at the driver-constructor and merge_cli sites — the driver consumes
     // `config` directly and the boot-time TOCTOU lstat reads back through
     // [`EngineDriver::config_path`].
     let DaemonArgs {
@@ -111,25 +111,25 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         no_config_watch,
     } = args;
 
-    // 1. Register signal handlers BEFORE any other production action. `SignalPipe::new` installs
-    //    `sa_sigaction` for HANDLED_SIGNALS synchronously on construction; any signal arriving in
-    //    the rest of init is captured by the signal-pipeline's internal pipe and surfaces on the
-    //    first reactor tick's `TOKEN_SIGNAL` drain. `eprintln!` (not `tracing::error!`): the
-    //    subscriber isn't installed yet.
+    // Register signal handlers BEFORE any other production action. `SignalPipe::new` installs
+    // `sa_sigaction` for HANDLED_SIGNALS synchronously on construction; any signal arriving in the
+    // rest of init is captured by the signal-pipeline's internal pipe and surfaces on the first
+    // reactor tick's `TOKEN_SIGNAL` drain. `eprintln!` (not `tracing::error!`): the subscriber isn't
+    // installed yet.
     let signals = signals::register_signal_handlers()
         .map_err(|error| eprintln!("specter: signal-hook init failed: {error}"))?;
 
-    // 2. Load config (fail-fast, before the log). `from_path_with_metadata` captures `FileMetadata`
-    //    atomically with the bytes via a single `File` handle — closing the startup TOCTOU between
-    //    the content read and a separate path-level lstat. The captured value seeds
-    //    `loader.config_metadata` and is consulted by the auto-reload settle filter to decide whether
-    //    a watcher pulse reflects substantive change.
+    // Load config (fail-fast, before the log). `from_path_with_metadata` captures `FileMetadata`
+    // atomically with the bytes via a single `File` handle — closing the startup TOCTOU between the
+    // content read and a separate path-level lstat. The captured value seeds `loader.config_metadata`
+    // and is consulted by the auto-reload settle filter to decide whether a watcher pulse reflects
+    // substantive change.
     let (initial_config, initial_metadata) = Config::from_path_with_metadata(&config)
         .map_err(|error| eprintln!("specter: config load failed:\n{error}"))?;
 
-    // 3. The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
-    //    `ValidationIssue` (not wrapped in `ConfigError::Validate`): the issue's own `Display`
-    //    carries the field + detail + kind, so we forward it verbatim.
+    // The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
+    // `ValidationIssue` (not wrapped in `ConfigError::Validate`): the issue's own `Display` carries
+    // the field + detail + kind, so we forward it verbatim.
     let log_config = initial_config
         .log
         .clone()
@@ -151,14 +151,14 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         config = %config.display(),
         "specter starting"
     );
-    // 4. What the operator asked, as the daemon takes it at the start: the file's config, its log
-    //    as applied, and the lstat taken with its bytes.
+    // What the operator asked, as the daemon takes it at the start: the file's config, its log as
+    // applied, and the lstat taken with its bytes.
     let loader = Loader::new(initial_config, log_config, initial_metadata);
 
-    // 5. Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
-    //    registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
-    //    to what the rest of the daemon leaves of the open-file limit: what it holds at rest, a
-    //    walk's a prober worker, a spawn's and the clients'.
+    // Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
+    // registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
+    // to what the rest of the daemon leaves of the open-file limit: what it holds at rest, a walk's
+    // a prober worker, a spawn's and the clients'.
     let probe_concurrency = probe_concurrency.unwrap_or_else(specter_sensor::default_concurrency);
     let reserve = DESCRIPTORS_AT_REST
         + probe_concurrency.get() * specter_sensor::WALK_DESCRIPTORS
@@ -184,9 +184,9 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         None => {}
     }
 
-    // 6. Auto-reload — config-watcher init (default-on; opt-out via `--no-config-watch` /
-    //    `SPECTER_NO_CONFIG_WATCH`). A spawn failure under `--no-config-watch` keeps `None` (no
-    //    auto-reload); a spawn failure with auto-reload on logs and degrades to SIGHUP-only.
+    // Auto-reload — config-watcher init (default-on; opt-out via `--no-config-watch` /
+    // `SPECTER_NO_CONFIG_WATCH`). A spawn failure under `--no-config-watch` keeps `None` (no
+    // auto-reload); a spawn failure with auto-reload on logs and degrades to SIGHUP-only.
     let config_watcher = if no_config_watch {
         tracing::info!("auto-reload disabled via --no-config-watch");
         None
@@ -200,17 +200,16 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         }
     };
 
-    // 7. Operator IPC socket — resolve the path policy into the single committed bind path, pre-check
-    //    its parent directory, recover from a stale prior socket, then bind via atomic-rename + chmod
-    //    0600 BEFORE Hub construction (the Hub takes ownership of the listener fd). `resolve` reads
-    //    `--socket`, then `$SPECTER_SOCK`, then the per-platform convention through one env
-    //    touchpoint (`resolve::env_os`); its committed path is exactly the head of a client's probe
-    //    cascade, so daemon and client rendezvous by construction. `precheck_bind_parent` runs first
-    //    so a missing runtime dir (a system unit without its `RuntimeDirectory`, a bare container)
-    //    fails with source-tagged, actionable advice rather than a raw bind `ENOENT`. The
-    //    `unlink_guard` armed here unlinks the socket on graceful shutdown (via explicit `unlink_now`
-    //    after the driver drops) and on panic (Drop runs unconditionally), so the next boot never
-    //    trips over our residue.
+    // Operator IPC socket — resolve the path policy into the single committed bind path, pre-check
+    // its parent directory, recover from a stale prior socket, then bind via atomic-rename + chmod
+    // 0600 BEFORE Hub construction (the Hub takes ownership of the listener fd). `resolve` reads
+    // `--socket`, then `$SPECTER_SOCK`, then the per-platform convention through one env touchpoint
+    // (`resolve::env_os`); its committed path is exactly the head of a client's probe cascade, so
+    // daemon and client rendezvous by construction. `precheck_bind_parent` runs first so a missing
+    // runtime dir (a system unit without its `RuntimeDirectory`, a bare container) fails with
+    // source-tagged, actionable advice rather than a raw bind `ENOENT`. The `unlink_guard` armed
+    // here unlinks the socket on graceful shutdown (via explicit `unlink_now` after the driver drops)
+    // and on panic (Drop runs unconditionally), so the next boot never trips over our residue.
     let bind = resolve::resolve(socket.as_deref(), resolve::env_os)
         .map_err(|error| {
             tracing::error!(%error, "ipc socket path unresolvable; daemon refusing to start");
@@ -239,27 +238,27 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // `SocketSource` is a startup-log detail, not state the running daemon carries.
     let socket_path = bind.path;
 
-    // 8. Channel allocation. Two wake'd channels for the prober pool and the actuator's completion
-    //    stream; one bundle-pair for the actuator's effects + shutdown legs.
+    // Channel allocation. Two wake'd channels for the prober pool and the actuator's completion
+    // stream; one bundle-pair for the actuator's effects + shutdown legs.
     //
-    //    The wake'd channels are `unbounded` because the wake edge is the back-pressure surface — a
-    //    bounded channel would require a `try_send` arm in the sinks, which adds a drop path nothing
-    //    recovers: a dropped `ProbeResponse` would leak a probe correlation, and a dropped completion
-    //    would leave its run awaited for good.
+    // The wake'd channels are `unbounded` because the wake edge is the back-pressure surface — a
+    // bounded channel would require a `try_send` arm in the sinks, which adds a drop path nothing
+    // recovers: a dropped `ProbeResponse` would leak a probe correlation, and a dropped completion
+    // would leave its run awaited for good.
     let (actuator_io, actuator_wiring) = ActuatorIO::pair();
     let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
     let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
 
-    // 9. Build the Reactor first. It mints the Poll, registers every static fd source (watcher,
-    //    config-watcher, signal pipe), and anchors the canonical [`WakeHandle`] as the `waker` field
-    //    — downstream consumers receive clones through [`Reactor::wake_handle`]. Every static Source
-    //    is registered against the Reactor's [`mio::Poll`] before this call returns — a signal
-    //    arriving during the rest of init will fire the reactor's `TOKEN_SIGNAL` on the first poll.
+    // Build the Reactor first. It mints the Poll, registers every static fd source (watcher,
+    // config-watcher, signal pipe), and anchors the canonical [`WakeHandle`] as the `waker` field —
+    // downstream consumers receive clones through [`Reactor::wake_handle`]. Every static Source is
+    // registered against the Reactor's [`mio::Poll`] before this call returns — a signal arriving
+    // during the rest of init will fire the reactor's `TOKEN_SIGNAL` on the first poll.
     let reactor =
         Reactor::new(watcher, config_watcher, signals, prober_response_rx, effect_complete_rx)
             .map_err(|error| tracing::error!(?error, "Reactor construction failed"))?;
 
-    // 9a. Mint the [`mio::Registry::try_clone()`] handle for the [`Hub`]. Fallible: the only failure
+    // Mint the [`mio::Registry::try_clone()`] handle for the [`Hub`]. Fallible: the only failure
     // surface is kernel pressure (selector clone OOM); the call is structurally a `try_clone` syscall
     // against the Reactor's selector. Surfaced as a distinct error message (not folded under "Reactor
     // construction failed") so operators see exactly which step of startup the kernel refused.
@@ -267,26 +266,26 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         .registry_clone()
         .map_err(|error| tracing::error!(?error, "Registry clone for Hub failed"))?;
 
-    // 9b. Build the Hub with the Registry clone. The listener registers against the same underlying
+    // Build the Hub with the Registry clone. The listener registers against the same underlying
     // selector as the Reactor's Poll; the per-conn map starts empty and grows through
     // [`Hub::drain_accept`] as clients connect.
     let ipc = Hub::new(listener, registry)
         .map_err(|error| tracing::error!(?error, "Hub construction failed"))?;
 
-    // 10. The two sinks, each over a clone of the Reactor's one [`WakeHandle`]: mio allows a Poll
-    //     one Waker, and the Reactor's own handle keeps it alive as long as the Poll ([`Reactor`]'s
-    //     module rustdoc, "Lifetime anchoring").
+    // The two sinks, each over a clone of the Reactor's one [`WakeHandle`]: mio allows a Poll one
+    // Waker, and the Reactor's own handle keeps it alive as long as the Poll ([`Reactor`]'s module
+    // rustdoc, "Lifetime anchoring").
     let prober_sink = WakingSink::new(prober_response_tx, reactor.wake_handle());
     let effect_sink = WakingSink::new(effect_complete_tx, reactor.wake_handle());
 
-    // 11. Spawn the prober pool, whose workers share its sink: each probe response wakes the Reactor.
+    // Spawn the prober pool, whose workers share its sink: each probe response wakes the Reactor.
     let prober = Arc::new(
         WorkerProber::new(prober_sink, probe_concurrency)
             .map_err(|error| tracing::error!(?error, "prober init failed"))?,
     );
 
-    // 12. Spawn the actuator thread, which owns its sink: each completion wakes the Reactor, and so
-    //     does the sink's drop as the thread ends.
+    // Spawn the actuator thread, which owns its sink: each completion wakes the Reactor, and so does
+    // the sink's drop as the thread ends.
     let actuator_concurrency = concurrency.unwrap_or_else(specter_actuator::default_concurrency);
     let actuator_handle = spawn_actuator_thread(
         actuator_concurrency,
@@ -296,9 +295,9 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     )
     .map_err(|error| tracing::error!(?error, "failed to spawn actuator thread"))?;
 
-    // 13. Engine driver — main thread. `config` and `log_path` move into the driver here; subsequent
-    //     reads of the config path (the boot-time TOCTOU lstat at step #15) go through
-    //     [`EngineDriver::config_path`].
+    // Engine driver — main thread. `config` and `log_path` move into the driver here; subsequent
+    // reads of the config path (the boot-time TOCTOU lstat below) go through
+    // [`EngineDriver::config_path`].
     let cli_log_overrides =
         CliLogOverrides { level: log_level, destination: log_destination, path: log_path };
     let mut driver = EngineDriver::new(
@@ -314,18 +313,18 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         reactor,
     );
 
-    // 14. The watches the boot's config wants, handed to the engine.
+    // The watches the boot's config wants, handed to the engine.
     driver.run_initial_attach();
 
-    // 15. Startup-TOCTOU close — the config can change between the initial `from_path_with_metadata`
-    //     capture (step 2) and the config-watcher's registration (the `Reactor::new` return). A
-    //     single `lstat` here catches the drift; on inequality the driver runs `reload(Startup)`
-    //     directly. Attribution via [`ReloadTrigger::Startup`] so operators see "boot-time drift
-    //     caught and applied" in `status.last_reload_via`.
+    // Startup-TOCTOU close — the config can change between the initial `from_path_with_metadata`
+    // capture and the config-watcher's registration (the `Reactor::new` return). A single `lstat`
+    // here catches the drift; on inequality the driver runs `reload(Startup)` directly. Attribution
+    // via [`ReloadTrigger::Startup`] so operators see "boot-time drift caught and applied" in
+    // `status.last_reload_via`.
     //
-    //     The lstat-Err branch is "no drift": a missing config at startup is unusual but recovers
-    //     via the auto-reload settle pipeline on the next config-watcher pulse. A refused file is
-    //     said by the log alone.
+    // The lstat-Err branch is "no drift": a missing config at startup is unusual but recovers via
+    // the auto-reload settle pipeline on the next config-watcher pulse. A refused file is said by
+    // the log alone.
     if let Ok(post_metadata) = FileMetadata::from_path(driver.config_path())
         && post_metadata != initial_metadata
     {
@@ -333,22 +332,22 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         let _ = driver.reload(ReloadTrigger::Startup, Instant::now());
     }
 
-    // 16. Run, until a tick stops ([`EngineDriver::run`]). A hard exit leaves from inside it, and
-    //     nothing below runs.
+    // Run, until a tick stops ([`EngineDriver::run`]). A hard exit leaves from inside it, and nothing
+    // below runs.
     driver.run();
     tracing::info!("engine driver exited");
 
-    // 17. Shutdown sequence. `drop(driver)` cancels the reads in flight, telling the prober of each,
-    //     then drops the driver's fields in order: `actuator_io` → `ipc` (Hub's Drop deregisters
-    //     listener + conns from the still-live Poll selector) → `reactor` (deregisters watcher /
-    //     config-watcher / signal pipe; closes the Poll). Where the actuator's end stopped the loop,
-    //     its thread has exited; where the reactor failed, the close of `effects_tx` starts the
-    //     actuator's stop, which the join below waits out. The waker drop decrements the `Arc<Waker>`
-    //     refcount; the prober's sink still holds its clone, but it's inert once Poll is gone (mio's
-    //     `wake()` returns Err on a destroyed Poll, which the sink ignores).
+    // Shutdown sequence. `drop(driver)` cancels the reads in flight, telling the prober of each,
+    // then drops the driver's fields in order: `actuator_io` → `ipc` (Hub's Drop deregisters
+    // listener + conns from the still-live Poll selector) → `reactor` (deregisters watcher /
+    // config-watcher / signal pipe; closes the Poll). Where the actuator's end stopped the loop,
+    // its thread has exited; where the reactor failed, the close of `effects_tx` starts the
+    // actuator's stop, which the join below waits out. The waker drop decrements the `Arc<Waker>`
+    // refcount; the prober's sink still holds its clone, but it's inert once Poll is gone (mio's
+    // `wake()` returns Err on a destroyed Poll, which the sink ignores).
     //
-    //     The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released, leaving only
-    //     this scope's `prober` Arc; the `try_unwrap` below succeeds.
+    // The Arc refcount on the `Arc<dyn Prober>` clone the driver held is released, leaving only this
+    // scope's `prober` Arc; the `try_unwrap` below succeeds.
     drop(driver);
 
     // Unlink the bound socket path. Safe to do now: the listener fd closed when the Hub dropped (as
