@@ -121,9 +121,9 @@ fn all_defaults_fixture_applies_documented_defaults() {
     assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
 }
 
-/// `enabled` is typed as `Option<bool>` in `RawWatch`; toml's standard type-check rejects non-bool
-/// values at parse time, so the most common typo (quoting the bool by reflex) surfaces as a parse
-/// error rather than a validation issue.
+/// `enabled` is a `bool` in `RawWatch`; toml's standard type-check rejects non-bool values at parse
+/// time, so the most common typo (quoting the bool by reflex) surfaces as a parse error rather than
+/// a validation issue.
 #[test]
 fn enabled_string_value_yields_parse_error() {
     let toml = "[[watch]]\nname = \"a\"\npath = \"/\"\n\

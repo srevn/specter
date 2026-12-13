@@ -329,9 +329,8 @@ fn validate_log(raw: &RawLogConfig) -> Result<LogConfig, Vec<ValidationIssue>> {
 /// reserved for the engine's minted `<template_name>@<matched_path>` shape). Single-issue by
 /// construction — at most one failure mode per call.
 ///
-/// Both static and dynamic validators call this so the rule lives in one place. Duplicate-name
-/// detection is handled at the outer dispatch loop (it spans both kinds and so cannot be a per-watch
-/// helper concern).
+/// One rule for every watch's name, whatever its path's kind. A name repeated across blocks is
+/// `validate`'s to refuse: it spans them.
 fn validate_name(watch_index: usize, raw_name: &str) -> Result<(), ValidationIssue> {
     if raw_name.is_empty() {
         return Err(ValidationIssue::new(
@@ -1886,8 +1885,8 @@ mod tests {
         assert_eq!(kinds, vec![("a", false), ("b", true), ("c", false), ("d", true)]);
     }
 
-    /// Cross-kind duplicate name still rejected — the duplicate-name check runs at the dispatch loop
-    /// so both lists are scanned.
+    /// A name repeated across the two kinds is refused: the check runs over every block, whatever
+    /// its path's kind.
     #[test]
     fn duplicate_name_across_static_and_dynamic_rejected() {
         let toml = "\

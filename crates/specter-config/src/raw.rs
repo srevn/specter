@@ -1,3 +1,6 @@
+//! The config file's tables as serde reads them: each key as written, a duration parsed and an
+//! unknown key refused, before validation checks a field.
+
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -38,8 +41,7 @@ pub(crate) struct RawWatch {
     /// Walk descendants of the anchor recursively. Default `true` — the recursive case is the
     /// dominant operator intent (a watch on `/srv/build` almost always wants files anywhere
     /// underneath). `false` confines the watch to the anchor's immediate children. A plain `bool`
-    /// suffices: "absent" and "explicit `false`" carry no distinction, so the `default_true` default
-    /// covers both.
+    /// suffices: an absent key says what `true` says.
     #[serde(default = "default_true")]
     pub recursive: bool,
     pub pattern: Option<String>,

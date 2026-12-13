@@ -185,9 +185,8 @@ fn disabled_entry_does_not_waive_validation() {
     assert_kinds(toml, &[IssueKind::NonAbsolute]);
 }
 
-/// Duplicate-name detection spans enabled + disabled entries: two watches with the same `name` (one
-/// enabled, one disabled) would conflict at the bin's `name → SubId` map on flip, so preventing the
-/// ambiguity at load time is the desired behavior.
+/// Duplicate-name detection spans the blocks the file enables and those it holds off, so no name is
+/// both a watch the file enables and one it holds off.
 #[test]
 fn duplicate_name_across_enabled_and_disabled_rejected() {
     let toml = format!(
