@@ -221,6 +221,27 @@ fn pending_path_event_at_prefix_emits_fresh_probe() {
     assert!(harness.watch("watch").is_probing(), "the change at its prefix looks again");
 }
 
+/// Descents that wait at one prefix for one name share its watch, and a change there sends each of
+/// them looking, a look each.
+#[test]
+fn a_change_at_a_prefix_sends_each_descent_waiting_there_looking() {
+    let mut harness = Harness::new(["/w/"]);
+    for name in ["a", "b", "c"] {
+        harness.attach(request(name, &format!("/w/x/{name}"), NO_EVENTS));
+        assert!(!harness.watch(name).is_probing(), "{name} waits");
+    }
+    assert_eq!(harness.watcher().asks(), ["/", "/w"], "each asked for once");
+
+    harness.disk_mut().create("/w/other");
+    harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    let waiting = WatchState::Pending { awaits: "x".into(), under: path("/w"), unwatchable: None };
+    for name in ["a", "b", "c"] {
+        assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
+        assert!(harness.watch(name).is_probing(), "{name} looks");
+    }
+}
+
 /// One change at a directory reaches every watch waiting at it in one step: the descent waiting under
 /// it looks again, the watch parked to resume at it looks for its anchor, and a watch of another
 /// tree stays at rest.
@@ -368,6 +389,40 @@ fn an_attach_at_or_through_a_listed_symlink_descends_from_its_parent() {
             WatchState::Pending { awaits: "l".into(), under: path("/w"), unwatchable: said };
         assert_eq!(harness.watch(anchor).state(harness.now()), waiting, "{anchor}");
     }
+}
+
+/// A regular file another watch lists is a prefix: an attach through one descends from the file,
+/// and asks a watch there where the listing, hearing structure alone, holds none. Its look finds
+/// nothing below the file: the descent climbs to the listing's directory, said, lets the file's watch
+/// go, and waits for the file's name.
+#[test]
+fn an_attach_through_a_listed_file_descends_from_the_file_and_rewinds() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("w", "/w", ClassSet::STRUCTURE));
+    harness.read("w");
+    let asked = harness.watcher().asks().len();
+
+    harness.want(request("x", "/w/f/y", NO_EVENTS));
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/f"], "a watch asked at the file");
+    let on_the_file =
+        WatchState::Pending { awaits: "y".into(), under: path("/w/f"), unwatchable: None };
+    assert_eq!(harness.watch("x").state(harness.now()), on_the_file);
+
+    let climbed = harness.read("x");
+    assert!(
+        climbed
+            .diagnostics
+            .iter()
+            .any(|line| matches!(line, Diagnostic::PendingPathProbeVanished { .. })),
+        "the climb is said: {:?}",
+        climbed.diagnostics,
+    );
+    harness.read("x");
+
+    let waiting = WatchState::Pending { awaits: "f".into(), under: path("/w"), unwatchable: None };
+    assert_eq!(harness.watch("x").state(harness.now()), waiting);
+    assert!(!harness.watch("x").is_probing(), "until the directory's next change");
+    assert_eq!(harness.watcher().watched("/w/f"), None, "the file's watch let go");
 }
 
 /// The removal of a waiting descent's prefix, heard there, rewinds it in that step, as its look's

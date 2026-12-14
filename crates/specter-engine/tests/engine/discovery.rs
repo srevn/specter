@@ -1351,6 +1351,37 @@ fn recovery_cascade_rewinds_through_parent_to_fs_root() {
     assert_eq!(harness.watch("disc@/a/b/c/x").id(), match_watch, "the same watch");
 }
 
+/// A pattern's prefix removed with its matches, the prefix's departure heard last: each match's loss
+/// sends its descent looking in the prefix, and the prefix's departure has each of those climb to
+/// the directory above, said, where the dynamic watch's loss looks too, a look each.
+#[test]
+fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above() {
+    let mut harness = Harness::new(["/p/w/a/", "/p/w/b/", "/p/w/c/"]);
+    harness.attach(discovery_request("disc", "/p/w/*"));
+    harness.read("disc");
+    let matches = ["disc@/p/w/a", "disc@/p/w/b", "disc@/p/w/c"];
+    for name in matches {
+        harness.read(name);
+    }
+
+    harness.disk_mut().remove("/p/w");
+    for gone in ["/p/w/a", "/p/w/b", "/p/w/c"] {
+        harness.inject(gone, FsEvent::Gone(Departure::Removed));
+    }
+    let lost = harness.inject("/p/w", FsEvent::Gone(Departure::Removed));
+
+    let said = lost
+        .diagnostics
+        .iter()
+        .filter(|line| matches!(line, Diagnostic::PendingPathProbeVanished { .. }));
+    assert_eq!(said.count(), 3, "a match's climb a line: {:?}", lost.diagnostics);
+    let looking = WatchState::Pending { awaits: "w".into(), under: path("/p"), unwatchable: None };
+    for name in std::iter::once("disc").chain(matches) {
+        assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
+        assert!(harness.watch(name).is_probing(), "{name} looks");
+    }
+}
+
 /// Loss and recovery, three times over, leave the kernel holding what one leaves it holding, each
 /// watch registered as before: no recovery leaks a watch or lets one go twice. The match's watch
 /// recovers through its own descent each time.
