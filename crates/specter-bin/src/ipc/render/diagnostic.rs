@@ -155,11 +155,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "profile", profile)?;
             field(out, styler, "resource", resource)
         }
-        Diagnostic::PendingPathProbeVanished { profile, prefix } => {
-            field(out, styler, "profile", profile)?;
-            field(out, styler, "prefix", prefix)
-        }
-        Diagnostic::PendingPathProbeFailed { profile, prefix, failure } => {
+        Diagnostic::PendingPathLookFailed { profile, prefix, failure } => {
             field(out, styler, "profile", profile)?;
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "failure", probe_failure_token(*failure))
@@ -175,16 +171,10 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "segment", segment)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::PendingPathRetriesExhausted { profile, prefix, retries, errno } => {
-            field(out, styler, "profile", profile)?;
-            field(out, styler, "prefix", prefix)?;
-            field(out, styler, "retries", retries)?;
-            field(out, styler, "errno", errno)
-        }
-        Diagnostic::PendingPathMaterialized { profile, anchor, entry, witness } => {
+        Diagnostic::PendingPathMaterialized { profile, anchor, was, witness } => {
             field(out, styler, "profile", profile)?;
             field(out, styler, "anchor", anchor)?;
-            field(out, styler, "entry", entry)?;
+            field(out, styler, "was", was)?;
             field(out, styler, "witness", witness)
         }
         Diagnostic::ReapPendingCancelled { profile }

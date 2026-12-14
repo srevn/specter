@@ -8,7 +8,7 @@ use specter_core::ClassSet;
 fn a_file_created_whole() {
     watch(DEFAULT).at(1000, Op::write("w/new.txt", 11)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {new.txt=11} diff c:[new.txt]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -25,7 +25,7 @@ fn an_atomic_save() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {target.txt=16} diff c:[target.txt] d:[target.txt]
             2304 idle
             end: idle; view = disk; reference = disk
@@ -43,7 +43,7 @@ fn an_archive_unpacked_progressively() {
     });
     watch(DEFAULT).at(1000, Op::mkdir("w/pkg")).each(1015, 15, entries).run().pins(
         "
-        4 idle
+        2 idle
         6960 #1 held {pkg/{d00..d29/{f00..f09=100}}} diff c:[pkg,\
         pkg/d00,pkg/d00/f00..pkg/d00/f09,pkg/d01,pkg/d01/f00..pkg/d01/f09,\
         pkg/d02,pkg/d02/f00..pkg/d02/f09,pkg/d03,pkg/d03/f00..pkg/d03/f09,\
@@ -76,7 +76,7 @@ fn three_thousand_files_into_one_directory() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5616 #1 held {flat/{f0000..f2999=1}} diff c:[flat/f0000..flat/f2999]
             5916 idle
             end: idle; view = disk; reference = disk
@@ -94,7 +94,7 @@ fn a_storm_on_watched_files() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             3952 #1 held {s00.log..s49.log=40} diff m:[s00.log..s49.log]
             4252 idle
             end: idle; view = disk; reference = disk
@@ -115,7 +115,7 @@ fn a_file_whose_watch_was_refused_written_for_three_seconds() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5308 #1 held {sub/{wo.log=16} top.txt=2} diff m:[sub/wo.log,top.txt]
             5610 idle
             end: idle; view = disk; reference = disk
@@ -132,7 +132,7 @@ fn a_created_file_whose_watch_is_refused() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5010 #1 held {ro=16} diff c:[ro]
             5312 idle
             end: idle; view = disk; reference = disk
@@ -150,7 +150,7 @@ fn a_temporary_renamed_over_a_watched_file_then_written() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             3702 #1 held {t=9} diff c:[t] d:[t]
             4002 idle
             end: idle; view = disk; reference = disk
@@ -170,7 +170,7 @@ fn written_between_the_read_and_the_watch(events: ClassSet) -> Scenario {
 fn a_write_between_the_walks_read_and_the_watch() {
     written_between_the_read_and_the_watch(DEFAULT).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {new.bin=2} diff c:[new.bin]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -182,7 +182,7 @@ fn a_write_between_the_walks_read_and_the_watch() {
 fn a_write_between_the_walks_read_and_the_watch_structure_only() {
     written_between_the_read_and_the_watch(STRUCTURE).run().pins(
         "
-        4 idle
+        2 idle
         3006 #1 held {new.bin=2} diff c:[new.bin]
         3308 idle
         end: idle; view = disk; reference = disk
@@ -200,8 +200,8 @@ fn a_write_between_a_cold_seeds_read_and_the_watch() {
         .run()
         .pins(
             "
-            1006 #1 held {f=2} diff m:[f]
-            1306 idle
+            1004 #1 held {f=2} diff m:[f]
+            1304 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -218,7 +218,7 @@ fn a_second_entry_inside_the_first_window() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2046 #1 held {a=1 x=1 y=1} diff c:[x,y]
             2346 idle
             end: idle; view = disk; reference = disk
@@ -231,7 +231,7 @@ fn a_second_entry_inside_the_first_window() {
 fn a_truncation_alone() {
     watch(DEFAULT).with(Op::write("w/a.txt", 13)).at(1000, Op::truncate("w/a.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2002 #1 held {a.txt=0} diff m:[a.txt]
         2302 idle
         end: idle; view = disk; reference = disk
@@ -253,7 +253,7 @@ fn moved_across_directories(scenario: Scenario) -> Scenario {
 fn a_move_across_directories_content_only() {
     moved_across_directories(watch(ClassSet::CONTENT)).run().pins(
         "
-        4 idle
+        2 idle
         3004 #1 held {s1/{} s2/{a=1}} diff r:[s1/a>s2/a]
         3306 idle
         4902 #2 held {s1/{} s2/{a=4}} diff m:[s2/a]
@@ -268,7 +268,7 @@ fn a_move_across_directories_content_only() {
 fn a_move_across_directories_per_file() {
     moved_across_directories(on(Watch::at("w").per_file())).run().pins(
         "
-        4 idle
+        2 idle
         2002 #1 held {s1/{} s2/{a=1}} per-file[s2/a]
         2302 idle
         4902 #2 held {s1/{} s2/{a=4}} per-file[s2/a]
@@ -304,7 +304,7 @@ fn after_a_run(mask: Mask, op: Op) -> Scenario {
 fn a_touch_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::touch("w/f.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
@@ -318,7 +318,7 @@ fn a_touch_of_a_watched_file_under_content() {
 fn a_touch_of_a_watched_file_under_metadata() {
     after_a_run(Mask::Metadata, Op::touch("w/f.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2306 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
@@ -332,7 +332,7 @@ fn a_touch_of_a_watched_file_under_metadata() {
 fn a_touch_of_a_watched_file_under_content_and_metadata() {
     after_a_run(Mask::Both, Op::touch("w/f.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
@@ -346,7 +346,7 @@ fn a_touch_of_a_watched_file_under_content_and_metadata() {
 fn a_chmod_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::chmod("w/f.txt", 0o600)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -358,7 +358,7 @@ fn a_chmod_of_a_watched_file_under_content() {
 fn a_chmod_of_a_watched_file_under_metadata() {
     after_a_run(Mask::Metadata, Op::chmod("w/f.txt", 0o600)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2306 idle
         7002 idle
@@ -371,7 +371,7 @@ fn a_chmod_of_a_watched_file_under_metadata() {
 fn a_chmod_of_a_watched_file_under_content_and_metadata() {
     after_a_run(Mask::Both, Op::chmod("w/f.txt", 0o600)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         7002 idle
@@ -384,7 +384,7 @@ fn a_chmod_of_a_watched_file_under_content_and_metadata() {
 fn a_mapping_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::map_read("w/f.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -396,7 +396,7 @@ fn a_mapping_of_a_watched_file_under_content() {
 fn a_mapping_of_a_watched_file_under_metadata() {
     after_a_run(Mask::Metadata, Op::map_read("w/f.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2306 idle
         end: idle; view = disk; reference = disk
@@ -408,7 +408,7 @@ fn a_mapping_of_a_watched_file_under_metadata() {
 fn a_mapping_of_a_watched_file_under_content_and_metadata() {
     after_a_run(Mask::Both, Op::map_read("w/f.txt")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -421,7 +421,7 @@ fn a_mapping_of_a_watched_file_under_content_and_metadata() {
 fn a_write_through_a_mapping_of_a_watched_file_under_content() {
     after_a_run(Mask::Content, Op::map_write("w/f.txt")).run().pins(per_volume(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         7002 #2 held {f.txt=4 prime.txt=1} diff m:[f.txt]
@@ -429,7 +429,7 @@ fn a_write_through_a_mapping_of_a_watched_file_under_content() {
         end: idle; view = disk; reference = disk
         ",
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2304 idle
         end: idle; disk {f.txt=4 prime.txt=1}; view ~ disk; reference ~ disk
@@ -447,7 +447,7 @@ fn a_second_link_made_and_removed() {
         .until(12_000)
         .run();
     let pin = [
-        "4 idle",
+        "2 idle",
         "2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]",
         "2304 idle",
         "7004 #2 held {f.txt=4 f2=4 prime.txt=1} diff c:[f2]",
@@ -473,7 +473,7 @@ fn a_second_link_of_a_watched_file_made_and_removed() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2002 #1 held file=5 diff m:[.]
             2302 idle
             end: idle; view = disk; reference = disk
@@ -485,7 +485,7 @@ fn a_second_link_of_a_watched_file_made_and_removed() {
 fn a_chmod_of_the_watched_directory_under_metadata() {
     after_a_run(Mask::Metadata, Op::chmod("w", 0o700)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f.txt=4 prime.txt=1} diff c:[prime.txt]
         2306 idle
         end: idle; view = disk; reference = disk
@@ -514,7 +514,7 @@ fn rotated(watches: impl IntoIterator<Item = Watch>) -> Scenario {
 fn a_rotated_log_under_one_watch() {
     rotated([Watch::at("w").settle(500)]).run().pins(
         "
-        4 idle
+        2 idle
         1502 #1 held {app.log=11} diff m:[app.log]
         1802 idle
         4004 #2 held {app.log=3 app.log.1=11} diff c:[app.log] r:[app.log>app.log.1]
@@ -532,8 +532,8 @@ fn a_rotated_log_under_two_watches_of_two_masks() {
         .run()
         .pins(
             "
-            4 per idle
-            4 w idle
+            2 per idle
+            2 w idle
             1502 per #1 held {app.log=11} per-file[app.log]
             1502 w #1 held {app.log=11} diff m:[app.log]
             1802 per idle
@@ -561,8 +561,8 @@ fn a_rotated_log_under_two_watches_of_one_mask() {
     .run()
     .pins(
         "
-        4 w idle
-        4 w2 idle
+        2 w idle
+        2 w2 idle
         1502 w #1 held {app.log=11} diff m:[app.log]
         1502 w2 #1 held {app.log=11} diff m:[app.log]
         1802 w idle
@@ -595,7 +595,7 @@ fn renamed_while_written(scenario: Scenario) -> Scenario {
 fn a_renamed_log_whose_writer_goes_on() {
     renamed_while_written(watch(DEFAULT)).run().pins(
         "
-        4 idle
+        2 idle
         4002 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
         4302 idle
         end: idle; view = disk; reference = disk
@@ -609,8 +609,8 @@ fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
         .run()
         .pins(
             "
-            4 w idle
-            4 w2 idle
+            2 w idle
+            2 w2 idle
             4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4002 w2 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4302 w idle
@@ -633,7 +633,7 @@ fn a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it() {
         .run()
         .pins(
             "
-            4 w idle
+            2 w idle
             4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4002 late #1 held {app.log.1=11} diff r:[app.log>app.log.1]
             4302 w idle
@@ -659,7 +659,7 @@ fn renamed_away_and_back(scenario: Scenario) -> Scenario {
 fn a_watched_file_renamed_away_and_back() {
     renamed_away_and_back(watch(DEFAULT)).run().pins(
         "
-        4 idle
+        2 idle
         2502 idle
         6002 #1 held {f=2} diff m:[f]
         6302 idle
@@ -672,7 +672,7 @@ fn a_watched_file_renamed_away_and_back() {
 fn a_watched_file_renamed_away_and_back_per_file() {
     renamed_away_and_back(on(Watch::at("w").per_file())).run().pins(
         "
-        4 idle
+        2 idle
         2502 idle
         6002 #1 held {f=2} per-file[f]
         6302 idle
@@ -697,7 +697,7 @@ fn file_made_again(again: u64) -> Scenario {
 fn a_watched_file_made_again_at_once_per_file() {
     file_made_again(1000).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {f=2} per-file[f]
         2304 idle
         6002 #2 held {f=3} per-file[f]
@@ -711,7 +711,7 @@ fn a_watched_file_made_again_at_once_per_file() {
 fn a_watched_file_made_again_in_two_drains_per_file() {
     file_made_again(1500).run().pins(
         "
-        4 idle
+        2 idle
         2504 #1 held {f=2} per-file[f]
         2804 idle
         6002 #2 held {f=3} per-file[f]
@@ -745,7 +745,7 @@ fn a_watched_directory_made_again_at_once_per_file() {
         _ => "2004 idle",
     };
     let pin = [
-        "4 idle",
+        "2 idle",
         rest,
         "6004 #1 held {d/{x=1}} per-file[d/x]",
         "6304 idle",
@@ -774,7 +774,7 @@ fn hands_a_freed_number_back() -> bool {
 fn a_watched_directory_made_again_in_two_drains_per_file() {
     directory_made_again(1500).run().pins(
         "
-        4 idle
+        2 idle
         2504 idle
         6004 #1 held {d/{x=1}} per-file[d/x]
         6304 idle

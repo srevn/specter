@@ -342,8 +342,8 @@ impl Engine {
     /// was delivered with the prefix runs. The pass could not read this off the Seed: a cold Seed
     /// an event interrupts has its window opened too.
     ///
-    /// The tail every anchor goes live through calls this for any appearance it witnessed
-    /// ([`Self::seed_at_anchor`]); on a firing Profile it closes nothing, as [`Self::templates_at`]
+    /// The tail every anchor found goes through calls this for any appearance it witnessed
+    /// ([`Self::hold_anchor`]); on a firing Profile it closes nothing, as [`Self::templates_at`]
     /// answers none there.
     pub(crate) fn close_enumerations(&mut self, discovery: ProfileId) {
         for template in self.templates_at(discovery) {
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn reconcile_without_dir_view_mints_nothing() {
         let mut harness = Harness::new(["/srv/"]);
-        harness.attach(discovery_request("disc", "/srv/*"));
+        harness.want(discovery_request("disc", "/srv/*"));
         let template = harness.watch("disc");
         let (sub, profile, now) = (template.id(), template.profile(), harness.now());
         let mut engine = harness.into_engine();

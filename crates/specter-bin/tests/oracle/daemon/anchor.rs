@@ -78,8 +78,8 @@ fn made_again(remake: impl FnOnce(&Daemon)) -> Answer {
 }
 
 /// `a_watched_path_made_again_under_its_parent_claim`'s control: the path made again at once, under
-/// the parent claim the anchor's loss kept — made beside it and moved to its name, so that no
-/// descent's look can fall between the parent and the anchor.
+/// the parent claim the anchor's loss kept — made beside it and moved to its name, so that no look
+/// can fall between the parent and the anchor.
 #[test]
 fn a_watched_path_made_again_at_once_under_its_parent_claim() {
     made_again(|daemon| {

@@ -21,7 +21,7 @@ use std::time::Duration;
 fn draining() -> Harness {
     let mut harness = Harness::new(["/src/mid/foo/"]);
     for (name, anchor) in [("parent", "/src"), ("child", "/src/mid/foo")] {
-        harness.attach(request(name, anchor, DEFAULT_EVENTS));
+        harness.want(request(name, anchor, DEFAULT_EVENTS));
         harness.read(name);
     }
     harness.disk_mut().create("/src/mid/foo/x");
@@ -48,7 +48,7 @@ fn parent_stays_gated_across_child_run_restart() {
     for (name, anchor, events) in
         [("parent", "/src", ClassSet::METADATA), ("child", "/src/foo", ClassSet::CONTENT)]
     {
-        harness.attach(request(name, anchor, events));
+        harness.want(request(name, anchor, events));
         harness.read(name);
     }
     let held = |harness: &Harness| harness.watch("parent").label() == StateLabel::Draining;
@@ -103,7 +103,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
 fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
     let mut harness = draining();
 
-    harness.attach(request("mid", "/src/mid", NO_EVENTS));
+    harness.want(request("mid", "/src/mid", NO_EVENTS));
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "the attach keeps it");
 
     let fired = harness.conclude("child");
@@ -123,9 +123,9 @@ fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
 fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let mut harness = Harness::new(["/src/mid/foo/"]);
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..request("a", "/src", DEFAULT_EVENTS) });
-    harness.attach(request("b", "/src/mid", NO_EVENTS));
-    harness.attach(request("p", "/src/mid/foo", DEFAULT_EVENTS));
+    harness.want(SubAttachRequest { scan: one_level, ..request("a", "/src", DEFAULT_EVENTS) });
+    harness.want(request("b", "/src/mid", NO_EVENTS));
+    harness.want(request("p", "/src/mid/foo", DEFAULT_EVENTS));
     for name in ["a", "b", "p"] {
         harness.read(name);
     }
@@ -161,11 +161,11 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
 #[test]
 fn co_located_trees_each_read_a_change_at_their_anchor() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("a", "/src", DEFAULT_EVENTS));
+    harness.want(request("a", "/src", DEFAULT_EVENTS));
     harness.read("a");
     let asked = harness.watcher().asks().len();
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..request("b", "/src", DEFAULT_EVENTS) });
+    harness.want(SubAttachRequest { scan: one_level, ..request("b", "/src", DEFAULT_EVENTS) });
     harness.read("b");
     assert_ne!(harness.watch("a").profile(), harness.watch("b").profile(), "a tree each");
     assert_eq!(harness.watcher().asks().len(), asked, "b asks for nothing");

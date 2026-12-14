@@ -14,15 +14,17 @@ fn a_pending_path_whose_directory_is_made_as_a_file() {
         .run()
         .pins(
             "
+            0 pending
             end: pending; view unset; reference unset
             ",
         );
 }
 
-/// A watch named at a file the daemon may not read, named twice: `q` joins `p`'s Profile in the
-/// millisecond `p`'s descent reaches the file, after the step whose watch the sensor refused.
+/// A watch named at a file the daemon may not read, named twice: `p` is refused its watch at the
+/// start and rests on that, and `q`, which joins `p`'s Profile at 2, sends it down its path once
+/// more, to the same refusal.
 #[test]
-fn a_second_watch_named_at_an_unreadable_file_in_its_refusals_millisecond() {
+fn a_second_watch_named_at_an_unreadable_file_joins_its_rest() {
     Scenario::new()
         .with(Op::write("p", 1))
         .with(Op::chmod("p", 0o200))
@@ -32,11 +34,8 @@ fn a_second_watch_named_at_an_unreadable_file_in_its_refusals_millisecond() {
         .run()
         .pins(
             "
-            2 p parked
-            2 p pending
-            2 q pending
-            4 p parked
-            4 q parked
+            0 p parked
+            2 q parked
             end p: parked; view unset; reference unset
             end q: parked; view unset; reference unset
             ",
@@ -54,11 +53,11 @@ fn a_per_file_watchs_anchor_lost_and_restored() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a.txt=1 b=1} per-file[b]
             2306 idle
             4000 pending
-            5504 idle
+            5502 idle
             8004 #2 held {c1=1} per-file[c1]
             8306 idle
             11004 #3 held {c1=1 c2=1} per-file[c2]
@@ -78,12 +77,11 @@ fn a_per_file_watchs_anchor_replaced_by_one_holding_a_file() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a.txt=1 b=1} per-file[b]
             2306 idle
-            4000 pending
-            5006 #2 held {n=1} per-file[n]
-            5308 idle
+            5004 #2 held {n=1} per-file[n]
+            5306 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -104,7 +102,8 @@ fn an_inner_watchs_anchor_appearing_under_an_outer() {
         .run()
         .pins(
             "
-            4 w idle
+            0 in pending
+            2 w idle
             2104 in #1 held {a=1} diff c:[a]
             4106 in idle
             4108 w #1 held {in/{a=1 out=1}} diff c:[in,in/a,in/out]
@@ -135,12 +134,11 @@ fn rebuilt(watches: impl IntoIterator<Item = Watch>) -> Scenario {
 fn a_watched_directory_rebuilt() {
     rebuilt([Watch::at("w/build").named("inner").settle(500)]).run().pins(
         "
-        6 idle
+        2 idle
         1504 #1 held {first=0} diff c:[first]
         1804 idle
-        4500 pending
-        5004 #2 held {} diff d:[first]
-        5304 idle
+        5002 #2 held {} diff d:[first]
+        5302 idle
         9504 #3 held {second=0} diff c:[second]
         9804 idle
         end: idle; view = disk; reference = disk
@@ -157,17 +155,16 @@ fn a_watched_directory_rebuilt_under_an_outer_watch() {
     .run()
     .pins(
         "
-        4 outer idle
-        6 inner idle
+        2 inner idle
+        2 outer idle
         1504 inner #1 held {first=0} diff c:[first]
         1804 inner idle
         1807 outer #1 held {build/{first=0}} diff c:[build/first]
         2107 outer idle
-        4500 inner pending
-        5004 inner #2 held {} diff d:[first]
-        5304 inner idle
-        5307 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
-        5607 outer idle
+        5002 inner #2 held {} diff d:[first]
+        5302 inner idle
+        5305 outer #2 held {build/{}} diff c:[build] d:[build,build/first]
+        5605 outer idle
         9504 inner #3 held {second=0} diff c:[second]
         9804 inner idle
         9807 outer #3 held {build/{second=0}} diff c:[build/second]
@@ -214,12 +211,12 @@ fn sibling_first() -> [Op; 5] {
 fn a_watched_path_made_again_under_its_parent_claim() {
     made_again(&[], &[Op::remove_all("x/build")], 7500).run().pins(
         "
-        8 idle
+        2 idle
         1504 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        8004 #2 held {} diff d:[first]
-        8304 idle
+        8002 #2 held {} diff d:[first]
+        8302 idle
         10504 #3 held {second=0} diff c:[second]
         10804 idle
         end: idle; view = disk; reference = disk
@@ -232,12 +229,12 @@ fn a_watched_path_made_again_under_its_parent_claim() {
 fn a_watched_path_made_again_at_once_its_siblings_removed_first() {
     made_again(&["aaa", "zzz"], &sibling_first(), 5500).run().pins(
         "
-        8 idle
+        2 idle
         1504 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        6006 #2 held {} diff d:[first]
-        6306 idle
+        6002 #2 held {} diff d:[first]
+        6302 idle
         8504 #3 held {second=0} diff c:[second]
         8804 idle
         end: idle; view = disk; reference = disk
@@ -261,12 +258,12 @@ fn a_watched_path_made_again_at_once_its_anchor_removed_first() {
     .run()
     .pins(
         "
-        8 idle
+        2 idle
         1504 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        6006 #2 held {} diff d:[first]
-        6306 idle
+        6002 #2 held {} diff d:[first]
+        6302 idle
         8504 #3 held {second=0} diff c:[second]
         8804 idle
         end: idle; view = disk; reference = disk
@@ -278,12 +275,12 @@ fn a_watched_path_made_again_at_once_its_anchor_removed_first() {
 fn a_watched_path_made_again_at_once_by_rm_rf() {
     made_again(&["aaa", "zzz"], &[Op::remove_all("x/build")], 5500).run().pins(
         "
-        8 idle
+        2 idle
         1504 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        6006 #2 held {} diff d:[first]
-        6306 idle
+        6002 #2 held {} diff d:[first]
+        6302 idle
         8504 #3 held {second=0} diff c:[second]
         8804 idle
         end: idle; view = disk; reference = disk
@@ -296,12 +293,12 @@ fn a_watched_path_made_again_at_once_by_rm_rf() {
 fn a_watched_path_made_again_in_two_steps() {
     made_again(&["aaa", "zzz"], &sibling_first(), 7500).run().pins(
         "
-        8 idle
+        2 idle
         1504 #1 held {first=0} diff c:[first]
         1804 idle
         3500 pending
-        8004 #2 held {} diff d:[first]
-        8304 idle
+        8002 #2 held {} diff d:[first]
+        8302 idle
         10504 #3 held {second=0} diff c:[second]
         10804 idle
         end: idle; view = disk; reference = disk
@@ -328,12 +325,11 @@ fn an_inner_anchor_replaced_before_the_outer_commits_it() {
         .run()
         .pins(
             "
-            6 inner idle
-            1002 inner pending
-            2006 inner #1 held {} diff d:[f]
-            2306 inner idle
-            2309 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
-            2609 outer idle
+            2 inner idle
+            2005 inner #1 held {} diff d:[f]
+            2305 inner idle
+            2308 outer #1 held {build/{}} diff c:[build] d:[build,build/f]
+            2608 outer idle
             5004 inner #2 held {g=1} diff c:[g]
             5304 inner idle
             5307 outer #2 held {build/{g=1}} diff c:[build/g]
@@ -366,8 +362,9 @@ fn pending_path_renamed_away() -> Scenario {
 fn a_directory_on_a_pending_path_renamed_away() {
     pending_path_renamed_away().run().pins(
         "
-        5004 #1 held {} diff ∅
-        5304 idle
+        0 pending
+        5002 #1 held {} diff ∅
+        5302 idle
         end: idle; view = disk; reference = disk
         ",
     );
@@ -382,8 +379,9 @@ fn a_directory_on_a_pending_path_replaced_by_a_file() {
         .run()
         .pins(
             "
-            5004 #1 held {} diff ∅
-            5304 idle
+            0 pending
+            5002 #1 held {} diff ∅
+            5302 idle
             end: idle; view = disk; reference = disk
             ",
         );
@@ -412,10 +410,10 @@ fn watched_path_renamed_away() -> Scenario {
 fn a_directory_on_a_watched_path_renamed_away() {
     watched_path_renamed_away().run().pins(
         "
-        8 idle
+        2 idle
         2002 pending
-        5008 #1 held {} diff ∅
-        5308 idle
+        5002 #1 held {} diff ∅
+        5302 idle
         7004 #2 held {g=1} diff c:[g]
         7304 idle
         end: idle; view = disk; reference = disk
@@ -428,10 +426,10 @@ fn a_directory_on_a_watched_path_renamed_away() {
 fn a_directory_on_a_watched_path_replaced_by_a_file() {
     watched_path_renamed_away().at(1000, Op::write("d", 1)).at(3000, Op::remove("d")).run().pins(
         "
-        8 idle
+        2 idle
         2002 pending
-        5008 #1 held {} diff ∅
-        5308 idle
+        5002 #1 held {} diff ∅
+        5302 idle
         7004 #2 held {g=1} diff c:[g]
         7304 idle
         end: idle; view = disk; reference = disk
@@ -454,8 +452,10 @@ fn a_path_through_a_directory_searched_and_not_read() {
         .run()
         .pins(
             "
-            2 parked
-            end: parked; view unset; reference unset
+            2 idle
+            4004 #1 held {f=1} diff c:[f]
+            4304 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -475,9 +475,8 @@ fn a_watch_three_names_under_the_root_and_one_attached_late() {
         .run()
         .pins(
             "
-            8 deep idle
-            1000 late pending
-            1006 late idle
+            2 deep idle
+            1002 late idle
             end deep: idle; view = disk; reference = disk
             end late: idle; view = disk; reference = disk
             ",

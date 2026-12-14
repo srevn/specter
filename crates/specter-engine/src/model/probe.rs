@@ -1,8 +1,8 @@
 //! At-most-one-in-flight probe slot.
 //!
-//! [`ProbeSlot`] is the single home for one owner-state carrier's probe liveness *and* identity. It
-//! collapses two facts the engine otherwise tracks apart — "is a probe in flight for this carrier?"
-//! and "which correlation is it?" — into one `Option`:
+//! [`ProbeSlot`] is the single home for one read's liveness *and* identity, in the phase that sent
+//! it. It collapses two facts the engine otherwise tracks apart — "is a probe in flight for this
+//! carrier?" and "which correlation is it?" — into one `Option`:
 //!
 //! - **idle** ⇒ no probe out.
 //! - **armed** ⇒ in flight: holds the [`ProbeCorrelation`] the response must echo.
@@ -14,12 +14,10 @@
 //!
 //! "At most one probe per owner" is a representability property: one owner-state carrier holds
 //! exactly one slot, so two simultaneous probes for one carrier are unconstructable. The slot is
-//! **linear** (non-`Copy`, non-`Clone`) and guards both linear edges: [`ProbeSlot::arm`] backstops
-//! *re-acquire* with an unconditional assert — re-arming a still-armed slot would orphan the prior
-//! correlation (its response would then be rejected as stale even though the engine asked for it).
-//! The [`Drop`] tripwire backstops *destroy* with the same discipline — a slot dropped while still
-//! armed orphans its correlation identically, so it crashes just as loudly. Convention is not relied
-//! on at either edge.
+//! **linear** (non-`Copy`, non-`Clone`): it is born armed with the phase that sends its read
+//! ([`ProbeSlot::armed`]) and nothing arms it again, and the [`Drop`] tripwire guards its *destroy*
+//! — a slot dropped while still armed orphans its correlation (its response would then be rejected
+//! as stale even though the engine asked for it), so it crashes loudly. Convention is not relied on.
 
 use specter_core::ProbeCorrelation;
 
@@ -30,38 +28,34 @@ use specter_core::ProbeCorrelation;
 /// correlation it carries must be consumed exactly once, so the slot cannot be duplicated — it is
 /// consumed where it lives, never via a snapshot.
 ///
-/// [`Self::disarm`] is the one consume. The protocol is guarded at both linear edges: [`Self::arm`]
-/// guards *re-acquire* (a re-arm without an intervening disarm orphans the prior correlation); the
-/// [`Drop`] tripwire guards *destroy* (a slot reaching drop still armed orphans its correlation just
-/// the same — its response would stale-detect even though the engine asked for it, silently drifting
-/// a fire). The two are duals and both crash loudly, by one "surface in every build" discipline.
+/// [`Self::disarm`] is the one consume, and the [`Drop`] tripwire guards *destroy*: a slot reaching
+/// drop still armed orphans its correlation — its response would stale-detect even though the engine
+/// asked for it, silently drifting a fire — and crashes loudly in every build.
 #[derive(Debug, Default)]
 pub(crate) struct ProbeSlot {
     inner: Option<ProbeCorrelation>,
 }
 
-/// The *destroy*-edge linearity guard — the structural dual of [`ProbeSlot::arm`]'s *re-acquire*-edge
-/// assert. An armed slot reaching drop means its correlation was never consumed: the engine emitted
-/// a probe whose response will now stale-detect, silently drifting the fire it gates. That is the
-/// same failure class and severity as a double-`arm`, so it crashes loudly in every build
-/// (operator-visible, fail-stop) rather than letting a daemon whose whole purpose is a trustworthy
-/// absence-of-change proof carry on with a broken one. The engine does no I/O, so there is no
-/// fallback log; the panic carries the orphaned correlation for triage.
+/// The *destroy*-edge linearity guard. An armed slot reaching drop means its correlation was never
+/// consumed: the engine emitted a probe whose response will now stale-detect, silently drifting the
+/// fire it gates. It crashes loudly in every build (operator-visible, fail-stop) rather than letting
+/// a daemon whose whole purpose is a trustworthy absence-of-change proof carry on with a broken one.
+/// The engine does no I/O, so there is no fallback log; the panic carries the orphaned correlation
+/// for triage.
 ///
 /// `!panicking()` is the *only* reason the crash is conditional: a second panic while already
 /// unwinding aborts the process and masks the first failure — strictly less diagnosable, the opposite
 /// of the intent. The engine `step` is single-threaded, so an orphan observed only during an
 /// unrelated unwind is moot — no further step runs, **because no `catch_unwind` wraps the engine
 /// driver: a mid-`step` panic terminates the process** (the driver's `run`/`tick` carry a matching
-/// no-`catch_unwind` note). The `catch_unwind`s that *do* exist (sensor prober workers, actuator
-/// pipe/pool waiters, the bin's watcher / config-watcher / actuator supervision loops) are all on
-/// threads that hold no `ProbeSlot`; this silence-in-unwind carve-out depends on that separation.
+/// no-`catch_unwind` note). The `catch_unwind`s that *do* exist are all on threads that hold no
+/// `ProbeSlot`; this silence-in-unwind carve-out depends on that separation.
 ///
 /// Every enclosing carrier (`PreFirePhase`, `PostFirePhase`, `PreFireBurst`, `PostFireBurst`,
-/// `ProfileState`, `DescentState`, …) reaches this guard through auto drop-glue, *not* its own `impl
-/// Drop`: partial moves out of those carriers (draining a sibling field at burst-end) depend on the
-/// absence of an explicit `Drop` (E0509). An `impl Drop` anywhere up the tree would both break those
-/// moves and be redundant — drop-glue already propagates this tripwire.
+/// `ProfileState`, …) reaches this guard through auto drop-glue, *not* its own `impl Drop`: partial
+/// moves out of those carriers (draining a sibling field at burst-end) depend on the absence of an
+/// explicit `Drop` (E0509). An `impl Drop` anywhere up the tree would both break those moves and be
+/// redundant — drop-glue already propagates this tripwire.
 impl Drop for ProbeSlot {
     fn drop(&mut self) {
         let Some(correlation) = &self.inner else {
@@ -95,18 +89,6 @@ impl ProbeSlot {
     #[must_use]
     pub(super) const fn correlation(&self) -> Option<ProbeCorrelation> {
         self.inner
-    }
-
-    /// Arm an idle slot. Unconditional assert on a double-arm: a re-arm without an intervening
-    /// [`Self::disarm`] would orphan the prior correlation, so this is a programming error that must
-    /// surface in every build, not a silent overwrite.
-    pub(super) fn arm(&mut self, correlation: ProbeCorrelation) {
-        assert!(
-            self.inner.is_none(),
-            "ProbeSlot armed while already armed \
-             (prior correlation would be orphaned, its response stale-detected)",
-        );
-        self.inner = Some(correlation);
     }
 
     /// The single consume primitive: take the slot idle and return the prior correlation (`None` if
@@ -144,25 +126,6 @@ mod tests {
         let _ = slot.disarm();
     }
 
-    /// `arm` on an idle slot makes it armed with the supplied correlation. Disarmed before drop to
-    /// satisfy the linear protocol.
-    #[test]
-    fn arm_idle_slot_makes_it_armed() {
-        let mut slot = ProbeSlot::default();
-        slot.arm(correlation(11));
-        assert_eq!(slot.correlation(), Some(correlation(11)));
-        let _ = slot.disarm();
-    }
-
-    /// `arm` on an already-armed slot panics unconditionally — a re-arm would orphan the prior
-    /// correlation.
-    #[test]
-    #[should_panic(expected = "armed while already armed")]
-    fn arm_panics_on_double_arm() {
-        let mut slot = ProbeSlot::armed(correlation(1));
-        slot.arm(correlation(2)); // panics
-    }
-
     /// `disarm` on an armed slot returns the prior correlation and leaves the slot idle.
     #[test]
     fn disarm_returns_prior_and_idles() {
@@ -179,21 +142,8 @@ mod tests {
         assert!(slot.correlation().is_none());
     }
 
-    /// A slot can be re-armed after a disarm (the consume-then-mint cycle descent advance relies
-    /// on). The re-arm leaves the slot armed, so it is disarmed again before drop.
-    #[test]
-    fn rearm_after_disarm_is_allowed() {
-        let mut slot = ProbeSlot::armed(correlation(1));
-        assert_eq!(slot.disarm(), Some(correlation(1)));
-        slot.arm(correlation(2));
-        assert_eq!(slot.correlation(), Some(correlation(2)));
-        let _ = slot.disarm();
-    }
-
     /// Dropping an **armed** slot (not during an unwind) trips the linearity tripwire: it panics,
-    /// and the payload names both the "dropped while armed" class and the orphaned correlation. This
-    /// is the *destroy*-edge dual of the double-`arm` assert — an armed slot reaching drop orphans
-    /// its correlation just as a re-arm would.
+    /// and the payload names both the "dropped while armed" class and the orphaned correlation.
     #[test]
     fn drop_while_armed_panics_with_orphaned_correlation() {
         let panicked = catch_unwind(AssertUnwindSafe(|| {

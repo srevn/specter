@@ -28,11 +28,11 @@
 //!
 //! # The clock
 //!
-//! The origin is the instant a descent of the start first stands at the world's root: a descent takes
-//! a walk a path segment, so an instant counted from the start would move with the depth at which
-//! the root was made. An instant with nothing due is skipped. That is sound because nothing but the
-//! scenario changes the root, and a note queued after an instant's drain makes the next instant due,
-//! as it wakes the driver's next tick.
+//! The origin is the start, the step that hands the scenario's first watches: a watch looks down
+//! its path inside that step, so no instant counts the depth at which the root was made, and the
+//! trace says a step's looks at the root and under it alone. An instant with nothing due is skipped.
+//! That is sound because nothing but the scenario changes the root, and a note queued after an
+//! instant's drain makes the next instant due, as it wakes the driver's next tick.
 //!
 //! # Stamps and descriptors
 //!
@@ -89,7 +89,7 @@ struct World {
     /// Walks the engine emitted that the walker has not read, in the order they were emitted.
     unread: Vec<Walk>,
     unanswered: Vec<Read>,
-    /// Walks emitted from the origin on, which the trace numbers.
+    /// The walks emitted, which the trace numbers.
     numbered: usize,
     /// Notes the watcher queued after an instant's drain, which the next instant steps first.
     queued: Vec<WatcherEvent>,
@@ -106,7 +106,7 @@ struct World {
     /// in: the scenario's, a watch at the place its name is first declared, and a match after them
     /// all, as it arrived.
     tracked: Vec<Tracked>,
-    events: Vec<(i64, Event)>,
+    events: Vec<(u64, Event)>,
     trace: Vec<String>,
     granule: Duration,
     /// The last change: its instant, and when it was made.
@@ -115,11 +115,10 @@ struct World {
     root: Root,
 }
 
-/// The world's clock: whole milliseconds, each a real instant counted from its start.
+/// The world's clock: whole milliseconds, each a real instant counted from its start, the origin.
 struct Clock {
     start: Instant,
     now: u64,
-    origin: Option<u64>,
 }
 
 impl Clock {
@@ -132,12 +131,6 @@ impl Clock {
         let since = deadline.saturating_duration_since(self.start);
         let whole = u64::try_from(since.as_millis()).expect("a world lasts fewer than 2^64 ms");
         whole + u64::from(!since.subsec_nanos().is_multiple_of(1_000_000))
-    }
-
-    /// Now, counted from the origin once there is one.
-    fn since_origin(&self) -> Option<i64> {
-        let signed = |t: u64| i64::try_from(t).expect("an instant fits an i64");
-        self.origin.map(|origin| signed(self.now) - signed(origin))
     }
 }
 
@@ -168,10 +161,12 @@ impl Walker {
 }
 
 /// The world's watcher as a step is lent it: each slot's path is kept as its watch is asked, before
-/// the platform's watcher takes the ask, and the trace says a slot by it.
+/// the platform's watcher takes the ask, and the trace says a slot by it; each name looked at is
+/// kept, for the trace to say the step's looks.
 struct Asks<'w> {
     watcher: &'w mut DefaultWatcher,
     paths: &'w mut BTreeMap<ResourceId, Arc<Path>>,
+    looks: Vec<PathBuf>,
 }
 
 impl Watcher for Asks<'_> {
@@ -185,6 +180,7 @@ impl Watcher for Asks<'_> {
     }
 
     fn look(&mut self, path: &Path) -> LookOutcome {
+        self.looks.push(path.into());
         self.watcher.look(path)
     }
 }
@@ -282,7 +278,6 @@ impl World {
             .collect();
         let (attaches, initial): (Vec<Watch>, Vec<Watch>) =
             watches.into_iter().partition(|watch| watch.attached.is_some());
-        assert!(!initial.is_empty(), "a watch attaches before the origin");
         // The start: the first watches, one set stepped once, as the daemon's.
         let wanted = initial.iter().map(|watch| Arc::new(world.request(watch))).collect();
         world.step("the start", Input::Watches(wanted));
@@ -304,7 +299,7 @@ impl World {
             .expect("the platform's watcher opens");
         let root = Root::new(under);
         Self {
-            clock: Clock { start: Instant::now(), now: 0, origin: None },
+            clock: Clock { start: Instant::now(), now: 0 },
             engine: Engine::new(),
             watcher,
             paths: BTreeMap::new(),
@@ -349,10 +344,7 @@ impl World {
             .chain(self.completions.iter().map(|completion| completion.at))
             .chain(placed)
             .min()?;
-        match self.clock.origin {
-            Some(origin) if due > origin + until => None,
-            _ => Some(due),
-        }
+        (due <= until).then_some(due)
     }
 
     /// One instant, in the order [`EngineDriver::tick`](crate::driver::EngineDriver::tick) steps
@@ -578,10 +570,21 @@ impl World {
             self.wanted = wanted.clone();
         }
         let now = self.clock.at(self.clock.now);
-        let mut asks = Asks { watcher: &mut self.watcher, paths: &mut self.paths };
+        let mut asks =
+            Asks { watcher: &mut self.watcher, paths: &mut self.paths, looks: Vec::new() };
         let (probe_ops, effects, diagnostics) =
             self.engine.step(input, now, &mut asks).into_parts();
         let mut notes = Vec::new();
+        // A name above the root is no part of the scenario, and its depth none of the trace's.
+        let looks: Vec<String> = asks
+            .looks
+            .iter()
+            .filter(|path| path.starts_with(&self.root.0))
+            .map(|path| self.root.show(path))
+            .collect();
+        if !looks.is_empty() {
+            notes.push(format!("looks {}", looks.join(" ")));
+        }
         for op in probe_ops.into_values() {
             self.probe_op(op, &mut notes);
         }
@@ -613,15 +616,8 @@ impl World {
             notes.push(format!("walk#{} dropped", walk.number));
         }
         let ProbeOp::Probe { request } = op else { return };
-        if self.clock.origin.is_none() && descends_from(&request, &self.root.0) {
-            self.clock.origin = Some(self.clock.now);
-        }
-        let number = if self.clock.origin.is_some() {
-            self.numbered += 1;
-            self.numbered
-        } else {
-            0
-        };
+        self.numbered += 1;
+        let number = self.numbered;
         notes.push(format!("walk#{number} {}", self.shape(&request)));
         self.unread.push(Walk { number, owner, emitted: self.clock.now, request });
     }
@@ -652,9 +648,8 @@ impl World {
         let command = self.commands.get(&(name.clone(), nth)).copied().unwrap_or_default();
         notes.push(format!("{name} #{nth} fires, {command}"));
         self.marks.fires.insert((name.clone(), nth), self.clock.now);
-        let elapsed = self.clock.since_origin().expect("a run comes after the origin");
-        self.events
-            .push((elapsed, Event::Run { name: name.clone(), nth, forced, held, view, target }));
+        let run_event = Event::Run { name: name.clone(), nth, forced, held, view, target };
+        self.events.push((self.clock.now, run_event));
         assert!(
             !self.completions.iter().any(|completion| completion.effect.sub == lead.sub),
             "{name} fires while its last command runs, as only a park mid-run lets it",
@@ -715,11 +710,11 @@ impl World {
         }
     }
 
-    /// Each tracked watch's move since the world last saw it, and each arrival at rest once the
-    /// origin is known; a watch leaving its Profile is gone once the step's `lines` reap that Profile
-    /// or the door holds another watch on it.
+    /// Each tracked watch's move since the world last saw it, and each arrival at rest; a watch
+    /// leaving its Profile is gone once the step's `lines` reap that Profile or the door holds
+    /// another watch on it.
     fn observe(&mut self, lines: &[Diagnostic]) -> Vec<String> {
-        let since_origin = self.clock.since_origin();
+        let now = self.clock.now;
         let mut moves = Vec::new();
         for tracked in &mut self.tracked {
             if let Hold::Leaving(profile) = tracked.hold {
@@ -729,9 +724,7 @@ impl World {
                 if reaped || self.engine.watches().any(|watch| watch.profile() == profile) {
                     tracked.hold = Hold::Gone;
                     moves.push(format!("{} gone", tracked.name));
-                    if let Some(elapsed) = since_origin {
-                        self.events.push((elapsed, Event::Gone { name: tracked.name.clone() }));
-                    }
+                    self.events.push((now, Event::Gone { name: tracked.name.clone() }));
                 }
             }
             let Some(label) = tracked.label(&self.engine) else { continue };
@@ -741,10 +734,8 @@ impl World {
             }
             let from = prior.map_or("-", StateLabel::as_str);
             moves.push(format!("{} {from}->{label}", tracked.name));
-            if let Some(elapsed) = since_origin
-                && matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked)
-            {
-                self.events.push((elapsed, Event::Rest { name: tracked.name.clone(), label }));
+            if matches!(label, StateLabel::Idle | StateLabel::Pending | StateLabel::Parked) {
+                self.events.push((now, Event::Rest { name: tracked.name.clone(), label }));
             }
         }
         moves
@@ -841,7 +832,7 @@ impl World {
         let key =
             |name: Option<&CompactString>, k: u32| (name.unwrap_or(&self.names[0]).clone(), k);
         match at {
-            At::Origin(millis) => self.clock.origin.map(|origin| origin + millis),
+            At::Origin(millis) => Some(*millis),
             At::Fire { name, nth, after } => {
                 self.marks.fires.get(&key(name.as_ref(), *nth)).map(|t| t + after)
             }
@@ -887,17 +878,10 @@ impl World {
         }
     }
 
-    /// Trace `line` at this instant, once the origin is known.
+    /// Trace `line` at this instant.
     fn note(&mut self, line: &str) {
-        if let Some(elapsed) = self.clock.since_origin() {
-            self.trace.push(format!("{elapsed} {line}"));
-        }
+        self.trace.push(format!("{} {line}", self.clock.now));
     }
-}
-
-/// Whether `request` is a descent standing at `dir`.
-fn descends_from(request: &ProbeRequest, dir: &Path) -> bool {
-    matches!(request, ProbeRequest::Descent { target_path, .. } if **target_path == *dir)
 }
 
 /// Whether `dir` lists `relative`, a path below it.
@@ -1029,7 +1013,7 @@ mod tests {
     fn a_change_after_the_drain_is_stepped_an_instant_later() {
         append().run().pins(
             "
-        4 idle
+        2 idle
         2002 #1 held {log=2} diff m:[log]
         2302 idle
         end: idle; view = disk; reference = disk
@@ -1044,7 +1028,7 @@ mod tests {
             .run()
             .pins(
                 "
-            4 idle
+            2 idle
             2003 #1 held {log=2} diff m:[log]
             2303 idle
             end: idle; view = disk; reference = disk
@@ -1102,7 +1086,7 @@ mod tests {
             .run()
             .pins(
                 "
-            4 idle
+            2 idle
             1504 #1 held {a=1} diff c:[a]
             9504 idle
             end: idle; disk {a=1}; view = disk; reference {}
@@ -1129,7 +1113,7 @@ mod tests {
     fn an_end_says_a_walk_still_out() {
         append().until(2000).run().pins(
             "
-            4 idle
+            2 idle
             end: verifying, walking; disk {log=2}; view {log=1}; reference {log=1}
             ",
         );
@@ -1150,7 +1134,7 @@ mod tests {
             .run()
             .pins(
                 "
-            4 idle
+            2 idle
             2002 #1 held {log=2} diff m:[log]
             2200 gone
             2302 idle

@@ -221,10 +221,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// An overflow follows its drain's events ([`FsWatcher::drain_ready`]), so the reseed an
     /// `IN_Q_OVERFLOW` starts sees the freshest engine state. Answers follow the watcher's events,
-    /// so an overflow that arrived mid-burst reseeds before the answer is stepped: for an Active
-    /// burst the reseed supersedes the walk in flight and its late answer is fenced by the
-    /// correlation gate; for a Pending descent the reseed latches a re-probe the answer's dispatch
-    /// repays, so the descent holds in either order.
+    /// so an overflow that arrived mid-burst reseeds before the answer is stepped: the reseed
+    /// supersedes the walk in flight, and its late answer is fenced by the correlation gate.
     fn drain_sensor_inputs(&mut self, drained: &mut super::reactor::DrainedTick, now: Instant) {
         drained
             .watcher_events

@@ -221,7 +221,7 @@ impl Watch {
     }
 
     /// Attach at `at`, where the driver's reload would: after the instant's timers. A watch attaches
-    /// before the origin otherwise.
+    /// at the origin otherwise.
     #[must_use]
     pub fn attached(mut self, at: impl Into<At>) -> Self {
         self.attached = Some(at.into());

@@ -66,8 +66,8 @@ pub struct FireHistory {
     /// fire, `PerStableFile` by the per-file count of the emission pass. Saturating.
     pub fire_count: u64,
     /// How this Sub's last run ended, at the engine instant its last command completed; `None` until
-    /// a first run has ended. A run its Profile's park dropped mid-way ends nowhere, so it can be
-    /// older than [`Self::last_fired_at`] with no run in flight.
+    /// a first run has ended. A run dropped mid-way, its Profile's anchor refused, ends nowhere, so
+    /// it can be older than [`Self::last_fired_at`] with no run in flight.
     pub last_run: Option<(Instant, RunEnd)>,
 }
 

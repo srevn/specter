@@ -1,9 +1,8 @@
 //! Engine-side probe wiring.
 //!
-//! Every probe-bearing fact homes on the owning Profile's own state: the descent / verify / rebase
-//! slots. What remains engine-resident is the *irreducible floor* — the global monotone
-//! [`ProbeCorrelation`] counter — plus the thin state-derived surface the response path reads
-//! through:
+//! Every probe-bearing fact homes on the owning Profile's own state: the verify / rebase slots. What
+//! remains engine-resident is the *irreducible floor* — the global monotone [`ProbeCorrelation`]
+//! counter — plus the thin state-derived surface the response path reads through:
 //!
 //! 1. **Correlation monotonicity for the probe id space.** The engine-wide mint floor is the bare
 //!    `Engine.correlations` [`crate::counter::MonotonicCounter`] field. The phantom-typed counter
@@ -25,14 +24,13 @@
 //!    armed slot** (so armed-iff-emitted is structural — an empty/absent slot emits nothing and no
 //!    second copy of the correlation can diverge), takes the root and the proof obligation the phase
 //!    that holds the walk was given, and renders the kind-dispatched wire. Every read is immutable:
-//!    the choke is a pure `&self` state→wire projection (like Descent), with no accumulator drain.
-//!    It reads engine state, so it homes here without the SRP compromise the prior stateless `emit_*`
-//!    constructors carried. Read-back and the launch sites' loud arm are **co-required**, not
-//!    redundant: read-back guarantees no orphaned correlation reaches the wire; the loud arm
-//!    guarantees an arm-guard miss is a crash, not a silent no-probe wedge. Neither subsumes the
-//!    other. The gate (item 2) is the response-side twin — same one-resolution shape, disjoint
-//!    concern (route demux vs. wire emission), so emission never depends on the response-shaped route
-//!    enum.
+//!    the choke is a pure `&self` state→wire projection, with no accumulator drain. It reads engine
+//!    state, so it homes here without the SRP compromise the prior stateless `emit_*` constructors
+//!    carried. Read-back and the launch sites' loud arm are **co-required**, not redundant: read-back
+//!    guarantees no orphaned correlation reaches the wire; the loud arm guarantees an arm-guard miss
+//!    is a crash, not a silent no-probe wedge. Neither subsumes the other. The gate (item 2) is the
+//!    response-side twin — same one-resolution shape, disjoint concern (route demux vs. wire
+//!    emission), so emission never depends on the response-shaped route enum.
 //! 4. **Consume-once tripwire.** [`DispatchLedger`] (debug builds only) records the high-water
 //!    correlation dispatched per owner. The structural laws (arm-once on the slot, disarm-once via
 //!    [`Engine::take_owner_probe`]) make a double-dispatch unconstructable; the ledger is the
@@ -42,10 +40,9 @@ use crate::Engine;
 use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Profile, ProfileState, Reach};
 use crate::output::StepOutput;
 use crate::path::empty_path;
-use compact_str::CompactString;
 use specter_core::{
-    DirSnapshot, EntryKind, LeafEntry, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest,
-    ProfileId, ProofAuthority, ProofObligation, ResourceId, ResourceKind, listing_at,
+    DirSnapshot, LeafEntry, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProfileId,
+    ProofAuthority, ResourceId, ResourceKind, listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -71,23 +68,19 @@ impl ProbeOp {
 /// State-derived routing class for a probe response — what the dispatcher needs that the response
 /// wire does not supply.
 ///
-/// A carrier can only be a `Pending` descent or an `Active` pre-/post-fire burst, so the route is
-/// total over exactly those three shapes. The response handler matches this directly.
+/// A read is a burst's, before its fire or after it, so the route is total over exactly those two
+/// shapes. The response handler matches this directly.
 ///
 /// Computed by [`Engine::profile_probe_gate`] from the Profile's *current* state alongside the gated
 /// correlation, in the one resolution the response makes of it. It is [`Copy`] and is captured
 /// *before* the slot is disarmed: disarm empties the slot but leaves the carrier's variant intact,
 /// so a route captured first stays valid through dispatch.
 ///
-/// A proof route carries `target`, the walk's root and where its answer is committed, read off its
-/// phase. `Verifying` also carries `reach`, which read the walk is — a look's answer is never folded
-/// — and `sent`, the window a closing read's answer is judged against. `Descent` needs no payload —
-/// the owner the handler already holds is the whole routing decision.
+/// Each carries `target`, the walk's root and where its answer is committed, read off its phase.
+/// `Verifying` also carries `reach`, which read the walk is — a look's answer is never folded — and
+/// `sent`, the window a closing read's answer is judged against.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum ProfileProbeRoute {
-    /// Pending-path descent (Profile `Pending`). The handler routes on the owner it already holds;
-    /// the outcome variant selects advance / rewind / fail.
-    Descent,
     /// Profile pre-fire stability probe.
     Verifying { reach: Reach, target: ResourceId, sent: Instant },
     /// Profile post-fire rebase probe.
@@ -103,8 +96,7 @@ pub(crate) enum ProfileProbeRoute {
 /// Parsing the wire enum into this narrower type at the demux seam makes the illegal pairing
 /// **unrepresentable** for the certifier and the pre-fire fan-out: [`ProbeOutcome::SegmentObserved`]
 /// cannot appear in a `ProofOutcome`, so the verdict floor needs no defensive arm against it — the
-/// exclusion holds at the type level rather than by assertion. `Vanished` / `Failed` are shared with
-/// [`DescentOutcome`] — a vanished anchor or a root I/O error is route-agnostic.
+/// exclusion holds at the type level rather than by assertion.
 #[derive(Debug)]
 pub(crate) enum ProofOutcome {
     /// `AnchorFile` request returned a leaf observation. A single `lstat` has no mtime-skip concept,
@@ -120,32 +112,13 @@ pub(crate) enum ProofOutcome {
     Failed(ProbeFailure),
 }
 
-/// Engine-side descent-route payload. A `Descent` probe asks one structural question — does the
-/// awaited segment exist under the prefix, and as what kind? — so it resolves to `SegmentObserved`
-/// / `Vanished` / `Failed`. An `AnchorOk` / `SubtreeProven` proof is the walker-contract violation
-/// this type rejects at the seam — descent never queries an anchor's `lstat` shape or a subtree
-/// proof. `Copy` because every payload is a few words — the structural answer carries no snapshot.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum DescentOutcome {
-    /// The structural answer about the awaited head segment: `Some(kind)` — present, advance or
-    /// materialize; `None` — absent under a healthy prefix, park on the standing absence observation.
-    /// Carries no proof.
-    SegmentObserved { kind: Option<EntryKind> },
-    /// Prefix absent — routed to the descent rewind / abandon terminal.
-    Vanished,
-    /// Root I/O error at the prefix — descent retains state and awaits the next event.
-    Failed(ProbeFailure),
-}
-
-/// Zero-size error returned by the [`ProofOutcome`] / [`DescentOutcome`] `TryFrom<ProbeOutcome>`
-/// parses when the wire payload's shape contradicts the route — the walker-contract violation the
-/// typed decode rejects at the demux seam.
+/// Zero-size error returned by the [`ProofOutcome`] `TryFrom<ProbeOutcome>` parse when the wire
+/// payload's shape contradicts the route — the walker-contract violation the typed decode rejects
+/// at the demux seam.
 ///
-/// Carries no payload: the offending variant is statically known at each rejection site (a proof
-/// route can only be violated by `SegmentObserved`; a descent route only by `AnchorOk` /
-/// `SubtreeProven`), so the recovery helper that owns the route names the shape in its dev assert
-/// without threading the value back. The marker exists so the `Err` type is intent-revealing rather
-/// than a bare `()`.
+/// Carries no payload: the offending variant is statically known (a proof route can only be violated
+/// by `SegmentObserved`), so the recovery helper names the shape in its dev assert without threading
+/// the value back. The marker exists so the `Err` type is intent-revealing rather than a bare `()`.
 pub(crate) struct WalkerContractViolation;
 
 impl TryFrom<ProbeOutcome> for ProofOutcome {
@@ -162,23 +135,6 @@ impl TryFrom<ProbeOutcome> for ProofOutcome {
             ProbeOutcome::Vanished => Ok(Self::Vanished),
             ProbeOutcome::Failed(failure) => Ok(Self::Failed(failure)),
             ProbeOutcome::SegmentObserved { .. } => Err(WalkerContractViolation),
-        }
-    }
-}
-
-impl TryFrom<ProbeOutcome> for DescentOutcome {
-    type Error = WalkerContractViolation;
-
-    /// Parse a descent-route response. `AnchorOk` / `SubtreeProven` are the rejected shapes;
-    /// `SegmentObserved` / `Vanished` / `Failed` map across.
-    fn try_from(outcome: ProbeOutcome) -> Result<Self, Self::Error> {
-        match outcome {
-            ProbeOutcome::SegmentObserved { kind } => Ok(Self::SegmentObserved { kind }),
-            ProbeOutcome::Vanished => Ok(Self::Vanished),
-            ProbeOutcome::Failed(failure) => Ok(Self::Failed(failure)),
-            ProbeOutcome::AnchorOk(_) | ProbeOutcome::SubtreeProven { .. } => {
-                Err(WalkerContractViolation)
-            }
         }
     }
 }
@@ -229,10 +185,9 @@ impl DispatchLedger {
 
 impl Engine {
     /// The owner's in-flight probe correlation, or `None` if it has none. A pure projection over
-    /// the owner's state: every probe-bearing carrier (descent / verify / rebase) homes its
-    /// correlation on a [`crate::model::ProbeSlot`] in exactly one state variant, so reading that
-    /// variant's slot is the single source of truth. This is the staleness identity the response
-    /// path gates on.
+    /// the owner's state: every probe-bearing carrier (verify / rebase) homes its correlation on a
+    /// [`crate::model::ProbeSlot`] in exactly one state variant, so reading that variant's slot is
+    /// the single source of truth. This is the staleness identity the response path gates on.
     #[must_use]
     pub(crate) fn probe_correlation(&self, owner: ProfileId) -> Option<ProbeCorrelation> {
         self.profiles.get(owner).and_then(|p| p.state().probe_correlation())
@@ -269,7 +224,6 @@ impl Engine {
         let profile = self.profiles.get(id)?;
         let correlation = profile.state().probe_correlation()?;
         let route = match profile.state() {
-            ProfileState::Pending(_) => Some(ProfileProbeRoute::Descent),
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Verifying { reach, target, sent, .. } => {
                     Some(ProfileProbeRoute::Verifying {
@@ -287,15 +241,15 @@ impl Engine {
                 PostFirePhase::Awaiting(_) => None,
             },
             // No slot, structurally — the read-back above already returned `None` for both.
-            ProfileState::Idle | ProfileState::Parked => None,
+            ProfileState::Idle | ProfileState::Pending(_) => None,
         }?;
         Some((correlation, route))
     }
 
     /// Consume the owner's in-flight probe and return its correlation (`None` if none was in flight).
-    /// Disarms the owner's state-resident slot — descent / verify / rebase. The single consume
-    /// primitive both the response path and the cancel path route through; one owner is in one state
-    /// variant holding one slot, so the disarm is unambiguous.
+    /// Disarms the owner's state-resident slot — verify / rebase. The single consume primitive both
+    /// the response path and the cancel path route through; one owner is in one state variant holding
+    /// one slot, so the disarm is unambiguous.
     ///
     /// **Two consumer classes share this seam; the [`DispatchLedger`] recording protocol
     /// distinguishes them.** Both classes disarm here — yielding the same `Some(correlation)` on a
@@ -323,9 +277,9 @@ impl Engine {
     /// Consume the owner's in-flight probe and emit [`ProbeOp::Cancel`] iff one was in flight. The
     /// disarm *is* the consume, atomic with the Cancel emission within this one `&mut self` window.
     ///
-    /// Sole "consume + emit Cancel" choke point used at every cancel site — `lose_anchor`, `refuse`'s
-    /// descent purge, and `reap_profile`. Idempotent when no probe is in flight. Inlining at each
-    /// site loses the named contract that "you must Cancel if-and-only-if a probe was outstanding".
+    /// Sole "consume + emit Cancel" choke point used at every cancel site — the anchor's discard
+    /// and `reap_profile`. Idempotent when no probe is in flight. Inlining at each site loses the
+    /// named contract that "you must Cancel if-and-only-if a probe was outstanding".
     pub(crate) fn cancel_owner_probe(&mut self, owner: ProfileId, out: &mut StepOutput) {
         if self.take_owner_probe(owner).is_some() {
             out.push_probe_op(ProbeOp::Cancel { owner });
@@ -338,11 +292,11 @@ impl Engine {
     ///
     /// This is the **graceful-shutdown probe drain**, called before the engine is dropped: a read
     /// in flight panics where the `Engine` is dropped with it, and a normal shutdown routinely
-    /// coincides with one (every settle / verify / rebase / descent window). Every consume routes
-    /// through the crate-private `cancel_owner_probe` — the same disarm-then-`Cancel` choke every
-    /// internal abandon site uses — so the read is consumed (not forgotten, not leaked) and a
-    /// graceful exit is silent. The guard stays fully effective: a genuine mid-`step` orphan still
-    /// panics during that step, long before any shutdown drain runs.
+    /// coincides with one (every verify / rebase window). Every consume routes through the
+    /// crate-private `cancel_owner_probe` — the same disarm-then-`Cancel` choke every internal
+    /// abandon site uses — so the read is consumed (not forgotten, not leaked) and a graceful exit
+    /// is silent. The guard stays fully effective: a genuine mid-`step` orphan still panics during
+    /// that step, long before any shutdown drain runs.
     ///
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
@@ -363,24 +317,20 @@ impl Engine {
         out
     }
 
-    /// The sole [`ProbeOp::Probe`] emission choke. Every launch path — Seed / Verify / Rebase,
-    /// `Pending` descent — is `mint → arm-or-construct-armed → emit_owner_probe(owner)`; the caller
-    /// passes nothing but the owner. Pushes **exactly one** `ProbeOp::Probe` for an owner whose slot
-    /// is armed, and **nothing** for an owner whose slot is empty/absent: armed-iff-emitted is
-    /// structural here, because the correlation on the wire is the one read back off the slot
-    /// ([`Self::probe_emission_request`]), not a caller-threaded copy that could outlive a skipped
-    /// arm.
+    /// The sole [`ProbeOp::Probe`] emission choke. Every launch path — Seed / Verify / Rebase — is
+    /// `mint → construct-armed → emit_owner_probe(owner)`; the caller passes nothing but the owner.
+    /// Pushes **exactly one** `ProbeOp::Probe` for an owner whose slot is armed, and **nothing**
+    /// for an owner whose slot is empty/absent: armed-iff-emitted is structural here, because the
+    /// correlation on the wire is the one read back off the slot ([`Self::probe_emission_request`]),
+    /// not a caller-threaded copy that could outlive a skipped arm.
     ///
     /// This is one half of a co-required pair, not a standalone guarantee. Read-back makes *armed ⇒
     /// the wire carries exactly the slot's correlation* and *not-armed ⇒ no wire*. The launch sites'
-    /// arm step makes *arm-guard miss ⇒ crash*, loud at both of [`crate::model::ProbeSlot`]'s linear
-    /// edges: the *re-acquire edge* ([`crate::model::ProbeSlot::arm`]'s assert, guarding the in-place
-    /// re-arm of an advancing descent) and the *destroy edge* (the [`Drop`] tripwire, guarding the
-    /// construct-armed [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed
-    /// slot), with the launch site's post-gate `unreachable!()` closing the residual hole — a carrier
-    /// that reaches emission having never armed. So a missed arm is a crash, never a silent no-probe
-    /// wedge (worse than the old orphan-stall: no diagnostic at all); a missed read-back would
-    /// instead orphan a threaded correlation. Neither half is redundant.
+    /// arm step makes *arm-guard miss ⇒ crash*: the [`Drop`] tripwire guards the construct-armed
+    /// [`crate::model::ProbeSlot::armed`] sites against overwriting a still-armed slot, with the
+    /// launch site's post-gate `unreachable!()` closing the residual hole — a carrier that reaches
+    /// emission having never armed. So a missed arm is a crash, never a silent no-probe wedge; a
+    /// missed read-back would instead orphan a threaded correlation. Neither half is redundant.
     pub(crate) fn emit_owner_probe(&self, owner: ProfileId, out: &mut StepOutput) {
         if let Some(request) = self.probe_emission_request(owner) {
             out.push_probe_op(ProbeOp::Probe { request });
@@ -395,120 +345,82 @@ impl Engine {
     /// so it is deliberately a separate function rather than a gate caller; emission never depends
     /// on the response-shaped route enums.
     ///
-    /// A pure `&self` state→wire projection — like Descent, no accumulator drain: this choke reaches
-    /// no burst-mut at all.
+    /// A pure `&self` state→wire projection, with no accumulator drain: this choke reaches no
+    /// burst-mut at all.
     ///
     /// Two passes under **one** `profiles` resolution:
     ///
-    /// 1. **Classify + read back.** Match the owner's state; read the correlation *off the armed
-    ///    slot* (`?` ⇒ an idle slot returns `None` and nothing is emitted — the structural
-    ///    armed-iff-emitted property), and resolve the target from the same match.
-    /// 2. **Render the wire** via `&self.tree`. Descent carries the prefix path plus the awaited
-    ///    head segment; a proof walk kind-dispatches — `Some(File)` ⇒ `AnchorFile`, else ⇒ `Subtree`
-    ///    with the Profile's `config`, `prior`, and the proof obligation its phase holds, written
+    /// 1. **Read back.** Match the owner's state; read the correlation *off the armed slot* (`?` ⇒
+    ///    an idle slot returns `None` and nothing is emitted — the structural armed-iff-emitted
+    ///    property), and the walk's root and the proof obligation off the phase that holds them.
+    /// 2. **Render the wire** via `&self.tree`, by the anchor's kind: a file's ⇒ `AnchorFile`, a
+    ///    directory's ⇒ `Subtree` with the Profile's `config`, `prior`, and that obligation, written
     ///    with its root when the walk was sent.
     fn probe_emission_request(&self, owner: ProfileId) -> Option<ProbeRequest> {
-        // `Copy` carrier classification: which carrier, and — for a proof walk's — its root and a
-        // borrow of the obligation its phase holds, all read off state. The borrow is tied to the
-        // stable `&Profile` (`profile`), so it stays valid for the whole resolution.
-        #[derive(Clone, Copy)]
-        enum Carrier<'a> {
-            /// Profile `Pending` — the `Descent` wire is the prefix path plus the awaited head
-            /// segment, both resolved here off the descent state. The head borrow is sound for the
-            /// resolution (tied to the stable `&Profile`) and frozen for the armed slot's lifetime
-            /// — every head mutation re-arms with a fresh correlation. No proof obligation (a
-            /// structural query is not a quiescence observation).
-            Descent { prefix: ResourceId, segment: &'a CompactString },
-            /// Profile `Verifying` or `Rebasing`: the walk's root and what it must read afresh, which
-            /// its phase holds.
-            Proof { target: ResourceId, obligation: &'a ProofObligation },
-        }
-
         let profile = self.profiles.get(owner)?;
         let anchor = profile.resource();
 
         // Read the correlation BACK off the armed slot via the *same* pub projection
         // `Self::probe_correlation` reads. `?` on an idle slot ⇒ `None` ⇒ no probe:
-        // armed-iff-emitted, structurally. Then classify the carrier — its root and obligation —
-        // independently of the correlation just read. A `Some` correlation *implies* a probe-bearing
-        // carrier (Batching / Draining / Awaiting / Idle hold no slot), so those arms are
-        // structurally dead when the read-back succeeded; they fold to `None` exactly as the response
-        // gate's twin arms do.
+        // armed-iff-emitted, structurally. Then the walk's root and what it must read afresh, which
+        // its phase holds, independently of the correlation just read. A `Some` correlation *implies*
+        // a phase that sends a read (Batching / Draining / Awaiting, a Profile at rest and one with
+        // no anchor hold no slot), so those arms are structurally dead when the read-back succeeded;
+        // they fold to `None` exactly as the response gate's twin arms do.
         let correlation = profile.state().probe_correlation()?;
-        let carrier = match profile.state() {
-            ProfileState::Pending(descent) => Carrier::Descent {
-                prefix: descent.current_prefix(),
-                segment: descent.remaining_segments().head(),
-            },
+        let (target, obligation) = match profile.state() {
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
-                PreFirePhase::Verifying { target, obligation, .. } => {
-                    Carrier::Proof { target: *target, obligation }
-                }
+                PreFirePhase::Verifying { target, obligation, .. } => (*target, obligation),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
             ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
-                PostFirePhase::Rebasing { target, obligation, .. } => {
-                    Carrier::Proof { target: *target, obligation }
-                }
+                PostFirePhase::Rebasing { target, obligation, .. } => (*target, obligation),
                 PostFirePhase::Awaiting(_) => return None,
             },
-            ProfileState::Idle | ProfileState::Parked => return None,
+            ProfileState::Idle | ProfileState::Pending(_) => return None,
         };
 
-        let target = match carrier {
-            Carrier::Descent { prefix, .. } => prefix,
-            Carrier::Proof { target, .. } => target,
-        };
-
-        // Render via `&self.tree`. Descent is the prefix path plus the awaited segment; a proof walk
-        // kind-dispatches.
         let target_path = self.tree.path_of(target).unwrap_or_else(empty_path);
-        Some(match carrier {
-            Carrier::Descent { segment, .. } => {
-                ProbeRequest::Descent { owner, correlation, target_path, segment: segment.clone() }
+        Some(match profile.kind() {
+            Some(ResourceKind::File) => {
+                ProbeRequest::AnchorFile { owner, correlation, target_path }
             }
-            Carrier::Proof { obligation, .. } => match profile.kind() {
-                Some(ResourceKind::File) => {
-                    ProbeRequest::AnchorFile { owner, correlation, target_path }
+            // A directory's walk, which is kind-agnostic: on a kind mismatch the walker answers
+            // `Vanished`, the anchor's loss. The proof obligation's chains are shared with the phase
+            // that holds them, not copied.
+            _ => {
+                let scan_config = Arc::clone(profile.config_shared());
+                let prior = self
+                    .tree
+                    .names_between(anchor, target)
+                    .and_then(|names| listing_at(profile.view_dir()?, &names).cloned());
+                // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
+                // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path` —
+                // a refcount bump, not a second tree walk; otherwise resolve the anchor's own path.
+                // `target` is at-or-under `anchor` — every walk's is the walk rule's resolution
+                // ([`crate::burst::walk`]) — so the walker finds its root's place under the anchor.
+                let anchor_path = if target == anchor {
+                    Arc::clone(&target_path)
+                } else {
+                    self.tree.path_of(anchor).unwrap_or_else(empty_path)
+                };
+                ProbeRequest::Subtree {
+                    owner,
+                    correlation,
+                    target_path,
+                    anchor_path,
+                    scan_config,
+                    prior,
+                    obligation: obligation.clone(),
                 }
-                // Dir or still-unclassified ⇒ the kind-agnostic Subtree walk; the walker returns
-                // `Vanished` on a kind mismatch and the engine recovers via descent. The proof
-                // obligation's chains are shared with the phase that holds them, not copied.
-                _ => {
-                    let scan_config = Arc::clone(profile.config_shared());
-                    let prior = self
-                        .tree
-                        .names_between(anchor, target)
-                        .and_then(|names| listing_at(profile.view_dir()?, &names).cloned());
-                    // Scope basis for the walker: the anchor. When the recursion root *is* the anchor
-                    // (a whole read, or chains whose LCA resolved to the anchor) reuse `target_path`
-                    // — a refcount bump, not a second tree walk; otherwise resolve the anchor's own
-                    // path. `target` is at-or-under `anchor` — every walk's is the walk rule's
-                    // resolution ([`crate::burst::walk`]) — so the walker finds its root's place
-                    // under the anchor.
-                    let anchor_path = if target == anchor {
-                        Arc::clone(&target_path)
-                    } else {
-                        self.tree.path_of(anchor).unwrap_or_else(empty_path)
-                    };
-                    ProbeRequest::Subtree {
-                        owner,
-                        correlation,
-                        target_path,
-                        anchor_path,
-                        scan_config,
-                        prior,
-                        obligation: obligation.clone(),
-                    }
-                }
-            },
+            }
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DescentOutcome, ProbeOp, ProofOutcome, WalkerContractViolation};
+    use super::{ProbeOp, ProofOutcome, WalkerContractViolation};
     use crate::testkit::{Harness, anchor_request};
     use specter_core::testkit::{dir_snapshot, file_leaf};
     use specter_core::{EntryKind, ProbeFailure, ProbeOutcome, ProfileId, ProofAuthority};
@@ -543,37 +455,6 @@ mod tests {
         ));
     }
 
-    /// The descent-route parse (`ProbeRequest::Descent` on the wire) accepts the structural shapes
-    /// one-to-one and rejects an `AnchorOk` / `SubtreeProven` proof — a descent never queries an
-    /// anchor's `lstat` shape or a subtree proof. `Vanished` / `Failed` are shared with the proof
-    /// route and accepted by both.
-    #[test]
-    fn descent_outcome_try_from_accepts_structural_shapes_rejects_proof() {
-        assert!(matches!(
-            DescentOutcome::try_from(ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Dir) }),
-            Ok(DescentOutcome::SegmentObserved { kind: Some(EntryKind::Dir) }),
-        ));
-        assert!(matches!(
-            DescentOutcome::try_from(ProbeOutcome::Vanished),
-            Ok(DescentOutcome::Vanished),
-        ));
-        assert!(matches!(
-            DescentOutcome::try_from(ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 })),
-            Ok(DescentOutcome::Failed(_)),
-        ));
-        assert!(matches!(
-            DescentOutcome::try_from(ProbeOutcome::AnchorOk(file_leaf(EntryKind::File, 1))),
-            Err(WalkerContractViolation),
-        ));
-        assert!(matches!(
-            DescentOutcome::try_from(ProbeOutcome::SubtreeProven {
-                snapshot: dir_snapshot(&[]),
-                authority: ProofAuthority::Authoritative,
-            }),
-            Err(WalkerContractViolation),
-        ));
-    }
-
     /// The shutdown's drain cancels every read in flight, a cancel an owner in owner order, and asks
     /// no watch and runs nothing: its output is sealed as a step's is, with nothing for the round
     /// to answer.
@@ -581,7 +462,7 @@ mod tests {
     fn cancel_all_probes_returns_sealed_output() {
         let mut harness = Harness::new(["/src/", "/dist/"]);
         for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
-            harness.attach(anchor_request(name, anchor));
+            harness.want(anchor_request(name, anchor));
         }
         let profiles =
             [harness.watch("build_src").profile(), harness.watch("build_dist").profile()];

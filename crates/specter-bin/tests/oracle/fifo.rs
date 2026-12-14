@@ -14,7 +14,7 @@ fn a_fifos_traffic_beside_a_change() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2002 #1 held {a=2 p(special)} diff m:[a]
             2302 idle
             end: idle; view = disk; reference = disk
@@ -27,6 +27,7 @@ fn a_fifos_traffic_beside_a_change() {
 fn a_watch_named_at_a_fifo() {
     Scenario::new().with(Op::fifo("p")).watch(Watch::at("p")).until(3000).run().pins(
         "
+        0 pending
         end: pending; view unset; reference unset
         ",
     );
@@ -46,8 +47,9 @@ fn a_file_renamed_over_a_watched_fifo() {
         .run()
         .pins(
             "
-            2006 #1 held file=1 diff c:[.]
-            2306 idle
+            0 pending
+            2004 #1 held file=1 diff c:[.]
+            2304 idle
             end: idle; view = disk; reference = disk
             ",
         );

@@ -418,16 +418,14 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `event_on_unwatched_resource` | warn | A change at an entry just let go; ignored. |
 | `event_outside_proof_object` | trace | A change inside a directory the watch lists but does not read into; ignored. |
 | `invalid_burst_transition` | warn | A daemon fault in a watch's states, caught and refused. Report it. |
-| `pending_path_awaiting_segment` | debug | A watch waiting for its path back sees `prefix` but not yet `segment`; it waits for a change there. |
-| `pending_path_materialized` | info, debug where an attach found its path there | A watch's path is there: found at an attach (`entry=attach`, `witness=unobserved`), made or come back after it was seen gone (`witness=appeared`), or found again by a parked watch (`entry=park`). The watch reads its tree, and, where the path appeared, runs. |
-| `pending_path_probe_failed` | warn | A watch waiting for its path could not read `prefix` (`failure`: `denied`, or `pressure` for want of descriptors or memory); it waits for a change there. |
-| `pending_path_probe_vanished` | warn | A watch waiting for its path found `prefix` gone and waits one level up; `profile_parked` follows where none is left. |
-| `pending_path_retries_exhausted` | warn | A watch waiting for its path could not read `prefix` for want of descriptors or memory, `retries` times; it waits for a change there or an overflow. |
+| `pending_path_awaiting_segment` | debug | A watch whose path is not there waits in `prefix` for `segment`. Said once as it comes to wait there; a change in `prefix` has it look again. |
+| `pending_path_look_failed` | warn | A watch could not look up its path under `prefix` (`failure`: `denied` where a directory on the way may not be searched); it parks, and `profile_parked` follows. |
+| `pending_path_materialized` | info | A watch that waited for its path found it. `was` is what it read until then, `pending` or `parked`. Where the path was seen missing since the watch attached (`witness=appeared`) it runs on what it finds; else (`unobserved`) what it finds is the tree it starts from. |
 | `pending_path_unwatchable` | warn | A watch's path names what no watch is put on (`kind`); it waits for a file or a directory there. |
 | `probe_failed` | warn | A read of a watch's path failed (`failure`): a path that refused it (`denied`) parks the watch; for want of descriptors or memory (`pressure`) it reads again a `settle` later. |
 | `probe_vanished` | warn | A watch's path is gone; it waits for the path to come back. |
-| `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), at the parent it watches for the path's return (`watch_root_parent`), or on the way to a path not there yet (`descent_prefix`). |
-| `profile_parked` | warn | A watch stopped: its path's read was denied, its path's watch refused, or its path is gone with no parent to wait on. It starts again at a change in `recovery`, at an overflow, or when attached again. |
+| `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), or at the directory above it where it hears its path come and go (`prefix`). |
+| `profile_parked` | warn | A watch stopped at a refusal: its path's read was denied, a kernel watch on its path refused, or a lookup on its way failed. It starts again at a change in `recovery`, at an overflow, or when attached again. |
 | `profile_reaped` | info | A watched tree was let go, its last watch gone (`via`: at once, or once its run ended). |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
@@ -443,7 +441,7 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `sub_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `sub_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 | `walker_contract_violated` | error | A daemon fault in a read's answer, recovered. Report it. |
-| `watch_op_rejected` | debug, warn, error | The kernel refused a watch at `resource` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on (`unwatchable`, warn), or a watcher fault (`invariant`, error). |
+| `watch_op_rejected` | debug, warn, error | The kernel refused a watch at `resource` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and a refusal that only repeats is not said again. |
 
 ## Error codes
 

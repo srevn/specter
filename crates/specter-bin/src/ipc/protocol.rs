@@ -241,7 +241,7 @@ pub(crate) struct StatusResponse {
     pub(crate) sub_disabled_toml: usize,
     /// Operator-runtime-disabled Subs (`disabled_runtime.len()`).
     pub(crate) sub_disabled_runtime: usize,
-    /// Profiles at work: a burst in flight, or a pending descent.
+    /// Profiles at work: a burst in flight, or a watch waiting for a name of its path.
     pub(crate) profile_active: usize,
     /// The dynamic watches the engine holds.
     pub(crate) discovery_active: usize,

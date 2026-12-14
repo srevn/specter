@@ -116,7 +116,7 @@ impl Side {
 }
 
 /// Render the answer: a name before each line where `named`.
-pub(super) fn render(events: &[(i64, Event)], ends: &[End], named: bool) -> Vec<String> {
+pub(super) fn render(events: &[(u64, Event)], ends: &[End], named: bool) -> Vec<String> {
     let who = |name: &str| if named { format!(" {name}") } else { String::new() };
     let mut lines: Vec<String> = events
         .iter()

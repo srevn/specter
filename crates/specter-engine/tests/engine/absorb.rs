@@ -13,7 +13,7 @@ use std::time::Duration;
 /// `w` on `/w`, hearing its tree's listings and its files' content, at rest.
 fn watching() -> Harness {
     let mut harness = Harness::new(["/w/"]);
-    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.want(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     harness
 }

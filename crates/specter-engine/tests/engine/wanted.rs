@@ -3,7 +3,7 @@
 //! rebound in place, a dynamic watch with each watch it minted. A removal leaves its tree to be
 //! reaped, at once or where its burst ends.
 
-use super::{detached, path};
+use super::detached;
 use proptest::prelude::*;
 use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
@@ -40,7 +40,7 @@ fn one_level() -> SubtreeScan {
 #[test]
 fn a_removal_mid_burst_defers_the_reap() {
     let mut harness = Harness::new(["/src/a"]);
-    harness.attach(request("A", "/src"));
+    harness.want(request("A", "/src"));
     harness.read("A");
     let profile = harness.watch("A").profile();
     harness.disk_mut().write("/src/a", 1);
@@ -64,7 +64,7 @@ fn a_removal_mid_burst_defers_the_reap() {
 #[test]
 fn a_parameters_edit_mid_burst_rebinds_in_place() {
     let mut harness = Harness::new(["/src/a"]);
-    harness.attach(request("A", "/src"));
+    harness.want(request("A", "/src"));
     harness.read("A");
     let sub = harness.watch("A").id();
     harness.disk_mut().write("/src/a", 1);
@@ -87,7 +87,7 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
 #[test]
 fn a_settle_edit_moves_the_next_window() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("A", "/src"));
+    harness.want(request("A", "/src"));
     harness.read("A");
     let watch = request("A", "/src");
     let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
@@ -111,7 +111,7 @@ fn a_settle_edit_moves_the_next_window() {
 #[test]
 fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
-    harness.attach(request("test", "/var/w"));
+    harness.want(request("test", "/var/w"));
     harness.read("test");
     let sub = harness.watch("test").id();
     harness.disk_mut().write("/var/w/big.bin", 2);
@@ -135,11 +135,11 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
 
 /// An edit of a watch's seat at the same path replaces it in one step: the watch removed, its tree
 /// at rest reaped at once and its slots with it, and a watch of another number attached under its
-/// name on a tree of its own, which looks for its anchor under `/` again and reads it.
+/// name on a tree of its own, which finds its anchor again and reads it.
 #[test]
 fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("A", "/src"));
+    harness.want(request("A", "/src"));
     harness.read("A");
     let (sub, profile) = (harness.watch("A").id(), harness.watch("A").profile());
 
@@ -149,12 +149,10 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
     assert_eq!(detached(&edit), [(a, DetachReason::Replaced)]);
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
-    assert_eq!(harness.watcher().held(), ["/"], "`/` let go, then asked again for the look");
     assert_ne!(harness.watch("A").id(), sub, "another watch under the name");
-    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("A").state(harness.now()), looking);
-    harness.read("A");
+    assert_ne!(harness.watch("A").profile(), profile, "on another tree");
     assert_eq!(harness.watch("A").label(), StateLabel::Verifying, "its Seed reads its anchor");
+    assert_eq!(harness.watcher().held(), ["/", "/src"], "each let go, then asked for again");
 }
 
 /// An edit of a dynamic watch's seat replaces it and what it minted, in one step: the dynamic watch
@@ -163,7 +161,7 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
 #[test]
 fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.attach(discovery_request("disc", "/data/*"));
+    harness.want(discovery_request("disc", "/data/*"));
     harness.read("disc");
     let (template, minted) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
 
@@ -187,7 +185,7 @@ fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
 #[test]
 fn a_removed_dynamic_watch_cascades() {
     let mut harness = Harness::new(["/data/x/", "/data/y/"]);
-    harness.attach(discovery_request("disc", "/data/*"));
+    harness.want(discovery_request("disc", "/data/*"));
     harness.read("disc");
     let matches = ["disc@/data/x", "disc@/data/y"];
     for name in matches {
@@ -228,7 +226,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let mut harness = Harness::new(["/data/a/", "/data/b/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
     let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
-    harness.attach(watch.clone());
+    harness.want(watch.clone());
     harness.read("disc");
     let matches = ["disc@/data/a", "disc@/data/b"];
     for name in matches {
@@ -279,12 +277,12 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 fn a_template_rebind_moves_each_minted_window() {
     let mut harness = Harness::new(["/srv/x/"]);
     let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
-    harness.attach(watch.clone());
+    harness.want(watch.clone());
     harness.read("disc");
     harness.read("disc@/srv/x");
     let operator = request("op", "/srv/x");
     let parameters = SubParameters { settle: SETTLE * 3, ..operator.parameters.clone() };
-    harness.attach(SubAttachRequest { parameters, ..operator });
+    harness.want(SubAttachRequest { parameters, ..operator });
     let shared = harness.watch("disc@/srv/x").profile();
     assert_eq!(harness.watch("op").profile(), shared, "premise: op joins the match's tree");
     let mut slow = watch;
@@ -305,40 +303,41 @@ fn a_template_rebind_moves_each_minted_window() {
 
 /// A watch wanted at the seat another leaves in the same step starts from the tree it finds: the
 /// leaver goes first, its tree at rest reaped, so neither the arrival nor the leaver's successor
-/// sits on that tree, its baseline and its counts; each looks for its path from `/` again.
+/// sits on that tree, its baseline and its counts; each finds its anchor anew, its Seed reading.
 #[test]
 fn an_arrival_at_the_seat_a_leaver_leaves_starts_from_the_tree_it_finds() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
-    harness.attach(request("b", "/srv/x"));
+    harness.want(request("b", "/srv/x"));
     harness.read("b");
     let left = harness.watch("b").profile();
 
     harness.step(watches([request("a", "/srv/x"), request("b", "/srv/y")]));
 
-    let looking = WatchState::Pending { awaits: "srv".into(), under: path("/"), unwatchable: None };
     for name in ["a", "b"] {
         assert_ne!(harness.watch(name).profile(), left, "{name} sits on the tree b left");
-        assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
+        assert_eq!(harness.watch(name).label(), StateLabel::Verifying, "{name}");
+        assert!(harness.watch(name).view().is_none(), "{name} holds a view it never read");
     }
 }
 
 /// Two watches trading paths at rest both start afresh: each leaves before either arrives, its tree
-/// reaped, so neither sits on the tree the other left, and each looks for its path from `/` again.
+/// reaped, so neither sits on the tree the other left, and each finds its anchor anew, its Seed
+/// reading.
 #[test]
 fn two_watches_trading_paths_at_rest_both_start_afresh() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
     for (name, anchor) in [("a", "/srv/x"), ("b", "/srv/y")] {
-        harness.attach(request(name, anchor));
+        harness.want(request(name, anchor));
         harness.read(name);
     }
     let left = ["a", "b"].map(|name| harness.watch(name).profile());
 
     harness.step(watches([request("a", "/srv/y"), request("b", "/srv/x")]));
 
-    let looking = WatchState::Pending { awaits: "srv".into(), under: path("/"), unwatchable: None };
     for name in ["a", "b"] {
         assert!(!left.contains(&harness.watch(name).profile()), "{name} sits on a tree left");
-        assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
+        assert_eq!(harness.watch(name).label(), StateLabel::Verifying, "{name}");
+        assert!(harness.watch(name).view().is_none(), "{name} holds a view it never read");
     }
 }
 
@@ -348,7 +347,7 @@ fn two_watches_trading_paths_at_rest_both_start_afresh() {
 fn a_watch_trading_onto_a_tree_in_a_burst_joins_it() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/f"]);
     for (name, anchor) in [("a", "/srv/x"), ("b", "/srv/y")] {
-        harness.attach(request(name, anchor));
+        harness.want(request(name, anchor));
         harness.read(name);
     }
     let tree = harness.watch("b").profile();
@@ -364,33 +363,13 @@ fn a_watch_trading_onto_a_tree_in_a_burst_joins_it() {
     assert_eq!(fired.effects().len(), 1, "a runs for the change: {:?}", fired.effects());
 }
 
-/// Watches that alone hold their parent, all replaced in one step, each look for their path from
-/// the deepest prefix a standing watch holds: every leaver goes first, their parent with them, and
-/// here no watch stands below `/`.
-#[test]
-fn siblings_alone_under_their_parent_both_reseated_look_from_the_root() {
-    let mut harness = Harness::new(["/srv/p/a/", "/srv/p/b/"]);
-    for (name, anchor) in [("a", "/srv/p/a"), ("b", "/srv/p/b")] {
-        harness.attach(request(name, anchor));
-        harness.read(name);
-    }
-    let reseated = |name, anchor| SubAttachRequest { scan: one_level(), ..request(name, anchor) };
-
-    harness.step(watches([reseated("a", "/srv/p/a"), reseated("b", "/srv/p/b")]));
-
-    let looking = WatchState::Pending { awaits: "srv".into(), under: path("/"), unwatchable: None };
-    for name in ["a", "b"] {
-        assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
-    }
-}
-
 /// A replaced watch's two lines are said in one step, apart: every leaver's line first, in the names'
 /// order, under its reason, then each arrival's.
 #[test]
 fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
     let mut harness = Harness::new(["/srv/a/", "/srv/b/", "/srv/c/"]);
-    harness.attach(request("a", "/srv/a"));
-    harness.attach(request("b", "/srv/b"));
+    harness.want(request("a", "/srv/a"));
+    harness.want(request("b", "/srv/b"));
     let [a, b] = ["a", "b"].map(|name| SubRef {
         id: harness.watch(name).id(),
         name: name.into(),
@@ -421,7 +400,7 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
 #[test]
 fn a_dynamic_watchs_chain_edited_under_its_prefix_replaces_it() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.attach(discovery_request("disc", "/data/x*"));
+    harness.want(discovery_request("disc", "/data/x*"));
     let disc = SubRef { id: harness.watch("disc").id(), name: "disc".into(), minted_by: None };
 
     let edit = harness.want(discovery_request("disc", "/data/y*"));
@@ -434,7 +413,7 @@ fn a_dynamic_watchs_chain_edited_under_its_prefix_replaces_it() {
 #[test]
 fn a_path_edited_across_the_patterns_boundary_is_replaced_each_way() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.attach(request("w", "/data"));
+    harness.want(request("w", "/data"));
     let held = |harness: &Harness| SubRef {
         id: harness.watch("w").id(),
         name: "w".into(),

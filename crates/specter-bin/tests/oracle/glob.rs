@@ -13,7 +13,7 @@ fn a_globs_first_match() {
         .run()
         .pins(
             "
-            4 w/* idle
+            2 w/* idle
             1154 w/* idle
             2156 w/*@w/m #1 held {} diff ∅
             2456 w/*@w/m idle
@@ -38,7 +38,7 @@ fn a_match_appearing(watch: Watch) -> Scenario {
 fn a_per_file_globs_match_appearing_after_its_first_pass() {
     a_match_appearing(Watch::pattern("w/*").per_file()).run().pins(
         "
-        4 w/* idle
+        2 w/* idle
         1154 w/* idle
         2156 w/*@w/m idle
         4004 w/*@w/m #1 held {a=1} per-file[a]
@@ -55,7 +55,7 @@ fn a_per_file_globs_match_appearing_after_its_first_pass() {
 fn a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
     a_match_appearing(Watch::pattern("w/*").per_file().events(STRUCTURE)).run().pins(
         "
-        4 w/* idle
+        2 w/* idle
         1154 w/* idle
         2156 w/*@w/m idle
         4004 w/*@w/m #1 held {a=1} per-file[a]
@@ -83,9 +83,10 @@ fn a_match_minted_onto_a_standing_profile() {
         .run()
         .pins(
             "
-            4 w/* idle
-            1104 m #1 held {} diff ∅
-            1114 m idle
+            0 m pending
+            2 w/* idle
+            1102 m #1 held {} diff ∅
+            1112 m idle
             1154 w/* idle
             1256 m idle
             1256 w/*@w/m idle
@@ -119,8 +120,8 @@ fn a_matched_log_appended_at_every_pass() {
     .run()
     .pins(
         "
-        4 w/*.log idle
-        6 w/*.log@w/app.log idle
+        2 w/*.log idle
+        4 w/*.log@w/app.log idle
         1152 w/*.log idle
         1452 w/*.log idle
         1752 w/*.log idle

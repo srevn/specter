@@ -1,6 +1,6 @@
 //! `StepOutput` — the engine's per-step buffer.
 //!
-//! Four streams ride one value; shapes and seal mechanisms differ because the consumers and roles
+//! Five streams ride one value; shapes and seal mechanisms differ because the consumers and roles
 //! differ:
 //!
 //! - **`asks`** — the crate's `BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>`, the round's level:
@@ -8,6 +8,9 @@
 //!   intrinsic to the [`ResourceId`] key, and a slot is owed once however many edges owe it. The
 //!   round takes the least slot until none is left ([`crate::Engine::answer_watches`]), so no output
 //!   [`crate::Engine::step`] hands on holds one.
+//! - **`descents`** — the crate's `BTreeSet<ProfileId>`, the round's too: the watches that look down
+//!   their paths once no ask is left, a watch once however many handlers send it. The round takes
+//!   them whole, a batch, so no output [`crate::Engine::step`] hands on holds one either.
 //! - **`probe_ops`** — private `BTreeMap<ProfileId, ProbeOp>`. Order is intrinsic to the
 //!   [`ProfileId`] key; sealed structurally — a per-owner last-writer-wins upsert
 //!   ([`StepOutput::push_probe_op`]) makes "at most one op per owner, in owner order" unrepresentable
@@ -30,7 +33,7 @@ use crate::model::ContribKey;
 use crate::probe::ProbeOp;
 use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ProfileId, ResourceId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The three streams a step hands on, owned: probe ops by owner, effects in emission order,
 /// diagnostics.
@@ -42,6 +45,8 @@ pub(crate) type StepOutputParts =
 pub struct StepOutput {
     /// The slots the sensor is owed a word on, each beside the claims that asked for its watch.
     pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>,
+    /// The watches without their anchor that look down their paths once no ask is left.
+    pub(crate) descents: BTreeSet<ProfileId>,
     probe_ops: BTreeMap<ProfileId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
@@ -64,12 +69,12 @@ impl StepOutput {
     /// its op's owner. The `probe_ops` analogue of [`Self::push_effect`].
     ///
     /// The upsert silently swallows a `Cancel` when a `Probe` for the same owner lands in the same
-    /// step — the anchor-loss wrapper cancels a mid-Verifying walk and emits the descent probe in
-    /// one step. That is sound because probe submission *is* displacement: `WorkerProber::submit`
-    /// (specter-sensor) overwrites the owner's expected correlation, so the superseded walk's late
-    /// result drops at the pool exactly as an explicitly cancelled one would. A prober that queued
-    /// per-owner instead of displacing would need the Cancel preserved — revisit this map's semantics
-    /// before changing that contract.
+    /// step — an anchor's loss cancels a walk in flight, and the Seed of the replacement the look
+    /// after it finds sends its own. That is sound because probe submission *is* displacement:
+    /// `WorkerProber::submit` (specter-sensor) overwrites the owner's expected correlation, so the
+    /// superseded walk's late result drops at the pool exactly as an explicitly cancelled one would.
+    /// A prober that queued per-owner instead of displacing would need the Cancel preserved — revisit
+    /// this map's semantics before changing that contract.
     pub(crate) fn push_probe_op(&mut self, op: ProbeOp) {
         self.probe_ops.insert(op.owner(), op);
     }
@@ -86,9 +91,9 @@ impl StepOutput {
         (self.probe_ops, self.effects, self.diagnostics)
     }
 
-    /// Seal the order-determined stream: `effects` by [`Effect::sort_key`]. `asks` and `probe_ops`
-    /// are key-ordered by construction (no reseal); `diagnostics` follow insertion order (not part
-    /// of the contract).
+    /// Seal the order-determined stream: `effects` by [`Effect::sort_key`]. `asks`, `descents` and
+    /// `probe_ops` are key-ordered by construction (no reseal); `diagnostics` follow insertion order
+    /// (not part of the contract).
     pub(crate) fn sort_for_emission(&mut self) {
         self.effects.sort_by_key(Effect::sort_key);
     }

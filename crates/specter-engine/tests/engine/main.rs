@@ -23,8 +23,9 @@ mod wanted;
 
 use specter_core::testkit::target_path;
 use specter_core::{
-    ChildEntry, ClassSet, DetachReason, Diagnostic, DirChild, DirSnapshot, LossyPath, ProbeOutcome,
-    ProbeRequest, ProofAuthority, ProofObligation, SubAttachRequest, SubRef, WatchState,
+    ChildEntry, ClassSet, DescentWitness, DetachReason, Diagnostic, DirChild, DirSnapshot,
+    LossyPath, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, StateLabel,
+    SubAttachRequest, SubRef, WatchState,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
@@ -66,6 +67,35 @@ fn read_ms(harness: &Harness, name: &str) -> u64 {
         WatchState::Verifying { read_ms, .. } => read_ms,
         other => panic!("expected {name} reading, got {other:?}"),
     }
+}
+
+/// The lines `out` says of a watch without its anchor and of a watch the kernel refused, by tag, in
+/// the order it says them.
+fn said(out: &StepOutput) -> Vec<&'static str> {
+    out.diagnostics
+        .iter()
+        .filter(|line| {
+            matches!(
+                line,
+                Diagnostic::PendingPathAwaitingSegment { .. }
+                    | Diagnostic::PendingPathUnwatchable { .. }
+                    | Diagnostic::PendingPathLookFailed { .. }
+                    | Diagnostic::PendingPathMaterialized { .. }
+                    | Diagnostic::ProfileParked { .. }
+                    | Diagnostic::ProfileClaimPurged { .. }
+                    | Diagnostic::WatchOpRejected { .. }
+            )
+        })
+        .map(Diagnostic::tag)
+        .collect()
+}
+
+/// The word and the witness `out` says a wait lifted with; `None` where it says no such line.
+fn lifted(out: &StepOutput) -> Option<(StateLabel, DescentWitness)> {
+    out.diagnostics.iter().find_map(|line| match line {
+        Diagnostic::PendingPathMaterialized { was, witness, .. } => Some((*was, *witness)),
+        _ => None,
+    })
 }
 
 /// Each watch `out` says it detached, with why, in the order it says them.

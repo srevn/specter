@@ -95,7 +95,7 @@ impl Engine {
     ///   for quiet unless an earlier burst parked evidence, so its first fully read answer meets
     ///   the window closed, and the burst concludes on it.
     /// - **`Some(noted)`** — kernel activity stands behind it: an event reached a Profile at rest
-    ///   with no view, or its anchor was seen appearing ([`Self::seed_at_anchor`]). The first read
+    ///   with no view, or its anchor was seen appearing ([`Self::hold_anchor`]). The first read
     ///   covers the trigger, so what it shows under it is announced; the window, open from the birth,
     ///   holds the conclusion for a closing read a `settle` on.
     ///
@@ -117,14 +117,15 @@ impl Engine {
         else {
             return;
         };
-        // Every legitimate Idle entry holds the anchor claim: `seed_at_anchor` installs it before
-        // seeding, and a burst-end Idle never released it. An anchorless Profile is `Parked` (which
-        // `require` rejected above), so a claim-less Profile here is a consumer that re-derived
-        // "which Idle?" wrongly — the next forgotten consumer trips in CI instead of fabricating a
-        // baseline.
+        // A Profile at rest holds its anchor, and its claim on it with it: the claim is made before
+        // the anchor is held, and every loss lets it go on the way to `Pending`. A Profile here with
+        // none was held by a consumer that claimed nothing — tripped in CI instead of fabricating a
+        // baseline over a tree no watch speaks for.
         debug_assert!(
-            matches!(profile.anchor_claim(), crate::model::AnchorClaim::Held),
-            "start_seed_burst: Idle entry without the anchor claim (profile = {id:?})",
+            self.tree.get(profile.resource()).is_some_and(|anchor| {
+                anchor.contributions().contains_key(&crate::model::ContribKey::Anchor(id))
+            }),
+            "start_seed_burst: a Profile at rest with no claim on its anchor (profile = {id:?})",
         );
         // Birth consult: a Seed burst born under a live `absorb` window freezes the fold latch, so
         // a conclusion that would have run folds instead.
@@ -706,16 +707,13 @@ impl Engine {
         //  - The Awaiting-phase caller (on_effect_complete, at a zombie's last completion and,
         //    through restart_or_finish, at one of a run that left nothing to read) is guarded to
         //    Active(PostFire(Awaiting)) — Awaiting holds no slot.
-        //  - The anchor's loss (lose_anchor) disarms first, by cancel_owner_probe. Named at this
-        //    boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires frames
-        //    downstream and is structurally bypassed by every test that pre-consumes the slot. The
-        //    tripwire stays the release fail-stop; this makes the omission fail in unit tests on
-        //    the dev (kqueue) platform too. Deliberately the strong form: probe_correlation also
-        //    covers a Pending Profile's descent slot, so this additionally forbids reaching here
-        //    mid-descent armed — vacuous (no caller does) but free extra defense at the same
-        //    boundary; narrowing to Active-only would add a phase branch for an unreachable case.
-        //    Borrow-clean: the &self projection ends before the &mut get_mut, and a stale id yields
-        //    None so the assert holds trivially ahead of the get_mut early-return.
+        //  - The anchor's discard (discard_anchor) disarms first, by cancel_owner_probe. Named at
+        //    this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
+        //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
+        //    The tripwire stays the release fail-stop; this makes the omission fail in unit tests
+        //    on the dev (kqueue) platform too. Borrow-clean: the &self projection ends before the
+        //    &mut get_mut, and a stale id yields None so the assert holds trivially ahead of the
+        //    get_mut early-return.
         debug_assert!(
             self.probe_correlation(id).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
@@ -996,7 +994,7 @@ mod tests {
     ) -> (Engine, ProfileId) {
         let mut harness = Harness::new([anchor]);
         let path = anchor.trim_end_matches('/');
-        harness.attach(SubAttachRequest { scan, events, ..anchor_request("w", path) });
+        harness.want(SubAttachRequest { scan, events, ..anchor_request("w", path) });
         let (profile, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();
         let _ = seed_to_idle_with(&mut engine, profile, seed, now);
@@ -2066,8 +2064,8 @@ mod tests {
         use crate::testkit::{MAX_SETTLE, path_set};
         use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested};
         use specter_core::{
-            ClassSet, DirSnapshot, EntryKind, ProofObligation, ResourceId, ResourceKind,
-            SubtreeScan,
+            ClassSet, DescentWitness, DirSnapshot, EntryKind, ProofObligation, ResourceId,
+            ResourceKind, SubtreeScan,
         };
         use std::num::NonZeroU32;
         use std::sync::Arc;
@@ -2092,7 +2090,8 @@ mod tests {
                 })
                 .collect();
             let identity = ProfileIdentity::new(scan, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
-            let mut profile = Profile::new(root, identity, None);
+            let mut profile = Profile::new(root, identity, DescentWitness::Unobserved);
+            let _ = profile.materialize_anchor(ResourceKind::Dir);
             profile.install_view_dir(snapshot);
             (tree, profile, root, slots)
         }
@@ -2108,8 +2107,8 @@ mod tests {
             (tree, profile, root, slots[0], slots[1])
         }
 
-        /// A Tree under `/` holding `/parentdir/main.rs`, and a Profile anchored at the file, kinded
-        /// so as its first read kinds it: hands back the file's slot.
+        /// A Tree under `/` holding `/parentdir/main.rs`, and a Profile that holds the file as its
+        /// anchor: hands back the file's slot.
         fn profile_with_file_anchor() -> (Tree, Profile, ResourceId) {
             let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
@@ -2119,7 +2118,9 @@ mod tests {
             tree.set_kind(file, ResourceKind::File);
             let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
-            (tree, Profile::new(file, identity, Some(ResourceKind::File)), file)
+            let mut profile = Profile::new(file, identity, DescentWitness::Unobserved);
+            let _ = profile.materialize_anchor(ResourceKind::File);
+            (tree, profile, file)
         }
 
         /// Where a walk over `paths` roots for `profile`.

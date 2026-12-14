@@ -10,13 +10,12 @@ use crate::model::burst::{
     Residual, TimerKind,
 };
 use crate::model::identity::ProfileIdentity;
-use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::tree::Tree;
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use specter_core::{
-    AbsorbMode, ClassSet, CorrelationId, DescentEntry, DescentWitness, Diff, ProbeCorrelation,
+    AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, ProbeCorrelation, ProbeFailure,
     ProfileId, ProfileStateDiscriminant, ResourceId, ResourceKind, ScanConfig, StateLabel,
     Termination, TimerId, UnwatchableKind,
 };
@@ -47,8 +46,7 @@ pub(crate) enum BurstFinish {
 /// arms encode the only paths that preserve the burst-end drain ordering:
 ///
 /// - [`Self::ReapNow`]: the Profile is [`ProfileState::Idle`] or [`ProfileState::Pending`] — there
-///   is no burst to drain. `reap_profile` runs immediately, releasing the descent prefix (Pending)
-///   or the anchor contribution (Idle / materialized).
+///   is no burst to drain, and `reap_profile` runs at once.
 /// - [`Self::DeferToBurstEnd`]: the Profile is [`ProfileState::Active`] — a burst is in flight whose
 ///   burst-end Draining-sweep reconfirm must run before reap. The caller flips [`BurstFinish::Reap`]
 ///   (via [`ProfileState::mark_deferred_reap`]) so `finish_burst_to_idle` routes through
@@ -64,67 +62,40 @@ pub(crate) enum DetachLifecycle {
     DeferToBurstEnd,
 }
 
-/// Profile state machine.
+/// Profile state machine: three states, mutually exclusive by construction.
 ///
-/// Four lifecycle states, mutually exclusive by construction:
-/// - `Idle`: healthy rest — anchor claim held (possibly pre-first-pin), no probe in flight, no burst,
-///   no descent. Reads/writes baseline and view as-is.
-/// - `Parked`: anchorless rest — the anchor was lost in a way the engine could not immediately heal
-///   (a path-fatal probe failure, a kernel watch rejection, a descent-prefix purge, an observed loss
-///   with no recovery parent). No claim, no snapshots, no probe slot. Exits *only* through a recovery
-///   descent (a parent / anchor-slot event, a sensor overflow, an operator re-attach) — never
-///   directly into a Seed; the descent terminus is the single re-bootstrap path. A unit variant:
-///   the recovery channel is `Profile.watch_root_parent` and what the return is measured against is
-///   `Profile.baseline`, so a payload here would only duplicate facts that must outlive the variant
-///   anyway. The variant's job is to force match arms, not carry data.
-/// - `Pending(DescentState)`: anchor doesn't yet exist on disk; the engine is probing the deepest
-///   existing prefix and advancing one path component per response. The anchor's `Profile.resource`
-///   slot carries no `watch_demand` from this Profile (the prefix carries the `+1`). See
-///   `DescentState` invariants.
-/// - `Active(ActiveBurst, BurstFinish)`: anchor is materialized; a stability burst is in flight.
-///   The second payload is the post-burst directive ([`BurstFinish`]). A burst launches with
-///   [`BurstFinish::ReturnToIdle`], which returns the Profile to Idle at burst-end;
-///   [`BurstFinish::Reap`] dispatches `reap_profile` instead. Carrying the reap directive on the
-///   `Active` payload (rather than a Profile-level boolean) structurally bans the illegal
-///   "reap-pending while Idle" combination.
+/// - `Idle`: it holds its anchor and rests, with no burst and no read in flight.
+/// - `Pending(DescentState)`: it holds no anchor. Between steps it rests where its path stopped;
+///   inside a step's round it may hold a claim on its anchor that awaits its answer.
+/// - `Active(ActiveBurst, BurstFinish)`: it holds its anchor and a burst runs. The second payload
+///   is what the Profile does at the burst's end ([`BurstFinish`]): carried here, no Profile at rest
+///   holds a reap directive.
 ///
-/// At most one outstanding probe per Profile is a **representability** property: the in-flight
-/// probe's liveness *and* identity live on the state itself, in the single [`ProbeSlot`] of whichever
-/// carrier the Profile currently is — the `Pending` descent slot, the `Active(PreFire(Verifying))`
-/// slot, or the `Active(PostFire(Rebasing))` slot. One Profile is exactly one of these carriers, so
-/// it holds exactly one slot and two simultaneous probes are unconstructable. The response handler
-/// routes by state, gates on [`Self::probe_correlation`], and consumes by disarming that slot once
-/// via [`Self::take_probe`] — the structural consume-once guarantee, with no separate side-table to
-/// drift against.
+/// At most one read is in flight a Profile, by representation: its correlation lives in the one
+/// [`ProbeSlot`] of the phase that sent it, `Active(PreFire(Verifying))` or
+/// `Active(PostFire(Rebasing))`, and a Profile is in one phase. The response handler routes by state,
+/// gates on [`Self::probe_correlation`], and consumes by disarming that slot once
+/// ([`Self::take_probe`]).
+///
+/// [`ProbeSlot`]: crate::model::ProbeSlot
 #[derive(Debug)]
 pub(crate) enum ProfileState {
     Idle,
-    /// Anchorless rest — awaiting recovery or operator action. Entered only through the engine's
-    /// `park_profile` coordinator (the loss wrappers and the descent-prefix purge); exits only
-    /// through a recovery descent (`Parked → Pending`) or detach-reap. Holds no probe slot
-    /// structurally (unit variant).
-    Parked,
-    /// Pending-path descent in flight. The anchor (`Profile.resource`) carries no `watch_demand`
-    /// from this Profile; `DescentState.current_prefix` does. When the anchor materializes (descent's
-    /// last component arrives) the engine transitions Pending → Idle (releasing the prefix's
-    /// contribution and bumping the anchor's), then immediately Idle → `Active(PreFire(Seed), …)`
-    /// via `start_seed_burst`.
+    /// The watch holds no anchor.
     Pending(DescentState),
-    /// Stability burst in flight, with a post-burst directive. See [`BurstFinish`] for the
-    /// directive's semantics; a burst launches with [`BurstFinish::ReturnToIdle`], and the engine
-    /// flips it to [`BurstFinish::Reap`] via [`Self::mark_deferred_reap`] when the Profile loses
-    /// its last Sub mid-burst.
+    /// A burst runs, with what the Profile does at its end: a burst launches with
+    /// [`BurstFinish::ReturnToIdle`], and [`Self::mark_deferred_reap`] flips it where the Profile
+    /// loses its last Sub mid-burst.
     Active(ActiveBurst, BurstFinish),
 }
 
 impl ProfileState {
     /// Variant-tag projection used by diagnostics that need to name "what state was the Profile
-    /// actually in" without copying the payload. The five discriminants line up with the routing
-    /// classes burst helpers care about: `Idle` (pre-burst), `Parked` (anchorless rest), `Pending`
-    /// (descent in flight), `ActivePreFire` (batching / verifying / draining), `ActivePostFire`
-    /// (awaiting / rebasing). The fire transition (`PreFire → PostFire`) is the only edge that
-    /// crosses the pre-vs-post-fire discriminator, which is exactly the same boundary the
-    /// [`ActiveBurst`] type split enforces.
+    /// actually in" without copying the payload. The four discriminants line up with the routing
+    /// classes burst helpers care about: `Idle` (pre-burst), `Pending` (no anchor), `ActivePreFire`
+    /// (batching / verifying / draining), `ActivePostFire` (awaiting / rebasing). The fire transition
+    /// (`PreFire → PostFire`) is the only edge that crosses the pre-vs-post-fire discriminator, which
+    /// is exactly the same boundary the [`ActiveBurst`] type split enforces.
     ///
     /// [`BurstFinish`] is intentionally collapsed at this projection — zombie and live bursts share
     /// routing class because every burst-helper that consults the discriminant routes identically
@@ -134,7 +105,6 @@ impl ProfileState {
     pub(crate) const fn discriminant(&self) -> ProfileStateDiscriminant {
         match self {
             Self::Idle => ProfileStateDiscriminant::Idle,
-            Self::Parked => ProfileStateDiscriminant::Parked,
             Self::Pending(_) => ProfileStateDiscriminant::Pending,
             Self::Active(ActiveBurst::PreFire(_), _) => ProfileStateDiscriminant::ActivePreFire,
             Self::Active(ActiveBurst::PostFire(_), _) => ProfileStateDiscriminant::ActivePostFire,
@@ -145,8 +115,8 @@ impl ProfileState {
     /// [`Self::discriminant`]: the discriminant names the *routing classes* the burst helpers branch
     /// on (collapsing `Batching | Verifying | Draining` to `ActivePreFire` and `Awaiting | Rebasing`
     /// to `ActivePostFire`), whereas this projection names the eight *phases* an operator reads on
-    /// `list` and `show` — every leaf of the [`PreFirePhase`] / [`PostFirePhase`] split, plus `Idle`,
-    /// `Parked`, and `Pending`.
+    /// `list` and `show` — every leaf of the [`PreFirePhase`] / [`PostFirePhase`] split, plus `Idle`
+    /// and the two words of a watch without its anchor ([`DescentState::label`]).
     ///
     /// [`BurstFinish`] is collapsed (a zombie burst displays the same label as a live one — the
     /// directive is operationally irrelevant to the phase name).
@@ -154,8 +124,7 @@ impl ProfileState {
     pub(crate) const fn label(&self) -> StateLabel {
         match self {
             Self::Idle => StateLabel::Idle,
-            Self::Parked => StateLabel::Parked,
-            Self::Pending(_) => StateLabel::Pending,
+            Self::Pending(descent) => descent.label(),
             Self::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
                 PreFirePhase::Batching { .. } => StateLabel::Batching,
                 PreFirePhase::Verifying { .. } => StateLabel::Verifying,
@@ -169,12 +138,12 @@ impl ProfileState {
     }
 
     /// Read the burst-finish directive. `Some(_)` only when the Profile is in an Active burst; `None`
-    /// for Idle, Parked, and Pending (where the directive is structurally meaningless).
+    /// for Idle and Pending (where the directive is structurally meaningless).
     #[must_use]
     pub(crate) const fn burst_finish(&self) -> Option<BurstFinish> {
         match self {
             Self::Active(_, finish) => Some(*finish),
-            Self::Idle | Self::Parked | Self::Pending(_) => None,
+            Self::Idle | Self::Pending(_) => None,
         }
     }
 
@@ -187,9 +156,7 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn detach_lifecycle(&self) -> DetachLifecycle {
         match self {
-            // A parked Profile reaps synchronously alongside Idle / Pending: detaching the last Sub
-            // ends the park — there is no burst to drain.
-            Self::Idle | Self::Parked | Self::Pending(_) => DetachLifecycle::ReapNow,
+            Self::Idle | Self::Pending(_) => DetachLifecycle::ReapNow,
             Self::Active(_, _) => DetachLifecycle::DeferToBurstEnd,
         }
     }
@@ -225,9 +192,9 @@ impl ProfileState {
     /// The live `TimerId` for the requested `kind` slot, or `None` if the state owns no timer of
     /// that kind right now.
     ///
-    /// Only [`Self::Active`] Profiles schedule timers — [`Self::Idle`], [`Self::Parked`], and
-    /// [`Self::Pending`] (descent) own none and return `None` for every kind. The `Active` arm
-    /// delegates to [`ActiveBurst::timer_token`], which in turn routes to whichever burst-side type
+    /// Only [`Self::Active`] Profiles schedule timers — [`Self::Idle`] and [`Self::Pending`] own
+    /// none and return `None` for every kind. The `Active` arm delegates to
+    /// [`ActiveBurst::timer_token`], which in turn routes to whichever burst-side type
     /// ([`PreFireBurst`] or [`PostFireBurst`]) actually carries the field. Each layer only enumerates
     /// the kinds its data shape can carry, so type-impossible pairs fold to `None` at the leaf
     /// without an explicit wildcard arm.
@@ -239,74 +206,70 @@ impl ProfileState {
     pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
             Self::Active(burst, _) => burst.timer_token(kind),
-            Self::Idle | Self::Parked | Self::Pending(_) => None,
+            Self::Idle | Self::Pending(_) => None,
         }
     }
 
-    /// Delegate to the active burst's post-fire run; `Idle` / `Parked` / `Pending` own none and fold
-    /// to [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as
-    /// [`Self::timer_token`].
+    /// Delegate to the active burst's post-fire run; `Idle` / `Pending` own none and fold to
+    /// [`AwaitVerdict::Unawaited`]. Same layered, wildcard-free delegation as [`Self::timer_token`].
     #[must_use]
     fn note_effect_completion(
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
             Self::Active(burst, _) => burst.note_effect_completion(correlation, failure),
-            Self::Idle | Self::Parked | Self::Pending(_) => AwaitVerdict::Unawaited,
+            Self::Idle | Self::Pending(_) => AwaitVerdict::Unawaited,
         }
     }
 
     /// Take the live burst's evidence store — the state layer of the park cascade
     /// ([`Profile::park_burst_evidence`]). `Active ⇒` delegate to [`ActiveBurst::take_evidence`];
-    /// `Idle | Parked | Pending ⇒` an empty take (no burst, no evidence — the "nothing to park"
-    /// shape). Wildcard-free, same layered shape as the other burst-carrier delegates.
+    /// `Idle | Pending ⇒` an empty take (no burst, no evidence — the "nothing to park" shape).
+    /// Wildcard-free, same layered shape as the other burst-carrier delegates.
     #[must_use]
     fn take_burst_evidence(&mut self) -> PathScope {
         match self {
             Self::Active(burst, _) => burst.take_evidence(),
-            Self::Idle | Self::Parked | Self::Pending(_) => PathScope::default(),
+            Self::Idle | Self::Pending(_) => PathScope::default(),
         }
     }
 
     /// Take what the live burst leaves the burst it restarts — the state layer of the end's cascade
     /// ([`Profile::take_burst_residual`]). `Active ⇒` delegate to [`ActiveBurst::take_residual`];
-    /// `Idle | Parked | Pending ⇒` an empty take. Wildcard-free, as [`Self::take_burst_evidence`] is.
+    /// `Idle | Pending ⇒` an empty take. Wildcard-free, as [`Self::take_burst_evidence`] is.
     #[must_use]
     fn take_burst_residual(&mut self) -> Residual {
         match self {
             Self::Active(burst, _) => burst.take_residual(),
-            Self::Idle | Self::Parked | Self::Pending(_) => Residual::default(),
+            Self::Idle | Self::Pending(_) => Residual::default(),
         }
     }
 
     /// Drive the fold latch onto an in-flight pre-fire burst — the state layer of the retro-latch
     /// cascade, the entry [`Profile::arm_absorb`] calls. `Active ⇒` delegate to
-    /// [`ActiveBurst::latch_fold`] (itself a PreFire-set / PostFire-no-op); `Idle | Parked | Pending
-    /// ⇒` no-op — there is no burst whose terminal consequence the window could override, so an arm
-    /// in those states only sets the window for the *next* burst's birth consult. Wildcard-free,
-    /// same layered shape as [`Self::note_effect_completion`].
+    /// [`ActiveBurst::latch_fold`] (itself a PreFire-set / PostFire-no-op); `Idle | Pending ⇒` no-op
+    /// — there is no burst whose terminal consequence the window could override, so an arm in those
+    /// states only sets the window for the *next* burst's birth consult. Wildcard-free, same layered
+    /// shape as [`Self::note_effect_completion`].
     const fn latch_fold(&mut self) {
         match self {
             Self::Active(burst, _) => burst.latch_fold(),
-            Self::Idle | Self::Parked | Self::Pending(_) => {}
+            Self::Idle | Self::Pending(_) => {}
         }
     }
 
     /// True iff the state is `Active(PreFire(Draining))`. The reconfirm cascade (the `Draining →
     /// Verifying` re-probe) keys off this predicate: at every `finish_burst_to_idle` the engine
     /// sweeps the Draining Profiles and reconfirms each whose covered-descendant query has gone
-    /// false. `Idle`, `Parked`, and `Pending` are structurally not-Draining; the post-fire arm and
-    /// the other pre-fire phases (Batching, Verifying) also return `false`.
+    /// false. `Idle` and `Pending` are structurally not-Draining; the post-fire arm and the other
+    /// pre-fire phases (Batching, Verifying) also return `false`.
     #[must_use]
     pub(crate) const fn is_draining(&self) -> bool {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => {
                 matches!(burst.phase, PreFirePhase::Draining)
             }
-            Self::Idle
-            | Self::Parked
-            | Self::Pending(_)
-            | Self::Active(ActiveBurst::PostFire(_), _) => false,
+            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_), _) => false,
         }
     }
 
@@ -319,7 +282,7 @@ impl ProfileState {
                 matches!(burst.phase, PreFirePhase::Draining)
             }
             Self::Active(ActiveBurst::PostFire(_), _) => true,
-            Self::Idle | Self::Parked | Self::Pending(_) => false,
+            Self::Idle | Self::Pending(_) => false,
         }
     }
 
@@ -336,36 +299,39 @@ impl ProfileState {
     pub(crate) const fn is_fold_latched(&self) -> bool {
         match self {
             Self::Active(ActiveBurst::PreFire(burst), _) => burst.fold_latched.is_latched(),
-            Self::Idle
-            | Self::Parked
-            | Self::Pending(_)
-            | Self::Active(ActiveBurst::PostFire(_), _) => false,
+            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_), _) => false,
         }
     }
 
-    /// Borrow the descent payload if the state is currently [`Self::Pending`]. `None` for
-    /// [`Self::Idle`], [`Self::Parked`], and [`Self::Active`] — the descent payload only lives in
-    /// the `Pending` variant.
+    /// Whether the watch holds its anchor: in every state but [`Self::Pending`].
     #[must_use]
-    pub(crate) const fn descent_state(&self) -> Option<&DescentState> {
-        match self {
-            Self::Pending(d) => Some(d),
-            Self::Idle | Self::Parked | Self::Active(_, _) => None,
-        }
+    pub(crate) const fn holds_anchor(&self) -> bool {
+        !matches!(self, Self::Pending(_))
     }
 
-    /// Mutable counterpart to [`Self::descent_state`].
+    /// What the watch last came to rest on and has seen of its path, while it holds no anchor: for
+    /// the Profile's edges that write it.
     const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         match self {
-            Self::Pending(d) => Some(d),
-            Self::Idle | Self::Parked | Self::Active(_, _) => None,
+            Self::Pending(descent) => Some(descent),
+            Self::Idle | Self::Active(_, _) => None,
         }
     }
 
-    /// The correlation of this state's in-flight probe, or `None` if the carrier holds none. A total
-    /// projection over the state space: the three probe-bearing carriers — a `Pending` descent, an
-    /// `Active(PreFire(Verifying))`, an `Active(PostFire(Rebasing))` — answer from their armed slot;
-    /// every other state (including a disarmed slot) yields `None`.
+    /// What stopped the watch's path where it last came to rest; `None` where it has not, or holds
+    /// its anchor.
+    #[must_use]
+    pub(crate) const fn finding(&self) -> Option<DescentFinding> {
+        match self {
+            Self::Pending(descent) => descent.finding,
+            Self::Idle | Self::Active(_, _) => None,
+        }
+    }
+
+    /// The correlation of this state's read in flight, or `None` where it holds none. A total
+    /// projection over the state space: the two phases that send a read —
+    /// `Active(PreFire(Verifying))` and `Active(PostFire(Rebasing))` — answer from their armed slot;
+    /// every other state (and a disarmed slot) yields `None`.
     #[must_use]
     pub(crate) const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
         match self {
@@ -377,17 +343,14 @@ impl ProfileState {
                 PostFirePhase::Rebasing { slot, .. } => slot.correlation(),
                 PostFirePhase::Awaiting { .. } => None,
             },
-            Self::Pending(d) => d.probe_correlation(),
-            Self::Idle | Self::Parked => None,
+            Self::Idle | Self::Pending(_) => None,
         }
     }
 
-    /// Disarm whichever probe-bearing carrier this state holds and return the prior correlation —
-    /// the single state-level consume. Total: the three probe-bearing carriers (`Pending` descent,
-    /// `Active(PreFire(Verifying))`, `Active(PostFire(Rebasing))`) disarm their slot; every other
-    /// state (including an already-disarmed slot) is a `None` no-op. The disarm leaves the carrier's
-    /// variant intact — only the slot empties — so a route computed before this call stays valid
-    /// after it.
+    /// Disarm the slot of the phase that holds this state's read and return its correlation — the
+    /// single state-level consume. Total: the two phases that send a read disarm their slot; every
+    /// other state (and an already-disarmed slot) is a `None` no-op. The disarm leaves the phase
+    /// intact — only the slot empties — so a route computed before this call stays valid after it.
     #[must_use]
     const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         match self {
@@ -399,445 +362,85 @@ impl ProfileState {
                 PostFirePhase::Rebasing { slot, .. } => slot.disarm(),
                 PostFirePhase::Awaiting { .. } => None,
             },
-            Self::Pending(d) => d.disarm_probe(),
-            Self::Idle | Self::Parked => None,
+            Self::Idle | Self::Pending(_) => None,
         }
     }
 }
 
-/// State for a Profile undergoing pending-path descent.
+/// What a watch without its anchor last came to rest on, and what it has seen of its path.
 ///
-/// Lives inline on `ProfileState::Pending` for the duration of descent.
-///
-/// Invariants:
-/// - `current_prefix` carries a `+1` `watch_demand` contribution from this Profile (added at descent
-///   registration / advancement; dropped at descent end or rewind).
-/// - [`DescentRemaining`] is non-empty by type construction — the anchor itself is the last
-///   component, and descent transitions Pending → Idle on materialization rather than emptying the
-///   path.
-///
-/// At most one outstanding probe per descent is a representability property: the descent probe's
-/// liveness *and* identity live in `probe`, a single [`ProbeSlot`] on this payload. An armed slot
-/// is a probe in flight; an idle slot is descent awaiting the next structural event with nothing
-/// out. One descent holds exactly one slot, so two simultaneous descent probes are unconstructable.
+/// Nothing of a look down its path is kept: a descent is a step's, and between steps the watch rests.
 #[derive(Debug)]
 pub(crate) struct DescentState {
-    /// Deepest existing ancestor currently Watched. The Profile contributes `+1` to this Resource's
-    /// `watch_demand`. Module-private: read via [`Self::current_prefix`], moved via
-    /// [`Self::advance_to`].
-    current_prefix: ResourceId,
-    /// Path components from `current_prefix` (exclusive) down to the anchor (inclusive). Non-empty
-    /// by type construction; single-component segments (no `/`). Module-private: reached via
-    /// [`Self::remaining_segments`] / [`Self::remaining_segments_mut`].
-    remaining_segments: DescentRemaining,
-    /// The descent probe slot — a linear [`ProbeSlot`]. Armed while a probe is in flight at
-    /// `current_prefix` (carrying the correlation the response must echo); idle while descent awaits
-    /// the next structural event. Module-private: the linear protocol is the only access path —
-    /// [`Self::arm_probe`] (mint), [`Self::probe_correlation`] (read), [`Self::disarm_probe`]
-    /// (consume). It cannot be cloned, so it is consumed where it lives.
-    probe: ProbeSlot,
-    /// Why the descent began, which its terminus says beside the witness.
-    entry: DescentEntry,
-    /// What the last look found at the anchor's own name that no watch is put on — a symlink or a
-    /// special file; `None` where it found nothing there, or looked short of the anchor.
-    unwatchable: Option<UnwatchableKind>,
-    /// What the descent has observed of its anchor's appearance — the latch its terminus reads into
-    /// the Seed's witness. It moves on the probes' own observations alone, toward
-    /// [`DescentWitness::Appeared`], and never back: rewinds and forward advances mutate the sibling
-    /// fields in place.
-    ///
-    /// An event writes it only as the prefix's own departure, which is the observation a probe's
-    /// vanished prefix is. A directory event at a descent prefix carries no segment name on either
-    /// backend, so event adjacency cannot distinguish the awaited segment from sibling churn entirely
-    /// outside the Sub's scope — moving it on one would measure against absence an anchor that sat
-    /// unchanged on disk the whole time, and run on all it holds. Such events drive re-probes
-    /// (mechanism); the probes' own observations move the witness (verdict).
+    /// What stopped its path where it last came to rest: none until it has, since the watch was
+    /// founded or lost its anchor. A prefix that moves or goes leaves it, so a watch that finds its
+    /// anchor after it rested says so wherever it stood since.
+    finding: Option<DescentFinding>,
+    /// `Appeared` once its path was seen incomplete: an anchor found after that appeared. Never back,
+    /// and never by an event: a listing's note names no entry, so it cannot tell the awaited name
+    /// from a sibling's.
     witness: DescentWitness,
-    /// Epoch debt: a signal (a `structure` change at the prefix, or a sensor overflow) arrived while
-    /// this descent's probe was in flight. "In flight" at the engine means only that the response
-    /// is unprocessed — the walk behind it may have completed *before* the signal, so it cannot
-    /// witness the signal's change. The correlation gate fences out *superseded* probes, but a probe
-    /// whose walk merely predates a dropped signal was never superseded: its response would pass
-    /// the gate, park the descent, and the signal (often the awaited segment's own creation) would
-    /// never re-arrive — a permanent wedge.
-    ///
-    /// The latch closes that hole. A signal arriving mid-flight sets it ([`Self::note_reprobe_owed`])
-    /// instead of being dropped; the descent response dispatch repays the debt
-    /// ([`Self::take_reprobe_owed`]) by emitting a probe that postdates every latched signal by
-    /// construction. A `bool` suffices: the descent needs to know only *whether* a signal raced the
-    /// probe, not how many, so any number of mid-flight signals collapse to one repay (idempotent
-    /// set, single consume). The repay preserves the in-flight observation — the park arm still
-    /// records the absence half of the appearance witness, so the postdating probe can complete it
-    /// with presence — which is why descent latches rather than dropping the in-flight answer (a
-    /// point-in-time absence is half a witness).
-    ///
-    /// Dies with the descent: terminal materialization, contract-violation abandon, and every cancel
-    /// / teardown drop [`DescentState`] wholesale, so a latched-but-never-repaid debt cannot leak
-    /// past the descent it belongs to (a materialized descent's Seed `WholeSubtree` probe postdates
-    /// everything; an abandoned descent must not auto-re-probe a buggy walker).
-    reprobe_owed: bool,
-    /// Signal-bearing retry budget. A *signal-bearing* descent probe is one emitted by
-    /// `engine::descent::try_emit_descent_probe` — the single choke for the two cases where a probe
-    /// is the only observer of a structural signal that will not re-arrive on its own: a prefix's
-    /// `structure` change / overflow re-trigger, and the re-probe-owed repay of a signal that raced
-    /// an earlier probe. (The descent-entry, forward-advance, and rewind probes go through
-    /// `emit_owner_probe` directly and are *not* signal-bearing — they re-trigger through their own
-    /// channels, so one that fails for want of a resource merely parks the descent for the next
-    /// event.)
-    ///
-    /// `None` while the outstanding / last descent probe is not signal-bearing, or once a
-    /// signal-bearing probe reached a terminal fate. `Some(n)` while a signal-bearing probe is
-    /// outstanding (or has just failed), having already spent `n` of its retry budget.
-    ///
-    /// **Why a budget.** If a signal-bearing probe fails for want of a resource (an EMFILE-class
-    /// [`ProbeFailure::Pressure`](specter_core::ProbeFailure::Pressure) the walk couldn't observe
-    /// past), dropping it wedges the descent: the awaited segment's own creation was the signal,
-    /// and the kernel never re-announces an entry that already exists. The engine re-latches
-    /// `reprobe_owed` so the response dispatch emits a fresh postdating probe — bounded by a small
-    /// budget so a *persistently*-failing prefix cannot spin a tight re-probe loop. The count rides
-    /// here on [`DescentState`] because the repay that re-arms the next probe runs before that
-    /// probe's fate is known; the failure being dispatched is always the *previous* probe's, so the
-    /// signal-bearing fact and its spent budget must outlive a single dispatch.
-    ///
-    /// Cleared on **either** terminal fate — a successful observation (the signal's effect is seen)
-    /// or the budget being spent (the chain gives up). Both reset to `None`, so a later prefix event
-    /// re-marks a fresh `Some(0)` and earns a fresh budget; there is no stale count to starve a
-    /// genuinely new signal. Dies with the descent like the other carriers.
-    signal_retries: Option<u8>,
 }
 
 impl DescentState {
-    /// Construct a fresh descent payload. Sole producer pattern used by `materialize_path` (Profile
-    /// pending arm) and the recovery / rewind flows in `engine::descent` that re-enter `Pending`
-    /// after an anchor-terminal event.
-    ///
-    /// Field-private; callers route through this constructor so the invariants on `current_prefix`
-    /// (Watched, refcounted), `remaining_segments` (non-empty by [`DescentRemaining`]'s own
-    /// constructor), and `probe` (the descent's single in-flight slot) are pinned at a single
-    /// boundary. Every fresh descent entry mints a correlation and emits a probe, so an honest
-    /// constructor takes the `probe` slot — typically [`ProbeSlot::armed`] with the just-minted
-    /// correlation. The engine's refcount setup runs around this constructor (the contribution at
-    /// `current_prefix` is installed by `claim_watch` separately).
-    ///
-    /// `entry` is why the descent begins, and its witness starts from it: a loss is the absence half
-    /// of an appearance; an attach has seen nothing, so an anchor its first probe finds may have
-    /// been there all along; and a park's trigger may be churn outside its scope, or no observation
-    /// at all.
+    /// The state of a watch that has not come to rest, having seen `witness` of its path.
+    const fn new(witness: DescentWitness) -> Self {
+        Self { finding: None, witness }
+    }
+
     #[must_use]
-    pub(crate) const fn new(
-        current_prefix: ResourceId, remaining_segments: DescentRemaining, probe: ProbeSlot,
-        entry: DescentEntry,
-    ) -> Self {
-        Self {
-            current_prefix,
-            remaining_segments,
-            probe,
-            entry,
-            unwatchable: None,
-            witness: match entry {
-                DescentEntry::Loss => DescentWitness::Appeared,
-                DescentEntry::Attach | DescentEntry::Park => DescentWitness::Unobserved,
-            },
-            reprobe_owed: false,
-            signal_retries: None,
-        }
+    pub(crate) const fn finding(&self) -> Option<DescentFinding> {
+        self.finding
     }
 
-    /// The deepest currently-Watched ancestor on the descent path. Carries this Profile's `+1
-    /// STRUCTURE` [`crate::model::ContribKey::DescentPrefix`] contribution.
-    #[must_use]
-    pub(crate) const fn current_prefix(&self) -> ResourceId {
-        self.current_prefix
-    }
-
-    /// Read-only handle to the remaining-path-component chain.
-    #[must_use]
-    pub(crate) const fn remaining_segments(&self) -> &DescentRemaining {
-        &self.remaining_segments
-    }
-
-    /// Mutable handle to the remaining-path-component chain. Sole callers are the engine's descent
-    /// dispatcher (`engine::descent::advance_descent` consumes the head via
-    /// [`DescentRemaining::advance`]) and the rewind path (`dispatch_descent_vanished` re-injects
-    /// the prefix's segment via [`DescentRemaining::prepend`]).
-    pub(crate) const fn remaining_segments_mut(&mut self) -> &mut DescentRemaining {
-        &mut self.remaining_segments
-    }
-
-    /// Why the descent began.
-    #[must_use]
-    pub(crate) const fn entry(&self) -> DescentEntry {
-        self.entry
-    }
-
-    /// What the descent has observed of its anchor's appearance — see the field doc.
     #[must_use]
     pub(crate) const fn witness(&self) -> DescentWitness {
         self.witness
     }
 
-    /// What the last look found at the anchor's own name that no watch is put on.
+    /// The word the watch reads: `parked` where it rests on a refusal, `pending` where it waits for
+    /// a name, or has not come to rest.
     #[must_use]
-    pub(crate) const fn unwatchable(&self) -> Option<UnwatchableKind> {
-        self.unwatchable
-    }
-
-    /// Record a first-hand observation that the anchor's path is incomplete — a probe observed the
-    /// awaited segment absent under the prefix, or holding `unwatchable` at the anchor's own name;
-    /// or the prefix itself vanished. An absent intermediate segment implies the anchor absent (a
-    /// path cannot complete through a missing directory), so one observation serves every descent
-    /// depth. An appearance already witnessed stays witnessed.
-    pub(crate) const fn note_observed_absent(&mut self, unwatchable: Option<UnwatchableKind>) {
-        self.unwatchable = unwatchable;
-        if matches!(self.witness, DescentWitness::Unobserved) {
-            self.witness = DescentWitness::Absent;
+    pub(crate) const fn label(&self) -> StateLabel {
+        match self.finding {
+            Some(finding) if finding.is_refusal() => StateLabel::Parked,
+            Some(_) | None => StateLabel::Pending,
         }
-    }
-
-    /// Record that a probe found the awaited segment present. After an observed absence this is an
-    /// appearance — the descent saw the anchor's path go from broken to complete, whichever event
-    /// (or overflow reseed) triggered the probe. Otherwise it changes nothing: a first observation
-    /// finding the segment present cannot tell it from a segment there all along, and claiming an
-    /// appearance there would fire on attach-over-existing (restart-safe doctrine).
-    pub(crate) const fn note_observed_present(&mut self) {
-        if matches!(self.witness, DescentWitness::Absent) {
-            self.witness = DescentWitness::Appeared;
-        }
-    }
-
-    /// Record that a signal raced this descent's in-flight probe — set the re-probe-owed latch. The
-    /// engine calls this from `on_descent_event` when a prefix event or sensor overflow arrives while
-    /// a probe is already outstanding: the in-flight walk may predate the signal, so its response
-    /// cannot witness the signal's change. Idempotent — any number of mid-flight signals collapse
-    /// to one owed re-probe (the consume is `bool`-valued). See the field doc for why the debt is
-    /// latched rather than the signal dropped.
-    pub(crate) const fn note_reprobe_owed(&mut self) {
-        self.reprobe_owed = true;
-    }
-
-    /// Consume the re-probe-owed latch, returning whether a debt was outstanding (and clearing it).
-    /// The engine calls this once per descent response dispatch: a `true` return means a signal raced
-    /// the just-consumed probe and is owed a fresh, postdating probe. The clear is unconditional so
-    /// a descent that re-armed inline (advance / rewind already postdate the signal) drops the debt
-    /// without a redundant re-probe.
-    #[must_use]
-    pub(crate) const fn take_reprobe_owed(&mut self) -> bool {
-        let owed = self.reprobe_owed;
-        self.reprobe_owed = false;
-        owed
-    }
-
-    /// Flag the just-emitted descent probe as signal-bearing — its failure for want of a resource
-    /// must re-latch a fresh postdating probe rather than park the descent. The engine calls this
-    /// from the single signal-bearing emission choke (`try_emit_descent_probe`). Idempotent on the
-    /// count: a repay re-emission while the budget is mid-spend (`Some(n)`) preserves `n` — only a
-    /// fresh emission from `None` starts a new budget at `Some(0)`. See the [`Self::signal_retries`]
-    /// field doc.
-    pub(crate) const fn mark_signal_probe(&mut self) {
-        if self.signal_retries.is_none() {
-            self.signal_retries = Some(0);
-        }
-    }
-
-    /// Retry budget already spent by the outstanding / last signal-bearing probe, or `None` if that
-    /// probe is not signal-bearing. The engine compares it against its retry ceiling to decide
-    /// between a bounded re-latch and giving up.
-    #[must_use]
-    pub(crate) const fn signal_retries(&self) -> Option<u8> {
-        self.signal_retries
-    }
-
-    /// Spend one unit of the signal-bearing retry budget — the engine calls this when it re-latches
-    /// `reprobe_owed` for a signal-bearing probe that failed for want of a resource. No-op when not
-    /// signal-bearing (the engine only reaches here under a `Some` budget; the guard is pure
-    /// defense). Saturating — the engine's ceiling stops the chain long before `u8` overflow.
-    pub(crate) const fn bump_signal_retry(&mut self) {
-        if let Some(retries) = self.signal_retries {
-            self.signal_retries = Some(retries.saturating_add(1));
-        }
-    }
-
-    /// Clear the signal-bearing marker and its spent budget — the outstanding signal-bearing probe
-    /// reached a terminal fate (it observed, so the signal's effect is seen; or its retries were
-    /// spent and the chain gave up). The next signal-bearing emission earns a fresh `Some(0)`.
-    pub(crate) const fn clear_signal_probe(&mut self) {
-        self.signal_retries = None;
-    }
-
-    /// Rewrite the descent's current prefix. Used by the engine's descent dispatcher on forward
-    /// advance (the prior prefix's `Ok` response routes here with the newly-Watched child) and by
-    /// the rewind path (`Vanished` on the prefix routes here with the parent that just took over
-    /// the descent's watch).
-    ///
-    /// Pairs with the engine's `claim_watch` / `release_watch` calls that maintain the `+1 STRUCTURE`
-    /// contribution at the new and old prefixes respectively; the typed mutator pins that the field
-    /// only moves under refcount-aware control.
-    pub(crate) const fn advance_to(&mut self, new_prefix: ResourceId) {
-        self.current_prefix = new_prefix;
-    }
-
-    /// Arm the descent's single probe slot with a freshly-minted correlation — the **mint** edge of
-    /// the descent's linear-probe protocol. The engine calls this when re-probing in place (forward
-    /// advance, rewind, event re-trigger); fresh-descent entry instead constructs the slot armed
-    /// via [`Self::new`]. Asserts the slot was idle (the response handler or cancel path disarmed
-    /// it first) — a double-arm would orphan the prior correlation.
-    pub(crate) fn arm_probe(&mut self, correlation: ProbeCorrelation) {
-        self.probe.arm(correlation);
-    }
-
-    /// Identity of the descent's in-flight probe, or `None` if idle — the **read** edge of the
-    /// linear-probe protocol. [`crate::model::ProfileState::probe_correlation`] delegates here for
-    /// its descent carrier rather than reaching the private slot.
-    #[must_use]
-    const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
-        self.probe.correlation()
-    }
-
-    /// Consume the descent's probe: disarm the slot and return the prior correlation (`None` if
-    /// already idle) — the **consume** edge of the linear-probe protocol, dual of
-    /// [`Self::arm_probe`].
-    ///
-    /// The engine's one consume per owner is [`Profile::take_probe`], through
-    /// [`ProfileState::take_probe`], which delegates its descent arm here, so the consume routes
-    /// through the typed protocol instead of a raw field and `probe` stays module-private.
-    /// Routing-once is unaffected — the engine still sees exactly one consume entry point per owner.
-    #[must_use]
-    const fn disarm_probe(&mut self) -> Option<ProbeCorrelation> {
-        self.probe.disarm()
     }
 }
 
-/// Path-component chain from a descent's `current_prefix` down to the anchor.
-///
-/// Non-emptiness is a type-level invariant: [`DescentRemaining::from_vec`] rejects empty inputs, a
-/// lone segment converts by [`From`], and the two mutators ([`advance`](Self::advance) and
-/// [`prepend`](Self::prepend)) preserve non-emptiness by construction. `CompactString` keeps
-/// typical-length names (≤24 bytes) inline, so the per-element advance / rewind avoids the heap for
-/// the common path.
-///
-/// **API discipline.**
-/// - [`head`](Self::head) is the next segment under consideration — always present by invariant.
-/// - [`is_terminal`](Self::is_terminal) is `true` when only the head remains; the descent dispatcher
-///   routes through anchor materialization on this edge and never calls [`advance`](Self::advance).
-/// - [`advance`](Self::advance) consumes the head and is debug-asserted non-terminal at call time.
-///   The terminal arm has already routed through anchor materialization in production, which ends
-///   the `Pending` lifecycle; advance is structurally never reachable there.
-/// - [`prepend`](Self::prepend) is the rewind path's mutator: a `Vanished` response on
-///   `current_prefix` re-injects the prefix's own segment as the new head while the prefix shifts
-///   up one level.
-///
-/// **Representation.** Components are stored *reverse* of descent order: the logical head (next to
-/// consume) is the `Vec`'s last element. The only mutated end is therefore the `Vec`'s O(1) tail —
-/// [`advance`](Self::advance) is a `pop`, [`prepend`](Self::prepend) a `push` — instead of the O(N)
-/// front shifts a forward-order `Vec` forces (`advance` runs every forward descent step). The
-/// reversal is an internal detail: every accessor keeps its logical-order signature and semantics;
-/// [`iter`](Self::iter) and the [`Debug`] impl present descent order so diagnostics and tests are
-/// unaffected.
-pub(crate) struct DescentRemaining {
-    /// Reversed: `inner.last()` is the logical head. Never empty.
-    inner: Vec<CompactString>,
+/// What stopped a watch's path, and the slot of the path it was met at: the watch stands on the
+/// directory above that slot, or on the nearest above it whose watch binds.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DescentFinding {
+    /// Nothing is at the name, or what is there the path cannot run through.
+    Absent(ResourceId),
+    /// The anchor's own name holds what no watch is put on.
+    Unwatchable(ResourceId, UnwatchableKind),
+    /// The lookup of the name failed.
+    Failed(ResourceId, ProbeFailure),
+    /// The slot refused its watch, or, the anchor's, its read.
+    Refused(ResourceId),
 }
 
-impl DescentRemaining {
-    /// Construct from a `Vec` in descent order. Returns `None` iff `segments` is empty — nothing is
-    /// left to descend — preserving the non-empty invariant. The one-time reverse into storage order
-    /// is O(depth) on the cold descent-registration path.
+impl DescentFinding {
+    /// The slot it was met at.
     #[must_use]
-    pub(crate) fn from_vec(mut segments: Vec<CompactString>) -> Option<Self> {
-        if segments.is_empty() {
-            return None;
-        }
-        segments.reverse();
-        Some(Self { inner: segments })
-    }
-
-    /// First (next-to-consume) segment. Always present by invariant.
-    #[must_use]
-    pub(crate) fn head(&self) -> &CompactString {
-        // Index the tail (the logical head under the reversed representation) rather than
-        // `last().unwrap()` to encode the invariant at the access site — a future maintainer can't
-        // weaken `head` to a defensive `Option` without also adjusting the type's construction
-        // discipline.
-        &self.inner[self.inner.len() - 1]
-    }
-
-    /// True iff only the head remains. The descent dispatcher's terminal arm consumes the head via
-    /// anchor materialization on this edge and never calls [`Self::advance`].
-    #[must_use]
-    pub(crate) const fn is_terminal(&self) -> bool {
-        self.inner.len() == 1
-    }
-
-    /// Consume the logical head (pop the reversed `Vec`'s tail). Preserves the non-empty invariant
-    /// by debug-asserting non-terminal at entry; release builds clamp on terminal (no-op) rather
-    /// than violating the invariant.
-    ///
-    /// Production callers (`advance_descent` in `specter-engine::descent`) guard the call with
-    /// [`is_terminal`](Self::is_terminal) — `dispatch_descent_ok` routes the terminal edge through
-    /// anchor materialization, which replaces the `Pending` lifecycle before this method would ever
-    /// be reachable on a single-element remaining.
-    pub(crate) fn advance(&mut self) {
-        debug_assert!(
-            self.inner.len() >= 2,
-            "DescentRemaining::advance called at terminal — caller must \
-             check is_terminal() and route to materialization instead",
-        );
-        if self.inner.len() >= 2 {
-            self.inner.pop();
+    pub(crate) const fn resource(self) -> ResourceId {
+        match self {
+            Self::Absent(resource)
+            | Self::Unwatchable(resource, _)
+            | Self::Failed(resource, _)
+            | Self::Refused(resource) => resource,
         }
     }
 
-    /// Rewind by one segment: re-inject `segment` as the new logical head (push onto the reversed
-    /// `Vec`'s tail). Used by `dispatch_descent_vanished`'s rewind branch, where a `Vanished`
-    /// response on `current_prefix` shifts the descent up one level and the vanished prefix's own
-    /// segment becomes the next-to-consume component on the way back down.
-    pub(crate) fn prepend(&mut self, segment: CompactString) {
-        self.inner.push(segment);
+    /// Whether it is a refusal, which says nothing of the path and which no new registration puts
+    /// in doubt; any other is an absence, the path seen incomplete.
+    #[must_use]
+    pub(crate) const fn is_refusal(self) -> bool {
+        matches!(self, Self::Failed(..) | Self::Refused(_))
     }
-
-    /// Iterate the components in descent (logical) order. For test assertions and diagnostics only
-    /// — production code uses [`head`](Self::head) / [`is_terminal`](Self::is_terminal).
-    fn iter(&self) -> impl DoubleEndedIterator<Item = &CompactString> {
-        self.inner.iter().rev()
-    }
-}
-
-impl From<CompactString> for DescentRemaining {
-    /// The chain of one segment, the anchor's own.
-    fn from(segment: CompactString) -> Self {
-        Self { inner: vec![segment] }
-    }
-}
-
-impl std::fmt::Debug for DescentRemaining {
-    /// Descent (logical) order, hiding the reversed internal storage so diagnostics read the way
-    /// the path is consumed.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
-/// Lifecycle of a Profile's anchor `watch_demand` contribution.
-///
-/// Two-state machine:
-/// - [`Self::None`] — Profile holds no anchor contribution. Reachable when the Profile is `Pending`
-///   (descent prefix carries the STRUCTURE watch instead), `Purged` (a refused watch purged the
-///   claim), or freshly constructed pre-attach.
-/// - [`Self::Held`] — Profile contributes `+1` (at its `events` mask) to its anchor's `watch_demand`.
-///   Set with that contribution by `Engine::install_anchor_claim` when the anchor goes live (an
-///   immediate attach, a descent's terminus); cleared with it on the matching decrement (anchor
-///   terminal event, reap, clamp purge).
-///
-/// Encoded as a sum type so its readers — `release_anchor_claim`, `reap_profile`'s trichotomy, the
-/// watch-rejection claim walk — read the lifecycle directly rather than combining a flag with
-/// [`ProfileState`]. The trichotomy "materialized / pending / purged" emerges from `(state,
-/// anchor_claim)` rather than from a third variant: every release helper treats Purged identically
-/// to None (no contribution to drop), so distinguishing them at the type level adds no dispatch
-/// information.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum AnchorClaim {
-    None,
-    Held,
 }
 
 /// What a burst's view is measured against.
@@ -907,7 +510,7 @@ impl Baseline {
 /// of that membership.
 #[derive(Debug)]
 enum AnchorClassification {
-    /// Kind not yet known, or cleared at anchor loss.
+    /// The watch holds no anchor: none found yet, or the one it held lost.
     Unclassified,
     File {
         view: Option<specter_core::LeafEntry>,
@@ -951,37 +554,6 @@ impl ProfileConfig {
     }
 }
 
-/// The Profile's deferred-release obligations to the Tree refcount aggregate. The pure-step `Tree`
-/// has no `Drop` reach, so each obligation is encoded as a cached id/flag here and released
-/// explicitly at detach / reap / purge. Drift between this record and the Tree's contribution map
-/// is a **Tree refcount leak**, so every write routes through a typed accessor that keeps the cache
-/// and the Tree aggregate in lockstep.
-///
-/// **Scope boundary — do not widen.** This holds *only* the two homeless cached tokens whose sole
-/// purpose is deferred release. It deliberately excludes the other two of the four Tree claims, each
-/// of which is a side-effect of a primary concern that owns it:
-/// - the **descent-prefix** claim *is* `ProfileState::Pending`'s `DescentState::current_prefix`;
-///   release routes through the state machine.
-/// - the **1-to-N covered-descendant** claims *are* `AnchorClassification::Dir.view`'s entries (the
-///   live snapshot is the membership set; [`Profile::take_view`] hands it to the wholesale-deletion
-///   walk).
-///
-/// Co-locating either here would duplicate that state and re-create the exact drift surface this
-/// decomposition removes.
-#[derive(Debug)]
-struct TreeContributions {
-    /// "Do I owe `release_watch(resource, ContribKey::Anchor(profile))`?" — the anchor contribution
-    /// flag. The reap-time trichotomy (materialized / pending / purged) emerges from `(state,
-    /// anchor_claim)`, so this stays orthogonal to the classification sum.
-    anchor_claim: AnchorClaim,
-    /// Cached parent Resource carrying this Profile's `ContribKey::WatchRootParent` STRUCTURE
-    /// contribution. `None` when the anchor is itself a Tree root (root rename detection then
-    /// unavailable). Also the anchor-loss recovery channel — deliberately preserved across
-    /// `discard_anchor_state`; released only by reap / a refused watch's purge. A stale cache here
-    /// leaks the old parent's `+1`.
-    watch_root_parent: Option<ResourceId>,
-}
-
 /// Operator `absorb` window — the per-Profile record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
@@ -1000,14 +572,13 @@ pub struct AbsorbWindow {
 ///
 /// Every concern is module-private, exposing a typed accessor / transition API — the engine writes
 /// through `Profile`'s methods, never a field assignment. The substructures that own a cross-field
-/// invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification` (the kind
-/// ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The burst state
-/// machine needs no such wrapper: it is the plain module-private [`ProfileState`] field `state`,
-/// read via [`Self::state`] and transitioned via [`Self::transition_state`], [`Self::map_state`]
-/// and the typed-move accessors — its variants (`Idle | Parked | Pending | Active`) and their
-/// payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of every burst
-/// invariant. What releases a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over
-/// the live tree), not a cached counter. A Sub's runs are counted on the Sub
+/// invariant: `ProfileConfig` (frozen identity ⇒ derived caches) and `AnchorClassification` (the
+/// kind ⊕ the view). The burst state machine needs no such wrapper: it is the plain module-private
+/// [`ProfileState`] field `state`, read via [`Self::state`] and transitioned via
+/// [`Self::transition_state`], [`Self::map_state`] and the typed-move accessors — its variants and
+/// their payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of every
+/// burst invariant. What releases a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`]
+/// over the live tree), not a cached counter. A Sub's runs are counted on the Sub
 /// ([`crate::model::FireHistory`]); what a burst decides for every Sub of the Profile — a fold, a
 /// conclusion that owed no run — is counted here.
 #[derive(Debug)]
@@ -1040,12 +611,13 @@ pub(crate) struct Profile {
     /// [`Self::transition_state`] / the typed-move accessors. What releases a `Draining` burst is a
     /// fresh query over the live tree ([`Self::holds_ancestors`]), not cached here.
     state: ProfileState,
-    /// Deferred-release obligations to the Tree refcount aggregate (`anchor_claim`,
-    /// `watch_root_parent`). Drift = refcount leak. Read via [`Self::anchor_claim`] /
-    /// [`Self::watch_root_parent`]; written via [`Self::install_anchor_claim_held`] /
-    /// [`Self::release_anchor_claim_now`] / [`Self::set_watch_root_parent`] /
-    /// [`Self::take_watch_root_parent`].
-    contributions: TreeContributions,
+    /// The directory of its path its one claim above its anchor stands on
+    /// ([`crate::model::ContribKey::Prefix`]): where it waits, or, while it holds its anchor, where
+    /// it last came to stand. `None` where its anchor is `/`, and where no directory it would stand
+    /// on has bound. Written with its claim's edge on the Tree, by [`Self::replace_prefix`] and
+    /// [`Self::leave_prefix`]; a claim under its key on any other slot awaits an answer, inside a
+    /// step's round alone.
+    prefix: Option<ResourceId>,
     /// Operator `absorb` window, or `None` when no fold is armed. The per-Profile *intent* that
     /// drives each burst's per-burst fold latch: a burst consults it once at birth
     /// ([`Self::is_absorb_window_live`]) to freeze [`PreFireBurst::fold_latched`]. Private — the
@@ -1081,54 +653,30 @@ pub(crate) struct Profile {
     /// in-mask event ever arrives again — parking converts "lost forever" into "lost until the next
     /// signal". That is the deliberate trade: it is event-driven (no probe drumbeat against a
     /// permanently unreadable region), it preserves the terminal's stop-burning-probes intent, and
-    /// it is the architecture's existing posture for [`ProfileState::Parked`] Profiles.
+    /// it is the posture of a watch that rests on a refusal ([`DescentFinding::is_refusal`]).
     standing_obligation: PathScope,
 }
 
 impl Profile {
-    /// Construct a fresh Profile: state `Idle` (no burst-finish directive yet), no view, a baseline
-    /// never set, no watch-root parent.
+    /// Found a Profile at `resource`: it holds no anchor and has not looked for it, having seen
+    /// `witness` of its path — nothing, for a watch a request asks, and its listing's word for a
+    /// match. No view, a baseline never set, no prefix.
     ///
     /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events, hash}`) is the Profile
     /// partition key's config half, taken by value: it arrives already sealed over its canonical
     /// hash, and `ProfileConfig::new` derives the `exclude_strings` / `has_per_file_fds` projections
     /// from it. There is no path to a Profile with an unset or stale hash.
-    ///
-    /// `kind` is the anchor's classified shape at construction, projected into the
-    /// `AnchorClassification` sum: `None` ⇒ `Unclassified` (a slot no read has classified; descent
-    /// materialisation classifies it via [`Self::materialize_anchor`], the first Seed-Ok via
-    /// [`Self::install_view_dir`] / [`Self::install_view_file`]); `Some(Dir)` / `Some(File)` ⇒ a
-    /// classified anchor with no snapshot or baseline yet (the first probe response grafts the view).
-    /// `Some(Unknown)` is defensively dead: `Resource::kind()` maps `Unknown → None`, so the sole
-    /// production caller never threads `Some(Unknown)`; the arm is debug-asserted and degrades to
-    /// `Unclassified` (the same shape as `None`) in release rather than panicking or constructing
-    /// an illegal state.
     #[must_use]
     pub(crate) fn new(
-        resource: ResourceId, identity: ProfileIdentity, kind: Option<ResourceKind>,
+        resource: ResourceId, identity: ProfileIdentity, witness: DescentWitness,
     ) -> Self {
-        let anchor = match kind {
-            None => AnchorClassification::Unclassified,
-            Some(ResourceKind::Dir) => AnchorClassification::Dir { view: None },
-            Some(ResourceKind::File) => AnchorClassification::File { view: None },
-            Some(ResourceKind::Unknown) => {
-                debug_assert!(
-                    false,
-                    "Profile::new: Resource::kind() yields Unknown→None, never Some(Unknown)",
-                );
-                AnchorClassification::Unclassified
-            }
-        };
         Self {
             resource,
             config: ProfileConfig::new(identity),
-            anchor,
+            anchor: AnchorClassification::Unclassified,
             baseline: Baseline::Unset,
-            state: ProfileState::Idle,
-            contributions: TreeContributions {
-                anchor_claim: AnchorClaim::None,
-                watch_root_parent: None,
-            },
+            state: ProfileState::Pending(DescentState::new(witness)),
+            prefix: None,
             absorb: None,
             absorb_count: 0,
             suppressed_count: 0,
@@ -1136,19 +684,19 @@ impl Profile {
         }
     }
 
-    /// Install `snapshot` as the Dir view, classifying an unclassified anchor — the sole writer of
-    /// a Dir view. A first view, over a baseline never set ([`Baseline::Unset`]), is the baseline
-    /// too: what the watch attached over is never run on.
+    /// Install `snapshot` as the Dir view — the sole writer of a Dir view. A first view, over a
+    /// baseline never set ([`Baseline::Unset`]), is the baseline too: what the watch attached over
+    /// is never run on.
     ///
-    /// A `File`-kinded Profile receiving a Dir view is a dispatcher routing breach: the certifier's
-    /// kind guard routes it through `lose_anchor` (which clears to `Unclassified`) before any commit,
-    /// so the case is dead; `debug_assert!` flags a future bypass, and release builds re-classify
-    /// rather than construct an illegal pair.
+    /// A Profile that holds no directory anchor receiving a Dir view is a dispatcher routing breach:
+    /// a walk answers the Profile that holds its anchor, and the certifier's kind guard routes
+    /// another kind through the anchor's loss before any commit. `debug_assert!` flags a future
+    /// bypass, and release builds re-classify rather than construct an illegal pair.
     pub(crate) fn install_view_dir(&mut self, snapshot: Arc<specter_core::DirSnapshot>) {
         debug_assert!(
-            !matches!(self.anchor, AnchorClassification::File { .. }),
-            "install_view_dir: kind mismatch (File-kinded Profile received a Dir view — \
-             dispatcher boundary bypassed)",
+            matches!(self.anchor, AnchorClassification::Dir { .. }),
+            "install_view_dir: a Dir view on a Profile that holds no directory anchor — \
+             dispatcher boundary bypassed",
         );
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&snapshot)));
@@ -1157,12 +705,12 @@ impl Profile {
     }
 
     /// Install `leaf` as the File view — the file twin of [`Self::install_view_dir`], a first view
-    /// pinning as the baseline, a `Dir`-kinded Profile the dead dispatcher breach.
+    /// pinning as the baseline, a Profile that holds no file anchor the dead dispatcher breach.
     pub(crate) fn install_view_file(&mut self, leaf: specter_core::LeafEntry) {
         debug_assert!(
-            !matches!(self.anchor, AnchorClassification::Dir { .. }),
-            "install_view_file: kind mismatch (Dir-kinded Profile received a File view — \
-             dispatcher boundary bypassed)",
+            matches!(self.anchor, AnchorClassification::File { .. }),
+            "install_view_file: a File view on a Profile that holds no file anchor — \
+             dispatcher boundary bypassed",
         );
         if matches!(self.baseline, Baseline::Unset) {
             self.baseline = Baseline::Snapshot(TreeSnapshot::File(leaf.clone()));
@@ -1183,7 +731,6 @@ impl Profile {
             ProfileState::Active(ActiveBurst::PostFire(burst), _) => burst.kept(),
             ProfileState::Active(ActiveBurst::PreFire(_), _)
             | ProfileState::Idle
-            | ProfileState::Parked
             | ProfileState::Pending(_) => Cow::Owned(PathScope::default()),
         };
         let Some(view) = self.view() else {
@@ -1202,85 +749,88 @@ impl Profile {
         }
     }
 
-    /// Clear the anchor's classification at its loss: the kind and the view go, and the baseline
-    /// stands, for the return to be measured against. Idempotent. Inverse of the classification
-    /// [`Self::materialize_anchor`] writes.
-    pub(crate) fn clear_anchor_classification(&mut self) {
-        self.anchor = AnchorClassification::Unclassified;
-    }
-
-    /// Atomically install a descent-materialised anchor: transition `Pending → Idle` and classify
-    /// the anchor with the discovered `kind`, holding no view yet; the baseline stands. The anchor
-    /// claim is not written here: the engine installs it together with its Tree contribution, in
-    /// the same step, before it launches the Seed burst — the `Idle` written here is a structural
-    /// intermediate, never observed. Both writes run under one `&mut self` so no reader sees a
-    /// partial one. Inverse of [`Self::clear_anchor_classification`].
-    ///
-    /// Debug-asserts the fresh-materialisation preconditions (`state == Pending`, no claim, anchor
-    /// `Unclassified`); release builds compile the asserts out and still classify atomically.
-    pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) {
-        debug_assert!(
-            matches!(self.state, ProfileState::Pending(_)),
-            "materialize_anchor: state must be Pending (was {:?})",
-            self.state.discriminant(),
-        );
-        debug_assert!(
-            matches!(self.contributions.anchor_claim, AnchorClaim::None),
-            "materialize_anchor: anchor_claim must be None",
-        );
-        debug_assert!(
-            matches!(self.anchor, AnchorClassification::Unclassified),
-            "materialize_anchor: anchor must be Unclassified (already classified)",
-        );
-        self.state = ProfileState::Idle;
+    /// Hold the anchor a look, a listing or its watch's answer found as `kind`: `Pending → Idle`,
+    /// classified, with no view yet; the baseline stands. Hands back the state it ends, what the
+    /// watch had come to rest on and seen of its path, or `None` where the Profile holds its anchor
+    /// already, which it leaves as it is: every caller reaches a `Pending` Profile, so that is a
+    /// breach, loud in a debug build. Inverse of [`Self::discard_anchor`].
+    pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) -> Option<DescentState> {
+        let Some(descent) = self.map_state(|prior| match prior {
+            ProfileState::Pending(descent) => (ProfileState::Idle, Some(descent)),
+            held @ (ProfileState::Idle | ProfileState::Active(_, _)) => (held, None),
+        }) else {
+            debug_assert!(
+                false,
+                "materialize_anchor: the Profile holds its anchor already ({:?})",
+                self.state.discriminant(),
+            );
+            return None;
+        };
         self.anchor = match kind {
             ResourceKind::Dir => AnchorClassification::Dir { view: None },
             ResourceKind::File => AnchorClassification::File { view: None },
             ResourceKind::Unknown => {
-                debug_assert!(
-                    false,
-                    "materialize_anchor: kind Unknown (descent feeds a real dirent kind)",
-                );
+                debug_assert!(false, "materialize_anchor: a look, a listing and a stat say a kind");
                 AnchorClassification::Unclassified
             }
         };
-        self.debug_assert_anchor_coherent();
+        Some(descent)
     }
 
-    /// Debug-time coherence tripwire for the multi-field classification coordinators (this
-    /// `materialize_anchor` and the engine's `discard_anchor_state`).
-    ///
-    /// The snapshot-shape invariant (`kind ⇔ view` variant) is *structural* — no representable
-    /// `AnchorClassification` violates it, so there is nothing to check there. What remains is the
-    /// cross-axis invariants the type system does not cover, asserted here so a future coordinator
-    /// that leaves a `Pending` / `Parked` Profile classified (or holding the anchor claim) trips at
-    /// the write site rather than latently at the next dispatch / reap:
-    /// - `Pending ⇒ Unclassified` — during descent the anchor is not probed; the descent prefix,
-    ///   not the anchor, carries the watch.
-    /// - `Pending ⇒ ¬AnchorClaim::Held` — the descent prefix carries the STRUCTURE watch; the anchor
-    ///   claim is installed only at materialisation. (`reap_profile`'s trichotomy depends on this.)
-    /// - `Parked ⇒ Unclassified ∧ ¬AnchorClaim::Held` — the mirror pair: a park is anchorless rest,
-    ///   entered only after `discard_anchor_state` (or from a `Pending` descent, where the pair
-    ///   already held), so a classified or claim-holding park is a coordinator regression.
-    pub(crate) fn debug_assert_anchor_coherent(&self) {
-        if matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked) {
-            debug_assert!(
-                matches!(self.anchor, AnchorClassification::Unclassified),
-                "anchor coherence: a {:?} Profile must be Unclassified",
-                self.state.discriminant(),
-            );
-            debug_assert!(
-                matches!(self.contributions.anchor_claim, AnchorClaim::None),
-                "anchor coherence: a {:?} Profile must not hold the anchor claim",
-                self.state.discriminant(),
-            );
+    /// Hold the anchor no longer: `Idle → Pending`, unclassified, having seen `witness` of its path
+    /// and come to rest on nothing. The baseline stands, for the anchor's return to be measured
+    /// against, and so does the prefix: the watch stands where it stood. The view goes with the kind,
+    /// so its claims are let go first ([`Self::take_view`]). Inverse of [`Self::materialize_anchor`].
+    pub(crate) fn discard_anchor(&mut self, witness: DescentWitness) {
+        debug_assert!(
+            matches!(self.state, ProfileState::Idle) && !self.has_view(),
+            "discard_anchor: its burst ended and its view taken first ({:?})",
+            self.state.discriminant(),
+        );
+        self.anchor = AnchorClassification::Unclassified;
+        self.state = ProfileState::Pending(DescentState::new(witness));
+    }
+
+    /// The watch comes to rest on `finding`; returns whether that is news, and writes it where it
+    /// is: `false` where it rested on `finding` already, and where it holds its anchor, which rests
+    /// on nothing.
+    pub(crate) fn wait_on(&mut self, finding: DescentFinding) -> bool {
+        self.state
+            .descent_state_mut()
+            .is_some_and(|descent| descent.finding.replace(finding) != Some(finding))
+    }
+
+    /// Its path was seen incomplete: an anchor it finds from now on appeared. Nothing where it holds
+    /// its anchor.
+    pub(crate) const fn note_incomplete(&mut self) {
+        if let Some(descent) = self.state.descent_state_mut() {
+            descent.witness = DescentWitness::Appeared;
         }
     }
 
+    /// The directory of its path its claim above its anchor stands on.
+    #[must_use]
+    pub(crate) const fn prefix(&self) -> Option<ResourceId> {
+        self.prefix
+    }
+
+    /// It stands on `dir` from now on; returns the directory it leaves, for its claim there to be
+    /// let go.
+    pub(crate) const fn replace_prefix(&mut self, dir: ResourceId) -> Option<ResourceId> {
+        self.prefix.replace(dir)
+    }
+
+    /// It stands on `resource` no longer, where it did; returns whether it did.
+    pub(crate) fn leave_prefix(&mut self, resource: ResourceId) -> bool {
+        self.prefix.take_if(|prefix| *prefix == resource).is_some()
+    }
+
     /// The **push** `state` writer: installs `new` and returns the prior. Its **transform** dual,
-    /// which computes the new state from the consumed prior, is [`Self::map_state`];
-    /// [`Self::materialize_anchor`] is the one write beside them, two fields at once. Preconditions
-    /// live at the engine boundary (its `require` gate), not here.
+    /// which computes the new state from the consumed prior, is [`Self::map_state`]. Both move a
+    /// Profile that holds its anchor between rest and its burst: [`Self::materialize_anchor`] and
+    /// [`Self::discard_anchor`] are the two writes that leave and enter `Pending`, each with the
+    /// classification that goes with it. Preconditions live at the engine boundary (its `require`
+    /// gate), not here.
     pub(crate) const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
         std::mem::replace(&mut self.state, new)
     }
@@ -1304,42 +854,6 @@ impl Profile {
         let (new, auxiliary) = transform(prior);
         self.state = new;
         auxiliary
-    }
-
-    /// Install the anchor claim — the one writer of [`AnchorClaim::Held`]. Idempotent against `Held`.
-    /// Production caller: `Engine::install_anchor_claim`, which writes the claim's Tree contribution
-    /// with it.
-    pub(crate) const fn install_anchor_claim_held(&mut self) {
-        self.contributions.anchor_claim = AnchorClaim::Held;
-    }
-
-    /// Release the anchor claim. Idempotent against `None`. Production caller:
-    /// `Engine::release_anchor_claim`, which wraps this with the Tree-side `release_watch`.
-    pub(crate) const fn release_anchor_claim_now(&mut self) {
-        self.contributions.anchor_claim = AnchorClaim::None;
-    }
-
-    /// The cached watch-root parent Resource, if this Profile owes a `ContribKey::WatchRootParent`
-    /// STRUCTURE contribution there. `None` for a root anchor. Read seam over the release-ledger
-    /// field; `Engine::install_watch_root_parent_claim` uses it for its idempotence check,
-    /// `classify_event_carriers` for the anchor-recovery channel.
-    #[must_use]
-    pub(crate) const fn watch_root_parent(&self) -> Option<ResourceId> {
-        self.contributions.watch_root_parent
-    }
-
-    /// Cache the watch-root parent id. The single write seam, wrapped by
-    /// `Engine::install_watch_root_parent_claim` (which also installs the Tree-side contribution).
-    /// Plain set — idempotence is the engine wrapper's concern, not duplicated here.
-    pub(crate) const fn set_watch_root_parent(&mut self, parent: ResourceId) {
-        self.contributions.watch_root_parent = Some(parent);
-    }
-
-    /// Take the cached watch-root parent, clearing it — the symmetric deferred-release primitive
-    /// (`Engine::release_watch_root_parent_claim` keys the `release_watch` removal off the returned
-    /// id). Idempotent: a second call returns `None`.
-    pub(crate) const fn take_watch_root_parent(&mut self) -> Option<ResourceId> {
-        self.contributions.watch_root_parent.take()
     }
 
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — the `&self` mirror
@@ -1384,9 +898,7 @@ impl Profile {
         }
     }
 
-    /// Borrow the state machine. The universal read path — every `&self` [`ProfileState`] projection
-    /// (`discriminant`, `burst_finish`, `detach_lifecycle`, `timer_token`, `is_draining`,
-    /// `descent_state`) routes through this.
+    /// Borrow the state machine: the read path of every `&self` [`ProfileState`] projection.
     #[must_use]
     pub(crate) const fn state(&self) -> &ProfileState {
         &self.state
@@ -1413,14 +925,8 @@ impl Profile {
             }
             ProfileState::Active(ActiveBurst::PreFire(_), BurstFinish::Reap { .. })
             | ProfileState::Idle
-            | ProfileState::Parked
             | ProfileState::Pending(_) => false,
         }
-    }
-
-    #[must_use]
-    pub(crate) const fn anchor_claim(&self) -> AnchorClaim {
-        self.contributions.anchor_claim
     }
 
     /// Anchor kind discriminant — the sum's variant projected back to the engine's
@@ -1619,14 +1125,9 @@ impl Profile {
         )
     }
 
-    /// Mutable descent payload — thin delegator to [`ProfileState::descent_state_mut`].
-    pub(crate) const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
-        self.state.descent_state_mut()
-    }
-
     /// Disarm this Profile's in-flight probe and return its prior correlation — thin delegator to
     /// [`ProfileState::take_probe`], joining the in-place state-mutator family beside
-    /// [`Self::descent_state_mut`] / [`Self::mark_deferred_reap`].
+    /// [`Self::mark_deferred_reap`].
     #[must_use]
     pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         self.state.take_probe()
@@ -1765,11 +1266,9 @@ impl Profile {
 
     /// Take the live view, leaving the arm's `view` `None` and the baseline untouched — the
     /// covered-descendant claim-release primitive. The returned `Dir` snapshot's entries *are* the
-    /// descendant membership set the caller (`Engine::release_descendant_claim`) walks via wholesale
-    /// deletion. Idempotent (a second call finds `None`); `File` has no descendants and
-    /// `Unclassified` has no snapshot, both short-circuit to `None`. Not subsumed by
-    /// [`Self::clear_anchor_classification`]: it runs first and is also called standalone from the
-    /// `dispatch_*_vanished/failed` + `reap_profile` sites.
+    /// descendant membership set its caller walks via wholesale deletion
+    /// (`crate::graft::release_view`). Idempotent (a second call finds `None`); `File` has no
+    /// descendants and `Unclassified` has no snapshot.
     pub(crate) fn take_view(&mut self) -> Option<TreeSnapshot> {
         match &mut self.anchor {
             AnchorClassification::Dir { view } => view.take().map(TreeSnapshot::Dir),
@@ -1826,10 +1325,9 @@ impl ProfileMap {
         self.profiles.len()
     }
 
-    /// Count of Profiles doing something right now (`Pending ∨ Active`) — the operator-facing "in
-    /// flight" count distinct from [`Self::len`] (the total). A healthy `Idle` and a `Parked` Profile
-    /// are both at rest and uncounted (a park is a stuck state awaiting recovery, not in-flight work
-    /// — `StateLabel::Parked` is its operator surface).
+    /// Count of Profiles at work, by the word each reads: every one but those that read `idle` or
+    /// `parked` — the operator-facing "in flight" count distinct from [`Self::len`] (the total). A
+    /// watch that waits for a name of its path is counted, though nothing of it is in flight.
     ///
     /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
     /// request, human latency tolerance).
@@ -1837,7 +1335,7 @@ impl ProfileMap {
     pub(crate) fn active_count(&self) -> usize {
         self.iter()
             .filter(|(_, profile)| {
-                matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Active(_, _))
+                !matches!(profile.state().label(), StateLabel::Idle | StateLabel::Parked)
             })
             .count()
     }
@@ -1846,16 +1344,17 @@ impl ProfileMap {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnchorClassification, Baseline, ClassSet, DescentEntry, DescentRemaining, DescentState,
-        Profile, ProfileIdentity, ProfileMap, ProfileState,
+        AnchorClassification, Baseline, ClassSet, DescentFinding, DescentState, Profile,
+        ProfileIdentity, ProfileMap, ProfileState,
     };
     use crate::model::probe::ProbeSlot;
     use crate::model::snapshot::TreeSnapshot;
     use crate::model::tree::Tree;
     use compact_str::CompactString;
     use specter_core::{
-        ChildEntry, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern, LeafEntry,
-        PatternSpec, ResourceId, ResourceKind, SubtreeScan,
+        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern,
+        LeafEntry, PatternSpec, ProbeFailure, ResourceId, ResourceKind, StateLabel, SubtreeScan,
+        UnwatchableKind,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1873,19 +1372,30 @@ mod tests {
         GlobPattern::compile(source).expect("test glob compiles")
     }
 
-    /// Folds `(scan, max_settle, events)` into the [`ProfileIdentity`] [`Profile::new`] takes.
+    /// A Profile at `resource` as it is founded, holding no anchor, its identity folded from `(scan,
+    /// max_settle, events)`.
     fn make_profile(
         resource: ResourceId, scan: SubtreeScan, max_settle: Duration, events: ClassSet,
-        kind: Option<ResourceKind>,
     ) -> Profile {
-        Profile::new(resource, ProfileIdentity::new(scan, max_settle, events), kind)
+        let identity = ProfileIdentity::new(scan, max_settle, events);
+        Profile::new(resource, identity, DescentWitness::Unobserved)
     }
 
+    /// The fixtures' Profile at `resource`, at rest holding its anchor as `kind`.
+    fn at_rest(resource: ResourceId, kind: ResourceKind) -> Profile {
+        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let _ = profile.materialize_anchor(kind);
+        profile
+    }
+
+    /// A Profile is founded holding no anchor, having come to rest on nothing and standing nowhere.
     #[test]
-    fn new_profile_starts_idle() {
+    fn a_new_profile_holds_no_anchor() {
         let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        assert!(matches!(profile.state(), ProfileState::Idle));
+        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        assert!(!profile.state().holds_anchor());
+        assert_eq!(profile.state().finding(), None);
+        assert_eq!((profile.kind(), profile.prefix()), (None, None));
         assert_eq!(profile.baseline(), &Baseline::Unset);
         assert!(!profile.has_view());
         assert_eq!(profile.max_settle(), MAX_SETTLE);
@@ -1899,7 +1409,7 @@ mod tests {
     #[test]
     fn new_profile_initialises_has_per_file_fds_false_for_empty_events() {
         let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
         assert!(!profile.has_per_file_fds());
         assert_eq!(profile.events(), ClassSet::EMPTY);
     }
@@ -1909,7 +1419,7 @@ mod tests {
     #[test]
     fn new_profile_has_per_file_fds_when_content_in_events() {
         let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT, None);
+        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT);
         assert!(profile.has_per_file_fds());
         assert_eq!(profile.events(), ClassSet::CONTENT);
     }
@@ -1919,7 +1429,7 @@ mod tests {
     #[test]
     fn new_profile_has_per_file_fds_when_metadata_in_events() {
         let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA, None);
+        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA);
         assert!(profile.has_per_file_fds());
     }
 
@@ -1928,7 +1438,7 @@ mod tests {
     #[test]
     fn new_profile_has_per_file_fds_false_for_structure_only() {
         let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::STRUCTURE, None);
+        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::STRUCTURE);
         assert!(!profile.has_per_file_fds());
     }
 
@@ -1938,8 +1448,7 @@ mod tests {
     #[test]
     fn unannounced_is_what_the_subtree_proof_holds_beyond_the_mask() {
         let resource = ResourceId::default();
-        let unannounced =
-            |events| make_profile(resource, scan(), MAX_SETTLE, events, None).unannounced();
+        let unannounced = |events| make_profile(resource, scan(), MAX_SETTLE, events).unannounced();
 
         assert_eq!(unannounced(ClassSet::EMPTY), ClassSet::SUBTREE_CHANGES, "no class announced");
         assert_eq!(
@@ -1966,7 +1475,8 @@ mod tests {
     fn unannounced_dispatches_on_scan_shape() {
         let resource = ResourceId::default();
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
-        let chain = Profile::new(resource, ProfileIdentity::discovery(pattern.chain), None);
+        let identity = ProfileIdentity::discovery(pattern.chain);
+        let chain = Profile::new(resource, identity, DescentWitness::Unobserved);
         assert_eq!(
             chain.unannounced(),
             ClassSet::EMPTY,
@@ -1979,7 +1489,7 @@ mod tests {
         let resource = ResourceId::default();
         let identity = ProfileIdentity::new(scan(), MAX_SETTLE, NO_EVENTS);
         let expected = identity.config_hash();
-        let profile = Profile::new(resource, identity, None);
+        let profile = Profile::new(resource, identity, DescentWitness::Unobserved);
         assert_eq!(profile.config_hash(), expected);
     }
 
@@ -1987,8 +1497,8 @@ mod tests {
     #[test]
     fn config_hash_partitions_by_events() {
         let resource = ResourceId::default();
-        let content_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT, None);
-        let metadata_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA, None);
+        let content_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT);
+        let metadata_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA);
         assert_ne!(content_profile.config_hash(), metadata_profile.config_hash());
     }
 
@@ -1997,7 +1507,7 @@ mod tests {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
-        let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
         let hash = unattached.config_hash();
         let profile = profiles.attach(&mut tree, unattached);
 
@@ -2012,7 +1522,7 @@ mod tests {
         let root = tree.ensure_root();
         let resource = tree.ensure_child(root, "a").expect("a live /");
         let _profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
 
         assert!(!tree.try_reap(resource), "Profile-anchored resource must not reap");
     }
@@ -2022,7 +1532,7 @@ mod tests {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
-        let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
         let hash = unattached.config_hash();
         let profile = profiles.attach(&mut tree, unattached);
 
@@ -2039,7 +1549,7 @@ mod tests {
         let root = tree.ensure_root();
         let resource = tree.ensure_child(root, "a").expect("a live /");
         let profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
 
         profiles.detach(&mut tree, profile);
         assert!(tree.try_reap(resource));
@@ -2052,15 +1562,11 @@ mod tests {
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
 
-        let profile_a = profiles.attach(
-            &mut tree,
-            make_profile(resource, scan(), Duration::from_secs(6), NO_EVENTS, None),
-        );
+        let profile_a = profiles
+            .attach(&mut tree, make_profile(resource, scan(), Duration::from_secs(6), NO_EVENTS));
         // Different max_settle ⇒ different config_hash ⇒ distinct Profile.
-        let profile_b = profiles.attach(
-            &mut tree,
-            make_profile(resource, scan(), Duration::from_secs(12), NO_EVENTS, None),
-        );
+        let profile_b = profiles
+            .attach(&mut tree, make_profile(resource, scan(), Duration::from_secs(12), NO_EVENTS));
 
         let mut got: Vec<_> = tree.profiles(resource).collect();
         got.sort();
@@ -2077,10 +1583,10 @@ mod tests {
         let resource1 = tree.ensure_child(root, "a").expect("a live /");
         let resource2 = tree.ensure_child(root, "b").expect("a live /");
 
-        let profile_a = profiles
-            .attach(&mut tree, make_profile(resource1, scan(), MAX_SETTLE, NO_EVENTS, None));
-        let profile_b = profiles
-            .attach(&mut tree, make_profile(resource2, scan(), MAX_SETTLE, NO_EVENTS, None));
+        let profile_a =
+            profiles.attach(&mut tree, make_profile(resource1, scan(), MAX_SETTLE, NO_EVENTS));
+        let profile_b =
+            profiles.attach(&mut tree, make_profile(resource2, scan(), MAX_SETTLE, NO_EVENTS));
         assert_ne!(profile_a, profile_b);
         assert_eq!(profiles.len(), 2);
     }
@@ -2093,47 +1599,40 @@ mod tests {
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
         let _profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
         // Caller failed to `find_profile` first; second attach hits debug_assert.
         let _profile2 =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
     }
 
-    /// [`ProfileMap::active_count`] counts the Profiles at work — a pending descent or a burst in
-    /// flight — and leaves out those at rest: a healthy `Idle` one and a `Parked` one. Empty map,
-    /// fresh attach, the round trip Idle → Pending → Idle, and a park each pin one row.
+    /// [`ProfileMap::active_count`] counts a Profile by the word it reads: one that waits for a name
+    /// of its path, and one in a burst; not one at rest, nor one that rests on a refusal.
     #[test]
-    fn active_count_counts_only_pending_and_active_profiles() {
+    fn active_count_counts_a_profile_by_the_word_it_reads() {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
         assert_eq!(profiles.active_count(), 0, "empty ⇒ 0");
 
         let resource = tree.ensure_root();
         let profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
-        // Fresh Profile is `Idle` ⇒ uncounted. Distinguishes the counter from `len()` (which would
-        // report 1 here).
-        assert_eq!(profiles.active_count(), 0, "Idle Profile is excluded from active_count");
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
+        assert_eq!(profiles.active_count(), 1, "one that has not come to rest reads pending");
         assert_eq!(profiles.len(), 1, "len() counts every Profile");
 
-        let pending = ProfileState::Pending(DescentState::new(
-            resource,
-            DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        ));
-        profiles.get_mut(profile).expect("attached").transition_state(pending);
-        assert_eq!(profiles.active_count(), 1, "Pending Profile is counted by active_count");
+        let live = profiles.get_mut(profile).expect("attached");
+        let _ = live.wait_on(DescentFinding::Absent(resource));
+        assert_eq!(profiles.active_count(), 1, "one waiting for a name reads pending");
 
-        profiles.get_mut(profile).expect("attached").transition_state(ProfileState::Idle);
-        assert_eq!(
-            profiles.active_count(),
-            0,
-            "transitioning back to Idle excludes the Profile again",
-        );
+        let live = profiles.get_mut(profile).expect("attached");
+        let _ = live.wait_on(DescentFinding::Refused(resource));
+        assert_eq!(profiles.active_count(), 0, "one resting on a refusal reads parked");
 
-        profiles.get_mut(profile).expect("attached").transition_state(ProfileState::Parked);
-        assert_eq!(profiles.active_count(), 0, "a Parked Profile rests outside active_count");
+        let live = profiles.get_mut(profile).expect("attached");
+        let _ = live.materialize_anchor(ResourceKind::Dir);
+        assert_eq!(profiles.active_count(), 0, "one at rest is excluded");
+
+        profiles.get_mut(profile).expect("attached").transition_state(active_pre_fire());
+        assert_eq!(profiles.active_count(), 1, "one in a burst is counted");
     }
 
     // -----------------------------------------------------------------------
@@ -2174,7 +1673,7 @@ mod tests {
     #[test]
     fn a_first_view_is_the_baseline() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         let first = listing([("a", file(1, 10))]);
         profile.install_view_dir(Arc::clone(&first));
         assert_eq!(profile.baseline(), &Baseline::Snapshot(TreeSnapshot::Dir(Arc::clone(&first))));
@@ -2224,7 +1723,7 @@ mod tests {
         };
         let resource = ResourceId::default();
         let base = Path::new("/anchor");
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         profile.install_view_dir(listing(leaf(1, 10), leaf(1, 11)));
         profile.install_view_dir(listing(leaf(2, 10), leaf(2, 11)));
 
@@ -2253,8 +1752,7 @@ mod tests {
         };
         let resource = ResourceId::default();
         let base = Path::new("/anchor");
-        let mut profile =
-            make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
+        let mut profile = at_rest(resource, ResourceKind::File);
         profile.install_view_file(leaf(1));
         profile.install_view_file(leaf(2));
 
@@ -2277,7 +1775,7 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let base = Path::new("/anchor");
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         profile.note_appeared();
         assert_eq!(profile.baseline(), &Baseline::Absent);
         profile.install_view_dir(listing([("a", file(1, 10)), ("b", file(1, 11))]));
@@ -2303,61 +1801,52 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // install_view_dir / install_view_file — classifying graft
+    // install_view_dir / install_view_file
     // -----------------------------------------------------------------------
 
     #[test]
-    fn install_view_dir_classifies_and_sets_view() {
+    fn install_view_dir_sets_a_directory_anchors_view() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        assert_eq!(profile.kind(), None, "fresh Profile is unclassified");
-        assert!(!profile.has_view());
+        let mut profile = at_rest(resource, ResourceKind::Dir);
+        assert!(!profile.has_view(), "held, and not read yet");
 
         profile.install_view_dir(empty_dir_snapshot());
 
-        assert_eq!(
-            profile.kind(),
-            Some(specter_core::ResourceKind::Dir),
-            "kind is the sum discriminant after the graft",
-        );
+        assert_eq!(profile.kind(), Some(ResourceKind::Dir));
         assert!(profile.view_dir().is_some(), "Dir view borrowable");
         assert!(matches!(profile.view(), Some(TreeSnapshot::Dir(_))));
     }
 
     #[test]
-    fn install_view_file_classifies_and_sets_view() {
+    fn install_view_file_sets_a_file_anchors_view() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::File);
 
         profile.install_view_file(empty_leaf_entry());
 
-        assert_eq!(profile.kind(), Some(specter_core::ResourceKind::File));
+        assert_eq!(profile.kind(), Some(ResourceKind::File));
         assert!(matches!(profile.view(), Some(TreeSnapshot::File(_))));
         assert!(profile.view_dir().is_none(), "File has no Dir borrow");
     }
 
-    /// Cross-arm misuse: grafting a `Dir` onto a `File`-classified Profile panics in debug builds.
+    /// Cross-arm misuse: a `Dir` view on a Profile that holds a file anchor panics in debug builds.
     /// Production paths never reach this branch — the certifier's inline kind guard catches the
     /// routing breach at the verdict floor first.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "install_view_dir: kind mismatch")]
-    fn install_view_dir_panics_on_file_kinded_profile_in_debug() {
+    #[should_panic(expected = "install_view_dir: a Dir view on a Profile that holds no directory")]
+    fn install_view_dir_panics_on_a_file_anchor_in_debug() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.install_view_file(empty_leaf_entry());
-        // Boundary-bypass: a future caller skips the certifier's inline kind guard; the graft's
-        // debug_assert fires.
+        let mut profile = at_rest(resource, ResourceKind::File);
         profile.install_view_dir(empty_dir_snapshot());
     }
 
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "install_view_file: kind mismatch")]
-    fn install_view_file_panics_on_dir_kinded_profile_in_debug() {
+    #[should_panic(expected = "install_view_file: a File view on a Profile that holds no file")]
+    fn install_view_file_panics_on_a_directory_anchor_in_debug() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.install_view_dir(empty_dir_snapshot());
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         profile.install_view_file(empty_leaf_entry());
     }
 
@@ -2378,7 +1867,7 @@ mod tests {
             .max_depth(NonZeroU32::new(1))
             .build();
 
-        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS, None);
+        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS);
 
         let actual: Vec<&str> =
             profile.exclude_strings().iter().map(CompactString::as_str).collect();
@@ -2390,7 +1879,7 @@ mod tests {
     #[test]
     fn profile_new_exclude_strings_empty_for_no_excludes() {
         let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
         assert!(profile.exclude_strings().is_empty());
     }
 
@@ -2406,7 +1895,7 @@ mod tests {
             .max_depth(NonZeroU32::new(1))
             .build();
 
-        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS, None);
+        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS);
 
         let initial = Arc::strong_count(profile.exclude_strings());
         let sibling_a = Arc::clone(profile.exclude_strings());
@@ -2424,7 +1913,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // ProfileState projections: timer_token / is_draining / descent_state
+    // ProfileState projections: timer_token / is_draining / the read in flight
     // -----------------------------------------------------------------------
 
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
@@ -2446,16 +1935,10 @@ mod tests {
         }
     }
 
-    /// `ProfileState::Pending` owns no timers (descent uses the probe channel for correlation, not
-    /// a heap timer).
+    /// `ProfileState::Pending` owns no timers: a watch without its anchor waits for news.
     #[test]
     fn profile_state_timer_token_pending_returns_none_for_every_kind() {
-        let state = ProfileState::Pending(DescentState::new(
-            ResourceId::default(),
-            DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        ));
+        let state = pending();
         for kind in [TimerKind::Settle, TimerKind::BurstDeadline] {
             assert!(state.timer_token(kind).is_none());
         }
@@ -2494,12 +1977,7 @@ mod tests {
         // Every other shape — false.
         for state in [
             ProfileState::Idle,
-            ProfileState::Pending(DescentState::new(
-                resource,
-                DescentRemaining::from(CompactString::from("a")),
-                ProbeSlot::default(),
-                DescentEntry::Attach,
-            )),
+            pending(),
             ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(unit_pre(
                     PreFirePhase::Verifying {
@@ -2544,9 +2022,13 @@ mod tests {
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
         let pattern = PatternSpec::parse("/srv/*/log").expect("test pattern parses");
-        let subtree = || make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        let chain =
-            || Profile::new(resource, ProfileIdentity::discovery(Arc::clone(&pattern.chain)), None);
+        let subtree = || at_rest(resource, ResourceKind::Dir);
+        let chain = || {
+            let identity = ProfileIdentity::discovery(Arc::clone(&pattern.chain));
+            let mut profile = Profile::new(resource, identity, DescentWitness::Unobserved);
+            let _ = profile.materialize_anchor(ResourceKind::Dir);
+            profile
+        };
         let asked = || PreFireBurst {
             opened: Some(WindowOpening {
                 at: Instant::now(),
@@ -2590,122 +2072,107 @@ mod tests {
         assert!(!subtree().holds_ancestors(), "a Profile at rest holds no one");
     }
 
-    /// `descent_state` borrows the inner state in `Pending`, returns `None` for every other variant.
+    /// `probe_correlation` projects the slot of the phase that sent a read; `take_probe` consumes
+    /// it once and idles it. Both are total over the state space: a Profile at rest, one without
+    /// its anchor and a resting burst hold no slot.
     #[test]
-    fn descent_state_returns_some_only_on_pending() {
-        let resource = ResourceId::default();
-        let descent = DescentState::new(
-            resource,
-            DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        );
-        let pending = ProfileState::Pending(descent);
-        assert!(pending.descent_state().is_some());
-
-        assert!(ProfileState::Idle.descent_state().is_none());
-        let active = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
-            BurstFinish::ReturnToIdle,
-        );
-        assert!(active.descent_state().is_none());
-    }
-
-    /// Nothing left to descend is no descent: the segments a descent awaits are never empty.
-    #[test]
-    fn descent_remaining_from_empty_vec_is_none() {
-        assert!(DescentRemaining::from_vec(Vec::<CompactString>::new()).is_none());
-    }
-
-    /// `descent_state_mut` lets a caller advance the descent in place when the state is `Pending`.
-    #[test]
-    fn descent_state_mut_lets_caller_advance_pending() {
-        let resource = ResourceId::default();
-        let mut state = ProfileState::Pending(DescentState::new(
-            resource,
-            DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
-                .expect("non-empty"),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        ));
-
-        {
-            let descent = state.descent_state_mut().expect("Pending carries descent");
-            descent.remaining_segments_mut().advance();
-        }
-
-        let descent = state.descent_state().expect("still Pending");
-        assert_eq!(
-            descent.remaining_segments().iter().cloned().collect::<Vec<_>>(),
-            vec![CompactString::from("b")]
-        );
-
-        // Mutator returns None on non-Pending states.
-        let mut idle = ProfileState::Idle;
-        assert!(idle.descent_state_mut().is_none());
-    }
-
-    /// `probe_correlation` projects the Pending descent slot; `take_probe` consumes it once and idles
-    /// it. Both are total over the state space — Idle and Active carry no descent slot.
-    #[test]
-    fn probe_correlation_and_take_probe_track_pending_slot() {
+    fn probe_correlation_and_take_probe_track_the_slot_of_the_phase_that_reads() {
         let resource = ResourceId::default();
         let correlation = ProbeCorrelation::from(42);
-
-        let armed = || {
-            ProfileState::Pending(DescentState::new(
-                resource,
-                DescentRemaining::from(CompactString::from("a")),
-                ProbeSlot::armed(correlation),
-                DescentEntry::Attach,
-            ))
-        };
-
-        // Pending + armed ⇒ projects the correlation.
-        let mut armed_pending = armed();
-        assert_eq!(armed_pending.probe_correlation(), Some(correlation));
-
-        // take_probe consumes exactly once and idles the slot.
-        assert_eq!(armed_pending.take_probe(), Some(correlation));
-        assert_eq!(armed_pending.probe_correlation(), None, "slot idled after take");
-        assert_eq!(armed_pending.take_probe(), None, "second take is a None no-op");
-
-        // Pending + idle ⇒ no correlation, no consume.
-        let mut idle_pending = ProfileState::Pending(DescentState::new(
-            resource,
-            DescentRemaining::from(CompactString::from("a")),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        ));
-        assert_eq!(idle_pending.probe_correlation(), None);
-        assert_eq!(idle_pending.take_probe(), None);
-
-        // Idle / Active hold no descent slot — total projection ⇒ None.
-        assert_eq!(ProfileState::Idle.probe_correlation(), None);
-        assert_eq!(ProfileState::Idle.take_probe(), None);
-        let mut active = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
+        let mut reading = ProfileState::Active(
+            ActiveBurst::PreFire(Box::new(unit_pre(
+                PreFirePhase::Verifying {
+                    reach: Reach::Close,
+                    slot: ProbeSlot::armed(correlation),
+                    target: resource,
+                    covers: EntryNotes::default(),
+                    obligation: ProofObligation::WholeSubtree,
+                    sent: Instant::now(),
+                },
+                timer(1),
+            ))),
             BurstFinish::ReturnToIdle,
         );
-        assert_eq!(active.probe_correlation(), None);
-        assert_eq!(active.take_probe(), None);
+        assert_eq!(reading.probe_correlation(), Some(correlation));
+
+        // take_probe consumes exactly once and idles the slot.
+        assert_eq!(reading.take_probe(), Some(correlation));
+        assert_eq!(reading.probe_correlation(), None, "slot idled after take");
+        assert_eq!(reading.take_probe(), None, "second take is a None no-op");
+
+        for mut state in [ProfileState::Idle, pending(), active_pre_fire()] {
+            assert_eq!(state.probe_correlation(), None, "{state:?}");
+            assert_eq!(state.take_probe(), None, "{state:?}");
+        }
     }
 
     // -----------------------------------------------------------------------
-    // State-machine setter / accessor API (clear_anchor_classification, materialize_anchor,
-    // transition_state, anchor_claim setters, burst projections, read accessors, delegators,
-    // take_view)
+    // a watch without its anchor: what it rests on, what it has seen, where it stands
     // -----------------------------------------------------------------------
 
-    use super::AnchorClaim;
+    /// What a watch came to rest on is written once: the same finding again is no news, another is,
+    /// and a watch that holds its anchor rests on nothing.
+    #[test]
+    fn a_watch_waits_on_what_it_met_once() {
+        let mut tree = Tree::default();
+        let root = tree.ensure_root();
+        let name = tree.ensure_child(root, "a").expect("a live /");
+        let mut profile = make_profile(name, scan(), MAX_SETTLE, NO_EVENTS);
 
-    fn pending(resource: ResourceId) -> ProfileState {
-        ProfileState::Pending(DescentState::new(
-            resource,
-            DescentRemaining::from(CompactString::from("seg")),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        ))
+        assert!(profile.wait_on(DescentFinding::Absent(name)), "a first rest is news");
+        assert!(!profile.wait_on(DescentFinding::Absent(name)), "the same rest is none");
+        assert!(profile.wait_on(DescentFinding::Refused(name)), "another finding at the slot");
+        assert!(profile.wait_on(DescentFinding::Refused(root)), "the same finding at another");
+        assert_eq!(profile.state().finding(), Some(DescentFinding::Refused(root)));
+
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
+        assert!(!profile.wait_on(DescentFinding::Refused(name)), "it holds its anchor");
+        assert_eq!(profile.state().finding(), None);
+    }
+
+    /// A watch without its anchor reads `parked` where it rests on a refusal, a lookup's or a
+    /// watch's, and `pending` where it waits for a name, or has not come to rest.
+    #[test]
+    fn a_watch_without_its_anchor_reads_by_what_it_rests_on() {
+        let resource = ResourceId::default();
+        let denied = ProbeFailure::Denied { errno: 13 };
+        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        assert_eq!(profile.state().label(), StateLabel::Pending, "not come to rest");
+        for (finding, label) in [
+            (DescentFinding::Absent(resource), StateLabel::Pending),
+            (DescentFinding::Unwatchable(resource, UnwatchableKind::Special), StateLabel::Pending),
+            (DescentFinding::Failed(resource, denied), StateLabel::Parked),
+            (DescentFinding::Refused(resource), StateLabel::Parked),
+        ] {
+            let _ = profile.wait_on(finding);
+            assert_eq!(profile.state().label(), label, "{finding:?}");
+        }
+    }
+
+    /// A prefix is replaced, the directory it leaves handed back, and left only where the watch
+    /// stands on the directory named.
+    #[test]
+    fn a_prefix_moves_and_goes_where_the_watch_stands() {
+        let mut tree = Tree::default();
+        let root = tree.ensure_root();
+        let dir = tree.ensure_child(root, "a").expect("a live /");
+        let mut profile = make_profile(dir, scan(), MAX_SETTLE, NO_EVENTS);
+
+        assert_eq!(profile.replace_prefix(root), None, "it stood nowhere");
+        assert_eq!(profile.replace_prefix(dir), Some(root), "the directory it leaves");
+        assert!(!profile.leave_prefix(root), "it stands on another");
+        assert_eq!(profile.prefix(), Some(dir));
+        assert!(profile.leave_prefix(dir));
+        assert_eq!(profile.prefix(), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // State-machine setter / accessor API (materialize_anchor, discard_anchor, transition_state,
+    // burst projections, read accessors, delegators, take_view)
+    // -----------------------------------------------------------------------
+
+    fn pending() -> ProfileState {
+        ProfileState::Pending(DescentState::new(DescentWitness::Unobserved))
     }
 
     fn active_pre_fire() -> ProfileState {
@@ -2728,10 +2195,10 @@ mod tests {
     fn note_effect_completion_delegates_through_profile() {
         let correlation = CorrelationId::from;
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
 
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
-        profile.transition_state(pending(resource));
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
         profile.transition_state(active_pre_fire());
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
@@ -2762,8 +2229,7 @@ mod tests {
     #[test]
     fn park_burst_evidence_takes_live_carrier_and_unions_across_parks() {
         let resource = ResourceId::default();
-        let mut profile =
-            make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         let at = |path: &str| -> Arc<Path> { Arc::from(Path::new(path)) };
 
         // Pre-fire: a departure is owed at the listing that held it.
@@ -2847,7 +2313,7 @@ mod tests {
     #[test]
     fn park_burst_evidence_on_non_active_state_parks_nothing() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         profile.park_burst_evidence();
         assert!(profile.take_standing_obligation().is_empty(), "Idle parks nothing");
     }
@@ -2863,8 +2329,6 @@ mod tests {
     /// it.
     #[test]
     fn latch_fold_cascade_reaches_only_active_pre_fire() {
-        let resource = ResourceId::default();
-
         // Active(PreFire): latch flips the read.
         let mut pre_fire = ProfileState::Active(
             ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
@@ -2883,7 +2347,7 @@ mod tests {
         assert!(!post_fire.is_fold_latched(), "PostFire has no latch — the cascade no-ops");
 
         // Idle / Pending: no in-flight burst — latch is a no-op.
-        for mut state in [ProfileState::Idle, pending(resource)] {
+        for mut state in [ProfileState::Idle, pending()] {
             state.latch_fold();
             assert!(
                 !state.is_fold_latched(),
@@ -2903,7 +2367,7 @@ mod tests {
         let base = std::time::Instant::now();
 
         // (i) Active(PreFire): window set AND in-flight burst retro-latched.
-        let mut active = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut active = at_rest(resource, ResourceKind::Dir);
         active.transition_state(active_pre_fire());
         assert!(!active.state().is_fold_latched(), "unlatched before arm");
         active.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
@@ -2914,7 +2378,7 @@ mod tests {
         assert!(active.state().is_fold_latched(), "arm retro-latches the in-flight PreFire burst");
 
         // (ii) Idle: window stands for the next birth, nothing latches.
-        let mut idle = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut idle = at_rest(resource, ResourceKind::Dir);
         idle.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         assert!(idle.absorb.is_some(), "window armed on Idle");
         assert!(
@@ -2923,7 +2387,7 @@ mod tests {
         );
 
         // (iii) Re-arm: last-writer-wins over mode AND expiry.
-        let mut rearmed = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut rearmed = at_rest(resource, ResourceKind::Dir);
         rearmed.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         rearmed.arm_absorb(base + MAX_SETTLE, AbsorbMode::PersistUntil);
         assert_eq!(
@@ -2942,21 +2406,21 @@ mod tests {
         let base = std::time::Instant::now();
 
         // ConsumeOnFirst: count bumps, window retires.
-        let mut consume = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut consume = at_rest(resource, ResourceKind::Dir);
         consume.arm_absorb(base + SETTLE, AbsorbMode::ConsumeOnFirst);
         consume.note_absorb_fold();
         assert_eq!(consume.absorb_count(), 1);
         assert!(consume.absorb.is_none(), "ConsumeOnFirst retires on the first fold");
 
         // PersistUntil: count bumps, window stands.
-        let mut persist = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut persist = at_rest(resource, ResourceKind::Dir);
         persist.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
         persist.note_absorb_fold();
         assert_eq!(persist.absorb_count(), 1);
         assert!(persist.absorb.is_some(), "PersistUntil survives the fold");
 
         // No window: count still bumps unconditionally, stays None.
-        let mut unarmed = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut unarmed = at_rest(resource, ResourceKind::Dir);
         unarmed.note_absorb_fold();
         assert_eq!(
             unarmed.absorb_count(),
@@ -2971,7 +2435,7 @@ mod tests {
     #[test]
     fn note_suppressed_counts_only_a_burst_asked_for_quiet() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         profile.transition_state(active_pre_fire());
         profile.note_suppressed();
         assert_eq!(profile.suppressed_count(), 0, "nothing asked a cold read for quiet");
@@ -2994,7 +2458,7 @@ mod tests {
         let resource = ResourceId::default();
         let base = std::time::Instant::now();
 
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         assert!(!profile.is_absorb_window_live(base), "no window armed ⇒ never live");
 
         profile.arm_absorb(base + SETTLE, AbsorbMode::PersistUntil);
@@ -3007,23 +2471,11 @@ mod tests {
     }
 
     #[test]
-    fn profile_new_threads_kind_param() {
-        let resource = ResourceId::default();
-        let classified =
-            make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
-        assert_eq!(classified.kind(), Some(ResourceKind::Dir));
-        let unprobed = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        assert_eq!(unprobed.kind(), None);
-    }
-
-    #[test]
     fn read_accessors_project_the_sum() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
 
-        // Fresh: Unclassified — every anchor projection empty.
-        assert!(matches!(profile.state(), ProfileState::Idle));
-        assert_eq!(profile.anchor_claim(), AnchorClaim::None);
+        // Founded: Unclassified — every anchor projection empty.
         assert_eq!(profile.kind(), None);
         assert_eq!(profile.baseline(), &Baseline::Unset);
         assert!(profile.view().is_none());
@@ -3031,11 +2483,10 @@ mod tests {
         assert!(profile.view_dir().is_none());
         assert!(profile.baseline_dir().is_none());
 
-        // A first view: Dir, the baseline pinned to it.
+        // Held, then a first view: Dir, the baseline pinned to it.
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
         profile.install_view_dir(empty_dir_snapshot());
-        profile.install_anchor_claim_held();
 
-        assert_eq!(profile.anchor_claim(), AnchorClaim::Held);
         assert_eq!(profile.kind(), Some(ResourceKind::Dir));
         assert!(matches!(profile.baseline(), Baseline::Snapshot(TreeSnapshot::Dir(_))));
         assert!(matches!(profile.view(), Some(TreeSnapshot::Dir(_))));
@@ -3047,34 +2498,41 @@ mod tests {
     #[test]
     fn transition_state_replaces_and_returns_prior() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
 
-        let prior = profile.transition_state(pending(resource));
+        let prior = profile.transition_state(active_pre_fire());
         assert!(matches!(prior, ProfileState::Idle));
-        assert!(matches!(profile.state(), ProfileState::Pending(_)));
+        assert!(matches!(profile.state(), ProfileState::Active(..)));
 
         let prior = profile.transition_state(ProfileState::Idle);
-        assert!(matches!(prior, ProfileState::Pending(_)));
+        assert!(matches!(prior, ProfileState::Active(..)));
         assert!(matches!(profile.state(), ProfileState::Idle));
     }
 
-    /// An anchor's loss takes its kind and view and leaves the baseline, whatever kind of object
-    /// takes the name again: the return is measured against it, and a view over it is no first read.
+    /// An anchor's loss takes its kind and view and leaves the baseline and the prefix, whatever
+    /// kind of object takes the name again: the watch has come to rest on nothing, the return is
+    /// measured against the baseline, and a view over it is no first read.
     #[test]
-    fn the_baseline_outlives_the_anchors_loss() {
-        let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+    fn the_baseline_and_the_prefix_outlive_the_anchors_loss() {
+        let mut tree = Tree::default();
+        let dir = tree.ensure_root();
+        let resource = tree.ensure_child(dir, "a").expect("a live /");
+        let mut profile = at_rest(resource, ResourceKind::Dir);
+        profile.replace_prefix(dir);
         let held = listing([("a", file(1, 10))]);
         profile.install_view_dir(Arc::clone(&held));
         let kept = Baseline::Snapshot(TreeSnapshot::Dir(held));
 
-        profile.clear_anchor_classification();
-        profile.clear_anchor_classification();
+        let _ = profile.take_view();
+        profile.discard_anchor(DescentWitness::Appeared);
+        assert!(!profile.state().holds_anchor());
         assert_eq!((profile.kind(), profile.has_view()), (None, false));
+        assert_eq!(profile.state().finding(), None, "it has come to rest on nothing");
+        assert_eq!(profile.prefix(), Some(dir), "it stands where it stood");
         assert_eq!(profile.baseline(), &kept, "the loss leaves the baseline");
 
-        profile.transition_state(pending(resource));
-        profile.materialize_anchor(ResourceKind::File);
+        let ended = profile.materialize_anchor(ResourceKind::File).expect("it held no anchor");
+        assert_eq!(ended.witness(), DescentWitness::Appeared, "as its loss saw its path");
         profile.install_view_file(empty_leaf_entry());
         assert_eq!(profile.baseline(), &kept, "the return is no first read");
         assert!(profile.differs());
@@ -3088,81 +2546,59 @@ mod tests {
         );
     }
 
+    /// Holding the anchor ends the wait: the Profile rests classified by the kind it is handed, a
+    /// file's or a directory's, with no view yet, and what the watch had come to rest on and seen
+    /// of its path is handed back.
     #[test]
-    fn materialize_anchor_classifies_from_pending() {
+    fn materialize_anchor_classifies_and_hands_back_what_the_watch_met() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.transition_state(pending(resource));
+        let met = DescentFinding::Absent(resource);
+        for kind in [ResourceKind::Dir, ResourceKind::File] {
+            let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
+            let _ = profile.wait_on(met);
+            profile.note_incomplete();
 
-        profile.materialize_anchor(ResourceKind::Dir);
+            let ended = profile.materialize_anchor(kind).expect("it held no anchor");
 
-        assert!(matches!(profile.state(), ProfileState::Idle));
-        assert_eq!(
-            profile.anchor_claim(),
-            AnchorClaim::None,
-            "the claim is the engine's to install, with its Tree contribution",
-        );
-        assert_eq!(profile.kind(), Some(ResourceKind::Dir));
-        assert!(!profile.has_view(), "materialised, not yet grafted");
-        assert_eq!(profile.baseline(), &Baseline::Unset);
+            assert_eq!((ended.finding(), ended.witness()), (Some(met), DescentWitness::Appeared));
+            assert!(matches!(profile.state(), ProfileState::Idle));
+            assert_eq!(profile.kind(), Some(kind));
+            assert!(!profile.has_view(), "held, not yet read");
+            assert_eq!(profile.baseline(), &Baseline::Unset);
+            profile.note_incomplete();
+            assert!(matches!(profile.state(), ProfileState::Idle), "nothing where it holds one");
+        }
     }
 
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "state must be Pending")]
-    fn materialize_anchor_panics_when_not_pending() {
+    #[should_panic(expected = "the Profile holds its anchor already")]
+    fn materialize_anchor_panics_where_the_anchor_is_held() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        // Fresh Profile is Idle, not Pending — precondition breach.
-        profile.materialize_anchor(ResourceKind::Dir);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
     }
 
+    /// `ResourceKind::Unknown` is defensively dead: a look, a listing and a stat each say a file or
+    /// a directory. Release builds degrade to `Unclassified` rather than constructing an illegal
+    /// state; debug builds trip the `debug_assert!`.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "anchor_claim must be None")]
-    fn materialize_anchor_panics_when_claim_held() {
+    #[should_panic(expected = "a look, a listing and a stat say a kind")]
+    fn materialize_anchor_unknown_kind_is_defensively_dead() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.transition_state(pending(resource));
-        profile.install_anchor_claim_held();
-        profile.materialize_anchor(ResourceKind::Dir);
-    }
-
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "anchor must be Unclassified")]
-    fn materialize_anchor_panics_when_already_classified() {
-        let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.transition_state(pending(resource));
-        profile.anchor = AnchorClassification::Dir { view: None };
-        profile.materialize_anchor(ResourceKind::Dir);
-    }
-
-    #[test]
-    fn anchor_claim_setters_are_idempotent() {
-        let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-
-        profile.install_anchor_claim_held();
-        assert_eq!(profile.anchor_claim(), AnchorClaim::Held);
-        profile.install_anchor_claim_held();
-        assert_eq!(profile.anchor_claim(), AnchorClaim::Held, "idempotent against Held");
-
-        profile.release_anchor_claim_now();
-        assert_eq!(profile.anchor_claim(), AnchorClaim::None);
-        profile.release_anchor_claim_now();
-        assert_eq!(profile.anchor_claim(), AnchorClaim::None, "idempotent against None");
+        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
+        let _ = profile.materialize_anchor(ResourceKind::Unknown);
     }
 
     #[test]
     fn pre_fire_burst_mut_some_only_on_pre_fire_and_mutation_persists() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
 
-        assert!(profile.pre_fire_burst_mut().is_none(), "Idle has no pre-fire");
-        profile.transition_state(pending(resource));
         assert!(profile.pre_fire_burst_mut().is_none(), "Pending has no pre-fire");
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
+        assert!(profile.pre_fire_burst_mut().is_none(), "Idle has no pre-fire");
         profile.transition_state(active_post_fire());
         assert!(profile.pre_fire_burst_mut().is_none(), "PostFire has no pre-fire");
 
@@ -3179,7 +2615,7 @@ mod tests {
     #[test]
     fn post_fire_burst_mut_some_only_on_post_fire_and_mutation_persists() {
         let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
 
         assert!(profile.post_fire_burst_mut().is_none(), "Idle has no post-fire");
         profile.transition_state(active_pre_fire());
@@ -3198,42 +2634,28 @@ mod tests {
     #[test]
     fn delegators_route_to_profile_state() {
         let resource = ResourceId::default();
-        let mut first = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
 
-        // descent_state_mut: Some only on Pending; advancing persists.
-        assert!(first.descent_state_mut().is_none());
-        first.transition_state(ProfileState::Pending(DescentState::new(
-            resource,
-            DescentRemaining::from_vec(vec![CompactString::from("a"), CompactString::from("b")])
-                .expect("non-empty"),
-            ProbeSlot::default(),
-            DescentEntry::Attach,
-        )));
-        first
-            .descent_state_mut()
-            .expect("Pending carries descent")
-            .remaining_segments_mut()
-            .advance();
-        assert_eq!(
-            first
-                .descent_state_mut()
-                .expect("still Pending")
-                .remaining_segments()
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-            vec![CompactString::from("b")],
-        );
-
-        // take_probe delegates to ProfileState::take_probe: arming the Pending descent slot through
-        // the typed mint edge, then taking it idles the machine state (the take is the linear
-        // consume, so the slot is never dropped armed).
-        first.descent_state_mut().expect("still Pending").arm_probe(ProbeCorrelation::from(7));
-        assert_eq!(first.take_probe(), Some(ProbeCorrelation::from(7)));
+        // take_probe delegates to ProfileState::take_probe: taking the slot of a walk in flight idles
+        // the machine state (the take is the linear consume, so the slot is never dropped armed).
+        let mut first = at_rest(resource, ResourceKind::Dir);
+        let correlation = ProbeCorrelation::from(7);
+        first.transition_state(ProfileState::Active(
+            ActiveBurst::PostFire(Box::new(PostFireBurst::new(
+                PostFirePhase::Rebasing {
+                    slot: ProbeSlot::armed(correlation),
+                    target: resource,
+                    obligation: ProofObligation::WholeSubtree,
+                    sent: Instant::now(),
+                },
+                Residual::default(),
+            ))),
+            BurstFinish::ReturnToIdle,
+        ));
+        assert_eq!(first.take_probe(), Some(correlation));
         assert_eq!(first.take_probe(), None, "delegate idled the slot");
 
         // mark/clear_active_for_reap delegate the bool semantics; the mark carries the floor.
-        let mut second = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut second = at_rest(resource, ResourceKind::Dir);
         assert!(!second.mark_deferred_reap(SETTLE), "Idle cannot be marked");
         assert!(!second.clear_deferred_reap(), "Idle has nothing to clear");
         second.transition_state(active_pre_fire());
@@ -3250,7 +2672,7 @@ mod tests {
     #[test]
     fn take_view_takes_leaves_the_baseline_and_is_idempotent() {
         let resource = ResourceId::default();
-        let mut classified = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut classified = at_rest(resource, ResourceKind::Dir);
         classified.install_view_dir(empty_dir_snapshot());
         let baseline = classified.baseline().clone();
 
@@ -3261,18 +2683,18 @@ mod tests {
         assert!(classified.take_view().is_none(), "second take is idempotent");
 
         // Unclassified short-circuits to None.
-        let mut unclassified = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+        let mut unclassified = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
         assert!(unclassified.take_view().is_none(), "Unclassified has no view");
     }
 
     /// Guarded random walk over the public anchor mutators, asserting after every op that the
-    /// projection surface stays consistent with the underlying sum and that a view implies a
-    /// baseline. The snapshot-shape invariant is *structural* (no representable
-    /// `AnchorClassification` violates it) — these assertions are the defense-in-depth tripwire that
-    /// would catch a future flat-field regression or a projection bug. Guards respect each mutator's
-    /// documented precondition so a step trips the consistency check, never a precondition
-    /// `debug_assert!`. Deterministic xorshift64 PRNG, seed pinned in the fn name; 16 fresh Profiles
-    /// so the one-shot `materialize_anchor` is exercised.
+    /// projection surface stays consistent with the underlying sum, that a view implies a baseline,
+    /// and that a Profile is classified exactly while it holds its anchor. The snapshot-shape
+    /// invariant is *structural* (no representable `AnchorClassification` violates it) — these
+    /// assertions are the defense-in-depth tripwire that would catch a future flat-field regression
+    /// or a projection bug. Guards respect each mutator's documented precondition so a step trips
+    /// the consistency check, never a precondition `debug_assert!`. Deterministic xorshift64 PRNG,
+    /// seed pinned in the fn name; 16 fresh Profiles.
     #[test]
     fn anchor_projection_consistent_under_random_api_walk_seed_0x5eed_f00d() {
         struct XorShift64(u64);
@@ -3327,53 +2749,57 @@ mod tests {
                 assert_eq!(profile.kind(), None, "Unclassified ⇒ kind None after {op}");
                 assert!(view.is_none(), "Unclassified ⇒ no view after {op}");
             }
+            assert_eq!(
+                profile.kind().is_some(),
+                profile.state().holds_anchor(),
+                "classified exactly while it holds its anchor, after {op}",
+            );
         }
 
         let mut master = XorShift64(0x5EED_F00D_D1CE_C0DE);
         let resource = ResourceId::default();
 
         for _ in 0..16 {
-            let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
+            let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
             let mut generator = XorShift64(master.next_u64() | 1);
             assert_invariants(&profile, "construction");
 
             for _ in 0..512 {
-                // Ops 0..=5 are the six anchor-classification mutators (install_dir / install_file
-                // / clear / materialize / rebase / take_view); ops 6..=9 drive the orthogonal
-                // ProfileState axis so the materialize precondition (`Pending`) is reachable
-                // mid-walk.
-                match generator.below(10) {
+                // Ops 0..=5 are the six anchor mutators (install_dir / install_file / discard /
+                // materialize / rebase / take_view); ops 6..=8 move a Profile that holds its anchor
+                // between rest and its burst.
+                let holds = profile.state().holds_anchor();
+                match generator.below(9) {
                     0 => {
-                        // Precondition: not File-classified (cross-arm graft is a dispatcher-boundary
-                        // breach).
-                        if !matches!(profile.kind(), Some(ResourceKind::File)) {
+                        // Precondition: it holds a directory anchor.
+                        if profile.kind() == Some(ResourceKind::Dir) {
                             profile.install_view_dir(empty_dir_snapshot());
                             assert_invariants(&profile, "install_view_dir");
                         }
                     }
                     1 => {
-                        if !matches!(profile.kind(), Some(ResourceKind::Dir)) {
+                        if profile.kind() == Some(ResourceKind::File) {
                             profile.install_view_file(empty_leaf_entry());
                             assert_invariants(&profile, "install_view_file");
                         }
                     }
                     2 => {
-                        profile.clear_anchor_classification();
-                        assert_invariants(&profile, "clear_anchor_classification");
+                        // Precondition: at rest, its view taken.
+                        if matches!(profile.state(), ProfileState::Idle) {
+                            let _ = profile.take_view();
+                            profile.discard_anchor(DescentWitness::Appeared);
+                            assert_invariants(&profile, "discard_anchor");
+                        }
                     }
                     3 => {
-                        // Precondition: Pending, no claim, Unclassified.
-                        let pending = matches!(profile.state(), ProfileState::Pending(_));
-                        if pending
-                            && profile.anchor_claim() == AnchorClaim::None
-                            && profile.kind().is_none()
-                        {
+                        // Precondition: it holds no anchor.
+                        if !holds {
                             let kind = if generator.below(2) == 0 {
                                 ResourceKind::Dir
                             } else {
                                 ResourceKind::File
                             };
-                            profile.materialize_anchor(kind);
+                            let _ = profile.materialize_anchor(kind);
                             assert_invariants(&profile, "materialize_anchor");
                         }
                     }
@@ -3390,88 +2816,21 @@ mod tests {
                         profile.take_view();
                         assert_invariants(&profile, "take_view");
                     }
-                    6 => {
+                    6 if holds => {
                         profile.transition_state(ProfileState::Idle);
                         assert_invariants(&profile, "transition_state(Idle)");
                     }
-                    7 => {
-                        profile.transition_state(pending(resource));
-                        assert_invariants(&profile, "transition_state(Pending)");
-                    }
-                    8 => {
+                    7 if holds => {
                         profile.transition_state(active_pre_fire());
                         assert_invariants(&profile, "transition_state(PreFire)");
                     }
-                    _ => {
+                    8 if holds => {
                         profile.transition_state(active_post_fire());
                         assert_invariants(&profile, "transition_state(PostFire)");
                     }
+                    _ => {}
                 }
             }
         }
-    }
-
-    /// `Profile::new`'s `kind` → sum projection is total: `None` ⇒ `Unclassified`, `Some(Dir)` /
-    /// `Some(File)` ⇒ a classified anchor with no view.
-    #[test]
-    fn profile_new_projects_kind_to_initial_state() {
-        let resource = ResourceId::default();
-
-        let unclassified = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        assert!(matches!(unclassified.anchor, AnchorClassification::Unclassified));
-        assert_eq!(unclassified.kind(), None);
-
-        let classified_dir =
-            make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Dir));
-        assert!(matches!(classified_dir.anchor, AnchorClassification::Dir { view: None }));
-        assert_eq!(classified_dir.kind(), Some(ResourceKind::Dir));
-        assert!(!classified_dir.has_view());
-
-        let classified_file =
-            make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::File));
-        assert!(matches!(classified_file.anchor, AnchorClassification::File { view: None }));
-        assert_eq!(classified_file.kind(), Some(ResourceKind::File));
-    }
-
-    /// `Some(ResourceKind::Unknown)` is defensively dead — the sole production caller threads
-    /// `Resource::kind()` which maps `Unknown → None`. Release builds degrade to `Unclassified` (same
-    /// shape as `None`) rather than constructing an illegal state; debug builds trip the
-    /// `debug_assert!`.
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "Resource::kind() yields Unknown→None")]
-    fn profile_new_unknown_kind_is_defensively_dead() {
-        let resource = ResourceId::default();
-        let _ = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, Some(ResourceKind::Unknown));
-    }
-
-    /// `debug_assert_anchor_coherent` enforces the residual cross-axis invariant `Pending | Parked
-    /// ⇒ Unclassified ∧ ¬Held`. The happy path (every shape outside `Pending` / `Parked`, or either
-    /// while `Unclassified`) is silent; a classified `Pending` trips (the `Parked` trip is the same
-    /// assert).
-    #[test]
-    fn anchor_coherent_is_silent_on_reachable_shapes() {
-        let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-
-        profile.debug_assert_anchor_coherent(); // Idle + Unclassified
-        profile.transition_state(pending(resource));
-        profile.debug_assert_anchor_coherent(); // Pending + Unclassified ✓
-        profile.transition_state(ProfileState::Parked);
-        profile.debug_assert_anchor_coherent(); // Parked + Unclassified ✓
-        profile.transition_state(ProfileState::Idle);
-        profile.install_view_dir(empty_dir_snapshot());
-        profile.debug_assert_anchor_coherent(); // Idle + classified ✓
-    }
-
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "Pending Profile must be Unclassified")]
-    fn anchor_coherent_trips_on_classified_pending() {
-        let resource = ResourceId::default();
-        let mut profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None);
-        profile.transition_state(pending(resource));
-        profile.anchor = AnchorClassification::Dir { view: None };
-        profile.debug_assert_anchor_coherent();
     }
 }

@@ -1,6 +1,6 @@
 //! The drivers of the pure step and the readers of what it hands back, for the crate's unit tests
-//! alone: an [`Engine`] is stepped with no round, so a step's watch asks go unanswered, and its
-//! Profiles and slots are named by their numbers.
+//! alone: an [`Engine`] is stepped with no round, so a step's watch asks go unanswered and no watch
+//! looks down its path, and its Profiles and slots are named by their numbers.
 
 use super::SETTLE;
 use crate::model::{ActiveBurst, Deadline, PreFirePhase, ProfileState, Resource, Tree};
@@ -35,8 +35,8 @@ pub(crate) fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Answer the probe `profile` has in flight with `outcome`, at `at`: a walk's, a descent's or a file
-/// anchor's, whatever the outcome says it read.
+/// Answer the probe `profile` has in flight with `outcome`, at `at`: a walk's or a file anchor's,
+/// whatever the outcome says it read.
 pub(crate) fn answer_probe(
     engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {

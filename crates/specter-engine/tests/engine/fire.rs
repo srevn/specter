@@ -35,7 +35,7 @@ fn per_file_request(name: &str, anchor: &str) -> SubAttachRequest {
 /// harness, and the step that ran it.
 fn running() -> (Harness, StepOutput) {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("test", "/src"));
+    harness.want(request("test", "/src"));
     harness.read("test");
     harness.disk_mut().create("/src/a.rs");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -125,7 +125,7 @@ fn a_run_whose_program_names_the_diff_is_handed_it() {
         Duration::MAX,
     );
     let spawn = SpawnSpec::new(program, EffectScope::SubtreeRoot);
-    harness.attach(SubAttachRequest {
+    harness.want(SubAttachRequest {
         parameters: SubParameters { spawn, ..request.parameters },
         ..request
     });
@@ -146,7 +146,7 @@ fn a_run_whose_program_names_the_diff_is_handed_it() {
 #[test]
 fn a_file_anchors_burst_reads_and_runs_on_the_file() {
     let mut harness = Harness::new(["/parentdir/main.rs"]);
-    harness.attach(request("build", "/parentdir/main.rs"));
+    harness.want(request("build", "/parentdir/main.rs"));
     harness.read("build");
     harness.disk_mut().write("/parentdir/main.rs", 1);
     harness.inject("/parentdir/main.rs", FsEvent::Changed(ClassSet::CONTENT));
@@ -198,7 +198,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
 #[test]
 fn a_run_over_an_entry_no_watch_speaks_for_reads_it_after_the_run() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(request("test", "/src"));
+    harness.want(request("test", "/src"));
     harness.read("test");
     harness.disk_mut().create("/src/a.rs");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -264,7 +264,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
 #[test]
 fn a_quiet_run_restarts_at_its_completion_on_what_its_own_bind_found() {
     let mut harness = Harness::new(["/src/a.rs"]);
-    harness.attach(request("test", "/src"));
+    harness.want(request("test", "/src"));
     harness.read("test");
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
@@ -299,7 +299,7 @@ fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     // Each watch's bound makes it a tree of its own.
     let attach = |harness: &mut Harness, name: &str, max_settle| {
-        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src") });
+        harness.want(SubAttachRequest { max_settle, ..request(name, "/src") });
         harness.read(name);
     };
     harness.disk_mut().replace("/src/a.rs");
@@ -316,7 +316,7 @@ fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
 
 /// The anchor's removal while its command runs is the run's: the burst waits for its run, whose
 /// completion sends the read after it, and that read, finding nothing at the anchor, loses it: the
-/// watch looks for it under `/` again, and keeps the baseline the run's end left.
+/// watch waits for it under `/`, and keeps the baseline the run's end left.
 #[test]
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let (mut harness, fired) = running();
@@ -340,13 +340,13 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     harness.read("test");
     let lost = harness.watch("test");
-    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(lost.state(harness.now()), looking);
+    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(lost.state(harness.now()), waiting);
     assert_eq!(lost.baseline(), &Baseline::Snapshot(view), "the run's view, kept across the loss");
 }
 
 /// The anchor's removal while the read after its run is in flight cancels that read and loses the
-/// anchor at once: the watch looks for it under `/`, and the cancelled read's late answer is stale.
+/// anchor at once: the watch waits for it under `/`, and the cancelled read's late answer is stale.
 #[test]
 fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
     let (mut harness, fired) = running();
@@ -359,16 +359,14 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 
     harness.disk_mut().remove("/src");
     harness.inject("/src", FsEvent::Gone(Departure::Removed));
-    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("test").state(harness.now()), looking);
+    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("test").state(harness.now()), waiting);
 
     let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
     let line =
         Diagnostic::StaleProbeResponse { owner: rebase.owner(), correlation: rebase.correlation() };
     assert!(stale.diagnostics.contains(&line), "{:?}", stale.diagnostics);
-    // Its descent's read finds no `src` under `/` yet: it waits there.
-    harness.read("test");
-    assert_eq!(harness.watch("test").state(harness.now()), looking);
+    assert_eq!(harness.watch("test").state(harness.now()), waiting);
 }
 
 /// An overflow while the command runs is the run's: the run absorbs the whole subtree, so the read
@@ -406,14 +404,14 @@ fn an_overflow_while_the_read_after_the_run_is_in_flight_keeps_it() {
 
 /// Run 1's anchor watch is refused while its command runs, as an overflow asks for it again: the
 /// watch parks, which ends its burst, and the pool still owes the run's completion. A change at the
-/// parent sends the watch looking for its anchor, and the Seed born there runs run 2 on the same
+/// parent sends the watch down its path, and the Seed of the anchor it finds runs run 2 on the same
 /// key. Run 1's completion, failed, then names an Effect run 2 did not emit: said with how its
 /// command ended, it counts for nothing — run 2 waits for its own, whose end says no failure and
 /// moves the baseline to the tree run 2 ran on.
 #[test]
 fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
-    harness.attach(request("test", "/var/w"));
+    harness.want(request("test", "/var/w"));
     harness.read("test");
     let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
     let found = harness.watch("test").baseline().clone();
@@ -429,7 +427,6 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     assert_eq!(parked.baseline(), &found, "the park leaves the baseline where the run found it");
 
     harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.read("test");
     let run_2 = harness.conclude("test");
     let [own] = run_2.effects() else { panic!("run 2 is one Effect: {:?}", run_2.effects()) };
     assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
@@ -463,7 +460,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
 #[test]
 fn fire_cycle_fresh_seed_skips_awaiting() {
     let mut harness = Harness::new(["/src/a.rs"]);
-    harness.attach(request("test", "/src"));
+    harness.want(request("test", "/src"));
     assert!(harness.watch("test").is_probing(), "a Seed reads at its birth");
 
     let seeded = harness.read("test");
@@ -481,7 +478,7 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
 #[test]
 fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(per_file_request("fmt", "/src"));
+    harness.want(per_file_request("fmt", "/src"));
     harness.read("fmt");
     let (sub, profile) = (harness.watch("fmt").id(), harness.watch("fmt").profile());
     for file in ["/src/a.txt", "/src/b.txt"] {
@@ -534,7 +531,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
     let mut harness = Harness::new(["/src/"]);
     for name in ["a", "b"] {
-        harness.attach(request(name, "/src"));
+        harness.want(request(name, "/src"));
     }
     let (a, b, profile) =
         (harness.watch("a").id(), harness.watch("b").id(), harness.watch("a").profile());
@@ -779,7 +776,7 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
 #[test]
 fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
     let mut harness = Harness::new(["/src/x"]);
-    harness.attach(per_file_request("fmt", "/src"));
+    harness.want(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
     harness.disk_mut().remove("/src/x");
@@ -801,7 +798,7 @@ fn fire_cycle_per_file_change_holding_no_file_pins_its_view() {
 #[test]
 fn a_per_file_watch_runs_no_directory_a_change_makes() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(per_file_request("fmt", "/src"));
+    harness.want(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
     harness.disk_mut().create("/src/main.rs");
@@ -818,7 +815,7 @@ fn a_per_file_watch_runs_no_directory_a_change_makes() {
 #[test]
 fn a_file_renamed_into_place_runs_once_under_its_new_name() {
     let mut harness = Harness::new(["/src/a.rs.tmp"]);
-    harness.attach(per_file_request("fmt", "/src"));
+    harness.want(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
     harness.disk_mut().rename("/src/a.rs.tmp", "/src/a.rs");
@@ -843,7 +840,7 @@ fn a_file_renamed_into_place_runs_once_under_its_new_name() {
 #[test]
 fn fire_cycle_per_file_suppresses_post_rebase_phantom_for_non_idempotent_format() {
     let mut harness = Harness::new(["/src/"]);
-    harness.attach(per_file_request("fmt", "/src"));
+    harness.want(per_file_request("fmt", "/src"));
     harness.read("fmt");
     harness.disk_mut().create("/src/foo.rs");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -869,7 +866,7 @@ fn fire_cycle_per_file_suppresses_post_rebase_phantom_for_non_idempotent_format(
 #[test]
 fn fire_cycle_per_file_refires_on_real_change() {
     let mut harness = Harness::new(["/src/foo.rs"]);
-    harness.attach(per_file_request("fmt", "/src"));
+    harness.want(per_file_request("fmt", "/src"));
     harness.read("fmt");
 
     harness.disk_mut().write("/src/foo.rs", 5);
@@ -893,7 +890,7 @@ fn fire_cycle_per_file_refires_on_real_change() {
 #[test]
 fn scp_into_structure_only_does_not_fire_during_growing_file() {
     let mut harness = Harness::new(["/dest/"]);
-    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("build", "/dest") });
+    harness.want(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("build", "/dest") });
     harness.read("build");
 
     harness.disk_mut().create("/dest/scp.bin");

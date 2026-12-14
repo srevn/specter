@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// Each `(Resource, ContribKey)` pair holds at most one entry — the value is the contributor's
 /// `ClassSet` mask, which the per-Resource union OR-folds for the kqueue / inotify fflags. The
 /// variants partition the cross-layer "who claims me" graph by claim role: a Profile holds at most
-/// one claim of each kind per Resource (anchor / parent / descent / descendant).
+/// one claim of each kind per Resource (anchor / prefix / descendant).
 ///
 /// Each variant carries the owner id so the contribution can be removed by key without re-deriving
 /// from owner state — contribution attribution is **data**, not a derivation. The Tree's edges
@@ -26,16 +26,14 @@ use std::sync::Arc;
 /// no walk-the-registry recompute.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum ContribKey {
-    /// Profile is anchored at this Resource — `Profile.anchor_claim == AnchorClaim::Held` AND
-    /// `Profile.resource == resource`. Mask is `Profile.events`.
+    /// The Profile's own anchor, `Profile.resource`: held, or, on a Profile that holds no anchor,
+    /// awaiting the answer that holds it — inside a step's round alone. Mask is `Profile.events`.
     Anchor(ProfileId),
-    /// Profile's watch-root parent points at this Resource — `Profile.watch_root_parent ==
-    /// Some(resource)`. Mask is `STRUCTURE` (parent-edge watch is for anchor-reappearance detection
-    /// only).
-    WatchRootParent(ProfileId),
-    /// Profile is in `Pending` descent with `current_prefix == resource`. Mask is `STRUCTURE`
-    /// (descent prefix watch is for next-segment materialisation only).
-    DescentPrefix(ProfileId),
+    /// A directory of the Profile's path above its anchor: the one it stands on
+    /// ([`crate::model::Profile::prefix`]), where it waits for the path below or hears its anchor's
+    /// name come and go, or one it would stand on, awaiting the answer that says so — inside a step's
+    /// round alone. Mask is `STRUCTURE`.
+    Prefix(ProfileId),
     /// Profile's view lists the entry at this Resource, below its anchor, and the commit that showed
     /// it asked for its watch. Mask is `Profile.events`, or no class for a mount point, which is
     /// watched for its departure alone. Per-resource fan-out is 1-to-N across the snapshot but each
@@ -45,7 +43,7 @@ pub(crate) enum ContribKey {
 
 impl ContribKey {
     /// Whether this claim's entry is read before its watch is asked for: a descendant's is, by the
-    /// walk whose commit claims it. An anchor's, a parent's and a descent's reads follow their watch.
+    /// walk whose commit claims it. An anchor's read and a prefix's look follow their watch.
     pub(super) const fn reads_first(self) -> bool {
         matches!(self, Self::Descendant(_))
     }
@@ -85,11 +83,11 @@ pub(crate) struct Resource {
     pub(super) profiles: SmallVec<[(u64, ProfileId); 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine
-    /// writes the classified kind via [`crate::model::Tree::set_kind`] once a probe response or
-    /// reconcile pass observes the inode; a slot read as a symlink or a special file stays `Unknown`
-    /// ([`specter_core::UnwatchableKind`]), so an attach descends to it rather than taking it for
-    /// an anchor or a prefix. Read via [`Resource::kind`] (returns `Option<ResourceKind>`, with
-    /// `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown → File).
+    /// writes the classified kind via [`crate::model::Tree::set_kind`] once a walk's commit or a
+    /// mint shows the entry; a slot read as a symlink or a special file stays `Unknown`
+    /// ([`specter_core::UnwatchableKind`]). Read via [`Resource::kind`] (returns
+    /// `Option<ResourceKind>`, with `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown →
+    /// File).
     pub(super) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
     /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
@@ -120,8 +118,8 @@ impl Resource {
     /// else removes one: a slot nothing holds stands until a reap reaches it.
     ///
     /// No one of the three stands for the others: a Pending Profile's anchor is held by the Profile
-    /// alone until its path is on disk, and a slot between that anchor and its descent's prefix by
-    /// its child alone.
+    /// alone until its path is on disk, and a slot between that anchor and its prefix by its child
+    /// alone.
     #[must_use]
     pub(crate) fn has_anchors(&self) -> bool {
         !self.children.is_empty() || !self.profiles.is_empty() || !self.contributions.is_empty()
@@ -146,24 +144,6 @@ impl Resource {
         !self.contributions.is_empty()
     }
 
-    /// True iff this slot has been **observed on disk** — its [`kind`](Self::kind) was classified
-    /// by a real observation (a descent advance, a probe graft, or a reconciler entry), or a live
-    /// claimant leans on it ([`is_claimed`](Self::is_claimed): a claimer only installs on a slot it
-    /// believes real).
-    ///
-    /// Distinguishes a slot that merely *exists in the Tree* from one that exists *on disk*. The
-    /// two diverge for the slots an attach makes ahead of the disk:
-    /// [`crate::model::Tree::ensure_path`] eagerly mints an attach's whole path — anchor included —
-    /// so a `Pending` Profile can hold a stable anchor id while its path is still descending, and
-    /// the slots it made may never be confirmed on disk. A parked Profile's leftover descent chain
-    /// is the canonical case: its slots linger (held by the Profile's anchor back-ref and the chain's
-    /// child edges) with `kind == Unknown` and no contribution, so this predicate reads `false` for
-    /// them and `true` once a probe / reconcile makes the slot real.
-    #[must_use]
-    pub(crate) fn is_disk_observed(&self) -> bool {
-        self.kind().is_some() || self.is_claimed()
-    }
-
     /// OR-fold of every contributor's `ClassSet` mask — the per-Resource events mask the sensor is
     /// asked to watch the slot for. `ClassSet::EMPTY` when the Resource has no contributors.
     ///
@@ -182,9 +162,9 @@ impl Resource {
         &self.path
     }
 
-    /// Probed kind of this slot. `None` means the slot has not yet been classified — a descent prefix
-    /// placeholder, a freshly-`ensure`'d slot before the first probe response, or a slot whose name
-    /// a symlink or a special file holds. Consumers must explicitly handle the unprobed case.
+    /// Probed kind of this slot. `None` means the slot has not yet been classified — a slot of a
+    /// watch's path no walk has listed, or one whose name a symlink or a special file holds.
+    /// Consumers must explicitly handle the unprobed case.
     ///
     /// Use [`Resource::kind_or_file`] where an unclassified slot reads as File-shape.
     #[must_use]
@@ -213,7 +193,7 @@ impl Resource {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClassSet, ContribKey, Resource, ResourceKind};
+    use super::{ClassSet, ContribKey, Resource};
     use compact_str::CompactString;
     use specter_core::{ProfileId, ResourceId};
 
@@ -246,42 +226,6 @@ mod tests {
         assert!(resource.has_anchors());
     }
 
-    /// `is_disk_observed` is the disk-honest test the engine's attach-time prefix resolution uses
-    /// to separate a slot that exists on disk from one that exists in the Tree alone. It reads `true`
-    /// on either disjunct — a classified `kind` OR a live claim — and `false` on a slot never
-    /// observed (what `ensure_path` leaves). The claim disjunct is what keeps a claimed-but-unprobed
-    /// slot (`Unknown` kind, e.g. a descent prefix) on the observed side; a profile back-ref alone
-    /// does not (it is not a disk signal).
-    #[test]
-    fn is_disk_observed_reads_kind_or_claim_not_bare_existence() {
-        // A slot never observed: Unknown kind, no contribution.
-        let mut resource = Resource::new(None, dummy_segment(), dummy_path());
-        assert!(!resource.is_disk_observed(), "Unknown + unclaimed ⇒ not disk-observed");
-
-        // A profile back-ref (the parked anchor's retention) is not a disk signal on its own.
-        resource.profiles.push((7, ProfileId::default()));
-        assert!(
-            !resource.is_disk_observed(),
-            "a profile back-ref is retention, not a disk observation"
-        );
-
-        // The claim disjunct: a contribution (e.g. a descent prefix's) marks the slot observed even
-        // while its kind is still Unknown — the load-bearing FS-root-as-prefix case.
-        resource
-            .contributions
-            .insert(ContribKey::DescentPrefix(ProfileId::default()), ClassSet::STRUCTURE);
-        assert!(resource.is_disk_observed(), "a live claim ⇒ disk-observed even at Unknown kind");
-
-        // The kind disjunct, in isolation: a classified slot with no claim is observed.
-        let mut classified = Resource::new(None, dummy_segment(), dummy_path());
-        classified.kind = ResourceKind::Dir;
-        assert!(!classified.is_claimed());
-        assert!(
-            resource.is_disk_observed() && classified.is_disk_observed(),
-            "classified kind ⇒ disk-observed"
-        );
-    }
-
     /// Fresh `Resource` carries an empty contributions map ⇒ `events_union()` returns `EMPTY` and
     /// `watch_demand()` returns `0`.
     #[test]
@@ -302,7 +246,7 @@ mod tests {
         // a distinct [`ContribKey`] variant to keep the test free of slotmap setup boilerplate.
         resource
             .contributions
-            .insert(ContribKey::WatchRootParent(ProfileId::default()), ClassSet::STRUCTURE);
+            .insert(ContribKey::Prefix(ProfileId::default()), ClassSet::STRUCTURE);
         assert_eq!(resource.watch_demand(), 2);
         assert_eq!(resource.events_union(), ClassSet::CONTENT | ClassSet::STRUCTURE);
         assert!(resource.is_claimed());

@@ -222,8 +222,7 @@ fn reload_via_ipc_increments_counters() {
 #[test]
 fn list_round_trip_alphabetic_with_disabled_rows() {
     let sb = Sandbox::new();
-    // Anchor at the sandbox dir so the engine resolves it synchronously — eliminates the descent's
-    // probe-arming variance when the operator stats the projection.
+    // Anchor at the sandbox dir, which is there: the watch holds it in the step that attaches it.
     let config = format!(
         r#"
 [[watch]]

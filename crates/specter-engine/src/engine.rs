@@ -1,22 +1,24 @@
-//! `Engine` and its step: one input at a time, every watch the step asks for answered through the
-//! watcher it is lent before the step hands anything on.
+//! `Engine` and its step: one input at a time, every watch the step asks for answered, and every
+//! look it owes taken, through the watcher it is lent before the step hands anything on.
 
 use crate::counter::MonotonicCounter;
-use crate::descent::MaterializeResult;
+use crate::graft::release_view;
 use crate::input::Input;
 use crate::model::{
-    AnchorClaim, BurstFinish, DescentState, DetachLifecycle, EntryNote, MintSpec, Profile,
-    ProfileIdentity, ProfileMap, ProfileState, Sub, SubRegistry, TimerKind, Tree,
+    BurstFinish, ContribKey, DetachLifecycle, EntryNote, MintSpec, Profile, ProfileIdentity,
+    ProfileMap, ProfileState, Sub, SubRegistry, TimerKind, Tree,
 };
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
-use crate::transitions::{DriveOutcome, NoteOrigin, ParkNarration};
+use crate::transitions::{DriveOutcome, NoteOrigin};
+use crate::watch::release_watch;
 use compact_str::format_compact;
+use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, CorrelationId, DescentEntry, DescentWitness, DetachReason, Diagnostic, FsEvent,
-    MintEntry, ProbeCorrelation, ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath,
-    SubAttachRequest, SubAttachTarget, SubId, SubRef, TimerId, Watcher,
+    ClassSet, CorrelationId, DescentWitness, DetachReason, Diagnostic, FsEvent, MintEntry,
+    ProbeCorrelation, ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath, SubAttachRequest,
+    SubAttachTarget, SubId, SubRef, TimerId, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -65,17 +67,11 @@ impl Engine {
         Self::default()
     }
 
-    /// The descent `owner` is in: its Pending state's payload. `None` where it is in another state,
-    /// or gone.
-    #[must_use]
-    pub(crate) fn descent_state(&self, owner: ProfileId) -> Option<&DescentState> {
-        self.profiles.get(owner)?.state().descent_state()
-    }
-
-    /// `input` stepped at `now`, and every watch the step asks for put to `watcher` and its answer
-    /// handled, until no answer asks for another. So no later input is stepped by an engine that
-    /// holds a watch the sensor refused, and a walk emitted beside a refused watch never leaves:
-    /// the refusal's cancel leaves in its place.
+    /// `input` stepped at `now`; then every watch the step asks for is put to `watcher` and its
+    /// answer handled, and every watch without its anchor looks down its path through it, until
+    /// neither is left. So no later input is stepped by an engine that holds a watch the sensor
+    /// refused, and a walk a step sends beside a held anchor's ask the sensor then refuses never
+    /// leaves: the refusal's cancel leaves in its place.
     ///
     /// **MUST NOT be wrapped in `catch_unwind`.** A read in flight panics where it is dropped, but
     /// for during an unwind, where it is silent so as not to abort the process: that silence is sound
@@ -89,7 +85,7 @@ impl Engine {
 
     /// The pure step: `input` at `now`, deterministic and total, with no call out. What it hands
     /// back is sealed ([`StepOutput::sort_for_emission`]), the slots it owes the sensor a word on
-    /// left in it for the round ([`Self::answer_watches`]).
+    /// and the watches it sends down their paths left in it for the round ([`Self::answer_watches`]).
     #[must_use]
     pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> StepOutput {
         let mut out = StepOutput::default();
@@ -122,11 +118,10 @@ impl Engine {
 
     /// Attach a Sub where its [`SubAttachTarget`] says: at the anchor its path names, or, for a
     /// pattern, a template at the pattern's prefix. Reuses an existing Profile when `(anchor,
-    /// config_hash)` matches ([`Self::join_profile`]); otherwise creates a fresh Profile and seeds
-    /// it at its anchor ([`Self::seed_at_anchor`]: the anchor's and its parent's claims, then a Seed
-    /// burst whose `Stable` verdict pins the baseline) — at once when the anchor is on disk, or at
-    /// the terminus of the pending descent it enters when it is not. Nothing but intent stands behind
-    /// a request, so its fresh anchor seeds cold and its descent enters unwitnessed.
+    /// config_hash)` matches ([`Self::join_profile`]); otherwise founds one, which holds no anchor
+    /// and looks down its path for it in the step's round ([`Self::descend`]). Nothing but intent
+    /// stands behind a request, so the Profile it founds has seen nothing of its path: an anchor
+    /// its first look finds may have been there all along, and its Seed pins cold.
     ///
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
     /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
@@ -139,23 +134,13 @@ impl Engine {
     /// Sub a template mints enters through [`Self::mint_sub`] instead.
     ///
     /// No path is refused: the target's is one the Tree holds, by its type
-    /// ([`specter_core::AttachPath`]).
-    ///
-    /// # Pipeline
-    ///
-    /// 1. **The anchor.** The target's path ([`SubAttachTarget::path`]) materialises, or awaits its
-    ///    descent ([`MaterializeResult`]). `find_or_create_profile` classifies the `(anchor,
-    ///    config_hash)` lookup into a [`ProfileOrigin`].
-    /// 2. **Sub registration** ([`Self::register_sub`]).
-    /// 3. **Per-origin bookkeeping.** A Profile that already stood takes the join; a fresh one seeds
-    ///    at its anchor ([`Self::seed_at_anchor`]) when it is live, else only enters the descent
-    ///    ([`Self::enter_descent`]), whose terminus runs the same tail when the anchor appears.
+    /// ([`specter_core::AttachPath`]), and each slot on it is made where the Tree holds none. No
+    /// slot's kind starts or shortens the look down it.
     pub(crate) fn attach_sub(
         &mut self, request: &SubAttachRequest, now: Instant, out: &mut StepOutput,
     ) {
         let SubAttachRequest { name, target, scan, max_settle, events, parameters } = request;
-        let resolved = self.materialize_path(target.path());
-        let anchor = resolved.anchor();
+        let anchor = self.tree.ensure_path(target.path());
         let (profile, origin) = match target {
             SubAttachTarget::Path(_) => {
                 let (profile, origin) = find_or_create_profile(
@@ -163,6 +148,7 @@ impl Engine {
                     &mut self.tree,
                     anchor,
                     &ProfileIdentity::new(scan.clone(), *max_settle, *events),
+                    DescentWitness::Unobserved,
                 );
                 self.register_sub(Sub::declared(profile, name.clone(), parameters.clone()), out);
                 (profile, origin)
@@ -173,6 +159,7 @@ impl Engine {
                     &mut self.tree,
                     anchor,
                     &ProfileIdentity::discovery(Arc::clone(&pattern.chain)),
+                    DescentWitness::Unobserved,
                 );
                 let spec = MintSpec::new(scan.clone(), *max_settle, *events, parameters.clone());
                 self.register_sub(Sub::template(profile, name.clone(), spec), out);
@@ -180,18 +167,10 @@ impl Engine {
             }
         };
         match origin {
-            ProfileOrigin::Fresh => match resolved {
-                MaterializeResult::Materialized(_) => {
-                    self.seed_at_anchor(profile, SeedWitness::Cold, now, out);
-                }
-                MaterializeResult::Pending { prefix, remaining, .. } => {
-                    // A terminus whose segments were all present on first observation pins silently
-                    // (attach-over-existing must not fire), while an appearance after the attach is
-                    // witnessed by the probes themselves — an absence, then a presence.
-                    self.enter_descent(profile, prefix, remaining, DescentEntry::Attach, out);
-                }
-            },
-            ProfileOrigin::Existing(join) => self.join_profile(profile, join, now, out),
+            ProfileOrigin::Fresh => {
+                out.descents.insert(profile);
+            }
+            ProfileOrigin::Existing => self.join_profile(profile, now, out),
         }
     }
 
@@ -200,14 +179,16 @@ impl Engine {
     /// it as `kind`, and it holds no Sub of `template`'s (the pass's dedup); nothing is resolved or
     /// parsed here.
     ///
-    /// The Profile is found or created at `terminus` under the spec's minted identity. A fresh one
-    /// seeds at its anchor with the entry's witness: an enumeration pins cold, an appearance is
-    /// measured against absence and runs. One that already stood takes the join, and an appearance
-    /// is noted into whatever burst it runs as what it is at the anchor — a directory's listing
-    /// moved, a file changed — which concludes against the Profile's baseline: the minted Sub runs
-    /// where its match differs from what the Profile's last run left, so one minted onto a tree that
-    /// Profile already ran on runs at the next change; a Pending or Parked Profile drops the note,
-    /// its descent keeping its own witness.
+    /// The Profile is found or founded at `terminus` under the spec's minted identity. One founded
+    /// here takes its listing's word for its anchor and no look: it claims the terminus
+    /// ([`Self::claim_anchor`]) and is held at that watch's answer, having seen of its path what
+    /// the entry says — an enumeration pins cold, an appearance is measured against absence and runs.
+    /// One that already stood takes the join, and an appearance is noted into whatever burst it runs
+    /// as what it is at the anchor — a directory's listing moved, a file changed — which concludes
+    /// against the Profile's baseline: the minted Sub runs where its match differs from what the
+    /// Profile's last run left, so one minted onto a tree that Profile already ran on runs at the
+    /// next change; a Profile that holds no anchor drops the note, keeping what it has seen of its
+    /// own path.
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the Sub's own `SubAttached`.
     pub(crate) fn mint_sub(
@@ -229,16 +210,25 @@ impl Engine {
             );
             return;
         };
-        // A Profile takes its anchor's kind from the slot when it is founded, and the pass meets
-        // slots the graft never kinded: one a reap took and the pass made anew.
+        // An event at the terminus is routed by its slot's kind, and the pass meets slots no graft
+        // kinded: one a reap took and the pass made anew.
         self.tree.set_kind(terminus, kind);
-        let (profile, origin) =
-            find_or_create_profile(&mut self.profiles, &mut self.tree, terminus, spec.identity());
+        let witness = match entry {
+            MintEntry::Enumerated => DescentWitness::Unobserved,
+            MintEntry::Appeared => DescentWitness::Appeared,
+        };
+        let (profile, origin) = find_or_create_profile(
+            &mut self.profiles,
+            &mut self.tree,
+            terminus,
+            spec.identity(),
+            witness,
+        );
         self.register_sub(Sub::minted(profile, name, template, spec), out);
         match origin {
-            ProfileOrigin::Fresh => self.seed_at_anchor(profile, entry.into(), now, out),
-            ProfileOrigin::Existing(join) => {
-                self.join_profile(profile, join, now, out);
+            ProfileOrigin::Fresh => self.claim_anchor(profile, kind, now, out),
+            ProfileOrigin::Existing => {
+                self.join_profile(profile, now, out);
                 if entry == MintEntry::Appeared {
                     let event = appearance(kind);
                     let note = EntryNote::new(Arc::clone(&path), event);
@@ -271,96 +261,59 @@ impl Engine {
             .push(Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile });
     }
 
-    /// A Sub joins a Profile that already stood ([`Join`]): a zombie's deferred reap is cancelled,
-    /// its in-flight burst running on under the new Sub set; a parked Profile re-arms its recovery
-    /// descent — a join is the in-band equivalent of the operator restart a park waits for, and a
-    /// re-rejected watch re-parks, bounded by the attach rate. No watch moves: the events mask folds
-    /// into the identity hash, so the joiner shares the Profile's mask.
+    /// A Sub joins a Profile that already stood, as what the Profile is doing takes it. No watch
+    /// moves: the events mask folds into the identity hash, so the joiner shares the Profile's mask.
     ///
-    /// **An Idle discovery Profile reseeds**, cold. Only a template joins a chain Profile, and it
-    /// arrives with no tree event: without one fresh certified walk it would starve until external
-    /// churn. The walk's pass mints for the joiner cold, its enumeration still open — a join over
-    /// an existing tree is attach-over-existing. Every other state already converges: a descent's
-    /// terminus seeds, an Active pass reads its templates off the live registry, and a zombie's
-    /// revived burst runs its pass. The Idle test is this arm's own: `start_seed_burst`'s guard
-    /// narrates a contract violation.
-    fn join_profile(&mut self, id: ProfileId, join: Join, now: Instant, out: &mut StepOutput) {
-        match join {
-            Join::Zombie => self.revive_zombie(id, out),
-            Join::Parked => self.retry_anchor(id, out),
-            Join::Live => {
-                if self.profiles.get(id).is_some_and(|profile| {
-                    profile.config().match_chain().is_some()
-                        && matches!(profile.state(), ProfileState::Idle)
-                }) {
-                    self.start_seed_burst(id, None, now, out);
-                }
+    /// - **A zombie** — its last Sub left mid-burst, and the reap waits for the burst's end
+    ///   ([`BurstFinish::Reap`]): the reap is called off, its burst running on under the new Sub
+    ///   set ([`Self::revive_zombie`]).
+    /// - **A Profile that holds no anchor** looks down its path again, whichever word it reads: a
+    ///   join is the in-band equivalent of the reload a refused watch waits for, bounded by the
+    ///   attach rate, and without the look the new Sub would inherit the wait with a clean attach
+    ///   log.
+    /// - **A discovery Profile at rest reseeds**, cold. Only a template joins a chain Profile, and
+    ///   it arrives with no tree event: without one fresh certified walk it would starve until
+    ///   external churn. The walk's pass mints for the joiner cold, its enumeration still open — a
+    ///   join over an existing tree is attach-over-existing.
+    /// - **Any other** converges as it is: a burst's pass reads its templates off the live registry,
+    ///   and a rest holds the baseline the joiner fires against.
+    fn join_profile(&mut self, id: ProfileId, now: Instant, out: &mut StepOutput) {
+        let Some(profile) = self.profiles.get(id) else {
+            return;
+        };
+        match profile.state() {
+            ProfileState::Active(_, BurstFinish::Reap { .. }) => self.revive_zombie(id, out),
+            ProfileState::Pending(_) => {
+                out.descents.insert(id);
             }
+            ProfileState::Idle if profile.config().match_chain().is_some() => {
+                self.start_seed_burst(id, None, now, out);
+            }
+            ProfileState::Idle | ProfileState::Active(_, BurstFinish::ReturnToIdle) => {}
         }
     }
 
     /// The zombie arm of [`Self::join_profile`]: the deferred-reap detach flipped the Active burst's
     /// finish directive to [`BurstFinish::Reap`], and the join flips it back
-    /// ([`ProfileState::clear_deferred_reap`] — `true` by construction of [`Join::Zombie`], which
-    /// the `debug_assert!` pins against a routing breach), narrating
+    /// ([`ProfileState::clear_deferred_reap`] — `true` by the arm's own match, which the
+    /// `debug_assert!` pins against a routing breach), narrating
     /// [`Diagnostic::ReapPendingCancelled`]. A second join in the same step finds it live.
     fn revive_zombie(&mut self, profile: ProfileId, out: &mut StepOutput) {
         let cleared =
             self.profiles.get_mut(profile).is_some_and(crate::model::Profile::clear_deferred_reap);
         debug_assert!(
             cleared,
-            "revive_zombie: Join::Zombie must clear an active Reap directive \
-             (profile = {profile:?})",
+            "revive_zombie: a zombie holds a Reap directive to clear (profile = {profile:?})",
         );
         out.diagnostics.push(Diagnostic::ReapPendingCancelled { profile });
     }
 
-    /// The anchor is live: install its claim and its parent's, then start the Seed — the one tail
-    /// of every anchor that goes live, whether an attach or a mint founded its Profile on it or a
-    /// descent's terminus just found it (`materialize_profile_anchor`).
-    ///
-    /// Sequence:
-    /// 1. Install the anchor claim ([`Self::install_anchor_claim`]) and the watch-root parent claim
-    ///    ([`Self::install_watch_root_parent_claim`] — a recovery descent's outlived the loss, so
-    ///    that install adds nothing).
-    /// 2. Start the Seed burst, which reads the anchor whole at its birth
-    ///    ([`Self::start_seed_burst`]). `Appeared` is drained into its two readers, one per kind of
-    ///    reaction: every template on the Profile closes its enumeration
-    ///    ([`Self::close_enumerations`]), the appearance makes a baseline never set absence
-    ///    ([`crate::model::Profile::note_appeared`]), and it is the Seed's trigger, noted as what
-    ///    it is at the anchor — a directory's listing moved, a file changed — so its window opens.
-    ///    `Cold` tells the Seed nothing.
-    ///
-    /// Touches no descent state: the descent terminus finishes its own — the flip, its prefix claim
-    /// — around this call.
-    pub(crate) fn seed_at_anchor(
-        &mut self, id: ProfileId, witness: SeedWitness, now: Instant, out: &mut StepOutput,
-    ) {
-        let Some((anchor, kind)) = self.profiles.get(id).map(|p| (p.resource(), p.kind())) else {
-            return;
-        };
-        self.install_anchor_claim(id, out);
-        self.install_watch_root_parent_claim(id, out);
-        let trigger = match witness {
-            SeedWitness::Cold => None,
-            SeedWitness::Appeared => {
-                self.close_enumerations(id);
-                if let Some(profile) = self.profiles.get_mut(id) {
-                    profile.note_appeared();
-                }
-                Some(EntryNote::new(self.anchor_path(anchor), appearance(kind.unwrap_or_default())))
-            }
-        };
-        self.start_seed_burst(id, trigger, now, out);
-    }
-
     /// The path of an anchor slot — a live Profile's, or the terminus a mint is about to anchor:
-    /// the event path an observed appearance carries into a Seed's trigger or what an existing burst
-    /// is told, a minted Sub's name, and the line a reaped one leaves. The slot is held — by the
-    /// Profile's back-reference, or by the pass that just resolved the terminus — so the path
-    /// resolves; a miss is a state-machine breach, loud in debug, and degrades to the empty path in
-    /// release rather than dropping the appearance (a trigger at the empty path still opens the
-    /// window).
+    /// the event path an appearance carries into a Seed's trigger or what an existing burst is told,
+    /// a minted Sub's name, and the line a reaped one leaves. The slot is held — by the Profile's
+    /// back-reference, or by the pass that just resolved the terminus — so the path resolves; a miss
+    /// is a state-machine breach, loud in debug, and degrades to the empty path in release rather
+    /// than dropping the appearance (a trigger at the empty path still opens the window).
     pub(crate) fn anchor_path(&self, anchor: ResourceId) -> Arc<Path> {
         self.tree.path_of(anchor).unwrap_or_else(|| {
             debug_assert!(false, "a held anchor slot resolves a path (resource = {anchor:?})");
@@ -450,123 +403,25 @@ impl Engine {
         }
     }
 
-    /// Reap a Profile: release every contribution it holds (anchor watch, watch-root parent watch,
-    /// descent prefix watch, per-descendant watches), detach from `ProfileMap`, try-reap the anchor
-    /// Resource, and emit a [`Diagnostic::ProfileReaped`] carrying the [`ReapTrigger`] that drove
-    /// this reap. The trigger is supplied by the caller (not derived from state) because the two
-    /// paths reach `reap_profile` with structurally distinct preconditions: `Immediate` from
-    /// `detach_sub` on Idle/Pending (no burst), and `DeferredFromBurst` from `finish_burst_to_idle`
-    /// honouring a prior [`BurstFinish::Reap`] (the burst's drain has just run).
+    /// Reap a Profile: the read it has in flight is cancelled, every claim it holds is let go by
+    /// its key, and it leaves the map, its anchor's slot reaped where nothing else holds it
+    /// ([`Tree::try_reap`], which climbs its path). The claims are its view's, its anchor's, and
+    /// the one above its anchor on every directory of its path: that reaches a claim that awaits an
+    /// answer, which only a reap inside the round can meet — at a burst's end an answer brought
+    /// about, on a Profile whose last Sub had left. No state is written on the way out.
     ///
-    /// **Quartet.** A Profile may hold up to four kinds of contribution to per-Resource
-    /// `watch_demand`:
+    /// `via` says when, for [`Diagnostic::ProfileReaped`], said last: the caller knows it, at a
+    /// detach that found no burst ([`Self::detach_sub`]) or at the end of the burst one found in
+    /// flight ([`Self::finish_burst_to_idle`]).
     ///
-    ///   - **Anchor** (1-to-1): `Profile.resource.watch_demand` carries `+1` from this Profile while
-    ///     `Profile.anchor_claim == AnchorClaim::Held`.
-    ///   - **Watch-root parent** (1-to-1): `Profile.watch_root_parent`'s resource carries `+1`
-    ///     `STRUCTURE` for anchor-reappearance detection.
-    ///   - **Descent prefix** (1-to-1): the deepest existing prefix on a Pending Profile's path
-    ///     carries `+1` `STRUCTURE`.
-    ///   - **Per-descendant** (1-to-N): every covered Tree slot in `Profile::view` carries `+1` (Dir
-    ///     always; Leaf under `has_per_file_fds`). The 1-to-N source-of-truth is the snapshot itself,
-    ///     not a per-Profile flag.
-    ///
-    /// **Trichotomy invariant** (preserved from prior shape, now within the quartet). Anchor and
-    /// descent-prefix are mutually exclusive at any moment: either the Profile is `Pending` (descent
-    /// prefix only) or materialized (anchor + descendants + watch-root parent). The clamp recovery
-    /// path (a refused watch) leaves the Profile with no contributions; the purge fan-out cleans up
-    /// the bookkeeping.
-    ///
-    /// # Partial order
-    ///
-    /// `reap_profile`'s steps partition into five strictly-ordered groups where group N must complete
-    /// before group N+1 begins. Within groups (1) and (4) members are unordered — any permutation
-    /// produces an equivalent [`StepOutput`]:
-    ///
-    /// 1. **Probe disarm.** [`Engine::cancel_owner_probe`] emits a `ProbeOp::Cancel` and disarms
-    ///    the owner's slot for any in-flight probe (a Pending Profile's descent probe; an Active
-    ///    burst never reaches this entry with an armed slot — every path that drives a deferred reap
-    ///    from Active disarms first, *before* `finish_burst_to_idle`: response dispatch via
-    ///    `take_owner_probe`, an anchor's loss via `cancel_owner_probe`). Must precede (2) because
-    ///    [`Engine::release_descent_prefix_claim`]'s `transition_state(Idle)` *drops* the prior
-    ///    `Pending(DescentState)`: an armed descent slot reaching that discard trips `ProbeSlot`'s
-    ///    Drop tripwire (the cancel-first contract, now structurally enforced; see the helper's
-    ///    rustdoc).
-    ///
-    /// 2. **Release quartet** — `release_descent_prefix_claim`, `release_descendant_claim`,
-    ///    `release_anchor_claim`, `release_watch_root_parent_claim`. Each is idempotent and
-    ///    counter-aware. None reads or mutates state another might also touch:
-    ///    - `release_descendant_claim` `take()`s `Profile::view`; the other three never read it.
-    ///    - `release_anchor_claim` removes `ContribKey::Anchor(id)` from the anchor's contributions;
-    ///      the other three never read the anchor's contribution map.
-    ///    - `release_watch_root_parent_claim` gives the parent's claim back and reaps nothing; the
-    ///      anchor's `try_reap` in (4) cascades upward and reaps the parent then.
-    ///    - `release_descent_prefix_claim` releases the descent-prefix contribution and parks the
-    ///      Profile; mutually exclusive with anchor by the trichotomy invariant.
-    ///
-    ///    Cardinality order chosen for readability: 1-to-1 prefixed claims first, the 1-to-N
-    ///    descendant walk, then the remaining 1-to-1 claims. Any of 4! = 24 permutations is correct.
-    ///
-    /// 3. **`ProfileMap::detach`.** Must follow (2) — the release helpers read `&Profile` (anchor,
-    ///    `watch_root_parent`, snapshot). Must precede (4) — `Tree::try_reap` only reaps the anchor
-    ///    slot once this Profile no longer occupies it.
-    ///
-    /// 4. **Anchor try-reap.** `Tree::try_reap(anchor)` cascades upward through any now-orphaned
-    ///    ancestors (the watch-root parent slot is freed in this step if the anchor was its sole
-    ///    remaining child). No parent-edge recompute accompanies it: what releases a `Draining` burst
-    ///    is a fresh `coverage` query, so a reaped Profile leaves no cached ancestor edge for
-    ///    dependents to have rewritten — they re-derive on their next query against the post-detach
-    ///    topology.
-    ///
-    /// 5. **`Diagnostic::ProfileReaped` emit.** Last by convention so the diagnostic ordering across
-    ///    a step (which is sorted by emission site rather than by the
-    ///    [`StepOutput::sort_for_emission`] pass) reads "do the work, then announce it."
-    ///
-    /// **Note on `discard_anchor_state` overlap.** This helper performs `release_descendant_claim`
-    /// and `release_anchor_claim` inline rather than via [`Engine::discard_anchor_state`]. The two
-    /// helpers differ in purpose:
-    ///
-    /// - `discard_anchor_state` exists for the "anchor lost, Profile lives" case — reached solely
-    ///   through the `lose_anchor` coordinator (the funnel for every observed-loss route, including
-    ///   the six probe vanished/failed dispatches). Its `kind = None` and `baseline = None` writes
-    ///   prepare the Profile for the next Seed burst's probe-shape dispatch, and it deliberately
-    ///   preserves `watch_root_parent` (the recovery channel).
-    /// - `reap_profile` is "Profile dies entirely." There is no next Seed burst — the Profile
-    ///   detaches in group (3) — so the `kind` and `baseline` writes that `discard_anchor_state`
-    ///   would perform are wasted on a struct about to drop. Reap also releases `watch_root_parent`,
-    ///   which `discard_anchor_state` deliberately preserves.
-    ///
-    /// The structural overlap (both call `release_descendant_claim + release_anchor_claim`) is
-    /// intentional; the field clears and `watch_root_parent` release are deliberately partitioned
-    /// across the two helpers.
-    ///
-    /// Sole call sites: `detach_sub` (Idle / Pending Profile, immediate reap; `via = Immediate`)
-    /// and `finish_burst_to_idle` (deferred reap when [`BurstFinish::Reap`] was set mid-burst; `via =
-    /// DeferredFromBurst`).
+    /// The claims go while the map holds the Profile, whose view names those under it, and the
+    /// Profile before its anchor's slot is reaped: a slot a Profile is anchored at stands.
     pub(crate) fn reap_profile(&mut self, id: ProfileId, via: ReapTrigger, out: &mut StepOutput) {
-        let Some(profile) = self.profiles.get(id) else {
+        let Some(anchor) = self.profiles.get(id).map(Profile::resource) else {
             return;
         };
-        let anchor = profile.resource();
-
-        // Trichotomy invariant: Pending and AnchorClaim::Held are mutually exclusive. The descent's
-        // terminus flips Pending → Idle before the tail installs the claim, in the same step.
-        debug_assert!(
-            !matches!(
-                (profile.state(), profile.anchor_claim()),
-                (ProfileState::Pending(_), AnchorClaim::Held)
-            ),
-            "reap_profile: Pending + AnchorClaim::Held must be mutually exclusive",
-        );
-
-        // Consume any in-flight probe BEFORE the descent-prefix helper transitions the Profile to
-        // Idle. Idempotent: emits Cancel iff a probe was in flight (Pending with a descent probe in
-        // flight for this call path; an Active burst never reaches `reap_profile`'s entry armed —
-        // `finish_burst_to_idle` runs `reap_profile` only after the slot was consumed, by the burst
-        // response or by an anchor's loss). Mirrors `refuse`'s descent-purge pattern. A missed disarm
-        // is not silently tolerated: the armed slot would reach `release_descent_prefix_claim`'s
-        // state discard (or `profiles.detach`) and trip `ProbeSlot`'s Drop tripwire in every build
-        // — the discard *is* the enforcement.
+        // A burst never reaches its end with a read in flight, so only a caller that reaps mid-read
+        // would send a cancel here; none does.
         self.cancel_owner_probe(id, out);
 
         // Reap is the only "done with this owner forever" edge; drop its `DispatchLedger` high-water
@@ -576,29 +431,14 @@ impl Engine {
         #[cfg(debug_assertions)]
         self.dispatch_ledger.forget(id);
 
-        // Release quartet — group (2) of the partial order (see rustdoc). Members are mutually
-        // independent; the four helpers touch disjoint state. Code order chosen for readability
-        // (1-to-1 prefixed claims first, then the 1-to-N descendant walk, then the remaining 1-to-1
-        // claims); any permutation is equally correct.
-        self.release_descent_prefix_claim(id, ParkNarration::Teardown, out);
-        self.release_descendant_claim(id, out);
-        self.release_anchor_claim(id, out);
-        self.release_watch_root_parent_claim(id, out);
+        release_view(id, &mut self.tree, &mut self.profiles, out);
+        release_watch(&mut self.tree, anchor, ContribKey::Anchor(id), out);
+        let dirs: SmallVec<[ResourceId; 8]> = self.tree.ancestors(anchor).collect();
+        for dir in dirs {
+            release_watch(&mut self.tree, dir, ContribKey::Prefix(id), out);
+        }
 
-        // Detach the Profile from the registry. No parent-edge cache to clean: the `Draining →
-        // Verifying` reconfirm is a fresh query (`coverage::nearest_covering_ancestor`), so a
-        // dependent resolving its covering ancestor re-derives against the post-detach topology on
-        // its next query — there is no stored edge to rewrite, hence no post-detach fixup pass. The
-        // returned `Option<Profile>` carries the detached payload for diagnostic use only at the
-        // inline site; `_detached` names the discard so a reader doesn't have to chase whether a
-        // field was needed.
         let _detached = self.profiles.detach(&mut self.tree, id);
-
-        // Try to reap the anchor's slot. No-op if it still has children (a slot below it survives
-        // here), other Profiles attached at the same slot, or any co-resident contribution. On
-        // success, [`Tree::try_reap`] cascades upward through any now-orphaned ancestors — the
-        // watch-root parent slot whose only remaining claim was *this* Profile's anchor as its sole
-        // child is freed in the same step.
         self.tree.try_reap(anchor);
 
         out.diagnostics.push(Diagnostic::ProfileReaped { profile: id, via });
@@ -651,94 +491,36 @@ pub(crate) fn is_timer_referenced(
     profiles.get(profile).and_then(|p| p.state().timer_token(kind)).is_some_and(|live| live == id)
 }
 
-/// Find the Profile at `(anchor, identity.config_hash())`, classifying how a Sub joins it, or found
-/// one.
+/// Find the Profile at `(anchor, identity.config_hash())`, or found one there that has seen `witness`
+/// of its path.
 ///
 /// A function of the two registries it writes, borrowing its identity, so a mint holds its template's
 /// spec across it — the Sub registry is left free — and the identity is cloned only into a Profile
-/// founded here. The anchor's classified kind is read from the Tree slot and threaded through the
-/// constructor: `None` for an anchor no read has classified, a pending path's (descent
-/// materialisation classifies it) or a freshly-`ensure`d slot's (the first Seed-Ok classifies it).
-/// `profiles.attach` registers only Profile-side indices on the slot, never its `kind`, so the read
-/// before construction is the read after.
+/// founded here.
 fn find_or_create_profile(
     profiles: &mut ProfileMap, tree: &mut Tree, anchor: ResourceId, identity: &ProfileIdentity,
+    witness: DescentWitness,
 ) -> (ProfileId, ProfileOrigin) {
     if let Some(existing) = tree.find_profile(anchor, identity.config_hash()) {
-        let join = match profiles.get(existing).map(Profile::state) {
-            Some(ProfileState::Active(_, BurstFinish::Reap { .. })) => Join::Zombie,
-            Some(ProfileState::Parked) => Join::Parked,
-            _ => Join::Live,
-        };
-        return (existing, ProfileOrigin::Existing(join));
+        return (existing, ProfileOrigin::Existing);
     }
-    let anchor_kind = tree.get(anchor).and_then(crate::model::Resource::kind);
-    let profile = Profile::new(anchor, identity.clone(), anchor_kind);
+    let profile = Profile::new(anchor, identity.clone(), witness);
     (profiles.attach(tree, profile), ProfileOrigin::Fresh)
 }
 
 /// Whether an attach or a mint found its Profile or founded it — read once, so no arm re-derives
-/// "which Profile is this?" from state, where "no live Subs" cannot tell a first Sub from one
-/// reviving a zombie and "no anchor claim" cannot tell a fresh Profile from a Pending one.
+/// "which Profile is this?" from state, where "it holds no anchor" cannot tell a Profile founded in
+/// this step from one that waits.
 enum ProfileOrigin {
-    /// Brand-new: it seeds at its anchor ([`Engine::seed_at_anchor`]), or descends to it first.
+    /// Founded here: it holds no anchor, and has not looked for it.
     Fresh,
     /// It already stood; the Sub joins it ([`Engine::join_profile`]).
-    Existing(Join),
-}
-
-/// How a Profile that already stood takes a joining Sub ([`Engine::join_profile`]).
-#[derive(Clone, Copy)]
-enum Join {
-    /// Its burst, descent or Idle baseline runs on.
-    Live,
-    /// [`ProfileState::Parked`] — anchorless, awaiting recovery: without a re-armed descent the new
-    /// Sub would inherit the park and never fire, with a clean attach log.
-    Parked,
-    /// [`ProfileState::Active`] with [`BurstFinish::Reap`]: its last Sub left mid-burst, and the
-    /// reap waits for the burst's end.
-    Zombie,
-}
-
-/// Whether a live observation of the anchor's *own appearance* stands behind the anchor going live
-/// — the parameter of the anchor-materialisation tail ([`Engine::seed_at_anchor`]). An attach never
-/// has one (`Cold`); a mint reads it off its [`MintEntry`]; a descent's terminus off its
-/// [`DescentWitness`].
-///
-/// Deliberately engine-internal, **not** a [`SubAttachRequest`] field: the request crosses channels
-/// (config load, hot reload, IPC), and a fire-owing witness must not be claimable from the wire.
-/// Payload-less: the witness names the anchor's own appearance, so the trigger derives from the
-/// anchor and a witness disagreeing with its anchor is unrepresentable.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SeedWitness {
-    Cold,
-    Appeared,
-}
-
-impl From<MintEntry> for SeedWitness {
-    /// A minted Profile's anchor was seen appearing exactly when its match appeared under watch.
-    fn from(entry: MintEntry) -> Self {
-        match entry {
-            MintEntry::Enumerated => Self::Cold,
-            MintEntry::Appeared => Self::Appeared,
-        }
-    }
-}
-
-impl From<DescentWitness> for SeedWitness {
-    /// A descent saw its anchor appear only if it saw it absent first; an absence the terminus never
-    /// followed with a presence is no appearance.
-    fn from(witness: DescentWitness) -> Self {
-        match witness {
-            DescentWitness::Appeared => Self::Appeared,
-            DescentWitness::Unobserved | DescentWitness::Absent => Self::Cold,
-        }
-    }
+    Existing,
 }
 
 /// The event an appearance at an anchor of `kind` stands for: the change a watch already there would
 /// have reported — a file's bytes, `content`; any other's listing, `structure`.
-const fn appearance(kind: ResourceKind) -> FsEvent {
+pub(crate) const fn appearance(kind: ResourceKind) -> FsEvent {
     FsEvent::Changed(if matches!(kind, ResourceKind::File) {
         ClassSet::CONTENT
     } else {
@@ -818,7 +600,7 @@ mod tests {
     #[test]
     fn the_heap_is_read_past_the_timers_no_burst_holds() {
         let mut harness = Harness::new(["/w/a"]);
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
+        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         let stale = harness.now() + MAX_SETTLE;
         harness.read("w");
         harness.advance(SETTLE);

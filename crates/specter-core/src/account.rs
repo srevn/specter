@@ -44,7 +44,8 @@ pub enum WatchState {
     /// At rest: `left_unread` is what a read that could not be taken left, which the next change's
     /// burst reads.
     Idle { left_unread: Option<ScopeAccount> },
-    /// No anchor to watch: a change in `resumes_at`, its parent, resumes it (none at the root).
+    /// Its path met a refusal: a change in `resumes_at`, the directory of its path it stands on,
+    /// resumes it (none where it stands on none).
     Parked { resumes_at: Option<LossyPath> },
     /// The anchor's path is not there yet: its next name, `awaits`, is not under `under`, or holds
     /// what no watch is put on (`unwatchable`).

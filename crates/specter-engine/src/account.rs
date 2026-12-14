@@ -4,12 +4,12 @@ use crate::burst::UnwatchedEntries;
 use crate::coverage::holding_descendants;
 use crate::engine::Engine;
 use crate::model::{
-    AbsorbWindow, ActiveBurst, Baseline, Deadline, FireHistory, PathScope, PostFirePhase,
-    PreFireBurst, PreFirePhase, Profile, ProfileState, Reaction, Sub, TreeSnapshot,
+    AbsorbWindow, ActiveBurst, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
+    PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileState, Reaction, Sub, TreeSnapshot,
 };
 use crate::path::empty_path;
 use specter_core::{
-    BurstAccount, ClassSet, Holder, LossyPath, ProfileId, Sample, ScanConfig, ScanPath,
+    BurstAccount, ClassSet, Holder, LossyPath, ProfileId, ResourceId, Sample, ScanConfig, ScanPath,
     ScopeAccount, StateLabel, SubId, SubParameters, UnwatchedAccount, WatchState, WindowAccount,
     millis,
 };
@@ -29,7 +29,7 @@ impl Engine {
         self.subs.iter().filter_map(|(id, _)| Watch::new(self, id))
     }
 
-    /// How many Profiles are at work: in a burst, or descending to their anchor.
+    /// How many Profiles are at work: in a burst, or waiting for a name of their path.
     #[must_use]
     pub fn active_profile_count(&self) -> usize {
         self.profiles.active_count()
@@ -89,21 +89,28 @@ impl<'e> Watch<'e> {
     /// Its state and what it waits for, each duration counted from `now`.
     #[must_use]
     pub fn state(self, now: Instant) -> WatchState {
-        // A parked watch's parent and a descent's prefix are held by claims of its Profile; where
-        // the Tree holds no path, the empty path stands in, as at the engine's other held slots.
-        let path =
-            |slot| LossyPath::from(self.engine.tree.path_of(slot).unwrap_or_else(empty_path));
+        // A slot of the watch's path is held by its anchor's; where the Tree holds no path, the empty
+        // path stands in, as at the engine's other held slots.
+        let tree = &self.engine.tree;
+        let path = |slot| LossyPath::from(tree.path_of(slot).unwrap_or_else(empty_path));
+        let awaiting = |name: ResourceId, unwatchable| WatchState::Pending {
+            awaits: tree.name(name).unwrap_or_default().into(),
+            under: tree.parent(name).map_or_else(|| empty_path().into(), path),
+            unwatchable,
+        };
         match self.profile.state() {
             ProfileState::Idle => {
                 WatchState::Idle { left_unread: left_unread(self.profile.standing_obligation()) }
             }
-            ProfileState::Parked => {
-                WatchState::Parked { resumes_at: self.profile.watch_root_parent().map(path) }
-            }
-            ProfileState::Pending(descent) => WatchState::Pending {
-                awaits: descent.remaining_segments().head().clone(),
-                under: path(descent.current_prefix()),
-                unwatchable: descent.unwatchable(),
+            ProfileState::Pending(descent) => match descent.finding() {
+                Some(DescentFinding::Absent(name)) => awaiting(name, None),
+                Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
+                Some(DescentFinding::Failed(..) | DescentFinding::Refused(_)) => {
+                    WatchState::Parked { resumes_at: self.profile.prefix().map(path) }
+                }
+                // It has taken no look yet, which a step's round always takes: it waits for its
+                // anchor.
+                None => awaiting(self.profile.resource(), None),
             },
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
                 // Never `None`, the floor folding this watch's own settle; a breach, loud in a debug

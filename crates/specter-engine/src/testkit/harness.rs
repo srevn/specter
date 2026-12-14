@@ -6,8 +6,8 @@ use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven, segment_observed};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
-    FsIdentity, LeafEntry, LookOutcome, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure,
+    FsIdentity, LeafEntry, LookOutcome, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
+    ProfileId, ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure,
     WatchOutcome, WatchSet, Watcher,
 };
 use std::collections::BTreeMap;
@@ -18,11 +18,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The engine over one stated disk, driven through its edge and read through its door.
 ///
-/// Each step's watch asks are answered by a [`DiskWatcher`] over the disk, its reads are held in
-/// flight until a test answers them, and its timers are stepped as the clock passes them: it is the
-/// sensor's and the prober's doubles over one disk. A bind is answered inside the step's round, as
-/// the sensor's is; a read is answered, and a command ends, only where a test says so. It holds no
-/// scheduler: a test steps what it means to step.
+/// Each step's watch asks and looks are answered by a [`DiskWatcher`] over the disk, its reads are
+/// held in flight until a test answers them, and its timers are stepped as the clock passes them:
+/// it is the sensor's and the prober's doubles over one disk. A bind and a look are answered inside
+/// the step's round, as the sensor's are; a read is answered, and a command ends, only where a test
+/// says so. It holds no scheduler: a test steps what it means to step.
 ///
 /// An edit of the disk is no event: a test says a change as the disk takes it ([`Self::disk_mut`])
 /// and as a kernel reports it ([`Self::inject`]), and an event with no change as the second alone.
@@ -82,6 +82,11 @@ impl Harness {
         &self.watcher
     }
 
+    /// The watcher, to set what it answers.
+    pub const fn watcher_mut(&mut self) -> &mut DiskWatcher {
+        &mut self.watcher
+    }
+
     /// The instant every act steps the engine at.
     #[must_use]
     pub const fn now(&self) -> Instant {
@@ -89,10 +94,10 @@ impl Harness {
     }
 
     /// One step at the clock: the read a response answers — its owner's, at its correlation — taken
-    /// out of flight, the step's watch asks answered from the disk, each read it sends held in flight
-    /// in place of its owner's last, and each it cancels let go. A response to a read no longer in
-    /// flight takes none out: the engine's gate says it is stale. A set of watches it steps is the
-    /// one [`Self::want`] and [`Self::unwant`] step off from then on.
+    /// out of flight, the step's watch asks and looks answered from the disk, each read it sends
+    /// held in flight in place of its owner's last, and each it cancels let go. A response to a read
+    /// no longer in flight takes none out: the engine's gate says it is stale. A set of watches it
+    /// steps is the one [`Self::want`] and [`Self::unwant`] step off from then on.
     pub fn step(&mut self, input: Input) -> StepOutput {
         if let Input::Watches(wanted) = &input {
             self.wanted = wanted.clone();
@@ -119,8 +124,9 @@ impl Harness {
     }
 
     /// The watches wanted with `request` among them, stepped, and nothing read: it attaches, or the
-    /// watch of its name is brought to it. A read it sends, its descent's look or its Seed's, waits
-    /// in flight for the test.
+    /// watch of its name is brought to it. A watch that attaches looks down its path in the step:
+    /// where its anchor is there its Seed's read waits in flight for the test, and where the disk
+    /// lacks a name, or a refusal stops it, it rests.
     pub fn want(&mut self, request: SubAttachRequest) -> StepOutput {
         let wanted = self.wanted.iter().cloned().chain([Arc::new(request)]).collect();
         self.step(Input::Watches(wanted))
@@ -132,24 +138,6 @@ impl Harness {
         assert!(self.wanted.get(watch).is_some(), "no watch named {watch} is wanted");
         let wanted = self.wanted.iter().filter(|request| request.name != watch).cloned().collect();
         self.step(Input::Watches(wanted))
-    }
-
-    /// `request` attached ([`Self::want`]), and its descent read from the disk a segment at a time:
-    /// it stops where the anchor is found, its Seed's read in flight, where the disk lacks a segment,
-    /// or at a refusal. Panics where a look goes no deeper than the one before it: over a disk that
-    /// stands still each finds its segment, the anchor or nothing, so a look again at a depth already
-    /// read is the engine's fault, where it would read in a loop.
-    pub fn attach(&mut self, request: SubAttachRequest) {
-        let name = request.name.clone();
-        self.want(request);
-        let owner = self.watch(&name).profile();
-        let mut deepest = 0;
-        while let Some(ProbeRequest::Descent { target_path, .. }) = self.reads.get(&owner) {
-            let depth = target_path.components().count();
-            assert!(depth > deepest, "{name}'s descent looks again at {}", target_path.display());
-            deepest = depth;
-            self.read(&name);
-        }
     }
 
     /// `event`, as the kernel reports it of the watch held at `path`. Panics where no watch is held
@@ -283,23 +271,30 @@ pub fn watches(requests: impl IntoIterator<Item = SubAttachRequest>) -> Input {
 /// A watcher that answers each ask from a stated disk, as a kernel answers a bind, and each look as
 /// an `lstat` does: by the kind the disk holds at the name, or nothing there.
 ///
-/// An ask takes the answer set for its path, once ([`Self::answer_next`]). Else nothing at the path
-/// is [`WatchOutcome::Vanished`], and what is there is bound with its stat, a directory's or a
-/// regular file's: kept where the slot's watch stands on that identity, placed where the slot holds
-/// none or one on another. A kept or placed watch holds the slot; a vanished or failed one leaves
-/// it as it was, and a let-go drops it.
+/// An ask takes the answer set for its path, once ([`Self::answer_next`]), or the refusal its path
+/// is under ([`Self::refuse`]). Else nothing at the path is [`WatchOutcome::Vanished`], and what is
+/// there is bound with its stat, a directory's or a regular file's: kept where the slot's watch
+/// stands on that identity, placed where the slot holds none or one on another. A kept or placed
+/// watch holds the slot; a vanished or failed one leaves it as it was, and a let-go drops it. A look
+/// takes the answer set for its path, once ([`Self::find_next`]), or the failure its path is under
+/// ([`Self::deny`]), where a test states what no disk holds: a name made between a look and the bind
+/// after it, a path the daemon may not search.
 ///
 /// A leaf that is no regular file and a pressure limit are not modelled: an ask there is answered
-/// by the test. No route of the engine asks a watch on a symlink or a special file — a descent that
-/// finds one waits without asking, and a listing's is never asked. Nor is a kernel's one watch an
-/// object: a slot asked at an object another slot's watch holds is bound beside it, where inotify
-/// refuses the ask, which is the sensor's to test.
+/// by the test. No route of the engine asks a watch on a symlink or a special file — a watch whose
+/// look finds one at its anchor's name waits without asking, and a listing's is never asked. Nor is
+/// a kernel's one watch an object: a slot asked at an object another slot's watch holds is bound
+/// beside it, where inotify refuses the ask, which is the sensor's to test.
 #[derive(Debug)]
 pub struct DiskWatcher {
     disk: Disk,
     held: BTreeMap<ResourceId, WatchedObject>,
     answers: BTreeMap<PathBuf, WatchOutcome>,
+    refused: BTreeMap<PathBuf, WatchFailure>,
+    found: BTreeMap<PathBuf, LookOutcome>,
+    denied: BTreeMap<PathBuf, ProbeFailure>,
     asks: Vec<Arc<Path>>,
+    looks: Vec<PathBuf>,
 }
 
 /// What a slot's watch holds of the object it is on: the name it was put on, the classes it is
@@ -319,7 +314,11 @@ impl DiskWatcher {
             disk: Disk::new(paths),
             held: BTreeMap::new(),
             answers: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            found: BTreeMap::new(),
+            denied: BTreeMap::new(),
             asks: Vec::new(),
+            looks: Vec::new(),
         }
     }
 
@@ -327,6 +326,11 @@ impl DiskWatcher {
     #[must_use]
     pub const fn disk(&self) -> &Disk {
         &self.disk
+    }
+
+    /// The disk, to edit: by a watcher that wraps this one, as a writer under the round does.
+    pub const fn disk_mut(&mut self) -> &mut Disk {
+        &mut self.disk
     }
 
     /// The next ask at `path` answers `outcome`, whatever the disk holds there.
@@ -346,10 +350,53 @@ impl DiskWatcher {
         }
     }
 
+    /// Every ask at `path` fails with `failure` from now on, whatever the disk holds there, until
+    /// the path accepts again ([`Self::accept`]): a refusal that lasts, as a directory the daemon
+    /// may not read refuses each ask. An answer set for the next ask there comes first.
+    pub fn refuse(&mut self, path: impl Into<PathBuf>, failure: WatchFailure) {
+        self.refused.insert(path.into(), failure);
+    }
+
+    /// The asks at `path` are answered from the disk again. Panics where none was refused there.
+    pub fn accept(&mut self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        assert!(self.refused.remove(path).is_some(), "{} refuses no ask", path.display());
+    }
+
+    /// The next look at `path` finds `outcome`, whatever the disk holds there: what the name held
+    /// an instant before the disk came to hold what it does.
+    ///
+    /// An answer no look takes trips as the watcher drops, and one set where an answer waits already
+    /// trips at once, as an ask's does ([`Self::answer_next`]).
+    pub fn find_next(&mut self, path: impl Into<PathBuf>, outcome: LookOutcome) {
+        match self.found.entry(path.into()) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(outcome);
+            }
+            Entry::Occupied(waiting) => panic!(
+                "an answer waits at {} already, no look having taken it: {:?}",
+                waiting.key().display(),
+                waiting.get()
+            ),
+        }
+    }
+
+    /// Every look at `path` fails with `failure` from now on, whatever the disk holds there: a name
+    /// under a directory the daemon may not search.
+    pub fn deny(&mut self, path: impl Into<PathBuf>, failure: ProbeFailure) {
+        self.denied.insert(path.into(), failure);
+    }
+
     /// Each path asked for a watch, in order.
     #[must_use]
     pub fn asks(&self) -> Vec<&Path> {
         self.asks.iter().map(AsRef::as_ref).collect()
+    }
+
+    /// Each path looked at, in order.
+    #[must_use]
+    pub fn looks(&self) -> Vec<&Path> {
+        self.looks.iter().map(AsRef::as_ref).collect()
     }
 
     /// What the watch held at `path` is registered for; `None` where none is held there.
@@ -398,7 +445,11 @@ impl DiskWatcher {
 impl Watcher for DiskWatcher {
     fn watch(&mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet) -> WatchOutcome {
         self.asks.push(Arc::clone(path));
-        let outcome = self.answers.remove(&**path).unwrap_or_else(|| self.bind(resource, path));
+        let outcome = match (self.answers.remove(&**path), self.refused.get(&**path)) {
+            (Some(outcome), _) => outcome,
+            (None, Some(&failure)) => WatchOutcome::Failed(failure),
+            (None, None) => self.bind(resource, path),
+        };
         if let WatchOutcome::Kept(stat) | WatchOutcome::Placed(stat) = outcome {
             self.held.insert(resource, WatchedObject { path: Arc::clone(path), events, stat });
         }
@@ -410,10 +461,12 @@ impl Watcher for DiskWatcher {
     }
 
     fn look(&mut self, path: &Path) -> LookOutcome {
-        match self.disk.find(path) {
-            None => LookOutcome::Vanished,
-            Some(Object::Dir(_)) => LookOutcome::Found(EntryKind::Dir),
-            Some(Object::Leaf(leaf)) => LookOutcome::Found(leaf.kind()),
+        self.looks.push(path.into());
+        match (self.found.remove(path), self.denied.get(path), self.disk.find(path)) {
+            (Some(outcome), ..) => outcome,
+            (None, Some(&failure), _) => LookOutcome::Failed(failure),
+            (None, None, None) => LookOutcome::Vanished,
+            (None, None, Some(object)) => LookOutcome::Found(object.kind()),
         }
     }
 }
@@ -423,6 +476,7 @@ impl Drop for DiskWatcher {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             assert!(self.answers.is_empty(), "an answer no ask took: {:?}", self.answers);
+            assert!(self.found.is_empty(), "an answer no look took: {:?}", self.found);
         }
     }
 }
@@ -439,9 +493,10 @@ impl Drop for DiskWatcher {
 /// panics. An edit that states nothing panics, naming its path, and an edit makes no parent: each
 /// directory made is an edit of its own, as each is a kernel's report of its own.
 ///
-/// A directory a walk cannot read, a second link and a mount are not modelled. An answer there is
-/// the test's, made from the disk's own ([`Self::probe`]) so that it agrees with the disk on every
-/// identity it does not mean to move.
+/// A directory a walk cannot read or a look cannot search, a second link and a mount are not
+/// modelled. A walk's answer there is the test's, made from the disk's own ([`Self::probe`]) so that
+/// it agrees with the disk on every identity it does not mean to move; a look's is its watcher's
+/// ([`DiskWatcher::deny`]).
 #[derive(Debug)]
 pub struct Disk {
     /// `/`, a directory, and through it every object the disk holds.
@@ -456,7 +511,7 @@ pub struct Disk {
 #[derive(Debug)]
 enum Object {
     Dir(Dir),
-    /// A regular file or a symbolic link.
+    /// A regular file, a symbolic link or a special file.
     Leaf(LeafEntry),
 }
 
@@ -565,6 +620,17 @@ impl Disk {
             panic!("{path} names an object already");
         };
         vacant.insert(Object::Leaf(LeafEntry::synthetic(EntryKind::Symlink, 0, mtime, fs_id)));
+        dir.mtime = mtime;
+    }
+
+    /// A FIFO at `path`: a special file, which no watch is put on.
+    pub fn fifo(&mut self, path: &str) {
+        let (fs_id, mtime) = (self.next_fs_id(), self.next_mtime());
+        let (dir, name) = self.parent_mut(path);
+        let Entry::Vacant(vacant) = dir.entries.entry(name.into()) else {
+            panic!("{path} names an object already");
+        };
+        vacant.insert(Object::Leaf(LeafEntry::synthetic(EntryKind::Special, 0, mtime, fs_id)));
         dir.mtime = mtime;
     }
 
@@ -738,7 +804,7 @@ mod tests {
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
         let mut harness = Harness::new(["/w/a"]);
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
+        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         harness.read("w");
         harness
     }

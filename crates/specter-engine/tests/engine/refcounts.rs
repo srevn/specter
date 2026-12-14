@@ -16,7 +16,7 @@ use std::time::Duration;
 fn watches_sharing_a_profile_are_counted_and_the_last_detach_reaps_it() {
     let mut harness = Harness::new(["/src/"]);
     let attach = |harness: &mut Harness, name: &str| {
-        harness.attach(anchor_request(name, "/src"));
+        harness.want(anchor_request(name, "/src"));
     };
     attach(&mut harness, "A");
     harness.read("A");
@@ -55,7 +55,7 @@ fn a_watch_joining_a_burst_its_last_watch_left_revives_its_profile() {
         SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request }
     };
     let mut harness = Harness::new(["/anchor/"]);
-    harness.attach(settling("A", SETTLE / 2));
+    harness.want(settling("A", SETTLE / 2));
     let profile = harness.watch("A").profile();
     harness.unwant("A");
     assert!(harness.engine().watch("A").is_none());

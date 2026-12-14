@@ -1,12 +1,13 @@
 //! An overflow: the kernel lost what it would have said, so nothing a watch read before it stands.
 //! A watch at rest reseeds, a burst still proving its quiet reads its whole tree at once, in place,
-//! and a descent looks again; each bound watch no read would ask for again is asked for at once,
-//! and each the reseed's commit asks for is compared, as it binds, with that read.
+//! and a watch without its anchor looks down its path again; each bound watch no read would ask for
+//! again is asked for at once, and each the reseed's commit asks for is compared, as it binds, with
+//! that read.
 
 use super::{chains, path, reads_whole};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, ProbeRequest, StateLabel, SubAttachRequest,
-    WatchFailure, WatchState,
+    ClassSet, Departure, Diagnostic, FsEvent, StateLabel, SubAttachRequest, WatchFailure,
+    WatchState,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Input, StepOutput};
@@ -21,7 +22,7 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 /// `w` on `/w`, at rest over `paths`.
 fn watching<const N: usize>(paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    harness.attach(request("w", "/w"));
+    harness.want(request("w", "/w"));
     harness.read("w");
     harness
 }
@@ -71,21 +72,18 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
     assert!(reads_whole(&harness, "w"), "{:?}", harness.request("w"));
 }
 
-/// An overflow sends a descent waiting for its next name looking again at once: the name made under
-/// its prefix, whose note the overflow lost, is found by that look.
+/// An overflow sends a watch waiting for a name down its path again: the name made in the directory
+/// it stands on, whose note the overflow lost, is found in the overflow's step.
 #[test]
-fn an_overflow_sends_a_waiting_descent_looking_again() {
+fn an_overflow_sends_a_waiting_watch_down_its_path() {
     let mut harness = Harness::new(["/a/"]);
-    harness.attach(request("w", "/a/b"));
+    harness.want(request("w", "/a/b"));
     let waiting = WatchState::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };
     assert_eq!(harness.watch("w").state(harness.now()), waiting);
-    assert!(!harness.watch("w").is_probing(), "it waits for the next change");
     harness.disk_mut().create("/a/b/");
 
     harness.step(Input::SensorOverflow);
 
-    assert!(harness.watch("w").is_probing(), "it looks again");
-    harness.read("w");
     assert_eq!(harness.watch("w").label(), StateLabel::Verifying, "its anchor found, read");
 }
 
@@ -96,7 +94,7 @@ fn an_overflow_sends_a_waiting_descent_looking_again() {
 #[test]
 fn an_overflow_asks_again_for_each_bound_watch() {
     let mut harness = Harness::new(["/w/viewed/", "/w/departed/", "/w/refused/"]);
-    harness.attach(request("w", "/w"));
+    harness.want(request("w", "/w"));
     harness.refuse_next("/w/refused", WatchFailure::Unwatchable { errno: 13 });
     harness.read("w");
     harness.disk_mut().rename("/w/departed", "/w/away");
@@ -113,27 +111,30 @@ fn an_overflow_asks_again_for_each_bound_watch() {
 }
 
 /// A step's asks are put least slot first, and a slot an answer owes a word on is put in its turn
-/// among those still owed. Two descents wait at `/q/a` and `/r/b`; both removed unheard, an overflow
-/// owes both a word, and each answer rewinds its descent to the parent: `/q`, which `/q/a`'s answer
-/// owes, is put before `/r/b`, owed since the step began, its slot being the lesser.
+/// among those still owed. Two watches wait in `/q/a` and `/r/b`, which refuse their watches from
+/// now on; an overflow owes both a word, and each refusal has its watch claim the directory above:
+/// `/q`, which `/q/a`'s answer owes, is put before `/r/b`, owed since the step began, its slot being
+/// the lesser. The looks that follow those binds ask for the refusing directories once more.
 #[test]
 fn a_steps_asks_are_put_least_slot_first_an_answers_among_them() {
     let mut harness = Harness::new(["/q/a/", "/r/b/"]);
-    harness.attach(request("a", "/q/a/x"));
-    harness.attach(request("b", "/r/b/y"));
-    harness.disk_mut().remove("/q/a");
-    harness.disk_mut().remove("/r/b");
+    harness.want(request("a", "/q/a/x"));
+    harness.want(request("b", "/r/b/y"));
+    for refusing in ["/q/a", "/r/b"] {
+        harness.watcher_mut().refuse(refusing, WatchFailure::Unwatchable { errno: 13 });
+    }
     let asked = harness.watcher().asks().len();
 
     harness.step(Input::SensorOverflow);
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/q/a", "/q", "/r/b", "/r"]);
+    let asks = ["/q/a", "/q", "/r/b", "/r", "/q/a", "/r/b"];
+    assert_eq!(harness.watcher().asks()[asked..], asks);
 }
 
 /// At an overflow the anchor's watch is asked for again. Where another object took its name since,
 /// its notes lost to the overflow, the ask is placed on that object: the anchor is lost, the reseed's
-/// read cancelled, and the watch looks for its anchor under its parent, where it finds an appearance
-/// it owes a run.
+/// read cancelled unsent, and the watch looks down its path in that step, where it finds an
+/// appearance it owes a run.
 #[test]
 fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_cancelled() {
     let mut harness = watching(["/w/"]);
@@ -142,11 +143,11 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
 
     harness.step(Input::SensorOverflow);
 
-    let looking = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("w").state(harness.now()), looking);
-    let look = harness.request("w");
-    assert!(matches!(look, ProbeRequest::Descent { .. }), "the look in its walk's place: {look:?}");
-    harness.read("w");
+    let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+        panic!("its Seed reads: {:?}", harness.watch("w").state(harness.now()))
+    };
+    assert!(burst.opened.is_some(), "no reseed in place: the object under its name appeared");
+    assert!(harness.watch("w").view().is_none(), "the view of the object that left went with it");
     let fired = harness.conclude("w");
     assert_eq!(fired.effects().len(), 1, "the appearance runs: {:?}", fired.diagnostics);
 }

@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use specter_core::{DescentEntry, DescentWitness, Diagnostic, SubRef, WatchFailure};
+use specter_core::{Diagnostic, SubRef, WatchFailure};
 use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -265,9 +265,7 @@ specter_core::words!(WireLevel {
 /// How loud a diagnostic is: the one judgement the daemon's log takes it at, and `tail` prints and
 /// paints. A refused watch is as loud as its failure's class: want of a resource is its watcher's
 /// to warn of, once, so each refusal for it is a debug line. An attach a template minted is one a
-/// match, many a pass, where a declared watch's is one a `[[watch]]` block. A descent's terminus is
-/// as loud as what it ends: an attach that found its path there, as each watch's does at a start,
-/// is a debug line; a path that appeared and a park that lifted are a watch's life.
+/// match, many a pass, where a declared watch's is one a `[[watch]]` block.
 pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
     match diagnostic {
         // A violated invariant of the daemon's own.
@@ -286,10 +284,8 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::ProbeFailed { .. }
         | Diagnostic::EventOnUnwatchedResource { .. }
         | Diagnostic::WatchOpRejected { failure: WatchFailure::Unwatchable { .. }, .. }
-        | Diagnostic::PendingPathProbeVanished { .. }
-        | Diagnostic::PendingPathProbeFailed { .. }
+        | Diagnostic::PendingPathLookFailed { .. }
         | Diagnostic::PendingPathUnwatchable { .. }
-        | Diagnostic::PendingPathRetriesExhausted { .. }
         | Diagnostic::ProfileParked { .. }
         | Diagnostic::ProfileClaimPurged { .. }
         | Diagnostic::SpliceCrossedUncovered { .. }
@@ -302,12 +298,8 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::DiscoveryDenied { .. }
         | Diagnostic::InvalidBurstTransition { .. } => WireLevel::Warn,
 
-        // A watch's life: attached, fired, folded, rebound, detached, its anchor found.
-        Diagnostic::PendingPathMaterialized {
-            entry: DescentEntry::Loss | DescentEntry::Park,
-            ..
-        }
-        | Diagnostic::PendingPathMaterialized { witness: DescentWitness::Appeared, .. }
+        // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted.
+        Diagnostic::PendingPathMaterialized { .. }
         | Diagnostic::ProfileReaped { .. }
         | Diagnostic::SubAttached { sub: SubRef { minted_by: None, .. }, .. }
         | Diagnostic::SubFired { .. }
@@ -323,11 +315,6 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::WatchOpRejected { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
-        | Diagnostic::PendingPathMaterialized {
-            entry: DescentEntry::Attach,
-            witness: DescentWitness::Unobserved | DescentWitness::Absent,
-            ..
-        }
         | Diagnostic::ReapPendingCancelled { .. }
         | Diagnostic::SubAttached { sub: SubRef { minted_by: Some(_), .. }, .. }
         | Diagnostic::DiscoveryMinted { .. }
@@ -350,9 +337,9 @@ mod tests {
     use crate::testkit::{diagnostic_lines, missed_line, stream_lines};
     use serde_json::Value;
     use specter_core::{
-        AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentEntry, DescentWitness,
-        DetachReason, EffectScope, MintEntry, ProfileStateDiscriminant, ReapTrigger, ResourceKind,
-        StateLabel, UnwatchableKind, WindowTrigger,
+        AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason,
+        EffectScope, MintEntry, ProfileStateDiscriminant, ReapTrigger, ResourceKind, StateLabel,
+        UnwatchableKind, WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -522,27 +509,11 @@ mod tests {
             MintEntry::ALL,
         );
         assert_words(
-            [
-                (DescentEntry::Attach, "attach"),
-                (DescentEntry::Loss, "loss"),
-                (DescentEntry::Park, "park"),
-            ],
-            DescentEntry::ALL,
-        );
-        assert_words(
-            [
-                (DescentWitness::Unobserved, "unobserved"),
-                (DescentWitness::Absent, "absent"),
-                (DescentWitness::Appeared, "appeared"),
-            ],
+            [(DescentWitness::Unobserved, "unobserved"), (DescentWitness::Appeared, "appeared")],
             DescentWitness::ALL,
         );
         assert_words(
-            [
-                (ClaimKind::Anchor, "anchor"),
-                (ClaimKind::WatchRootParent, "watch_root_parent"),
-                (ClaimKind::DescentPrefix, "descent_prefix"),
-            ],
+            [(ClaimKind::Anchor, "anchor"), (ClaimKind::Prefix, "prefix")],
             ClaimKind::ALL,
         );
         assert_words(
@@ -571,7 +542,6 @@ mod tests {
         assert_words(
             [
                 (ProfileStateDiscriminant::Idle, "idle"),
-                (ProfileStateDiscriminant::Parked, "parked"),
                 (ProfileStateDiscriminant::Pending, "pending"),
                 (ProfileStateDiscriminant::ActivePreFire, "active_pre_fire"),
                 (ProfileStateDiscriminant::ActivePostFire, "active_post_fire"),

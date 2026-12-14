@@ -395,15 +395,15 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
-        let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
+        let (anchor, prefix) = (ContribKey::Anchor(profile), ContribKey::Prefix(profile));
         let none = ClassSet::EMPTY;
         assert!(tree.claim(resource, anchor, none), "a slot no claim held");
-        assert!(!tree.claim(resource, parent, none), "a bound watch, its union standing");
+        assert!(!tree.claim(resource, prefix, none), "a bound watch, its union standing");
         tree.depart(resource);
-        assert!(tree.claim(resource, parent, none), "a departed slot");
-        assert!(!tree.claim(resource, parent, none), "bound by the ask");
+        assert!(tree.claim(resource, prefix, none), "a departed slot");
+        assert!(!tree.claim(resource, prefix, none), "bound by the ask");
         tree.refuse(resource);
-        assert!(tree.claim(resource, parent, none), "a refused slot");
+        assert!(tree.claim(resource, prefix, none), "a refused slot");
     }
 
     /// A claim asks where the union moves, its own mask replaced in it.
@@ -412,12 +412,12 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
-        let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
+        let (anchor, prefix) = (ContribKey::Anchor(profile), ContribKey::Prefix(profile));
         let union = |tree: &Tree| tree.get(resource).map(Resource::events_union);
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
-        assert!(tree.claim(resource, parent, ClassSet::STRUCTURE));
+        assert!(tree.claim(resource, prefix, ClassSet::STRUCTURE));
         assert_eq!(union(&tree), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
-        assert!(tree.claim(resource, parent, ClassSet::CONTENT));
+        assert!(tree.claim(resource, prefix, ClassSet::CONTENT));
         assert_eq!(union(&tree), Some(ClassSet::CONTENT));
     }
 
@@ -441,21 +441,21 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
-        let (anchor, parent, descent) = (
+        let (anchor, prefix, view) = (
             ContribKey::Anchor(profile),
-            ContribKey::WatchRootParent(profile),
-            ContribKey::DescentPrefix(profile),
+            ContribKey::Prefix(profile),
+            ContribKey::Descendant(profile),
         );
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
-        let _ = tree.claim(resource, parent, ClassSet::STRUCTURE);
-        let _ = tree.claim(resource, descent, ClassSet::STRUCTURE);
-        assert!(!tree.release(resource, descent), "the union stands");
-        assert!(!tree.release(resource, descent), "a claim not held");
-        assert!(tree.release(resource, parent), "the union narrows");
+        let _ = tree.claim(resource, prefix, ClassSet::STRUCTURE);
+        let _ = tree.claim(resource, view, ClassSet::STRUCTURE);
+        assert!(!tree.release(resource, view), "the union stands");
+        assert!(!tree.release(resource, view), "a claim not held");
+        assert!(tree.release(resource, prefix), "the union narrows");
         assert_eq!(tree.get(resource).map(Resource::events_union), Some(ClassSet::CONTENT));
-        let _ = tree.claim(resource, parent, ClassSet::STRUCTURE);
+        let _ = tree.claim(resource, prefix, ClassSet::STRUCTURE);
         tree.depart(resource);
-        assert!(!tree.release(resource, parent), "an unbound slot");
+        assert!(!tree.release(resource, prefix), "an unbound slot");
     }
 
     /// The last claim's release lets the watch go whatever the slot's mark: the sensor keeps a

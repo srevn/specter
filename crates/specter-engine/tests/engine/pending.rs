@@ -1,34 +1,34 @@
-//! A watch whose anchor is not there yet: its descent waits under the deepest directory of its path
-//! the disk holds — a name no watch is put on, a file mid-path or a link, is one not there yet —
-//! and looks again at each change there, a change its look in flight met owed one of its own. The
-//! Seed its anchor's arrival opens runs where a look saw the anchor absent first, and pins where
-//! every look found its segment at once.
+//! A watch whose anchor is not there yet: it looks down its path from `/` in the step that sends
+//! it, stands on the directory where the path stops — a name no watch is put on, a file mid-path or
+//! a link, is one not there yet — and looks again at each change there. A line tells where it comes
+//! to rest and where its wait lifts, never a look; and the Seed its anchor's arrival opens runs where
+//! a look saw its path incomplete first, and pins where every look found its name at once.
 
-use super::{path, request};
+use super::{lifted, path, request, said};
 use specter_core::{
-    ClassSet, Departure, DescentEntry, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
-    EntryKind, ForcedWindow, FsEvent, ProbeFailure, ProbeOutcome, ProbeRequest, StateLabel,
-    UnwatchableKind, WatchState, WindowAccount, WindowTrigger,
+    ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryKind,
+    ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateLabel, UnwatchableKind,
+    WatchState, WindowAccount, WindowTrigger,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, watches};
 use specter_engine::{Input, WatchReaction};
-use std::path::Path;
+use std::time::Duration;
 
-/// A file that appears after its watch attached is witnessed: the descent's look found it absent,
+/// A file that appears after its watch attached is witnessed: the attach's look found it absent,
 /// and the look its parent's change sends finds it, so the Seed born there owes its appearance a
 /// run, which its second read runs. The watch then runs as any does: a write to its file runs again.
 #[test]
 fn pending_path_witnessed_appearance_fires() {
     let mut harness = Harness::new(["/watch/"]);
-    harness.attach(request("pending", "/watch/app.log", DEFAULT_EVENTS));
+    harness.want(request("pending", "/watch/app.log", DEFAULT_EVENTS));
     let waiting =
         WatchState::Pending { awaits: "app.log".into(), under: path("/watch"), unwatchable: None };
     assert_eq!(harness.watch("pending").state(harness.now()), waiting);
 
     harness.disk_mut().create("/watch/app.log");
-    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    let found = harness.read("pending");
+    let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
     assert!(found.effects().is_empty(), "finding the anchor runs nothing");
+    assert_eq!(lifted(&found), Some((StateLabel::Pending, DescentWitness::Appeared)));
     let first = harness.read("pending");
     assert!(first.effects().is_empty(), "a read over no view reopens the window");
     let fired = harness.conclude("pending");
@@ -49,10 +49,9 @@ fn pending_path_witnessed_appearance_fires() {
 #[test]
 fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     let mut harness = Harness::new(["/watch/"]);
-    harness.attach(request("pending", "/watch/app.log", DEFAULT_EVENTS));
+    harness.want(request("pending", "/watch/app.log", DEFAULT_EVENTS));
     harness.disk_mut().create("/watch/app.log");
     harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.read("pending");
     let first_read = harness.request("pending").correlation();
 
     harness.advance(MAX_SETTLE);
@@ -70,286 +69,249 @@ fn an_appearance_forced_on_its_first_read_runs_as_its_event() {
     assert_eq!(fired, Some(&Some(ForcedWindow { by: WindowTrigger::Event, path: None })));
 }
 
-/// A change at a descent's prefix while its look is in flight is owed a look of its own: the look
-/// in flight may have read the prefix before the change, as here, where it finds the anchor still
-/// absent. The look owed then finds it, completing the absence and the presence of an appearance,
-/// so the Seed runs, as with no race (`pending_path_witnessed_appearance_fires`).
+/// An attach over a path that is there finds its anchor before it ever rested: it says no line of
+/// its path, takes one look a name and one watch on its anchor and on its directory, the anchor's
+/// first, and its Seed, told nothing, pins.
 #[test]
-fn pending_path_event_racing_inflight_probe_repays_and_fires() {
-    let mut harness = Harness::new(["/watch/"]);
-    harness.want(request("pending", "/watch/app.log", DEFAULT_EVENTS));
-    // `/` lists `watch`: the descent's look at `/watch` in flight.
-    harness.read("pending");
-    let look = harness.request("pending").clone();
-    let before = harness.disk().probe(&look);
-
-    harness.disk_mut().create("/watch/app.log");
-    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    let in_flight = harness.request("pending").correlation();
-    assert_eq!(in_flight, look.correlation(), "the change sends no look while one is in flight");
-
-    harness.answer("pending", before);
-    let owed = harness.request("pending").correlation();
-    assert_ne!(owed, look.correlation(), "the look the change is owed, sent as the first ends");
-    harness.read("pending");
-    let WatchState::Verifying { burst, .. } = harness.watch("pending").state(harness.now()) else {
-        panic!("its Seed reads: {:?}", harness.watch("pending").state(harness.now()))
-    };
-    assert!(burst.opened.is_some(), "an appearance, witnessed through the race, opens its window");
-    let fired = harness.conclude("pending");
-    assert_eq!(fired.effects().len(), 1, "it runs");
-}
-
-/// Changes beside the path at its prefixes while a descent looks are no appearance of its anchor:
-/// each look found its segment at once, so the Seed born at the anchor is cold, and pins.
-#[test]
-fn sibling_churn_during_attach_descent_pins_silently() {
+fn an_attach_over_a_path_that_is_there_pins_and_says_no_line() {
     let mut harness = Harness::new(["/watch/a/b/"]);
-    harness.want(request("churn", "/watch/a/b", DEFAULT_EVENTS));
-    // `/` lists `watch`: the descent's look at `/watch` in flight.
-    harness.read("churn");
-    let look = harness.request("churn").correlation();
-    harness.disk_mut().create("/watch/sibling");
-    harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
-    assert_eq!(harness.request("churn").correlation(), look, "the look in flight stands");
 
-    harness.read("churn");
-    let look = harness.request("churn").correlation();
-    harness.disk_mut().create("/watch/a/sibling");
-    harness.inject("/watch/a", FsEvent::Changed(ClassSet::STRUCTURE));
-    assert_eq!(harness.request("churn").correlation(), look, "the look in flight stands");
+    let attached = harness.want(request("there", "/watch/a/b", DEFAULT_EVENTS));
 
-    let found = harness.read("churn");
-    assert!(
-        found.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::PendingPathMaterialized {
-                entry: DescentEntry::Attach,
-                witness: DescentWitness::Unobserved,
-                ..
-            }
-        )),
-        "found at once by its attach, never absent: {:?}",
-        found.diagnostics,
-    );
-    let seeded = harness.read("churn");
+    assert_eq!(said(&attached), [""; 0], "{:?}", attached.diagnostics);
+    assert_eq!(harness.watcher().looks(), ["/watch", "/watch/a", "/watch/a/b"]);
+    assert_eq!(harness.watcher().asks(), ["/watch/a/b", "/watch/a"]);
+    let seeded = harness.read("there");
     assert!(seeded.effects().is_empty(), "the cold Seed pins");
-    let WatchReaction::Spawn { history, .. } = harness.watch("churn").reaction() else {
+    let WatchReaction::Spawn { history, .. } = harness.watch("there").reaction() else {
         panic!("a watch runs its program")
     };
     assert_eq!(history.fire_count, 0);
 }
 
-/// A descent's prefix gone while it looks is the whole path's absence: the descent climbs to the
-/// parent it can stand on, and the path made again is an appearance, whose Seed runs.
+/// A prefix removed with no note of it is found by the next look, which starts at `/`: the watch
+/// comes to stand where its path now stops, letting the gone directory's watch go, and the path made
+/// again is an appearance, whose Seed runs.
 #[test]
-fn prefix_vanished_rewind_then_recompletion_fires() {
+fn a_prefix_gone_unheard_is_found_by_the_next_look_and_its_return_runs() {
     let mut harness = Harness::new(["/watch/a/"]);
     harness.want(request("vanish", "/watch/a/b", DEFAULT_EVENTS));
-    // `/` lists `watch`, and `/watch` lists `a`: the descent's look at `/watch/a` in flight.
-    harness.read("vanish");
-    harness.read("vanish");
+    assert_eq!(harness.watcher().held(), ["/watch/a"]);
 
     harness.disk_mut().remove("/watch/a");
-    let rewound = harness.read("vanish");
-    assert!(
-        rewound
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::PendingPathProbeVanished { .. })),
-        "the climb is said: {:?}",
-        rewound.diagnostics,
-    );
-    let looking =
+    let climbed = harness.step(Input::SensorOverflow);
+
+    assert_eq!(said(&climbed), ["pending_path_awaiting_segment"], "its new rest, and no climb");
+    let waiting =
         WatchState::Pending { awaits: "a".into(), under: path("/watch"), unwatchable: None };
-    assert_eq!(harness.watch("vanish").state(harness.now()), looking);
+    assert_eq!(harness.watch("vanish").state(harness.now()), waiting);
+    assert_eq!(harness.watcher().held(), ["/watch"], "where it stood is let go");
 
     harness.disk_mut().create("/watch/a/");
     harness.disk_mut().create("/watch/a/b");
-    harness.read("vanish");
-    let found = harness.read("vanish");
+    let found = harness.inject("/watch", FsEvent::Changed(ClassSet::STRUCTURE));
     assert!(found.effects().is_empty(), "finding the anchor runs nothing");
+    harness.read("vanish");
     let fired = harness.conclude("vanish");
     assert_eq!(fired.effects().len(), 1, "the path made again runs");
 }
 
-/// A descent's look that cannot read its prefix says so and waits there.
+/// A lookup the path refuses, under a directory the daemon may not search, stops the watch there:
+/// it says so once, with the failure, reads `parked`, resuming at the directory the lookup stopped
+/// in, and a change there looks again and says nothing.
 #[test]
-fn pending_path_failed_probe_retains_state() {
-    let mut harness = Harness::new(["/var/"]);
-    harness.want(request("watch", "/var/missing", NO_EVENTS));
-    // `/` lists `var`: the descent's look at `/var` in flight.
-    harness.read("watch");
+fn a_refused_lookup_parks_and_is_said_once() {
+    let denied = ProbeFailure::Denied { errno: 13 };
+    let mut harness = Harness::new(["/var/private/"]);
+    harness.watcher_mut().deny("/var/private/x", denied);
 
-    let failed = harness.answer("watch", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    let attached = harness.want(request("watch", "/var/private/x", NO_EVENTS));
 
+    assert_eq!(said(&attached), ["pending_path_look_failed", "profile_parked"]);
     assert!(
-        failed.diagnostics.iter().any(|line| matches!(
+        attached.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::PendingPathProbeFailed { failure: ProbeFailure::Denied { errno: 13 }, .. }
+            Diagnostic::PendingPathLookFailed { failure, .. } if *failure == denied
         )),
         "{:?}",
-        failed.diagnostics,
+        attached.diagnostics,
     );
-    let waiting =
-        WatchState::Pending { awaits: "missing".into(), under: path("/var"), unwatchable: None };
-    assert_eq!(harness.watch("watch").state(harness.now()), waiting);
+    let parked = WatchState::Parked { resumes_at: Some(path("/var/private")) };
+    assert_eq!(harness.watch("watch").state(harness.now()), parked);
+
+    for made in 0..10 {
+        harness.disk_mut().create(&format!("/var/private/f{made}"));
+        let beside = harness.inject("/var/private", FsEvent::Changed(ClassSet::STRUCTURE));
+        assert_eq!(said(&beside), [""; 0], "the same refusal: {:?}", beside.diagnostics);
+    }
+    assert_eq!(harness.watch("watch").state(harness.now()), parked);
 }
 
-/// A descent an attach began waits unsaid where its look finds nothing — its steady state, where a
-/// loss's says so — and a change at its prefix looks again at once, with no settle.
+/// A wait is said once, where the watch comes to rest, a first wait among them; a change at its
+/// prefix looks down its path again at once, with no settle, and one that finds the same thing says
+/// nothing.
 #[test]
-fn pending_path_event_at_prefix_emits_fresh_probe() {
+fn a_wait_is_said_once_and_a_change_at_its_prefix_looks_again() {
     let mut harness = Harness::new(["/var/"]);
-    harness.want(request("watch", "/var/missing", NO_EVENTS));
-    // `/` lists `var`: the descent's look at `/var` in flight.
-    harness.read("watch");
-    let waiting = harness.read("watch");
-    assert!(
-        !waiting
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::PendingPathAwaitingSegment { .. })),
-        "an attach's wait is unsaid: {:?}",
-        waiting.diagnostics,
-    );
-    assert!(!harness.watch("watch").is_probing());
+
+    let attached = harness.want(request("watch", "/var/missing", NO_EVENTS));
+
+    assert_eq!(said(&attached), ["pending_path_awaiting_segment"]);
+    assert!(!harness.watch("watch").is_probing(), "no read is in flight for it");
+    let looked = harness.watcher().looks().len();
 
     harness.disk_mut().create("/var/other");
-    harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
+    let beside = harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    assert!(harness.watch("watch").is_probing(), "the change at its prefix looks again");
+    assert_eq!(harness.watcher().looks()[looked..], ["/var", "/var/missing"], "from `/`");
+    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert!(
+        !beside.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventNoConsumer { .. })),
+        "the note sent a watch down, its consumer: {:?}",
+        beside.diagnostics,
+    );
 }
 
-/// Descents that wait at one prefix for one name share its watch, and a change there sends each of
-/// them looking, a look each.
+/// Watches that wait in one directory share its watch, and a change there sends each of them down
+/// its path in one batch of looks: a name they share is looked at once.
 #[test]
-fn a_change_at_a_prefix_sends_each_descent_waiting_there_looking() {
+fn a_change_at_a_prefix_sends_each_watch_waiting_there_down_with_one_look_a_name() {
     let mut harness = Harness::new(["/w/"]);
     for name in ["a", "b", "c"] {
-        harness.attach(request(name, &format!("/w/x/{name}"), NO_EVENTS));
-        assert!(!harness.watch(name).is_probing(), "{name} waits");
+        harness.want(request(name, &format!("/w/x/{name}"), NO_EVENTS));
     }
-    assert_eq!(harness.watcher().asks(), ["/", "/w"], "each asked for once");
+    assert_eq!(harness.watcher().asks(), ["/w"], "asked for once");
+    let looked = harness.watcher().looks().len();
 
     harness.disk_mut().create("/w/other");
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
 
+    assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/x"], "one look a name");
     let waiting = WatchState::Pending { awaits: "x".into(), under: path("/w"), unwatchable: None };
     for name in ["a", "b", "c"] {
         assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
-        assert!(harness.watch(name).is_probing(), "{name} looks");
     }
 }
 
-/// One change at a directory reaches every watch waiting at it in one step: the descent waiting under
-/// it looks again, the watch parked to resume at it looks for its anchor, and a watch of another
-/// tree stays at rest.
+/// One change at a directory reaches every watch waiting at it in one step: the watch waiting under
+/// it for a name looks again and waits on, the watch parked to resume at it finds its anchor and
+/// says its wait lifted, and a watch of another tree stays at rest.
 #[test]
-fn event_routes_descent_and_recovery_in_single_pass() {
+fn a_change_reaches_each_watch_waiting_at_its_directory_in_one_step() {
     let mut harness = Harness::new(["/root/bar/", "/elsewhere/"]);
-    harness.attach(request("watch-a", "/root/foo", NO_EVENTS));
-    harness.attach(request("watch-b", "/root/bar", DEFAULT_EVENTS));
+    harness.want(request("watch-a", "/root/foo", NO_EVENTS));
+    harness.want(request("watch-b", "/root/bar", DEFAULT_EVENTS));
     harness.read("watch-b");
     harness.disk_mut().create("/root/bar/x");
     harness.inject("/root/bar", FsEvent::Changed(ClassSet::STRUCTURE));
     // The look the listing's change owes cannot read the anchor.
     harness.advance_to_read("watch-b");
-    harness.answer("watch-b", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    let denied = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
+    harness.answer("watch-b", denied);
     let parked = WatchState::Parked { resumes_at: Some(path("/root")) };
     assert_eq!(harness.watch("watch-b").state(harness.now()), parked);
-    harness.attach(request("watch-c", "/elsewhere", NO_EVENTS));
+    harness.want(request("watch-c", "/elsewhere", NO_EVENTS));
     harness.read("watch-c");
 
     harness.disk_mut().create("/root/new");
-    harness.inject("/root", FsEvent::Changed(ClassSet::STRUCTURE));
+    let changed = harness.inject("/root", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    for (name, awaits) in [("watch-a", "foo"), ("watch-b", "bar")] {
-        let looking =
-            WatchState::Pending { awaits: awaits.into(), under: path("/root"), unwatchable: None };
-        assert_eq!(harness.watch(name).state(harness.now()), looking, "{name}");
-        assert!(harness.watch(name).is_probing(), "{name} looks");
-    }
+    let waiting =
+        WatchState::Pending { awaits: "foo".into(), under: path("/root"), unwatchable: None };
+    assert_eq!(harness.watch("watch-a").state(harness.now()), waiting);
+    assert_eq!(lifted(&changed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(harness.watch("watch-b").label(), StateLabel::Verifying, "found, and read again");
     let other = harness.watch("watch-c");
     assert_eq!(other.label(), StateLabel::Idle, "a watch of another tree stays at rest");
     assert!(!other.is_probing());
 }
 
-/// A path cannot run through a file: a segment that is no directory, and not the anchor, is one not
-/// there yet. The descent waits at its prefix, its absence seen, and goes on down when a directory
-/// takes the name, where the anchor it finds at once is an appearance.
+/// A watch that joins one waiting for its anchor sends it down its path again, whichever word it
+/// reads: a name made with no note of it, its directory's watch having said nothing, is found by
+/// the join's look.
 #[test]
-fn a_middle_segment_made_as_a_file_holds_the_descent_at_its_prefix() {
+fn a_watch_that_joins_a_waiting_one_sends_it_down_its_path() {
+    let mut harness = Harness::new(["/w/"]);
+    harness.want(request("first", "/w/x", ClassSet::CONTENT));
+    harness.disk_mut().create("/w/x");
+
+    let joined = harness.want(request("second", "/w/x", ClassSet::CONTENT));
+
+    assert_eq!(harness.watch("second").profile(), harness.watch("first").profile(), "one tree");
+    assert_eq!(lifted(&joined), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(harness.watch("first").label(), StateLabel::Verifying);
+}
+
+/// A path cannot run through a file: a name that is no directory, and not the anchor's, is one not
+/// there yet. The watch waits in the file's directory, its path seen incomplete, and once a directory
+/// takes the name one look finds the rest of its path whole: the anchor's appearance.
+#[test]
+fn a_middle_name_made_as_a_file_holds_the_watch_in_its_directory() {
     let mut harness = Harness::new(["/foo/mid"]);
-    harness.attach(request("guard", "/foo/mid/bar", NO_EVENTS));
+    harness.want(request("guard", "/foo/mid/bar", NO_EVENTS));
 
     let waiting =
         WatchState::Pending { awaits: "mid".into(), under: path("/foo"), unwatchable: None };
     assert_eq!(harness.watch("guard").state(harness.now()), waiting, "it waits at its prefix");
-    assert!(!harness.watch("guard").is_probing(), "and looks again at the prefix's next change");
 
     harness.disk_mut().remove("/foo/mid");
     harness.disk_mut().create("/foo/mid/");
     harness.disk_mut().create("/foo/mid/bar/");
     harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.read("guard");
-    let entered =
-        WatchState::Pending { awaits: "bar".into(), under: path("/foo/mid"), unwatchable: None };
-    assert_eq!(harness.watch("guard").state(harness.now()), entered, "into the directory");
-    harness.read("guard");
 
     let WatchState::Verifying { burst, .. } = harness.watch("guard").state(harness.now()) else {
         panic!("its Seed reads: {:?}", harness.watch("guard").state(harness.now()))
     };
     assert!(burst.opened.is_some(), "the path seen incomplete, the anchor's arrival opens it");
+    assert_eq!(harness.watcher().held(), ["/foo/mid", "/foo/mid/bar"], "its stand moved once");
 }
 
-/// A descent ends only on what a watch is put on: a symbolic link or a special file at the anchor's
-/// name is one not there yet. The descent says what holds the name and keeps it until a look finds
-/// the name empty, waiting at its prefix with no watch there; a regular file that then takes the
-/// name is an appearance. A special file is no object of the disk, so its look is answered by hand.
+/// A watch holds only what a watch is put on: a symbolic link or a special file at its anchor's name
+/// is one not there yet. It says what holds the name, once however often its directory changes, and
+/// waits there with no watch at the name; a name found empty is said as any wait is, and a regular
+/// file that then takes it is an appearance.
 #[test]
 fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
     for kind in [UnwatchableKind::Symlink, UnwatchableKind::Special] {
         let mut harness = Harness::new(["/foo/"]);
-        harness.want(request("guard", "/foo/bar", NO_EVENTS));
-        // `/` lists `foo`: the descent's look at `/foo` in flight.
-        harness.read("guard");
-        let found = if kind == UnwatchableKind::Symlink {
-            harness.disk_mut().symlink("/foo/bar");
-            harness.read("guard")
-        } else {
-            let special = ProbeOutcome::SegmentObserved { kind: Some(EntryKind::Special) };
-            harness.answer("guard", special)
-        };
+        match kind {
+            UnwatchableKind::Symlink => harness.disk_mut().symlink("/foo/bar"),
+            UnwatchableKind::Special => harness.disk_mut().fifo("/foo/bar"),
+        }
 
-        let [Diagnostic::PendingPathUnwatchable { segment, kind: said, .. }] =
-            found.diagnostics.as_slice()
+        let found = harness.want(request("guard", "/foo/bar", NO_EVENTS));
+
+        let [Diagnostic::PendingPathUnwatchable { segment, kind: named, .. }] = found
+            .diagnostics
+            .iter()
+            .filter(|line| line.tag() != "sub_attached")
+            .collect::<Vec<_>>()[..]
         else {
             panic!("{kind:?}: its line alone: {:?}", found.diagnostics)
         };
-        assert_eq!((segment.as_str(), *said), ("bar", kind));
+        assert_eq!((segment.as_str(), *named), ("bar", kind));
         let held = WatchState::Pending {
             awaits: "bar".into(),
             under: path("/foo"),
             unwatchable: Some(kind),
         };
         assert_eq!(harness.watch("guard").state(harness.now()), held, "{kind:?}");
-        assert!(!harness.watch("guard").is_probing(), "{kind:?}: until the prefix's next change");
         assert_eq!(harness.watcher().watched("/foo/bar"), None, "{kind:?}: no watch at the name");
-
-        if kind == UnwatchableKind::Symlink {
-            harness.disk_mut().remove("/foo/bar");
+        for made in 0..10 {
+            harness.disk_mut().create(&format!("/foo/f{made}"));
+            let beside = harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
+            assert_eq!(said(&beside), [""; 0], "{kind:?}: {:?}", beside.diagnostics);
         }
-        harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
-        harness.read("guard");
-        let emptied =
+
+        harness.disk_mut().remove("/foo/bar");
+        let emptied = harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
+        assert_eq!(said(&emptied), ["pending_path_awaiting_segment"], "{kind:?}");
+        let waiting =
             WatchState::Pending { awaits: "bar".into(), under: path("/foo"), unwatchable: None };
-        assert_eq!(harness.watch("guard").state(harness.now()), emptied, "{kind:?}");
+        assert_eq!(harness.watch("guard").state(harness.now()), waiting, "{kind:?}");
 
         harness.disk_mut().create("/foo/bar");
         harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
-        harness.read("guard");
         let WatchState::Verifying { burst, .. } = harness.watch("guard").state(harness.now())
         else {
             panic!("{kind:?}: its Seed reads: {:?}", harness.watch("guard").state(harness.now()))
@@ -363,176 +325,219 @@ fn a_symlink_or_special_file_at_the_anchor_is_one_not_there_yet() {
     }
 }
 
-/// A symbolic link another watch lists is no anchor and no prefix: an attach at one, or through one,
-/// descends from the listing's directory and asks for no watch, and its look names what holds the
-/// anchor's own name and waits in silence on one met short of it.
+/// A symbolic link is no anchor and no directory of a path: an attach at one, or through one, looks
+/// down from `/` and waits in the link's directory, whose watch another watch holds bound, so it
+/// asks for none and rests on its first look; it names what holds its anchor's own name.
 #[test]
-fn an_attach_at_or_through_a_listed_symlink_descends_from_its_parent() {
+fn an_attach_at_or_through_a_symlink_waits_in_its_directory_and_asks_no_watch() {
     let mut harness = Harness::new(["/w/"]);
     harness.disk_mut().symlink("/w/l");
-    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.want(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
 
-    for (anchor, said) in [("/w/l", Some(UnwatchableKind::Symlink)), ("/w/l/x", None)] {
-        let asked = harness.watcher().asks().len();
-        harness.want(request(anchor, anchor, NO_EVENTS));
+    for (anchor, named) in [("/w/l", Some(UnwatchableKind::Symlink)), ("/w/l/x", None)] {
+        let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
+
+        let attached = harness.want(request(anchor, anchor, NO_EVENTS));
+
         assert_eq!(harness.watcher().asks().len(), asked, "{anchor}: no watch asked");
-
-        let look = harness.read(anchor);
-
-        let named = look.diagnostics.iter().find_map(|line| match line {
+        assert_eq!(harness.watcher().looks()[looked..], ["/w", "/w/l"], "{anchor}: one descent");
+        let kind = attached.diagnostics.iter().find_map(|line| match line {
             Diagnostic::PendingPathUnwatchable { kind, .. } => Some(*kind),
             _ => None,
         });
-        assert_eq!(named, said, "{anchor}");
+        assert_eq!(kind, named, "{anchor}");
         let waiting =
-            WatchState::Pending { awaits: "l".into(), under: path("/w"), unwatchable: said };
+            WatchState::Pending { awaits: "l".into(), under: path("/w"), unwatchable: named };
         assert_eq!(harness.watch(anchor).state(harness.now()), waiting, "{anchor}");
     }
 }
 
-/// A regular file another watch lists is a prefix: an attach through one descends from the file,
-/// and asks a watch there where the listing, hearing structure alone, holds none. Its look finds
-/// nothing below the file: the descent climbs to the listing's directory, said, lets the file's watch
-/// go, and waits for the file's name.
+/// A regular file another watch lists is looked at as any name is: an attach through one waits in
+/// the file's directory for the file's name, and asks no watch at the file.
 #[test]
-fn an_attach_through_a_listed_file_descends_from_the_file_and_rewinds() {
+fn an_attach_through_a_listed_file_waits_in_the_files_directory() {
     let mut harness = Harness::new(["/w/f"]);
-    harness.attach(request("w", "/w", ClassSet::STRUCTURE));
+    harness.want(request("w", "/w", ClassSet::STRUCTURE));
     harness.read("w");
     let asked = harness.watcher().asks().len();
 
-    harness.want(request("x", "/w/f/y", NO_EVENTS));
-    assert_eq!(harness.watcher().asks()[asked..], ["/w/f"], "a watch asked at the file");
-    let on_the_file =
-        WatchState::Pending { awaits: "y".into(), under: path("/w/f"), unwatchable: None };
-    assert_eq!(harness.watch("x").state(harness.now()), on_the_file);
+    let attached = harness.want(request("x", "/w/f/y", NO_EVENTS));
 
-    let climbed = harness.read("x");
-    assert!(
-        climbed
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::PendingPathProbeVanished { .. })),
-        "the climb is said: {:?}",
-        climbed.diagnostics,
-    );
-    harness.read("x");
-
+    assert_eq!(harness.watcher().asks().len(), asked, "no watch asked");
+    assert_eq!(said(&attached), ["pending_path_awaiting_segment"]);
     let waiting = WatchState::Pending { awaits: "f".into(), under: path("/w"), unwatchable: None };
     assert_eq!(harness.watch("x").state(harness.now()), waiting);
-    assert!(!harness.watch("x").is_probing(), "until the directory's next change");
-    assert_eq!(harness.watcher().watched("/w/f"), None, "the file's watch let go");
+    assert_eq!(harness.watcher().watched("/w/f"), None, "no watch at the file");
 }
 
-/// The removal of a waiting descent's prefix, heard there, rewinds it in that step, as its look's
-/// finding nothing would a read later: the look in flight at the prefix gives way to one at its
-/// parent, the climb said, and the absence is recorded, so the anchor found later is an appearance.
+/// The removal of the directory a watch waits in, heard there, sends it down its path in that step:
+/// it comes to stand where its path now stops, its path seen incomplete, so the anchor found later
+/// is an appearance.
 #[test]
-fn a_removal_at_a_waiting_descents_prefix_rewinds_it_in_that_step() {
+fn a_removal_of_the_directory_a_watch_waits_in_moves_it_in_that_step() {
     let mut harness = Harness::new(["/foo/"]);
     harness.want(request("guard", "/foo/bar", NO_EVENTS));
-    // `/` lists `foo`: the descent's look at `/foo` in flight.
-    harness.read("guard");
-    let at_foo = harness.request("guard").correlation();
+    let looked = harness.watcher().looks().len();
 
     harness.disk_mut().remove("/foo");
     let removed = harness.inject("/foo", FsEvent::Gone(Departure::Removed));
 
-    let rewound = WatchState::Pending { awaits: "foo".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("guard").state(harness.now()), rewound);
-    let look = harness.request("guard");
-    assert!(
-        matches!(look, ProbeRequest::Descent { target_path, segment, .. }
-            if target_path.as_ref() == Path::new("/") && segment == "foo"),
-        "one look, at the parent: {look:?}",
+    let moved = WatchState::Pending { awaits: "foo".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("guard").state(harness.now()), moved);
+    assert_eq!(said(&removed), ["pending_path_awaiting_segment"], "its new rest, and no climb");
+    assert_eq!(
+        harness.watcher().looks()[looked..],
+        ["/foo", "/foo"],
+        "before `/`'s bind and after"
     );
-    assert_ne!(look.correlation(), at_foo, "the look at foo superseded");
-    assert!(
-        removed
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::PendingPathProbeVanished { .. })),
-        "the climb is said: {:?}",
-        removed.diagnostics,
-    );
+    assert_eq!(harness.watcher().held(), ["/"]);
 
     harness.disk_mut().create("/foo/");
     harness.disk_mut().create("/foo/bar/");
-    harness.read("guard");
-    harness.read("guard");
+    harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
     let WatchState::Verifying { burst, .. } = harness.watch("guard").state(harness.now()) else {
         panic!("its Seed reads: {:?}", harness.watch("guard").state(harness.now()))
     };
     assert!(burst.opened.is_some(), "the departure is the absence: the anchor's arrival opens it");
 }
 
-/// A descent asks for its prefix's watch beside its look there, in one step. Where the prefix holds
-/// nothing by then, the look that found it answered as the disk stood before, the step takes in what
-/// the watch's answer does before its look leaves: the descent rewinds, and the look the step hands
-/// on is the parent's.
+/// A directory gone between the look that found it and the bind of the stand there is no stand: the
+/// ask finds nothing, the watch looks again, and comes to wait where its path now stops.
 #[test]
-fn a_descent_whose_prefix_holds_nothing_looks_from_its_parent() {
-    let mut harness = Harness::new(["/w/"]);
+fn a_directory_gone_between_its_look_and_its_bind_is_waited_for_above() {
+    let mut harness = Harness::new([]);
+    // The first look at `/w` answers as the disk stood before `/w` was removed.
+    harness.watcher_mut().find_next("/w", LookOutcome::Found(EntryKind::Dir));
+
     harness.want(request("a", "/w/a", DEFAULT_EVENTS));
-    // The descent's look at `/`, answered with `w` there, as it stood before its removal.
-    let found = harness.disk().probe(harness.request("a"));
-    harness.disk_mut().remove("/w");
 
-    harness.answer("a", found);
-
-    let rewound = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("a").state(harness.now()), rewound);
-    let look = harness.request("a");
-    assert!(
-        matches!(look, ProbeRequest::Descent { target_path, segment, .. }
-            if target_path.as_ref() == Path::new("/") && segment == "w"),
-        "one look, at the parent: {look:?}",
-    );
+    assert_eq!(harness.watcher().asks(), ["/w", "/"], "the stand that found nothing, then above");
+    let waiting = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("a").state(harness.now()), waiting);
+    assert_eq!(harness.watcher().held(), ["/"]);
 }
 
-/// A change at a descent's prefix while its look is in flight is owed a look of its own, repaid once
-/// even where the look in flight fails; a look that fails with no change behind it owes none, so a
-/// prefix that keeps failing is not looked at in a loop.
+/// Two watches that come to one directory in one step share its one bind, and a name made as that
+/// bind is put is found by the look each takes after it: neither is left waiting for a name that is
+/// there, and each saw its path incomplete, so its anchor appeared.
 #[test]
-fn descent_failed_with_latched_signal_reprobes_exactly_once() {
-    let denied = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
-    let mut harness = Harness::new(["/foo/"]);
-    harness.want(request("guard", "/foo/bar", NO_EVENTS));
-    // `/` lists `foo`: the descent's look at `/foo` in flight.
-    harness.read("guard");
-    let first = harness.request("guard").correlation();
-    harness.disk_mut().create("/foo/other");
-    harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
+fn a_name_made_as_a_directory_is_bound_is_found_by_the_look_after() {
+    let mut harness = Harness::new(["/w/x/a", "/w/x/b"]);
+    // The first look at `/w/x` answers as the disk stood before `x` was made.
+    harness.watcher_mut().find_next("/w/x", LookOutcome::Vanished);
+    let wanted = ["a", "b"].map(|name| request(name, &format!("/w/x/{name}"), ClassSet::CONTENT));
 
-    harness.answer("guard", denied.clone());
-    assert_ne!(harness.request("guard").correlation(), first, "the change's look follows");
-    harness.answer("guard", denied);
+    let attached = harness.step(watches(wanted));
 
-    assert!(!harness.watch("guard").is_probing(), "a failed look with no change behind it");
-    let waiting =
-        WatchState::Pending { awaits: "bar".into(), under: path("/foo"), unwatchable: None };
-    assert_eq!(harness.watch("guard").state(harness.now()), waiting);
+    assert_eq!(said(&attached), [""; 0], "neither came to rest: {:?}", attached.diagnostics);
+    let asks = harness.watcher().asks();
+    assert_eq!(asks.iter().filter(|asked| asked.as_os_str() == "/w").count(), 1, "{asks:?}");
+    for name in ["a", "b"] {
+        let WatchState::Verifying { burst, .. } = harness.watch(name).state(harness.now()) else {
+            panic!("{name} holds its anchor: {:?}", harness.watch(name).state(harness.now()))
+        };
+        assert!(burst.opened.is_some(), "{name}: its path seen incomplete, its anchor appeared");
+    }
+    assert_eq!(harness.watcher().held(), ["/w/x", "/w/x/a", "/w/x/b"], "`/w` let go");
 }
 
-/// A change at a descent's prefix while the look in flight finds the next directory is repaid by
-/// the look the descent sends there, which follows the change: no further look is sent, and the
-/// descent waits where that look finds the next name absent.
+/// A watch that comes to wait in a directory another watch holds for other classes widens that watch,
+/// which the kernel keeps: the answer is news to the claim that awaited it, so its stand moves there
+/// and the look it rests on follows the widening.
 #[test]
-fn descent_advance_with_latched_signal_does_not_spuriously_reprobe() {
-    let mut harness = Harness::new(["/foo/bar/"]);
-    harness.want(request("guard", "/foo/bar/baz", NO_EVENTS));
-    // `/` lists `foo`: the descent's look at `/foo` in flight.
-    harness.read("guard");
-    harness.disk_mut().create("/foo/other");
-    harness.inject("/foo", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.read("guard");
-    assert!(harness.watch("guard").is_probing(), "its look at /foo/bar");
+fn a_stand_on_a_directory_watched_for_other_classes_awaits_its_widening() {
+    let mut harness = Harness::new(["/q/"]);
+    harness.want(request("q", "/q", ClassSet::CONTENT));
+    harness.read("q");
+    let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
 
-    harness.read("guard");
+    harness.want(request("deep", "/q/r/s", NO_EVENTS));
 
-    assert!(!harness.watch("guard").is_probing(), "the change was repaid by that look");
-    let waiting =
-        WatchState::Pending { awaits: "baz".into(), under: path("/foo/bar"), unwatchable: None };
-    assert_eq!(harness.watch("guard").state(harness.now()), waiting);
+    assert_eq!(harness.watcher().asks()[asked..], ["/q"], "widened to its listing");
+    assert_eq!(harness.watcher().watched("/q"), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
+    let twice = ["/q", "/q/r"].repeat(2);
+    assert_eq!(harness.watcher().looks()[looked..], twice, "before the answer and after");
+    let waiting = WatchState::Pending { awaits: "r".into(), under: path("/q"), unwatchable: None };
+    assert_eq!(harness.watch("deep").state(harness.now()), waiting);
+}
+
+/// An anchor whose watch another Profile's claim holds bound is held as it is found, with no ask:
+/// that watch stood before the look.
+#[test]
+fn an_anchor_whose_watch_stands_is_held_with_no_ask() {
+    let mut harness = Harness::new(["/src/"]);
+    harness.want(request("first", "/src", ClassSet::CONTENT));
+    harness.read("first");
+    let asked = harness.watcher().asks().len();
+
+    // Its bound gives it a Profile of its own on the same anchor, under the same mask.
+    let max_settle = MAX_SETTLE + Duration::from_secs(1);
+    let second = specter_core::SubAttachRequest {
+        max_settle,
+        ..request("second", "/src", ClassSet::CONTENT)
+    };
+    harness.want(second);
+
+    assert_ne!(harness.watch("second").profile(), harness.watch("first").profile());
+    assert_eq!(harness.watcher().asks().len(), asked, "the step asks no watch at all");
+    assert_eq!(harness.watch("second").label(), StateLabel::Verifying, "held, its Seed reading");
+}
+
+/// A watch that waited says its wait lifted wherever it stood since, and the departure of the
+/// directory it stands on is its path seen incomplete, whatever it rests on: the anchor it then finds
+/// appeared. Here a watch a denied read stopped, which has seen nothing of its path, stands on a
+/// directory swapped for one that holds its anchor, so the note that sends it down its path is its
+/// own stand's departure.
+#[test]
+fn a_wait_lifted_by_a_swapped_directory_is_said_and_its_anchor_appeared() {
+    let mut harness = Harness::new(["/p/d/"]);
+    harness.want(request("d", "/p/d", ClassSet::CONTENT));
+    harness.answer("d", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    assert_eq!(harness.watch("d").label(), StateLabel::Parked);
+
+    harness.disk_mut().rename("/p", "/old");
+    harness.disk_mut().create("/p/");
+    harness.disk_mut().create("/p/d/");
+    let swapped = harness.inject("/p", FsEvent::Gone(Departure::Renamed));
+
+    assert_eq!(lifted(&swapped), Some((StateLabel::Parked, DescentWitness::Appeared)));
+    assert_eq!(harness.watch("d").label(), StateLabel::Verifying);
+}
+
+/// A watch that waited says its wait lifted where it finds its anchor in the step its stand moves:
+/// the name it waited for is made, its stand moves into it, and the rest of its path is made before
+/// the look that follows that bind.
+#[test]
+fn a_wait_lifted_in_the_step_its_stand_moves_is_said() {
+    let mut harness = Harness::new(["/a/"]);
+    harness.want(request("c", "/a/b/c", ClassSet::CONTENT));
+    harness.disk_mut().create("/a/b/");
+    harness.disk_mut().create("/a/b/c");
+    // The first look at `c` answers as the disk stood before `c` was made.
+    harness.watcher_mut().find_next("/a/b/c", LookOutcome::Vanished);
+
+    let made = harness.inject("/a", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(lifted(&made), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(harness.watch("c").label(), StateLabel::Verifying);
+}
+
+/// A watch that comes back to the rest it left says nothing: the directory it waits in is removed
+/// and made again before it looks, the name it waits for still missing, so it stands on the new
+/// directory waiting for the same name.
+#[test]
+fn a_watch_that_comes_back_to_its_rest_says_nothing() {
+    let mut harness = Harness::new(["/a/"]);
+    harness.want(request("b", "/a/b", NO_EVENTS));
+    let asked = harness.watcher().asks().len();
+
+    harness.disk_mut().remove("/a");
+    harness.disk_mut().create("/a/");
+    let replaced = harness.inject("/a", FsEvent::Gone(Departure::Removed));
+
+    assert_eq!(said(&replaced), [""; 0], "{:?}", replaced.diagnostics);
+    assert_eq!(harness.watcher().asks()[asked..], ["/a"], "the new directory, bound");
+    let waiting = WatchState::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };
+    assert_eq!(harness.watch("b").state(harness.now()), waiting);
 }

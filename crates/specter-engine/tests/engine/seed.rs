@@ -13,7 +13,7 @@ use specter_engine::testkit::Harness;
 #[test]
 fn cold_seed_on_structure_only_pins_on_one_read() {
     let mut harness = Harness::new(["/src/a"]);
-    harness.attach(request("build", "/src", ClassSet::STRUCTURE));
+    harness.want(request("build", "/src", ClassSet::STRUCTURE));
     assert_eq!(
         harness.watch("build").unwatched().unannounced,
         ClassSet::CONTENT,

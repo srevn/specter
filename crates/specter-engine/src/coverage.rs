@@ -23,7 +23,7 @@
 //! every candidate Profile against its suffix ([`classify_chain`]), rather than re-walking target →
 //! anchor per candidate.
 
-use crate::model::{Profile, ProfileMap, ProfileState, Resource, Tree};
+use crate::model::{Profile, ProfileMap, Resource, Tree};
 use smallvec::SmallVec;
 use specter_core::{ProfileId, ResourceId, ResourceKind, ScanConfig, ScanPath};
 use std::borrow::BorrowMut;
@@ -171,16 +171,14 @@ fn nearest_covering_ancestor(
 /// ([`Resource::kind_or_file`]), which lands it on `Interior` — deliberately conservative toward
 /// driving (the probe and the target clamp sort out what the slot really is).
 ///
-/// **Pending and Parked Profiles are filtered at the source — load-bearing routing policy, not
-/// belt-and-braces.** Neither holds an anchor-side `watch_demand` of its own (a Pending descent's
-/// prefix carries it via [`crate::model::ContribKey::DescentPrefix`]; a park holds nothing), but
-/// the anchor *slot* can stay kernel-watched through a co-claimer — another Profile's
-/// `watch_root_parent` claim, a co-anchored Profile, a descent prefix — so events at it do pass the
-/// head guard and would otherwise dispatch here: an unfiltered park would run a full unanchored fire
-/// cycle off its `Idle`-shaped burst fork. Events at a descent prefix route via
-/// `classify_event_carriers` / `on_descent_event`; events at a parked anchor's slot route via the
-/// same function's recoveries. Filtering here makes the routing contract explicit: covering-Profile
-/// dispatch (Standard burst, anchor terminal event) only sees Profiles with a materialized anchor.
+/// **A Profile that holds no anchor is filtered at the source — load-bearing routing policy, not
+/// belt-and-braces.** It holds no watch on its anchor of its own, but the anchor *slot* can stay
+/// kernel-watched through another claim — a co-anchored Profile's, a view's, the one another watch
+/// stands on — so events at it do pass the head guard and would otherwise dispatch here. An event
+/// at a slot such a watch stands on, or is anchored at, sends it down its path instead
+/// (`Engine::classify_event_carriers`). Filtering here makes the routing contract explicit:
+/// covering-Profile dispatch (Standard burst, anchor terminal event) only sees Profiles that hold
+/// their anchor.
 #[must_use]
 pub(crate) fn covering_profiles(
     tree: &Tree, profiles: &ProfileMap, target: ResourceId, scratch: &mut ScanPath,
@@ -203,7 +201,7 @@ pub(crate) fn covering_profiles(
             let Some(profile) = profiles.get(id) else {
                 continue;
             };
-            if matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Parked) {
+            if !profile.state().holds_anchor() {
                 continue;
             }
             let class = classify_chain(profile.config(), &segments, target_kind, scratch);
@@ -309,15 +307,19 @@ mod tests {
     use super::*;
     use crate::model::ProfileIdentity;
     use crate::testkit::{MAX_SETTLE, NO_EVENTS};
-    use specter_core::{GlobPattern, SubtreeScan, SubtreeScanBuilder};
+    use specter_core::{DescentWitness, GlobPattern, SubtreeScan, SubtreeScanBuilder};
     use std::num::NonZeroU32;
     use std::time::Duration;
 
-    /// The subtree `Profile` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`,
-    /// unclassified kind. Coverage is a pure function of `(resource, config)`; the other identity
-    /// axes are held constant so every test reads as a config-shape variation.
+    /// The subtree `Profile` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`, at rest
+    /// holding a directory anchor. Coverage is a pure function of `(resource, config)` over the
+    /// Profiles that hold their anchor; the other identity axes are held constant so every test reads
+    /// as a config-shape variation.
     fn profile_with(resource: ResourceId, scan: SubtreeScan, max_settle: Duration) -> Profile {
-        Profile::new(resource, ProfileIdentity::new(scan, max_settle, NO_EVENTS), None)
+        let identity = ProfileIdentity::new(scan, max_settle, NO_EVENTS);
+        let mut profile = Profile::new(resource, identity, DescentWitness::Unobserved);
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
+        profile
     }
 
     /// [`profile_with`] at the canonical `MAX_SETTLE` — the dominant shape. Tests that need two
@@ -683,7 +685,8 @@ mod tests {
     mod holding_descendants {
         use super::*;
         use crate::model::{
-            ActiveBurst, BurstFinish, EntryNotes, PathScope, PreFireBurst, WindowOpening,
+            ActiveBurst, BurstFinish, EntryNotes, PathScope, PreFireBurst, ProfileState,
+            WindowOpening,
         };
         use specter_core::{TimerId, WindowTrigger};
         use std::time::Instant;

@@ -7,11 +7,11 @@ use serde_json::{Value, json};
 use specter_config::Config;
 use specter_core::testkit::key;
 use specter_core::{
-    AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentEntry,
-    DescentWitness, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
-    ForcedWindow, FsEvent, LossyPath, MintEntry, ProbeCorrelation, ProbeFailure,
-    ProfileStateDiscriminant, ReapTrigger, ResourceKind, SubId, SubRef, Termination, TimerId,
-    UnwatchableKind, WatchFailure, WindowTrigger,
+    AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
+    DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
+    LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger,
+    ResourceKind, StateLabel, SubId, SubRef, Termination, TimerId, UnwatchableKind, WatchFailure,
+    WindowTrigger,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{Harness, discovery_request};
@@ -70,17 +70,10 @@ pub fn config_from_watches(watches: &[(&str, &str, bool)]) -> Config {
 
 /// The engine over a disk that holds `/` alone, handed the watches `config` enables as the daemon's
 /// start hands them: each waits under `/` for its path's first name.
-///
-/// Each read is answered from the disk until no watch of `config` has one in flight.
 #[must_use]
 pub fn attached(config: &Config) -> Harness {
     let mut harness = Harness::new([]);
     harness.step(Input::Watches(config.watches().clone()));
-    while let Some(request) =
-        config.watches().iter().find(|request| harness.watch(&request.name).is_probing())
-    {
-        harness.read(&request.name);
-    }
     harness
 }
 
@@ -139,7 +132,7 @@ pub fn minted<const N: usize>(matches: [&str; N]) -> Harness {
     for name in matches {
         harness.disk_mut().create(&format!("/srv/{name}/"));
     }
-    harness.attach(discovery_request("disc", "/srv/*"));
+    harness.want(discovery_request("disc", "/srv/*"));
     harness.read("disc");
     harness
 }
@@ -328,21 +321,16 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967341  resource=4294967342",
         ),
         (
-            Diagnostic::PendingPathProbeVanished { profile: key(50), prefix: key(51) },
-            json!({"diag": "pending_path_probe_vanished", "level": "warn", "profile": id(50), "prefix": id(51)}),
-            "profile=4294967346  prefix=4294967347",
-        ),
-        (
-            Diagnostic::PendingPathProbeFailed {
+            Diagnostic::PendingPathLookFailed {
                 profile: key(52),
                 prefix: key(53),
-                failure: ProbeFailure::Pressure { errno: 24 },
+                failure: ProbeFailure::Denied { errno: 13 },
             },
             json!({
-                "diag": "pending_path_probe_failed", "level": "warn",
-                "profile": id(52), "prefix": id(53), "failure": {"kind": "pressure", "errno": 24},
+                "diag": "pending_path_look_failed", "level": "warn",
+                "profile": id(52), "prefix": id(53), "failure": {"kind": "denied", "errno": 13},
             }),
-            "profile=4294967348  prefix=4294967349  failure=pressure(errno=24)",
+            "profile=4294967348  prefix=4294967349  failure=denied(errno=13)",
         ),
         (
             Diagnostic::PendingPathAwaitingSegment {
@@ -370,56 +358,17 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967350  prefix=4294967351  segment=app.fifo  kind=special",
         ),
         (
-            Diagnostic::PendingPathRetriesExhausted {
-                profile: key(56),
-                prefix: key(57),
-                retries: 3,
-                errno: 24,
-            },
-            json!({
-                "diag": "pending_path_retries_exhausted", "level": "warn",
-                "profile": id(56), "prefix": id(57), "retries": 3, "errno": 24,
-            }),
-            "profile=4294967352  prefix=4294967353  retries=3  errno=24",
-        ),
-        (
             Diagnostic::PendingPathMaterialized {
                 profile: key(58),
                 anchor: key(59),
-                entry: DescentEntry::Park,
+                was: StateLabel::Parked,
                 witness: DescentWitness::Unobserved,
             },
             json!({
                 "diag": "pending_path_materialized", "level": "info",
-                "profile": id(58), "anchor": id(59), "entry": "park", "witness": "unobserved",
+                "profile": id(58), "anchor": id(59), "was": "parked", "witness": "unobserved",
             }),
-            "profile=4294967354  anchor=4294967355  entry=park  witness=unobserved",
-        ),
-        (
-            Diagnostic::PendingPathMaterialized {
-                profile: key(58),
-                anchor: key(59),
-                entry: DescentEntry::Attach,
-                witness: DescentWitness::Unobserved,
-            },
-            json!({
-                "diag": "pending_path_materialized", "level": "debug",
-                "profile": id(58), "anchor": id(59), "entry": "attach", "witness": "unobserved",
-            }),
-            "profile=4294967354  anchor=4294967355  entry=attach  witness=unobserved",
-        ),
-        (
-            Diagnostic::PendingPathMaterialized {
-                profile: key(58),
-                anchor: key(59),
-                entry: DescentEntry::Attach,
-                witness: DescentWitness::Appeared,
-            },
-            json!({
-                "diag": "pending_path_materialized", "level": "info",
-                "profile": id(58), "anchor": id(59), "entry": "attach", "witness": "appeared",
-            }),
-            "profile=4294967354  anchor=4294967355  entry=attach  witness=appeared",
+            "profile=4294967354  anchor=4294967355  was=parked  witness=unobserved",
         ),
         (
             Diagnostic::ReapPendingCancelled { profile: key(60) },

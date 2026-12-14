@@ -20,7 +20,7 @@ use std::time::Duration;
 /// harness and the read, kept before the detach: no name finds it after.
 fn detached_mid_read() -> (Harness, ProbeRequest) {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
+    harness.want(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
@@ -35,7 +35,7 @@ fn detached_mid_read() -> (Harness, ProbeRequest) {
 #[test]
 fn default_subtree_root_watches_each_file() {
     let mut harness = Harness::new(["/src/file.txt"]);
-    harness.attach(request("build", "/src", DEFAULT_EVENTS));
+    harness.want(request("build", "/src", DEFAULT_EVENTS));
     harness.read("build");
 
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/file.txt"]);
@@ -46,7 +46,7 @@ fn default_subtree_root_watches_each_file() {
 #[test]
 fn structure_only_subtree_watches_no_file() {
     let mut harness = Harness::new(["/src/file.txt"]);
-    harness.attach(request("ls-only", "/src", ClassSet::STRUCTURE));
+    harness.want(request("ls-only", "/src", ClassSet::STRUCTURE));
     harness.read("ls-only");
 
     assert_eq!(harness.watcher().held(), ["/", "/src"]);
@@ -57,11 +57,11 @@ fn structure_only_subtree_watches_no_file() {
 #[test]
 fn two_subs_different_masks_fork_separate_profiles() {
     let mut harness = Harness::new(["/build/"]);
-    harness.attach(request("make", "/build", ClassSet::CONTENT));
+    harness.want(request("make", "/build", ClassSet::CONTENT));
     assert_eq!(harness.watcher().watched("/build"), Some(ClassSet::CONTENT));
     let asked = harness.watcher().asks().len();
 
-    harness.attach(request("audit", "/build", ClassSet::METADATA));
+    harness.want(request("audit", "/build", ClassSet::METADATA));
 
     assert_ne!(harness.watch("make").profile(), harness.watch("audit").profile());
     assert_eq!(harness.watcher().asks()[asked..], ["/build"], "the widening's ask");
@@ -75,7 +75,7 @@ fn two_subs_different_masks_fork_separate_profiles() {
 fn chmod_only_drives_metadata_profile_not_content_profile() {
     let mut harness = Harness::new(["/build.log"]);
     for (name, events) in [("make", ClassSet::CONTENT), ("audit", ClassSet::METADATA)] {
-        harness.attach(request(name, "/build.log", events));
+        harness.want(request(name, "/build.log", events));
         harness.read(name);
     }
     let make = harness.watch("make").profile();
@@ -93,21 +93,19 @@ fn chmod_only_drives_metadata_profile_not_content_profile() {
     assert_eq!(harness.watch("audit").label(), StateLabel::Batching, "the metadata watch's burst");
 }
 
-/// A watch whose anchor is not there yet waits under the deepest directory of its path the disk
-/// holds, watching that directory for its listing alone, whatever its own mask, and moves down a
-/// directory as each appears.
+/// A watch whose anchor is not there yet waits in the deepest directory of its path the disk holds,
+/// watching that directory for its listing alone, whatever its own mask, and moves down a directory
+/// as each appears.
 #[test]
-fn descent_prefix_is_watched_for_structure_only() {
+fn a_waiting_watchs_prefix_is_watched_for_structure_only() {
     let mut harness = Harness::new([]);
-    harness.attach(request("watch", "/tmp/build/leaf", ClassSet::CONTENT));
+    harness.want(request("watch", "/tmp/build/leaf", ClassSet::CONTENT));
     let at_root = WatchState::Pending { awaits: "tmp".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), at_root);
     assert_eq!(harness.watcher().watched("/"), Some(ClassSet::STRUCTURE));
 
     harness.disk_mut().create("/tmp/");
     harness.inject("/", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.read("watch");
-    harness.read("watch");
 
     let at_tmp =
         WatchState::Pending { awaits: "build".into(), under: path("/tmp"), unwatchable: None };
@@ -118,12 +116,12 @@ fn descent_prefix_is_watched_for_structure_only() {
 
 /// An anchor's departure passes a mask that does not hear it: a `content` watch of a directory loses
 /// its anchor to its removal all the same. The anchor's watch is let go with each its view held,
-/// the view goes and the baseline stays, and the watch looks for its anchor under the parent, whose
+/// the view goes and the baseline stays, and the watch waits for its anchor in its directory, whose
 /// watch it keeps.
 #[test]
 fn anchor_departure_bypasses_filter_for_narrow_mask() {
     let mut harness = Harness::new(["/p/watched-dir/subdir/"]);
-    harness.attach(request("watch", "/p/watched-dir", ClassSet::CONTENT));
+    harness.want(request("watch", "/p/watched-dir", ClassSet::CONTENT));
     harness.read("watch");
     let found = harness.watch("watch").baseline().clone();
     assert_eq!(harness.watcher().held(), ["/p", "/p/watched-dir", "/p/watched-dir/subdir"]);
@@ -140,9 +138,9 @@ fn anchor_departure_bypasses_filter_for_narrow_mask() {
         removed.diagnostics,
     );
     let watch = harness.watch("watch");
-    let looking =
+    let waiting =
         WatchState::Pending { awaits: "watched-dir".into(), under: path("/p"), unwatchable: None };
-    assert_eq!(watch.state(harness.now()), looking);
+    assert_eq!(watch.state(harness.now()), waiting);
     assert!(watch.view().is_none(), "the view goes with the anchor");
     assert_eq!(watch.baseline(), &found, "the baseline stays across the loss");
     assert_eq!(harness.watcher().held(), ["/p"]);
@@ -157,7 +155,7 @@ fn two_profiles_on_a_shared_slot_each_hear_their_own_classes() {
         let mut harness = Harness::new(["/src/f"]);
         let names = ["content", "metadata"];
         for (name, events) in names.into_iter().zip([ClassSet::CONTENT, ClassSet::METADATA]) {
-            harness.attach(request(name, "/src", events));
+            harness.want(request(name, "/src", events));
             harness.read(name);
         }
         let out = harness.inject("/src/f", event);
@@ -184,7 +182,7 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
     for (name, anchor, events) in
         [("ls", "/src", ClassSet::STRUCTURE), ("file", "/src/f.txt", ClassSet::CONTENT)]
     {
-        harness.attach(request(name, anchor, events));
+        harness.want(request(name, anchor, events));
         harness.read(name);
     }
     let ls = harness.watch("ls").profile();
@@ -211,9 +209,9 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
 fn boundary_dir_structure_drops_for_outer_profile_via_inner_watch() {
     let mut harness = Harness::new(["/x/sub/"]);
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..request("outer", "/x", DEFAULT_EVENTS) });
+    harness.want(SubAttachRequest { scan: one_level, ..request("outer", "/x", DEFAULT_EVENTS) });
     harness.read("outer");
-    harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
+    harness.want(request("inner", "/x/sub", DEFAULT_EVENTS));
     harness.read("inner");
     let outer = harness.watch("outer").profile();
 
@@ -239,34 +237,26 @@ fn boundary_dir_structure_drops_for_outer_profile_via_inner_watch() {
 fn boundary_dir_holds_no_watch() {
     let mut harness = Harness::new(["/x/sub/", "/x/f"]);
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..request("w", "/x", DEFAULT_EVENTS) });
+    harness.want(SubAttachRequest { scan: one_level, ..request("w", "/x", DEFAULT_EVENTS) });
     harness.read("w");
 
     assert_eq!(harness.watcher().held(), ["/", "/x", "/x/f"]);
 }
 
 /// A Seed whose read finds its anchor gone loses it: the anchor's watch is let go, and the watch
-/// looks for its anchor under the parent, whose watch it keeps. An entry made there while a look is
-/// in flight is owed a look of its own after it, and the watch's detach then reaps it and lets the
-/// parent go.
+/// waits for its anchor in its directory, whose watch it keeps. Its detach while it waits reaps it
+/// at once and lets that directory go.
 #[test]
-fn seed_vanished_then_recovery_then_detach_lets_every_watch_go() {
+fn seed_vanished_then_detach_lets_every_watch_go() {
     let mut harness = Harness::new(["/p/a/"]);
-    harness.attach(request("watch", "/p/a", ClassSet::CONTENT));
+    harness.want(request("watch", "/p/a", ClassSet::CONTENT));
     harness.disk_mut().remove("/p/a");
 
     harness.read("watch");
 
-    let looking = WatchState::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
-    assert_eq!(harness.watch("watch").state(harness.now()), looking);
-    assert!(harness.watch("watch").is_probing(), "it looks under the parent at once");
+    let waiting = WatchState::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
+    assert_eq!(harness.watch("watch").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/p"]);
-
-    harness.disk_mut().create("/p/b");
-    harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.read("watch");
-    assert_eq!(harness.watch("watch").state(harness.now()), looking);
-    assert!(harness.watch("watch").is_probing(), "the entry's own look follows the one it missed");
     let profile = harness.watch("watch").profile();
     let detach = harness.unwant("watch");
 
@@ -280,7 +270,7 @@ fn seed_vanished_then_recovery_then_detach_lets_every_watch_go() {
 #[test]
 fn seed_failed_releases_anchor_watch() {
     let mut harness = Harness::new(["/p/a/"]);
-    harness.attach(request("watch", "/p/a", ClassSet::CONTENT));
+    harness.want(request("watch", "/p/a", ClassSet::CONTENT));
 
     harness.answer("watch", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
 
@@ -328,7 +318,7 @@ fn standard_failed_after_detach_reaps_and_lets_every_watch_go() {
 #[test]
 fn anchor_removed_after_detach_reaps_and_lets_every_watch_go() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
+    harness.want(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     let profile = harness.watch("build").profile();
     harness.disk_mut().write("/src/a", 1);
@@ -347,13 +337,13 @@ fn anchor_removed_after_detach_reaps_and_lets_every_watch_go() {
 
 /// Two watches on one anchor whose `max_settle` differs have a Profile each, both reading when the
 /// anchor's removal is heard: the first, detached while it rested, is reaped at it, and the second
-/// looks for its anchor under `/`. The anchor's watch is let go with each the views held, and `/`
+/// waits for its anchor under `/`. The anchor's watch is let go with each the views held, and `/`
 /// stays watched for the second.
 #[test]
 fn anchor_removed_reaps_the_detached_profile_and_the_other_descends() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
     for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src", ClassSet::CONTENT) });
+        harness.want(SubAttachRequest { max_settle, ..request(name, "/src", ClassSet::CONTENT) });
         harness.read(name);
     }
     let p = harness.watch("P").profile();
@@ -367,8 +357,8 @@ fn anchor_removed_reaps_the_detached_profile_and_the_other_descends() {
 
     let reaped = Diagnostic::ProfileReaped { profile: p, via: ReapTrigger::DeferredFromBurst };
     assert!(removed.diagnostics.contains(&reaped), "{:?}", removed.diagnostics);
-    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("Q").state(harness.now()), looking);
+    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("Q").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
@@ -377,7 +367,7 @@ fn anchor_removed_reaps_the_detached_profile_and_the_other_descends() {
 #[test]
 fn idle_detach_reaps_and_lets_every_watch_go() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a.rs"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
+    harness.want(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a.rs", "/src/subdir"]);
     let profile = harness.watch("build").profile();
@@ -390,12 +380,12 @@ fn idle_detach_reaps_and_lets_every_watch_go() {
 }
 
 /// The read after a run that finds its anchor gone loses it: each watch its view held is let go with
-/// the anchor's, and the watch looks for its anchor under `/`. A mask that hears no listing reads
+/// the anchor's, and the watch waits for its anchor under `/`. A mask that hears no listing reads
 /// the whole tree after every run, whatever the run left.
 #[test]
 fn rebase_vanished_lets_its_views_watches_go() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a.rs"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
+    harness.want(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
@@ -407,8 +397,8 @@ fn rebase_vanished_lets_its_views_watches_go() {
 
     harness.read("build");
 
-    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("build").state(harness.now()), looking);
+    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("build").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
@@ -420,7 +410,7 @@ fn rebase_vanished_lets_its_views_watches_go() {
 fn one_profiles_reap_leaves_the_other_its_watches() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
     for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src", ClassSet::CONTENT) });
+        harness.want(SubAttachRequest { max_settle, ..request(name, "/src", ClassSet::CONTENT) });
         harness.read(name);
     }
     harness.disk_mut().write("/src/a", 1);
@@ -440,8 +430,8 @@ fn one_profiles_reap_leaves_the_other_its_watches() {
     assert_eq!(harness.watcher().asks().len(), asked, "and asked for nothing again");
 
     harness.read("Q");
-    let looking = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("Q").state(harness.now()), looking);
+    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("Q").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
@@ -454,7 +444,7 @@ fn one_profiles_reap_leaves_the_other_its_watches() {
 fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
     for (name, events) in [("content", ClassSet::CONTENT), ("metadata", ClassSet::METADATA)] {
-        harness.attach(request(name, "/src", events));
+        harness.want(request(name, "/src", events));
         harness.read(name);
     }
     let metadata = harness.watch("metadata").profile();
@@ -488,7 +478,7 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
 #[test]
 fn a_watched_directorys_departure_is_read_at_its_listing() {
     let mut harness = Harness::new(["/w/d/"]);
-    harness.attach(request("w", "/w", DEFAULT_EVENTS));
+    harness.want(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     harness.disk_mut().remove("/w/d");
 
@@ -499,16 +489,20 @@ fn a_watched_directorys_departure_is_read_at_its_listing() {
 }
 
 /// A directory's departure, heard at its own watch, unbinds it before what waits there acts: the
-/// descent waiting at it climbs off and gives back its claim, asking no narrowed watch of a name
-/// that holds nothing, and the watch is let go with the last claim on it, the anchor's that left.
+/// watch waiting in it gives back its claim, asking no narrowed watch of a name that holds nothing,
+/// and the directory's watch is let go with the last claim on it, the anchor's that left.
 #[test]
 fn a_departed_directory_is_asked_for_no_narrowed_watch() {
     let mut harness = Harness::new(["/q/"]);
-    harness.attach(request("q", "/q", ClassSet::CONTENT));
+    harness.want(request("q", "/q", ClassSet::CONTENT));
     harness.read("q");
-    harness.attach(request("deep", "/q/r/s", NO_EVENTS));
+    harness.want(request("deep", "/q/r/s", NO_EVENTS));
     let widened = ClassSet::CONTENT | ClassSet::STRUCTURE;
-    assert_eq!(harness.watcher().watched("/q"), Some(widened), "the descent hears its listing");
+    assert_eq!(
+        harness.watcher().watched("/q"),
+        Some(widened),
+        "the waiting watch hears its listing"
+    );
     harness.disk_mut().remove("/q");
     let asked = harness.watcher().asks().len();
 

@@ -349,6 +349,15 @@ impl EntryStat {
             Self::Dir(metadata) => metadata.fs_id(),
         }
     }
+
+    /// The entry's kind: a file's or a directory's.
+    #[must_use]
+    pub const fn kind(self) -> ResourceKind {
+        match self {
+            Self::File { .. } => ResourceKind::File,
+            Self::Dir(_) => ResourceKind::Dir,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

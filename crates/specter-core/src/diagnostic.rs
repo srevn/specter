@@ -1,5 +1,6 @@
 //! Engine diagnostics: the lines a step says, each about the subject its fields name.
 
+use crate::account::StateLabel;
 use crate::effect::{EffectOutcome, Failures};
 use crate::ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
 use crate::prober::ProbeFailure;
@@ -17,17 +18,11 @@ use std::sync::Arc;
 pub enum ClaimKind {
     /// On its anchor.
     Anchor,
-    /// On its anchor's parent, which hears the anchor's name come and go.
-    WatchRootParent,
-    /// On the prefix its descent waits at.
-    DescentPrefix,
+    /// On the directory of its path it stands on, above its anchor.
+    Prefix,
 }
 
-crate::words!(ClaimKind {
-    Anchor: "anchor",
-    WatchRootParent: "watch_root_parent",
-    DescentPrefix: "descent_prefix"
-});
+crate::words!(ClaimKind { Anchor: "anchor", Prefix: "prefix" });
 
 /// Identifies the burst-lifecycle helper whose precondition failed.
 ///
@@ -81,7 +76,6 @@ crate::words!(BurstHelper {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ProfileStateDiscriminant {
     Idle,
-    Parked,
     Pending,
     ActivePreFire,
     ActivePostFire,
@@ -89,7 +83,6 @@ pub enum ProfileStateDiscriminant {
 
 crate::words!(ProfileStateDiscriminant {
     Idle: "idle",
-    Parked: "parked",
     Pending: "pending",
     ActivePreFire: "active_pre_fire",
     ActivePostFire: "active_post_fire"
@@ -135,34 +128,16 @@ pub enum ReapTrigger {
 
 crate::words!(ReapTrigger { Immediate: "immediate", DeferredFromBurst: "deferred_from_burst" });
 
-/// Why a descent began, as [`Diagnostic::PendingPathMaterialized`] says it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DescentEntry {
-    /// A watch attached through a path the tree does not hold.
-    Attach,
-    /// The anchor was seen to go.
-    Loss,
-    /// A parked watch tries its anchor again.
-    Park,
-}
-
-crate::words!(DescentEntry { Attach: "attach", Loss: "loss", Park: "park" });
-
-/// What a descent has observed of its anchor's appearance.
+/// What a watch without its anchor has seen of its path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DescentWitness {
-    /// No probe has seen the anchor's path incomplete: what a terminus finds may have been there
-    /// all along, so its Seed pins cold.
+    /// Never incomplete: an anchor it finds may have been there all along, so its Seed pins cold.
     Unobserved,
-    /// A probe saw the path incomplete, or the prefix's own departure did; one finding the awaited
-    /// segment present completes the witness.
-    Absent,
-    /// The anchor's appearance was observed — an absence, then a presence; or the loss that entered
-    /// the descent, which is the absence half itself. The terminus's Seed owes a fire.
+    /// Seen incomplete: an anchor it finds after that appeared, and its Seed is told so.
     Appeared,
 }
 
-crate::words!(DescentWitness { Unobserved: "unobserved", Absent: "absent", Appeared: "appeared" });
+crate::words!(DescentWitness { Unobserved: "unobserved", Appeared: "appeared" });
 
 /// How an operator's `absorb` window retires.
 ///
@@ -324,9 +299,9 @@ pub enum Diagnostic {
     /// An `EffectComplete` no run awaits for a Sub the registry no longer holds, and how its command
     /// ended.
     EffectCompleteForUnknownSub { sub: SubId, correlation: CorrelationId, outcome: EffectOutcome },
-    /// A burst's walk found nothing at the Profile's anchor, which is lost: the Profile descends to
-    /// find it again. A walk rooted below the anchor that finds its root gone narrates nothing: the
-    /// burst, or the one a rebase restarts, reads the listing that held it.
+    /// A burst's walk found nothing at the Profile's anchor, which is lost: the watch looks down
+    /// its path for it. A walk rooted below the anchor that finds its root gone narrates nothing:
+    /// the burst, or the one a rebase restarts, reads the listing that held it.
     ProbeVanished { profile: ProfileId },
     /// A read failed at the Profile's anchor, or for want of a resource; `failure` says which. A
     /// walk denied its root below the anchor is an unread directory instead
@@ -356,74 +331,41 @@ pub enum Diagnostic {
     /// `FsEvent` arrived for a Resource whose `watch_demand == 0` — race between `Unwatch` op and
     /// the Sensor's kqueue drain. True "stale FD" race; the engine cannot route this event anywhere.
     EventOnUnwatchedResource { resource: ResourceId },
-    /// `FsEvent` arrived for a Resource that is genuinely Watched (`watch_demand > 0`) but no Profile
-    /// (or descent, or recovery target) consumed it this step — typically a `WatchRootParent`
-    /// reporting a `structure` change for an entry the engine doesn't track: normal operation, not
-    /// a race or a bug.
+    /// `FsEvent` arrived for a Resource that is genuinely Watched (`watch_demand > 0`), which no
+    /// Profile covers and where it sent no waiting watch down its path — typically an entry made
+    /// beside a held anchor, heard by the watch's claim on its directory: normal operation, not a
+    /// race or a bug.
     EventNoConsumer { resource: ResourceId },
-    /// The sensor could not put `resource`'s watch on its name ([`crate::WatchOutcome::Failed`]):
-    /// the slot is unbound, and each claim on it but a descendant's purged, each narrated by a
-    /// [`Self::ProfileClaimPurged`]. A slot let go since its op was emitted is reported too, with
-    /// no state mutation. `failure` says what the install met.
+    /// The sensor could not put `resource`'s watch on its name, as `failure` says
+    /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a
+    /// slot it already rests on the refusal of says nothing.
     WatchOpRejected { resource: ResourceId, failure: WatchFailure },
     /// A watch bound at `resource` found the entry not as `profile`'s view holds it — moved since
     /// its read, another object under its name, or nothing there — and names it for the Profile's
     /// next read: a bind's finding, not an event.
     BoundNotAsRead { profile: ProfileId, resource: ResourceId },
-    /// Pending-path descent probe returned `Vanished` for `prefix` — the probed prefix is itself
-    /// gone — or the prefix's own departure, or a watch that found nothing there, said so before a
-    /// probe could. The usual consequence is a rewind: descent retreats to the next-existing ancestor
-    /// of `prefix` and re-probes (repeated occurrences while a path is torn down are normal, and
-    /// the FS-root bootstrap guarantees a rewind target for every non-root prefix). The one exception
-    /// is a vanished root prefix with no parent to descend from: the Profile parks instead, narrated
-    /// by a trailing [`Self::ProfileParked`] in the same step. So the operator-visible distinction
-    /// is in the stream — this variant alone is the self-healing rewind; this variant *followed by*
-    /// `ProfileParked` is the dead-ended abandon.
-    PendingPathProbeVanished { profile: ProfileId, prefix: ResourceId },
-    /// A pending-path descent's read of `prefix` failed, as `failure` says; the descent waits for
-    /// the next change at `prefix`.
-    PendingPathProbeFailed { profile: ProfileId, prefix: ResourceId, failure: ProbeFailure },
-    /// Pending-path descent probe observed a healthy `prefix` but the next awaited `segment` is not
-    /// present under it yet — the descent waits for the next event at the prefix. Emitted only for
-    /// *witnessed* descents (an observed anchor loss re-entering descent): there the wait is a
-    /// recovery in flight — typically a delete-then-write save whose create hasn't landed — and
-    /// silence would read as the recovery vanishing in a debug tail. Attach-time descents wait
-    /// silently; awaiting a path that doesn't exist yet is their steady state, and a per-probe
-    /// emission would be noise.
+    /// A watch without its anchor could not look at the next name of its path below `prefix`, as
+    /// `failure` says, and rests there: the [`Self::ProfileParked`] after it says what resumes it.
+    PendingPathLookFailed { profile: ProfileId, prefix: ResourceId, failure: ProbeFailure },
+    /// A watch without its anchor came to rest at `prefix`: `segment`, the next name of its path,
+    /// is not there, or holds what the path cannot run through.
     PendingPathAwaitingSegment { profile: ProfileId, prefix: ResourceId, segment: CompactString },
-    /// A pending-path descent found the anchor's name holding what no watch is put on, and waits at
-    /// `prefix` as for a segment not there yet: a regular file or a directory that takes the name
-    /// is the anchor's appearance. Narrated at every look that finds it, witnessed or not — the name
-    /// holds something, and a bare wait would read as a path not yet made.
+    /// A watch without its anchor came to rest at `prefix`: its anchor's own name, `segment`, holds
+    /// what no watch is put on, which `kind` names. A regular file or a directory that takes the
+    /// name is the anchor's appearance.
     PendingPathUnwatchable {
         profile: ProfileId,
         prefix: ResourceId,
         segment: CompactString,
         kind: UnwatchableKind,
     },
-    /// A pending-path descent gave up retrying a *signal-bearing* probe after its bounded retry
-    /// budget was spent. A signal-bearing probe (a prefix-event / overflow re-trigger or a
-    /// raced-signal repay) is the sole observer of a structural signal that won't re-arrive on its
-    /// own; a want of a resource ([`ProbeFailure::Pressure`]) at every retry means the awaited
-    /// segment's creation could not be observed. The descent stays Pending — *not* wedged forever —
-    /// and re-triggers on the next `structure` change at the prefix or sensor overflow, which earns
-    /// a fresh budget; but until one arrives nothing re-probes, so this is the loud terminal the
-    /// operator reads instead of inferring a wedge from one stale [`Self::PendingPathProbeFailed`].
-    /// `retries` is the budget spent; `errno` the last failure's, always a `Pressure`: a denied read
-    /// never retries.
-    PendingPathRetriesExhausted { profile: ProfileId, prefix: ResourceId, retries: u8, errno: i32 },
-    /// A pending-path descent reached its terminus: the awaited anchor is on disk, and the Profile
-    /// seeds at it. `anchor` is the now-live anchor slot, `entry` why the descent began, and
-    /// `witness` what it saw of the anchor's appearance — never [`DescentWitness::Absent`], which
-    /// the terminus's own finding completes.
-    ///
-    /// The one positive line of the descent lifecycle, every other Pending line a stall or a retreat.
-    /// A descent that saw its anchor appear owes a fire, a later [`Self::SubFired`]; any other pins
-    /// its baseline silently, so this is the only mark it leaves.
+    /// A watch that waited holds its anchor: `was` is the word it read while it waited, `pending`
+    /// or `parked`, and `witness` what it had seen of its path. A watch that found its anchor before
+    /// it came to rest says nothing: its [`Self::SubAttached`] or its [`Self::SubFired`] is its line.
     PendingPathMaterialized {
         profile: ProfileId,
         anchor: ResourceId,
-        entry: DescentEntry,
+        was: StateLabel,
         witness: DescentWitness,
     },
     /// A Profile whose last Sub detached mid-burst, its reap owed at the burst's end, took a new
@@ -433,28 +375,14 @@ pub enum Diagnostic {
     /// A Profile was reaped: it is gone, and every claim it held on a watch let go. `via` says when
     /// ([`ReapTrigger`]). Informational — not an error.
     ProfileReaped { profile: ProfileId, via: ReapTrigger },
-    /// A Profile parked — anchorless, awaiting recovery or operator action. Emitted once per
-    /// operational park entry (a path-fatal probe failure, a kernel watch rejection purge, a
-    /// descent-prefix purge / abandon, an observed loss with no recovery parent); a park that is
-    /// part of the Profile's own teardown in the same step is silent (the reap narrates instead).
-    ///
-    /// `recovery` is the anchor's parent, whose watch the Profile keeps, if any: `Some(parent)` means
-    /// the next `structure` change at `parent` (or at the anchor's own slot) re-enters recovery
-    /// descent automatically; `None` is a park with no such watch — recovery waits on a sensor
-    /// overflow, an operator re-attach, or detach.
+    /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
+    /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the
+    /// directory it stands on, where a change resumes it; with none, an overflow, a watch that joins
+    /// it or a reload does.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
-    /// A Profile's claim on `resource` was purged because the sensor could not put the watch on it
-    /// ([`Self::WatchOpRejected`] beside it, the slot unbound). One emission per affected (`profile`,
-    /// `claim`) pair — a single rejection at a multi-claim resource (anchor of P, watch-root-parent
-    /// of Q, descent prefix of R) emits three.
-    ///
-    /// - [`ClaimKind::Anchor`]: the Profile lost its anchor watch, and parks; the
-    ///   [`Self::ProfileParked`] beside it says what tries it again.
-    /// - [`ClaimKind::WatchRootParent`]: the Profile loses its parent-edge recovery channel. Anchor
-    ///   stays watched (different `resource`); without the parent-edge channel, rename/recreation
-    ///   cannot auto-recover — operator restart is required.
-    /// - [`ClaimKind::DescentPrefix`]: the descent's probe in flight is cancelled and the Profile
-    ///   parks, as at an anchor.
+    /// `profile`'s claim on `resource`, which `claim` names, went because the sensor refused the
+    /// slot's watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which
+    /// the watch then waits for, and the directory it stood on, which it then stands above.
     ProfileClaimPurged {
         profile: ProfileId,
         claim: ClaimKind,
@@ -580,8 +508,8 @@ pub enum Diagnostic {
     /// The Sub `template` minted at `path` was reaped: the pass's certified match set no longer holds
     /// its match. A match that appears again is minted afresh, under a new [`SubId`]; a *replaced*
     /// one never reaches here — its slot survives the replace, so the dedup finds the Sub still
-    /// attached and its own recovery descent fires. The Sub's [`Self::SubDetached`] follows, under
-    /// [`DetachReason::MatchVanished`].
+    /// attached, and its own watch finds the replacement. The Sub's [`Self::SubDetached`] follows,
+    /// under [`DetachReason::MatchVanished`].
     DiscoverySubReaped { template: SubId, sub: SubId, path: LossyPath },
     /// A discovery pass went on without the directory at `path`, which its walk had cause to read
     /// and could not: `template`'s matches there are unknown until the directory can be read, and
@@ -606,11 +534,9 @@ pub enum Diagnostic {
         observed: ProfileStateDiscriminant,
     },
     /// A probe response's payload shape contradicts the route the engine requested: a `Verifying` /
-    /// `Rebasing` (proof) probe received the structural `SegmentObserved`, or a `Descent` probe
-    /// received an `AnchorOk` / `SubtreeProven` proof. The engine recovers route-appropriately — a
-    /// burst parks what it owes a read and ends as a walk that read nothing does, keeping its anchor
-    /// and baseline (a walker defect is not an anchor-identity change); a descent abandons its
-    /// prefix, and a fresh descent recovers it.
+    /// `Rebasing` (proof) probe received the structural `SegmentObserved`. The burst parks what it
+    /// owes a read and ends as a walk that read nothing does, keeping its anchor and baseline (a
+    /// walker defect is not an anchor-identity change).
     ///
     /// Distinct from siblings on the same response path:
     /// - [`Self::StaleProbeResponse`] — a *correlation* drift; here the correlation matched (the
@@ -662,11 +588,9 @@ tags!(Diagnostic {
     EventNoConsumer: "event_no_consumer",
     WatchOpRejected: "watch_op_rejected",
     BoundNotAsRead: "bound_not_as_read",
-    PendingPathProbeVanished: "pending_path_probe_vanished",
-    PendingPathProbeFailed: "pending_path_probe_failed",
+    PendingPathLookFailed: "pending_path_look_failed",
     PendingPathAwaitingSegment: "pending_path_awaiting_segment",
     PendingPathUnwatchable: "pending_path_unwatchable",
-    PendingPathRetriesExhausted: "pending_path_retries_exhausted",
     PendingPathMaterialized: "pending_path_materialized",
     ReapPendingCancelled: "reap_pending_cancelled",
     ProfileReaped: "profile_reaped",

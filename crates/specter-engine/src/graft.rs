@@ -1,5 +1,5 @@
-//! A walk's answer committed to its Profile's view, and the claims of the entries under the walk's
-//! target brought to that view.
+//! A walk's answer committed to its Profile's view, the claims of the entries under the walk's target
+//! brought to that view, and a view let go whole with the claims under it.
 
 use crate::model::{Baseline, ContribKey, Profile, ProfileMap, Tree, TreeSnapshot};
 use crate::output::StepOutput;
@@ -81,7 +81,7 @@ pub(crate) fn ensure_descendant(
             );
         } else if tree.get(current).is_some_and(|r| r.kind().is_none()) {
             // Intermediate path component: default to Dir when first created (kind is Unknown /
-            // unprobed). Don't override an existing kind — a descent's advance stamps `Dir` already.
+            // unprobed). Don't override an existing kind.
             tree.set_kind(current, ResourceKind::Dir);
         }
     }
@@ -157,6 +157,23 @@ pub(crate) fn release_deleted(
             tree.try_reap(resource);
         }
     }
+}
+
+/// Take `id`'s view and give back every claim under it ([`release_deleted`], over all the view
+/// lists): the view's entries are those claims' membership, so the two go together, at the anchor's
+/// loss and at the Profile's reap. Nothing where the Profile holds no view, or a file's, which lists
+/// nothing below its anchor: a second call finds none.
+pub(crate) fn release_view(
+    id: ProfileId, tree: &mut Tree, profiles: &mut ProfileMap, out: &mut StepOutput,
+) {
+    let Some(profile) = profiles.get_mut(id) else {
+        return;
+    };
+    let anchor = profile.resource();
+    let Some(TreeSnapshot::Dir(listing)) = profile.take_view() else {
+        return;
+    };
+    release_deleted(&Diff::all_deleted(&listing), id, anchor, tree, out);
 }
 
 /// Ensure a slot under `base` for each entry `diff` created or renamed to, set its kind, and claim
@@ -286,8 +303,8 @@ mod tests {
     use smallvec::smallvec;
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
-        ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind,
-        EntryRef, FsIdentity, ProfileId, ResourceId, ResourceKind, SubtreeScan,
+        ChildEntry, ClassSet, DescentWitness, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot,
+        EntryKind, EntryRef, FsIdentity, ProfileId, ResourceId, ResourceKind, SubtreeScan,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
@@ -307,14 +324,10 @@ mod tests {
         let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
-        let profile = profiles.attach(
-            &mut tree,
-            Profile::new(
-                resource,
-                ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, events),
-                None,
-            ),
-        );
+        let identity = ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, events);
+        let mut profile = Profile::new(resource, identity, DescentWitness::Unobserved);
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
+        let profile = profiles.attach(&mut tree, profile);
         (tree, profiles, resource, profile)
     }
 
@@ -505,18 +518,11 @@ mod tests {
         let fs_root = tree.ensure_root();
         let resource = tree.ensure_child(fs_root, "root").expect("a live /");
         tree.set_kind(resource, ResourceKind::Dir);
-        let profile = profiles.attach(
-            &mut tree,
-            Profile::new(
-                resource,
-                ProfileIdentity::new(
-                    SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
-                    MAX_SETTLE,
-                    ClassSet::CONTENT,
-                ),
-                None,
-            ),
-        );
+        let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+        let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::CONTENT);
+        let mut profile = Profile::new(resource, identity, DescentWitness::Unobserved);
+        let _ = profile.materialize_anchor(ResourceKind::Dir);
+        let profile = profiles.attach(&mut tree, profile);
         let leaf = tree.ensure_child(resource, "current").expect("test live parent");
         tree.set_kind(leaf, ResourceKind::File);
         crate::watch::claim_watch(
@@ -742,14 +748,11 @@ mod tests {
         let fs_root = tree.ensure_root();
         let other = tree.ensure_child(fs_root, "other").expect("a live /");
         tree.set_kind(other, ResourceKind::Dir);
-        let content = profiles.attach(
-            &mut tree,
-            Profile::new(
-                other,
-                ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, ClassSet::CONTENT),
-                None,
-            ),
-        );
+        let identity =
+            ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, ClassSet::CONTENT);
+        let mut content = Profile::new(other, identity, DescentWitness::Unobserved);
+        let _ = content.materialize_anchor(ResourceKind::Dir);
+        let content = profiles.attach(&mut tree, content);
         let answer = || {
             dir_snapshot_nested_at(
                 100,

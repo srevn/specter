@@ -1,22 +1,21 @@
 //! What a step does with an event, an overflow, a walk's answer, a timer, a run's end or an `absorb`,
-//! at each Profile it reaches: through its burst, or to its anchor's loss and a park.
+//! at each Profile it reaches: through its burst, or to its anchor's loss.
 
 use crate::Engine;
 use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
-use crate::graft::{Commit, PriorView, claim_departed, graft};
+use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
-    ActiveBurst, AwaitVerdict, BurstFinish, Deadline, DescentRemaining, EntryNote, PathScope,
-    PathSet, PostFirePhase, PreFirePhase, Profile, ProfileState, QuiescenceVerdict, Reach,
-    TimerKind, TreeSnapshot, WindowReopening, quiescence_verdict, reopens,
+    ActiveBurst, AwaitVerdict, BurstFinish, ContribKey, Deadline, DescentFinding, EntryNote,
+    PathScope, PathSet, PostFirePhase, PreFirePhase, Profile, ProfileState, QuiescenceVerdict,
+    Reach, TimerKind, TreeSnapshot, WindowReopening, quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
-use crate::probe::{DescentOutcome, ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
-use crate::watch::reask_watch;
-use compact_str::CompactString;
+use crate::probe::{ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
+use crate::watch::{reask_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, Denial, DescentEntry, Diagnostic, EffectCompletion, EffectKey,
+    AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectKey,
     EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeResponse, ProfileId,
     ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, TimerId, WindowTrigger, diff_leaf,
 };
@@ -33,7 +32,7 @@ impl Engine {
     ///    `Unwatch` and the Sensor's drain).
     /// 2. The slot's carriers ([`Self::classify_event_carriers`]): a departure is the slot's object
     ///    leaving its name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]).
-    ///    Descent prefix and parent watches register STRUCTURE-only, so carrier dispatch is
+    ///    A watch's claim above its anchor registers STRUCTURE-only, so carrier dispatch is
     ///    unfiltered.
     /// 3. Per covering Profile:
     ///    - A departure at the anchor is the anchor's, whatever its mask ([`Self::depart_anchor`])
@@ -77,7 +76,7 @@ impl Engine {
                 classes
             }
             FsEvent::Gone(_) => {
-                self.depart(id, &carriers, now, out);
+                self.depart(id, &carriers, out);
                 departure_class(resource_kind)
             }
         };
@@ -90,10 +89,10 @@ impl Engine {
             id,
             &mut self.coverage_scratch,
         );
-        if covering.is_empty() && carriers.is_empty() {
-            // No consumer: covered by no Profile, no in-flight descent, no recovery kicked off. Emit
-            // `EventNoConsumer` (a benign "watched but no listener" signal — typically a
-            // `WatchRootParent` event for an entry we don't track) and drop. Distinct from
+        if covering.is_empty() && out.descents.is_empty() {
+            // No consumer: no Profile covers the slot, and the note sent no watch down its path — a
+            // claim that does nothing with a note is no consumer of it, as a held watch's on its
+            // directory is of an entry made beside its anchor. Distinct from
             // `EventOnUnwatchedResource` (the `watch_demand == 0` race earlier) so log levels can
             // diverge.
             out.diagnostics.push(Diagnostic::EventNoConsumer { resource: id });
@@ -154,78 +153,7 @@ impl Engine {
         }
     }
 
-    /// Re-enter recovery descent for a [`ProfileState::Parked`] Profile — the single park exit every
-    /// recovery trigger converges on: the recoveries of [`Self::classify_event_carriers`] (a
-    /// `structure` change at `watch_root_parent` or at the co-claimed anchor slot),
-    /// `on_sensor_overflow`'s Parked arm, and `join_profile`'s `Join::Parked` re-arm. **Every park
-    /// exit is a descent entry, never a Seed** — a parked anchor may be gone or refused, so its exit
-    /// probes for it first, and only the descent's terminus, finding it, runs the tail that
-    /// re-installs the claim, the anchor watch and the parent edge (`seed_at_anchor`).
-    ///
-    /// **The prefix is re-derived from the Profile, not the trigger.** `watch_root_parent` when
-    /// cached, else `tree.parent(anchor)` (the Tree chain is retained by the anchor back-ref, so
-    /// the parent resolves for every non-root anchor) — so a channel-bearing park, a channel-less
-    /// park reached by an anchor-slot event or an overflow, and a re-attach all enter the same
-    /// single-segment descent. Descent is self-correcting (a probe at a disk-absent prefix answers
-    /// `Vanished` → rewind toward `/`), so any Tree-derived entry is safe; a re-rejected prefix watch
-    /// re-purges to `Parked` — converges, no loop within a step. A root anchor with no parent stays
-    /// parked (degenerate — nothing to descend from).
-    ///
-    /// **Fallback, not the primary recovery route.** Every *observed* loss (anchor-terminal event,
-    /// probe `Vanished`, kind mismatch) re-enters descent inside the loss step itself via
-    /// [`Self::lose_anchor_to_descent`], so this arm never sees those Profiles — they are `Pending`
-    /// before any later trigger can arrive. What parks and needs this arm: the probe-`Failed { Denied
-    /// }` terminals, the watch-rejection purges, and an observed loss with no recovery parent.
-    ///
-    /// **Unwitnessed entry — the trigger does not latch the descent's appearance witness.** The
-    /// selecting event can be sibling churn entirely out of the Sub's scope (and an overflow / a
-    /// re-attach carries no observation at all); latching it would measure an anchor that never left
-    /// against absence. A genuine replacement is witnessed by the probes themselves: an entry probe
-    /// finding the anchor absent records the absence half, and the later probe that finds it
-    /// completes the appearance — descent-wide semantics, not a recovery special case. Either way
-    /// the return is measured against the baseline the loss left; an anchor never read before its
-    /// loss pins what it returns with, where the entry probe finds it already present.
-    ///
-    /// **Recovery overlap.** A channel-bearing park's parent already holds `+1 STRUCTURE` from
-    /// `Profile.watch_root_parent` (set at the original anchor materialization, never cleared on
-    /// anchor loss). The helper bumps another `+1` for the descent contribution; the refcount sums
-    /// to `+2`. The descent contribution drops at re-materialization while the `watch_root_parent`
-    /// contribution persists — see the rustdoc on `enter_descent` for the full lifecycle.
-    pub(crate) fn retry_anchor(&mut self, id: ProfileId, out: &mut StepOutput) {
-        let Some(profile) = self.profiles.get(id) else {
-            return;
-        };
-        let Some(parent) =
-            profile.watch_root_parent().or_else(|| self.tree.parent(profile.resource()))
-        else {
-            return;
-        };
-        self.enter_recovery_descent(id, parent, DescentEntry::Park, out);
-    }
-
-    /// Shared single-segment descent entry for anchor recovery: the anchor's segment becomes the
-    /// sole remaining component and `parent` the descent prefix. Both recovery producers funnel here
-    /// — the park exit ([`Self::retry_anchor`]: parent / anchor-slot event, overflow, re-attach —
-    /// unwitnessed) and the observed-loss wrapper ([`Self::lose_anchor_to_descent`], witnessed) —
-    /// differing only in their entry.
-    ///
-    /// The early returns are structural no-recovery cases, not races: a reaped Profile has nothing
-    /// to recover, and a live one's anchor, held by its back-reference, has a name. `/` has no parent
-    /// to descend from, so both callers stop before an anchor there.
-    fn enter_recovery_descent(
-        &mut self, profile: ProfileId, parent: ResourceId, entry: DescentEntry,
-        out: &mut StepOutput,
-    ) {
-        let Some(anchor) = self.profiles.get(profile).map(Profile::resource) else {
-            return;
-        };
-        let Some(anchor_name) = self.tree.name(anchor).map(CompactString::from) else {
-            return;
-        };
-        self.enter_descent(profile, parent, DescentRemaining::from(anchor_name), entry, out);
-    }
-
-    /// Dispatch a [`ProbeResponse`]. Every probe — `Pending` descent, `Active(PreFire(Verifying))`,
+    /// Dispatch a [`ProbeResponse`]. Every probe — `Active(PreFire(Verifying))`,
     /// `Active(PostFire(Rebasing))` — carries its correlation on a state-resident
     /// [`crate::model::ProbeSlot`]. One uniform sequence, no per-carrier branch:
     ///
@@ -243,17 +171,13 @@ impl Engine {
     /// correlation, one resolution ([`crate::probe::ProfileProbeRoute`] is [`Copy`]; the later disarm
     /// leaves the carrier variant intact). The old `Some(c)`/no-route regression case folds
     /// structurally into an absent gate (⇒ stale). Each route then *parses* the wire
-    /// [`ProbeOutcome`](specter_core::ProbeOutcome) into the typed engine-side outcome that route's
-    /// consumers accept — `ProofOutcome` for `Verifying` / `Rebasing`, `DescentOutcome` for `Descent`
-    /// — so an illegal `(route, outcome)` pairing is unrepresentable past the parse and never reaches
-    /// the certifier or the descent dispatcher. A payload shape the route cannot accept (a proof
-    /// route receiving the structural `SegmentObserved`, or a descent receiving an `AnchorOk` /
-    /// `SubtreeProven` proof) is a walker-contract violation: the parse fails and the arm routes to
-    /// the route-appropriate recovery, each emitting one honest `WalkerContractViolated` — the burst
-    /// recovery parks what the burst owes a read and ends it as a walk that read nothing does (its
-    /// anchor and baseline stay: a walker defect is not an anchor-identity change), the descent
-    /// recovery abandons the descent prefix. The match is total over `ProfileProbeRoute`'s three
-    /// variants.
+    /// [`ProbeOutcome`](specter_core::ProbeOutcome) into the typed engine-side outcome its consumers
+    /// accept, `ProofOutcome`, so an illegal `(route, outcome)` pairing is unrepresentable past the
+    /// parse and never reaches the certifier. A payload shape the route cannot accept (the structural
+    /// `SegmentObserved`) is a walker-contract violation: the parse fails and the arm emits one
+    /// honest `WalkerContractViolated`, parks what the burst owes a read and ends it as a walk that
+    /// read nothing does (its anchor and baseline stay: a walker defect is not an anchor-identity
+    /// change). The match is total over `ProfileProbeRoute`'s two variants.
     pub(crate) fn on_probe_response(
         &mut self, response: ProbeResponse, now: Instant, out: &mut StepOutput,
     ) {
@@ -302,12 +226,6 @@ impl Engine {
                     }
                 }
             }
-            ProfileProbeRoute::Descent => match DescentOutcome::try_from(response.outcome) {
-                Ok(descent) => self.dispatch_descent(profile, descent, now, out),
-                Err(WalkerContractViolation) => {
-                    self.dispatch_descent_violation(profile, out);
-                }
-            },
         }
     }
 
@@ -318,7 +236,7 @@ impl Engine {
     ///
     /// `debug_assert!` in dev/CI (a production walker never emits this shape), then in release emits
     /// [`Diagnostic::WalkerContractViolated`] and ends the burst as every walk that read nothing
-    /// does ([`Engine::abandon_burst`]). **Not** [`Self::lose_anchor`]: a walker defect is not an
+    /// does ([`Engine::abandon_burst`]). **Not** the anchor's loss: a walker defect is not an
     /// anchor-identity change, so the anchor watch, the view and the baseline stay. The probe slot
     /// was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
     fn dispatch_burst_violation(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
@@ -377,9 +295,8 @@ impl Engine {
             return CertifiedResponse::Degraded;
         };
 
-        // A kind swap is itself evidence the anchor was replaced, so the burst re-enters descent. A
-        // first classification (`prior_kind == None`) passes: the snapshot's variant is the kind
-        // its commit installs.
+        // A kind swap is itself evidence the anchor was replaced, so the anchor is lost, and the
+        // watch looks down its path for what holds its name.
         let response_kind = match &answer {
             TreeSnapshot::Dir(_) => ResourceKind::Dir,
             TreeSnapshot::File(_) => ResourceKind::File,
@@ -397,7 +314,7 @@ impl Engine {
                 prior_kind,
                 response_kind,
             });
-            self.lose_anchor_to_descent(profile, out);
+            self.lose_anchor(profile, out);
             return CertifiedResponse::Degraded;
         }
 
@@ -684,8 +601,8 @@ impl Engine {
                     None => self.restart_or_finish(id, now, out),
                 }
             }
-            // An Effect no run awaits: an earlier run's, its burst parked mid-run, the Profile
-            // perhaps having fired again since.
+            // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor ended
+            // mid-run, the Profile perhaps having fired again since.
             AwaitVerdict::Unawaited => self.narrate_unawaited(completion, out),
         }
     }
@@ -727,25 +644,15 @@ impl Engine {
     ///   it reads the whole subtree at once, over a walk in flight that may have read before the
     ///   loss, and its window and its deadline stand, so its settle is waited out whole.
     /// - **`Idle`** — [`Engine::start_seed_burst`], whose read at its birth is the whole subtree.
-    /// - **`Pending(_)`** — the anchor doesn't yet exist and the Profile holds no baseline to
-    ///   drift-test, so there is nothing to re-Seed; instead the descent re-probes via
-    ///   [`Engine::on_descent_event`]. A disarmed descent (awaiting an `IN_CREATE` for the next path
-    ///   component) that lost that event to the overflow window would otherwise wedge until some
-    ///   unrelated event at the prefix; the fresh probe reads the post-overflow tree directly. When
-    ///   a probe is already in flight, [`Engine::on_descent_event`] latches a re-probe-owed debt
-    ///   instead of dropping the overflow — the in-flight walk may predate the overflow window, so
-    ///   the response dispatch repays it with a probe that reads the post-overflow tree.
-    /// - **`Parked`** — one recovery-descent attempt via [`Engine::retry_anchor`] (channel-less parks
-    ///   included: the prefix re-derives from the Tree). Never a re-Seed — a park has no anchor to
-    ///   probe; the cold Seed the Idle arm runs would fabricate a baseline for a tree the Profile
-    ///   no longer observes, closing the recovery channel forever.
+    /// - **`Pending(_)`** — it holds no anchor to read: it looks down its path again in the step's
+    ///   round, once the asks above are answered, so a note the overflow lost of the directory it
+    ///   stands on cannot leave it waiting for a name that is there.
     ///
     /// One [`Diagnostic::SensorOverflow`] per call surfaces the event in operator logs — the bursts
     /// the reseed schedules carry no per-Profile annotation that they were triggered by overflow.
     pub(crate) fn on_sensor_overflow(&mut self, now: Instant, out: &mut StepOutput) {
-        // Taken from the Tree as the overflow found it, so a claim the reseed makes — a park's
-        // recovery descent — asks for itself alone. A slot the Tree holds unbound is not asked: a
-        // refused one waits for a claim to arrive, a departed one for the commit that still shows
+        // Taken from the Tree as the overflow found it. A slot the Tree holds unbound is not asked:
+        // a refused one waits for a claim to arrive, a departed one for the commit that still shows
         // its entry.
         let bound: Vec<ResourceId> = self.tree.bound().collect();
         // Each arm below moves its own Profile alone, so the Profiles are taken once, up front.
@@ -765,25 +672,7 @@ impl Engine {
                 ProfileState::Active(..) => self.reseed_burst(id, now, out),
                 ProfileState::Idle => self.start_seed_burst(id, None, now, out),
                 ProfileState::Pending(_) => {
-                    // No baseline to drift-test — re-probe the descent prefix instead, so an
-                    // IN_CREATE lost to the unreliable window can't wedge the descent (a disarmed
-                    // slot would otherwise wait forever for an event the kernel already dropped).
-                    // When a descent probe is already in flight, `on_descent_event` latches a
-                    // re-probe-owed debt rather than dropping the overflow: the in-flight walk may
-                    // predate the overflow window, so the response dispatch repays it with a probe
-                    // that reads the post-overflow tree. No per-Profile diagnostic — consistent with
-                    // the Idle/Active arms; the step's SensorOverflow diagnostic covers it.
-                    self.on_descent_event(id, out);
-                }
-                ProfileState::Parked => {
-                    // One recovery-descent attempt per overflow — including channel-less parks: the
-                    // purge's no-descend rationale is about *immediate* re-descent at purge time,
-                    // while an overflow is a later, externally-paced signal, so re-trying the prefix
-                    // watch the kernel may now accept is bounded by overflow rate, not a tight loop.
-                    // The entry derives the prefix from `watch_root_parent` or the Tree; a
-                    // re-rejected watch re-purges to Parked — converges. A root anchor with no parent
-                    // stays parked (degenerate).
-                    self.retry_anchor(id, out);
+                    out.descents.insert(id);
                 }
             }
         }
@@ -813,11 +702,10 @@ impl Engine {
                 DriveOutcome::Opened
             }
             ProfileState::Active(_, _) => self.note(id, note, origin, now, out),
-            // Pending and Parked Profiles never reach here — `covering_profiles` filters both at
-            // the source (a parked anchor's slot can stay kernel-watched through a co-claimer's FD,
-            // so the filter is load-bearing routing, not belt-and-braces; events at a parked anchor
-            // route to the recovery arm instead). Defensive no-ops.
-            ProfileState::Pending(_) | ProfileState::Parked => DriveOutcome::Dropped,
+            // A Profile that holds no anchor never reaches here from an event: `covering_profiles`
+            // filters it at the source. A mint's appearance does, and is dropped: the watch keeps
+            // what it has seen of its own path.
+            ProfileState::Pending(_) => DriveOutcome::Dropped,
         }
     }
 
@@ -855,79 +743,35 @@ impl Engine {
         }
     }
 
-    /// Finalize the loss of a Profile's anchor: cancel any in-flight probe, release the anchor's
-    /// `watch_demand` contribution, drop the view — the baseline stands, for the anchor's return to
-    /// be measured against — and finish the burst to Idle if Active. Returns whether the loss was
-    /// taken: the Profile is held, at rest, with no view. Not where it was declined (the `Pending`
-    /// / `Parked` exclusion below), nor where the finish honoured a deferred reap
-    /// ([`BurstFinish::Reap`]), which took the Profile.
+    /// Discard what `id` holds of its anchor — the one discard, under its two wrappers
+    /// ([`Self::lose_anchor`], [`Self::refuse_anchor`]): the read it has in flight is cancelled,
+    /// its view's claims and its claim on its anchor are let go, its burst ends, and the Profile
+    /// holds no anchor, having seen `witness` of its path and come to rest on nothing
+    /// ([`Profile::discard_anchor`]). The baseline stands, for the anchor's return to be measured
+    /// against, and so does its claim above its anchor: the watch stands where it stood.
     ///
-    /// **The single anchor-loss coordinator, reachable only through the two loss wrappers.** Every
-    /// loss route funnels here: an observed loss through [`Self::lose_anchor_to_descent`] (which
-    /// re-enters descent after this returns), a probe's failure and a refused anchor watch through
-    /// [`Self::lose_anchor_to_park`] (no descent — their failure modes would loop it; the park is
-    /// the honest terminal). The probe-dispatch callers reach this with their slot already disarmed
-    /// (`take_owner_probe` ran before dispatch), so the `cancel_owner_probe` below is a no-op there
-    /// — no wire Cancel; for the event/rejection routes it cancels a genuinely in-flight
-    /// Verifying/Rebasing probe.
+    /// Returns the anchor's slot where a Profile is left to find it again: not where it held none
+    /// to discard — a second loss said of one anchor in a step changes nothing — nor where the
+    /// burst's end honoured a deferred reap ([`BurstFinish::Reap`]), which took the Profile.
     ///
-    /// **`watch_root_parent` is intentionally preserved.** It is both the descent prefix the
-    /// observed-loss wrapper re-enters against immediately, and — for the parked terminals — the
-    /// channel through which a later `structure` change at the parent re-enters descent
-    /// (`retry_anchor`); releasing it here would close recovery in both shapes. The contribution is
-    /// released only when the Profile itself reaps (`reap_profile` →
-    /// `release_watch_root_parent_claim`). Sibling helpers — anchor, descendants, descent prefix —
-    /// *are* released here; the asymmetry is by design.
-    ///
-    /// **Ordering.** The anchor release runs BEFORE `finish_burst_to_idle`, so any deferred
-    /// `reap_profile` (`reap_pending`) sees an `AnchorClaim::None` and skips its redundant release
-    /// inside `reap_profile::release_anchor_claim`. Reverse-ordering would have
-    /// `finish_burst_to_idle` invoke `reap_profile`, which would release the anchor; the
-    /// post-`finish` release would then see an absent contribution and silently no-op — correct but
-    /// redundant. The "release-then-finish" ordering keeps the cleanup ordered.
-    ///
-    /// **Pending / Parked exclusion.** `ProfileState::Pending` is defensive on the `FsEvent` route
-    /// (`covering_profiles` filters Pending Profiles at the source) and vacuous on the probe-dispatch
-    /// routes (`profile_probe_gate` proves `Active(Verifying | Rebasing)`). `refuse` reaches this
-    /// through its wrapper after iterating the full registry, where the guard does load-bearing work:
-    /// a Pending Profile holds no anchor (it is still descending toward one) — anchor-loss
-    /// finalization does not apply to it, and its descent-prefix watch rejection is handled
-    /// separately as a descent-prefix claim purge. `Parked` joins the guard for idempotence: a second
-    /// loss signal against an already-parked Profile (e.g. a watch rejection racing a probe failure)
-    /// must not re-discard or double-narrate.
+    /// The claims go before the burst ends, so a reap that end runs finds nothing of the anchor to
+    /// let go. A walk's answer reaches this with its slot disarmed already, so the cancel sends
+    /// nothing there; an event's and a refusal's cancels a walk in flight.
     #[must_use]
-    fn lose_anchor(&mut self, id: ProfileId, out: &mut StepOutput) -> bool {
-        let Some(profile) = self.profiles.get(id) else {
-            return false;
-        };
-        if matches!(profile.state(), ProfileState::Pending(_) | ProfileState::Parked) {
-            return false;
-        }
-        // Capture `was_active` BEFORE discard_anchor_state. The helper does not mutate Profile.state
-        // (only `finish_burst_to_idle` does), so the read is order-insensitive; pinning it before
-        // the helper guards against any future helper change that touches state.
-        let was_active = matches!(profile.state(), ProfileState::Active(_, _));
-
-        // Idempotent: emits Cancel iff a probe is in flight (Active+Verifying ⇒ slot armed). For
-        // Active+Batching / Draining no probe is in flight and the helper is a no-op — structural
-        // equivalent of the prior `was_verifying` snapshot. Required by discard_anchor_state's
-        // cancel-first contract.
-        self.cancel_owner_probe(id, out);
-
-        // Discard runs BEFORE finish_burst_to_idle. The release-helpers inside emit
-        // `AnchorClaim::None` and clear `Profile.kind` before any deferred `reap_profile`
-        // (`reap_pending`) fires from `finish_burst_to_idle` — preserves the trichotomy invariant
-        // `!(Pending && Held)` across the eventual `retry_anchor` transition, and lets the next Seed
-        // burst route through the kind-agnostic Subtree probe rather than misroute against a
-        // recreated anchor of a different shape.
-        self.discard_anchor_state(id, out);
-
-        if was_active {
-            self.finish_burst_to_idle(id, out);
-        }
-        self.profiles
+    fn discard_anchor(
+        &mut self, id: ProfileId, witness: DescentWitness, out: &mut StepOutput,
+    ) -> Option<ResourceId> {
+        let anchor = self
+            .profiles
             .get(id)
-            .is_some_and(|p| matches!(p.state(), ProfileState::Idle) && !p.has_view())
+            .filter(|profile| profile.state().holds_anchor())
+            .map(Profile::resource)?;
+        self.cancel_owner_probe(id, out);
+        release_view(id, &mut self.tree, &mut self.profiles, out);
+        release_watch(&mut self.tree, anchor, ContribKey::Anchor(id), out);
+        self.finish_burst_to_idle(id, out);
+        self.profiles.get_mut(id)?.discard_anchor(witness);
+        Some(anchor)
     }
 
     /// `profile`'s anchor left its name — an event said so, or a bind found another object there,
@@ -936,7 +780,7 @@ impl Engine {
     /// ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path, a
     /// replaced anchor as any change the run made, whose commit asks for its watch again, and a gone
     /// one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
-    /// ([`Self::lose_anchor_to_descent`]).
+    /// ([`Self::lose_anchor`]).
     pub(crate) fn depart_anchor(
         &mut self, profile: ProfileId, out: &mut StepOutput,
     ) -> DriveOutcome {
@@ -948,87 +792,41 @@ impl Engine {
                 DriveOutcome::Absorbed
             }
             _ => {
-                self.lose_anchor_to_descent(profile, out);
+                self.lose_anchor(profile, out);
                 DriveOutcome::Dropped
             }
         }
     }
 
-    /// Observed-loss terminal: [`Self::lose_anchor`], then re-enter pending descent at the anchor's
-    /// recovery parent *inside the loss step itself* — witnessed, so what the anchor returns with
-    /// is measured against the baseline the loss left, or, where it was never read, against absence
-    /// ([`crate::model::Profile::note_appeared`]).
+    /// `profile`'s anchor was seen to go — its departure no run takes ([`Self::depart_anchor`]), a
+    /// walk that found nothing at it, a walk's answer of another kind: the discard
+    /// ([`Self::discard_anchor`]), its path seen incomplete, and the watch looks down its path in
+    /// this step's round ([`Self::descend`]).
     ///
-    /// "Anchor lost" and "anchor doesn't yet exist" are the same state: Resource identity is
-    /// `(parent, segment)` and survives delete-and-recreate, so an observed loss re-enters the same
-    /// descent a not-yet-existing attach runs, and operators see an honest `Pending`. Descending
-    /// immediately — rather than parking and betting on a *future* `watch_root_parent` event — is
-    /// what kills the two atomic-save races: the loss signal postdates the rename, so the descent
-    /// probe reads post-rename truth (a parent event that *preceded* the terminal can no longer
-    /// strand the Profile), and there is no anchorless window in which the next save's early
-    /// tmp-create event could re-capture the dying inode.
-    ///
-    /// An observed loss takes this wrapper: an anchor's departure no run takes
-    /// ([`Self::depart_anchor`]), a walk's answer of another kind, a walk that found nothing at the
-    /// anchor. A probe's failure and a refused anchor watch take the sibling wrapper
-    /// [`Self::lose_anchor_to_park`] — descending there would loop tightly (probe → fail; materialize
-    /// → watch → reject) against a condition the descent cannot fix.
-    pub(crate) fn lose_anchor_to_descent(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        if !self.lose_anchor(profile, out) {
-            return;
-        }
-        // The recovery channel, NOT `tree.parent(anchor)`: `None` only after a parent-watch rejection
-        // purge, where a descent would loop materialize → watch → reject. Park explicitly — the
-        // honest state label; recovery comes from the channel-less park's own doors (a sensor
-        // overflow re-deriving the parent from the Tree, an operator re-attach, detach).
-        match self.profiles.get(profile).and_then(Profile::watch_root_parent) {
-            Some(parent) => {
-                self.enter_recovery_descent(profile, parent, DescentEntry::Loss, out);
-            }
-            None => self.park_profile(profile, ParkNarration::Operational, out),
+    /// "Anchor lost" and "anchor not there yet" are one state: a slot's identity is `(parent,
+    /// segment)` and survives delete-and-recreate. The watch stands on its anchor's directory
+    /// already, so a name not there is believed on its first look, and a replacement on the disk is
+    /// found by it: a file saved by rename never reads `pending`, and no later save's first note
+    /// can meet a watch with no anchor. What the anchor returns with is measured against the baseline
+    /// the loss left, or, where it was never read, against absence ([`Profile::note_appeared`]).
+    pub(crate) fn lose_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        if self.discard_anchor(profile, DescentWitness::Appeared, out).is_some() {
+            out.descents.insert(profile);
         }
     }
 
-    /// Unhealable-loss terminal: [`Self::lose_anchor`], then park. The wrapper for the loss routes
-    /// where an immediate descent would tight-loop against a condition descent cannot fix — the
-    /// probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`EIO`: the anchor typically never
-    /// left disk, so probe → fail repeats) and `refuse`'s anchor purge (the kernel refused the watch,
-    /// so materialize → Watch → reject repeats).
+    /// `profile`'s anchor refused it — its watch, by the slot's answer ([`Self::refuse`]), or its
+    /// read, by a walk denied at it: the discard ([`Self::discard_anchor`]), nothing seen of its
+    /// path, of which a refusal says nothing, and the watch is stopped at its anchor as one refused
+    /// the directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
+    /// directory above, whose next change has it look again. It does not look now: the name holds
+    /// what the watch just held, and a look would find it, ask and be refused inside one step.
     ///
-    /// The park is the typed home of "anchorless, awaiting recovery or operator action": the Profile
-    /// leaves every burst-routing surface (`covering_profiles` filters `Parked`) and gains the
-    /// recovery doors — a `structure` change at `watch_root_parent` or at the co-claimed anchor slot,
-    /// a sensor overflow, an operator re-attach — each re-entering descent, never a Seed.
-    pub(crate) fn lose_anchor_to_park(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        if self.lose_anchor(profile, out) {
-            self.park_profile(profile, ParkNarration::Operational, out);
-        }
-    }
-
-    /// The single `Parked` writer — every park entry (the two loss wrappers' park arms and
-    /// [`Self::release_descent_prefix_claim`]'s descent teardown) routes the state write through
-    /// here. Writes the state (the dropped prior is `Idle` or a disarmed `Pending` descent —
-    /// `ProbeSlot`'s Drop tripwire enforces cancel-first at the discard itself), asserts the park's
-    /// anchor coherence (`Parked ⇒ Unclassified ∧ AnchorClaim::None`), and narrates.
-    ///
-    /// `narration` keeps the operator stream honest in both directions: every *operational* park
-    /// emits exactly one [`Diagnostic::ProfileParked`] (carrying the recovery channel, so a debug
-    /// tail shows whether auto-recovery is possible), while a park that is part of the Profile's
-    /// own teardown in the same step ([`Engine::reap_profile`]'s descent release) is silent — a
-    /// Profile detached in the same step must not log as parked.
-    pub(crate) fn park_profile(
-        &mut self, id: ProfileId, narration: ParkNarration, out: &mut StepOutput,
-    ) {
-        let Some(profile) = self.profiles.get_mut(id) else {
-            return;
-        };
-        profile.transition_state(ProfileState::Parked);
-        profile.debug_assert_anchor_coherent();
-        if matches!(narration, ParkNarration::Operational) {
-            out.diagnostics.push(Diagnostic::ProfileParked {
-                profile: id,
-                recovery: profile.watch_root_parent(),
-            });
+    /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
+    /// so nothing it rests on says the denial is the same.
+    pub(crate) fn refuse_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
+        if let Some(anchor) = self.discard_anchor(profile, DescentWitness::Unobserved, out) {
+            self.stop(profile, DescentFinding::Refused(anchor), out);
         }
     }
 
@@ -1121,13 +919,7 @@ impl Engine {
     /// (pre-fire, Vanished) — the walk found nothing at `target`, its root.
     ///
     /// At the anchor — every Seed's walk, and a Standard walk whose chains meet there — the anchor
-    /// is gone: [`Diagnostic::ProbeVanished`], then [`Self::lose_anchor_to_descent`], whose discard
-    /// releases the anchor's `watch_demand` contribution so the trichotomy invariant in
-    /// `reap_profile` — `!(Pending && AnchorClaim::Held)` — holds when the wrapper re-enters descent
-    /// within this same step. Recovery does not depend on the anchor's FD: the kqueue registration
-    /// auto-detached on the inode disappearing, and the wrapper's witnessed descent re-acquires it
-    /// at materialization (`dispatch_descent_ok`'s anchor arm re-bumps `anchor.watch_demand` with
-    /// the Profile's mask).
+    /// is gone: [`Diagnostic::ProbeVanished`], then its loss ([`Self::lose_anchor`]).
     ///
     /// Below it — a Standard walk roots at the deepest directory its chains reach — the root left
     /// its name while the anchor stands, as an `rm -rf` racing the walk does. That is a departure
@@ -1136,7 +928,7 @@ impl Engine {
     /// closing read at once where the deadline is reached ([`Self::rest_or_close`]) — and a root
     /// that goes on vanishing climbs to the anchor in at most its depth. No claim is released. The
     /// Profile's claim on the root holds its slot, so its path resolves; where it does not, the walk
-    /// degrades to the anchor's loss, whose descent ends.
+    /// degrades to the anchor's loss.
     fn dispatch_pre_fire_vanished(
         &mut self, profile: ProfileId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
@@ -1152,7 +944,7 @@ impl Engine {
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeVanished { profile });
-                self.lose_anchor_to_descent(profile, out);
+                self.lose_anchor(profile, out);
             }
         }
     }
@@ -1162,10 +954,8 @@ impl Engine {
     ///
     /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
     ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
-    ///   question: [`Diagnostic::ProbeFailed`], then [`Self::lose_anchor_to_park`], not the descend
-    ///   wrapper, since an anchor that still exists would probe and fail in a tight loop. The park's
-    ///   recovery ([`Self::retry_anchor`]) is the parent's (or a co-claimed anchor slot's) next
-    ///   event, an overflow, or a re-attach.
+    ///   question: [`Diagnostic::ProbeFailed`], then [`Self::refuse_anchor`], not its loss, since
+    ///   an anchor that is still there would be found, read and denied again inside one step.
     /// - [`ProbeFailure::Denied`] at a root below the anchor — a directory the walk had cause to
     ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
     ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_unread`]). It says
@@ -1194,7 +984,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
-                self.lose_anchor_to_park(profile, out);
+                self.refuse_anchor(profile, out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
@@ -1240,8 +1030,8 @@ impl Engine {
     /// [`Self::dispatch_pre_fire_vanished`].
     ///
     /// At the anchor — its departure while the command ran was the run's ([`Self::depart_anchor`])
-    /// — the anchor is lost now, through [`Self::lose_anchor_to_descent`], and its return is measured
-    /// against the baseline the run's end left.
+    /// — the anchor is lost now ([`Self::lose_anchor`]), and its return is measured against the
+    /// baseline the run's end left.
     ///
     /// Below it, the root left its name after the walk was sent: a removal while the command ran
     /// names the listing that held it, which the walk would have been rooted at or above. That is a
@@ -1263,7 +1053,7 @@ impl Engine {
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeVanished { profile });
-                self.lose_anchor_to_descent(profile, out);
+                self.lose_anchor(profile, out);
             }
         }
     }
@@ -1271,8 +1061,7 @@ impl Engine {
     /// (Rebase, Failed) — the post-fire mirror of [`Self::dispatch_pre_fire_failed`]:
     ///
     /// - [`ProbeFailure::Denied`] at the anchor: [`Diagnostic::ProbeFailed`], then
-    ///   [`Self::lose_anchor_to_park`] (no descent — the tight-loop rationale on
-    ///   `dispatch_pre_fire_failed`).
+    ///   [`Self::refuse_anchor`], as on [`Self::dispatch_pre_fire_failed`].
     /// - [`ProbeFailure::Denied`] at a root below the anchor, whose own `lstat` a directory above
     ///   it refused: the answer an unread walk rooted there gives, taken as that answer is
     ///   ([`Self::dispatch_rebase_unread`], naming the root).
@@ -1293,7 +1082,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
-                self.lose_anchor_to_park(profile, out);
+                self.refuse_anchor(profile, out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
@@ -1360,21 +1149,6 @@ pub(crate) enum DriveOutcome {
     Dropped,
 }
 
-/// Whether a park entry narrates. Threaded into [`Engine::park_profile`] (and through
-/// [`Engine::release_descent_prefix_claim`], whose teardown caller must stay silent):
-///
-/// - [`Self::Operational`] — the park is the step's outcome; emit [`Diagnostic::ProfileParked`].
-///   The loss wrappers' park arms, the watch-rejection descent purge, the root-vanish abandon, and
-///   the walker-contract descent abandon all narrate.
-/// - [`Self::Teardown`] — the park is an internal stop on the way to reap within the same step
-///   ([`Engine::reap_profile`]'s descent release); the reap narrates instead, so a parked line for
-///   a Profile that no longer exists would only mislead.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum ParkNarration {
-    Operational,
-    Teardown,
-}
-
 /// Certified outcome of a Verifying / Rebase probe response — the shared result of
 /// [`Engine::certify_probe_response`], routed differently by the two callers.
 ///
@@ -1391,9 +1165,9 @@ pub(crate) enum ParkNarration {
 ///   to its own per-route cleanup.
 /// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Three
 ///   producers, each a contract-violation degrade: a kind mismatch (the certifier emitted
-///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through [`Engine::lose_anchor`]); a
-///   commit that could not reach the walk's root (the burst parked what it owed a read and ended);
-///   or an absent Profile at the floor (a gate breach — nothing to tear down).
+///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through the anchor's loss); a commit
+///   that could not reach the walk's root (the burst parked what it owed a read and ended); or an
+///   absent Profile at the floor (a gate breach — nothing to tear down).
 ///
 /// **Reachability.** Every `Degraded` producer is a contract-violation degrade, and all are
 /// unreachable on a correct sensor: the payload-shape violation (a proof route receiving
@@ -1425,14 +1199,14 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{AnchorClaim, Baseline, BurstFinish, PathScope, ProfileState, TreeSnapshot};
+    use crate::model::{Baseline, BurstFinish, PathScope, ProfileState, Resource, TreeSnapshot};
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
         DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, asks,
         first_probe_correlation, probe_requests, probes, seed_to_idle,
     };
-    use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven};
+    use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectKey,
         EffectOutcome, EntryKind, FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse,
@@ -1443,13 +1217,13 @@ mod tests {
 
     /// `test-sub` on `/`, hearing both classes of its tree's proof, its Seed's read in flight: the
     /// engine handed over for the pure step, the watch's Profile and number, its anchor's slot, and
-    /// the instant it attached at. No directory holds `/`, so its loss parks it with no parent to
-    /// look for it under, and no read has kinded its slot yet.
+    /// the instant it attached at. The pure step takes no look, so a loss of `/` leaves the watch
+    /// without its anchor for the rest of the test.
     fn engine_with_root_sub()
     -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
         let mut harness = Harness::new([]);
         let request = anchor_request("test-sub", "/");
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
         let watch = harness.watch("test-sub");
         let (profile, sub, now) = (watch.profile(), watch.id(), harness.now());
         let engine = harness.into_engine();
@@ -1462,7 +1236,7 @@ mod tests {
     fn seeding() -> Harness {
         let mut harness = Harness::new(["/anchor/a"]);
         let request = anchor_request("test-sub", "/anchor");
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
         harness
     }
 
@@ -1487,76 +1261,14 @@ mod tests {
         harness
     }
 
-    // ---- a first answer kinds the anchor ----
-
-    /// A first answer kinds an anchor no read has kinded by the shape it takes: a listing is a
-    /// directory's.
-    #[test]
-    fn dispatch_pre_fire_classifies_kind_on_first_seed_subtree() {
-        let (mut engine, profile, _sub, _root, now) = engine_with_root_sub();
-        assert_eq!(
-            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
-            None,
-            "unprobed anchor → Profile.kind starts as None",
-        );
-
-        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-        assert_eq!(
-            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
-            Some(ResourceKind::Dir),
-            "SubtreeProven on a kind-None Profile classifies as Dir at dispatch_pre_fire",
-        );
-    }
-
-    /// A first answer kinds an anchor no read has kinded by the shape it takes: a stat is a file's,
-    /// whatever read it answers. No walker answers a walk with one, so the answer is forged.
-    #[test]
-    fn dispatch_pre_fire_classifies_kind_on_first_seed_anchor() {
-        let (mut engine, profile, _sub, _root, now) = engine_with_root_sub();
-        assert_eq!(
-            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
-            None,
-            "unprobed anchor → Profile.kind starts as None",
-        );
-
-        let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
-        assert_eq!(
-            engine.profiles.get(profile).and_then(crate::model::Profile::kind),
-            Some(ResourceKind::File),
-            "AnchorOk on a kind-None Profile classifies as File at dispatch_pre_fire",
-        );
-    }
-
     // ---- an answer no walker gives its read ----
 
-    /// A descent's look reads a prefix's entry, never an anchor's stat: answered with one, the
-    /// descent meets the walker's breach, loud in a debug build, and in a release one abandons its
-    /// prefix ([`Engine::dispatch_descent_violation`]).
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "walker contract violated")]
-    fn dispatch_descent_with_anchor_outcome_is_walker_contract_violation() {
-        let mut harness = Harness::new([]);
-        harness.want(anchor_request("guard", "/foo/bar"));
-        let (profile, now) = (harness.watch("guard").profile(), harness.now());
-        let mut engine = harness.into_engine();
-        assert!(
-            matches!(
-                engine.profiles.get(profile).map(crate::model::Profile::state),
-                Some(ProfileState::Pending(_)),
-            ),
-            "path-based attach against an absent leaf goes Pending",
-        );
-
-        let _ = answer_probe(&mut engine, profile, anchor_ok(file_leaf(EntryKind::File, 1)), now);
-    }
-
     /// Walker contract: a Verifying / Rebasing probe response carries a quiescence observation
-    /// (`AnchorOk` / `SubtreeProven` / `Vanished` / `Failed`). A `SegmentObserved` outcome — the
-    /// descent-route shape, which no production walker answers a `Subtree` read with — is rejected
-    /// at the demux seam: loud in a debug build, and in a release one the burst ends as a walk that
-    /// read nothing does. Here a rebase told a change while it read: what its burst owes a read is
-    /// parked, and the burst it restarts owes it, told what was said.
+    /// (`AnchorOk` / `SubtreeProven` / `Vanished` / `Failed`). A `SegmentObserved` outcome, which
+    /// no production walker answers a `Subtree` read with, is rejected at the demux seam: loud in a
+    /// debug build, and in a release one the burst ends as a walk that read nothing does. Here a
+    /// rebase told a change while it read: what its burst owes a read is parked, and the burst it
+    /// restarts owes it, told what was said.
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "walker contract violated"))]
     fn a_walk_answered_out_of_contract_is_loud_in_debug_and_parks_what_its_burst_owes() {
@@ -1593,7 +1305,7 @@ mod tests {
     fn kind_mismatched_response_routes_through_lose_anchor_debug() {
         let mut harness = Harness::new(["/anchor"]);
         let request = anchor_request("test-sub", "/anchor");
-        harness.attach(SubAttachRequest { events: ClassSet::METADATA, ..request });
+        harness.want(SubAttachRequest { events: ClassSet::METADATA, ..request });
         harness.read("test-sub");
         // A chmod opens a burst, whose closing read stats the file.
         harness.inject("/anchor", FsEvent::Changed(ClassSet::METADATA));
@@ -1613,16 +1325,17 @@ mod tests {
     // (state, phase) mismatch cannot be reached without forging an invalid state. `ProbeSlot`'s own
     // tests are in `model/probe.rs`.
 
-    // ---- the root's loss parks it, with no parent to look for it under ----
+    // ---- an anchor's loss, as the pure step leaves it ----
 
+    /// A Seed's walk that finds nothing at the anchor is its loss: the watch holds no anchor, and
+    /// is sent down its path.
     #[test]
-    fn probe_response_seed_vanished_parks_and_diagnoses() {
+    fn a_seeds_walk_that_finds_nothing_at_the_anchor_is_its_loss() {
         let (mut engine, profile, _sub, _resource, now) = engine_with_root_sub();
-        // Answer the Seed's read at its birth Vanished — a terminal outcome regardless of verdict.
         let out = answer_probe(&mut engine, profile, ProbeOutcome::Vanished, now + SETTLE);
         let live = engine.profiles.get(profile).unwrap();
-        // Root anchor — no recovery parent, so the observed-loss wrapper's fallback parks.
-        assert!(matches!(live.state(), ProfileState::Parked));
+        assert!(!live.state().holds_anchor());
+        assert!(out.descents.contains(&profile), "it looks down its path in the step's round");
         assert_eq!(live.baseline(), &Baseline::Unset, "no read set one");
         assert!(live.view().is_none());
         let has_diagnostic =
@@ -1631,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn fs_event_removed_at_anchor_active_terminates() {
+    fn fs_event_removed_at_anchor_active_ends_its_burst() {
         let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
         let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         // Drive a Standard burst: a listing's change, all a directory raises.
@@ -1643,14 +1356,13 @@ mod tests {
             engine.profiles.get(profile).unwrap().state(),
             ProfileState::Active(_, _)
         ));
-        // Now Removed at anchor → terminate.
+        // Now Removed at anchor → its loss.
         let out = engine.dispatch(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
             now,
         );
         let live = engine.profiles.get(profile).unwrap();
-        // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
-        assert!(matches!(live.state(), ProfileState::Parked));
+        assert!(matches!(live.state(), ProfileState::Pending(_)), "{:?}", live.state());
         assert_eq!(
             live.baseline(),
             &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
@@ -1662,18 +1374,15 @@ mod tests {
         assert!(asks(&engine.tree, &out).contains(&(root, None)), "{:?}", out.asks);
     }
 
+    /// A departure (Removed/Renamed/Revoked) at the anchor of a Profile at rest is its loss: its
+    /// claim on the anchor is let go, so that a later reap releases nothing twice, and its view
+    /// dropped — it refers to a now-vanished slot — while the baseline stays, for the anchor's return
+    /// to be measured against.
     #[test]
     fn fs_event_removed_at_anchor_idle_releases_watch_and_keeps_baseline() {
-        // A departure (Removed/Renamed/Revoked) on an idle-but-anchored profile transitions
-        // idempotently. We additionally release the watch contribution, clearing the claim so that
-        // a later reap releases nothing twice, and drop the view — it refers to a now-vanished slot
-        // — while the baseline stays, for the anchor's return to be measured against. This root
-        // anchor has no recovery parent, so the loss wrapper's fallback parks the Profile; the
-        // `Parked` state is what the slot's recoveries select on later activity there.
         let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
         let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
-        assert_eq!(engine.profiles.get(profile).unwrap().anchor_claim(), AnchorClaim::Held);
         assert!(engine.profiles.get(profile).unwrap().view().is_some());
 
         let _ = engine.dispatch(
@@ -1681,12 +1390,9 @@ mod tests {
             now,
         );
 
-        // Root anchor — no recovery parent, so the loss wrapper's fallback parks.
-        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Parked));
-        // watch_demand and the claim released; the view dropped, the baseline kept.
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 0);
         let live = engine.profiles.get(profile).unwrap();
-        assert_eq!(live.anchor_claim(), AnchorClaim::None);
+        assert!(!live.state().holds_anchor());
         assert_eq!(
             live.baseline(),
             &Baseline::Snapshot(TreeSnapshot::Dir(dir_snapshot(&[]))),
@@ -1698,12 +1404,12 @@ mod tests {
     // ---- a note at a slot no watch holds ----
 
     /// A note at a slot no watch holds — one the kernel queued before the slot's watch was let go —
-    /// is said unwatched and moves nothing: here at a parked anchor, which a note there would
-    /// otherwise send looking for itself.
+    /// is said unwatched and moves nothing: here at the anchor of a watch its read was denied, which
+    /// a note there would otherwise send down its path.
     #[test]
     fn fs_event_for_unwatched_resource_emits_diagnostic() {
         let mut harness = Harness::new(["/p/w/"]);
-        harness.attach(anchor_request("w", "/p/w"));
+        harness.want(anchor_request("w", "/p/w"));
         harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
         let profile = harness.watch("w").profile();
         let anchor = harness.engine().profiles.get(profile).expect("parked").resource();
@@ -1784,7 +1490,7 @@ mod tests {
             let request = anchor_request(name, "/anchor");
             let settle = Duration::from_millis(millis);
             let parameters = SubParameters { settle, ..request.parameters };
-            harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
+            harness.want(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
         }
         let profile = harness.watch("fast").profile();
         let resource = harness.engine().profiles.get(profile).expect("attached").resource();
@@ -1825,14 +1531,13 @@ mod tests {
         assert_eq!(effect.sort_key(), (effect.sub, anchor));
     }
 
-    // ---------- Anchor-loss kind-cache invalidation ----------
+    // ---------- An anchor's loss, at each origin ----------
     //
-    // Per-origin assertions that every anchor-loss dispatch path through
-    // `Engine::discard_anchor_state` clears the cached `Profile.kind`. The helper unit tests in
-    // `claims.rs` pin the contract in isolation; these tests pin the integration at every dispatch
-    // origin — a Seed's walk and a Standard one through each pre-fire helper
+    // Per-origin assertions that every dispatch path that says an anchor lost or refused reaches
+    // `Engine::discard_anchor`, read by the kind the Profile holds of its anchor going with it — a
+    // Seed's walk and a Standard one through each pre-fire helper
     // (`dispatch_pre_fire_{vanished,failed}`), both rebase routes
-    // (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the kind-clear cannot
+    // (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the discard cannot
     // regress at any one of them without a test failure.
 
     /// The kind `test-sub`'s Profile holds of its anchor.
@@ -1902,12 +1607,10 @@ mod tests {
         assert_eq!(kind(&harness), None, "anchor terminal event must clear the cached anchor kind");
     }
 
-    /// Pin `lose_anchor`'s ordering invariant: `was_active` is captured BEFORE `discard_anchor_state`
-    /// runs. Exercises the Active-burst path and asserts the burst is finished to Idle (i.e. the
-    /// `was_active = true` branch ran). A future helper change that flips `state` mid-helper would
-    /// otherwise silently break the burst-end pathway.
+    /// An anchor lost mid-burst ends the burst: the Profile holds no anchor and no claim on it, and
+    /// is sent down its path. A second loss said of it changes nothing: it holds none to discard.
     #[test]
-    fn lose_anchor_was_active_pre_helper_ordering() {
+    fn an_anchor_lost_mid_burst_ends_its_burst() {
         let mut harness = seeding();
         harness.read("test-sub");
         // Re-enter Active: a write heard at `a` opens a Standard burst, resting for its read.
@@ -1921,20 +1624,17 @@ mod tests {
         );
 
         let mut out = StepOutput::default();
-        assert!(engine.lose_anchor(profile, &mut out), "the loss is taken");
+        engine.lose_anchor(profile, &mut out);
 
         let live = engine.profiles.get(profile).expect("Profile lives");
-        assert!(
-            matches!(live.state(), ProfileState::Idle),
-            "was_active=true ⇒ finish_burst_to_idle ran ⇒ state is Idle; got {:?}",
-            live.state(),
-        );
-        assert!(live.kind().is_none(), "kind cleared by discard_anchor_state");
-        assert_eq!(
-            live.anchor_claim(),
-            AnchorClaim::None,
-            "anchor claim released by discard_anchor_state",
-        );
+        assert!(matches!(live.state(), ProfileState::Pending(_)), "{:?}", live.state());
+        assert!(live.kind().is_none(), "its kind goes with its anchor");
+        assert_eq!(engine.tree.get(live.resource()).map(Resource::watch_demand), Some(0));
+        assert!(out.descents.contains(&profile));
+
+        let mut again = StepOutput::default();
+        engine.lose_anchor(profile, &mut again);
+        assert!(again.descents.is_empty() && again.asks.is_empty(), "nothing sent or asked");
     }
 
     // ---- a chain Profile's window ----
@@ -1946,7 +1646,7 @@ mod tests {
     #[test]
     fn absorb_window_is_inert_for_discovery() {
         let mut harness = Harness::new(["/data/"]);
-        harness.attach(crate::testkit::discovery_request("disc", "/data/*"));
+        harness.want(crate::testkit::discovery_request("disc", "/data/*"));
         harness.read("disc");
         let (sub, profile, t1) =
             (harness.watch("disc").id(), harness.watch("disc").profile(), harness.now());
@@ -2115,10 +1815,8 @@ mod tests {
             outs
         }
 
-        /// [`engine_with_root_sub`], and what its attach left to answer: its Seed's read. A loss of
-        /// `/` parks it, with no parent to look under, so every read the actions answer is a walk
-        /// of the subtree, which a listing answers as a walker does; a descent's look answered so
-        /// is the walker's breach, loud in a debug build.
+        /// [`engine_with_root_sub`], and what its attach left to answer: its Seed's read. Every read
+        /// the actions answer is a walk of the subtree, which a listing answers as a walker does.
         fn fresh_engine_with_sub() -> (Engine, specter_core::SubId, ResourceId, Instant, Last) {
             let (engine, profile, sub, resource, now) = engine_with_root_sub();
             let probe = engine.probe_correlation(profile);

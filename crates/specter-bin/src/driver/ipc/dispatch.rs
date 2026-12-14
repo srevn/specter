@@ -384,9 +384,10 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    step 2, so the operator's "no longer disabled" is honoured whether or not the file lets
     ///    the watch attach.
     /// 2. **Step the watches wanted**, which hold the name again: the watch attaches, and what comes
-    ///    of it (a pending descent) is said on the stream ([`super::Hub::dispatch_to_subscribers`]),
-    ///    not in the ack. Where the file holds the block off (`enabled = false`), the set is as it
-    ///    was: nothing is stepped, and [`WireErrorCode::TomlDisabled`] says why.
+    ///    of it (a watch waiting for its path) is said on the stream
+    ///    ([`super::Hub::dispatch_to_subscribers`]), not in the ack. Where the file holds the block
+    ///    off (`enabled = false`), the set is as it was: nothing is stepped, and
+    ///    [`WireErrorCode::TomlDisabled`] says why.
     ///
     /// The reply is acked after the work, as [`Self::on_disable`]'s is.
     fn on_enable(&mut self, token: Token, name: &str, now: Instant) {

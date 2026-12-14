@@ -5,7 +5,6 @@
 
 mod account;
 mod burst;
-mod claims;
 mod counter;
 mod coverage;
 mod descent;

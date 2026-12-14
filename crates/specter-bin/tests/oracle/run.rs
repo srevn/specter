@@ -15,7 +15,7 @@ fn a_change_while_the_command_runs() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
             8006 idle
             end: idle; view = disk; reference = disk
@@ -32,7 +32,7 @@ fn the_command_writes_its_own_tree() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1} diff c:[trig]
             2306 idle
             end: idle; view = disk; reference = disk
@@ -69,8 +69,8 @@ fn saved_under_two_watches(after: u64) -> Scenario {
 fn a_command_saving_its_file_under_two_watches_of_one_mask() {
     saved_under_two_watches(100).run().pins(
         "
-        4 w idle
-        4 w2 idle
+        2 w idle
+        2 w2 idle
         2002 w #1 held {f=11} diff m:[f]
         2002 w2 #1 held {f=11} diff m:[f]
         2304 w2 idle
@@ -86,8 +86,8 @@ fn a_command_saving_its_file_under_two_watches_of_one_mask() {
 fn a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
     saved_under_two_watches(1999).run().pins(
         "
-        4 w idle
-        4 w2 idle
+        2 w idle
+        2 w2 idle
         2002 w #1 held {f=11} diff m:[f]
         2002 w2 #1 held {f=11} diff m:[f]
         2302 w2 idle
@@ -113,8 +113,8 @@ fn a_command_saving_a_file_an_inner_watch_holds() {
         .at(1000, Op::append("w/in/f", 1));
     on_each_run(watches, 100, &saved("w/in/f")).run().pins(
         "
-        4 w idle
-        6 in idle
+        2 in idle
+        2 w idle
         2002 in #1 held {f=11} diff m:[f]
         2302 in idle
         2305 w #1 held {in/{f=11}} diff m:[in/f]
@@ -137,7 +137,7 @@ fn a_command_making_its_anchor_again_on_each_run() {
         .until(15_000);
     on_each_run(triggered, 500, &replacing("w", &["out"])).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {trig=1} diff c:[trig]
         4006 idle
         11004 #2 held {late=1 out=1} diff c:[late]
@@ -158,7 +158,7 @@ fn a_command_saving_the_file_it_watches() {
         .until(15_000);
     on_each_run(watched, 100, &saved("f")).run().pins(
         "
-        4 idle
+        2 idle
         2002 #1 held file=11 diff m:[.]
         4004 idle
         11002 #2 held file=6 diff m:[.]
@@ -183,7 +183,7 @@ fn a_command_appending_to_a_file_whose_watch_was_refused_in_a_subdirectory() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {sub/{wo.log=1} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -201,7 +201,7 @@ fn a_command_appending_to_a_file_whose_watch_was_refused_at_the_top_level() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {trig=1 wo.log=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -222,7 +222,7 @@ fn a_command_making_a_file_whose_watch_is_refused() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1} diff c:[trig]
             4006 idle
             end: idle; disk {ro=3 trig=1}; view {ro=2 trig=1}; reference {ro=2 trig=1}
@@ -238,7 +238,7 @@ fn a_command_truncating_a_file() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{a.txt=13} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -254,7 +254,7 @@ fn a_command_touching_a_file() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{f.txt=4} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -274,7 +274,7 @@ fn renamed_over_a_watched_file(scenario: Scenario, temp: &str) -> Scenario {
 fn a_command_renaming_over_a_watched_file_from_the_same_directory() {
     renamed_over_a_watched_file(watch(DEFAULT), "w/d/t.new").run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{t=1} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -286,7 +286,7 @@ fn a_command_renaming_over_a_watched_file_from_the_same_directory() {
 fn a_command_renaming_over_a_watched_file_from_another_directory() {
     renamed_over_a_watched_file(watch(DEFAULT).with(Op::mkdir("w/e")), "w/e/t.tmp").run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{t=1} e/{} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -298,7 +298,7 @@ fn a_command_renaming_over_a_watched_file_from_another_directory() {
 fn a_command_renaming_over_a_watched_file_from_outside_the_tree() {
     renamed_over_a_watched_file(watch(DEFAULT), "t.out").run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{t=1} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -318,7 +318,7 @@ fn a_command_moving_a_file_across_directories() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {s1/{a=1} s2/{} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -346,7 +346,7 @@ fn a_command_moving_a_directory_across_directories() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {s1/{dd/{e/{g=1} f=1}} s2/{} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -373,7 +373,7 @@ fn a_command_moving_a_directory_out_and_back() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{e/{g=1} f=1} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -397,7 +397,7 @@ fn a_command_renaming_a_directory_in_place() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {p/{d/{e/{g=1} f=1}} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -414,7 +414,7 @@ fn a_command_making_and_removing_a_second_link() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{f.txt=4} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -436,7 +436,7 @@ fn a_command_writing_a_file_through_its_name_outside_the_tree() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{f.txt=4} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -459,7 +459,7 @@ fn a_command_writing_a_file_through_its_name_in_another_directory() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=4} b/{g=4} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -475,13 +475,13 @@ fn a_command_writing_a_file_through_a_mapping() {
         .run()
         .pins(per_volume(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{m.bin=10} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
             ",
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{m.bin=10} trig=1} diff c:[trig]
             4004 idle
             end: idle; disk {d/{m.bin=10} trig=1}; view ~ disk; reference ~ disk
@@ -502,13 +502,13 @@ fn a_command_writing_the_file_it_watches_through_a_mapping() {
         .run()
         .pins(per_volume(
             "
-            4 idle
+            2 idle
             2002 #1 held file=11 diff m:[.]
             4004 idle
             end: idle; view = disk; reference = disk
             ",
             "
-            4 idle
+            2 idle
             2002 #1 held file=11 diff m:[.]
             4002 idle
             end: idle; disk file=11; view ~ disk; reference ~ disk
@@ -530,7 +530,7 @@ fn a_command_writing_at_depth_in_a_directory_it_made() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -557,7 +557,7 @@ fn a_command_writing_deep_in_two_distant_branches() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{b/{f=1}} c/{d/{g=1}} e/{h=1} trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -581,7 +581,7 @@ fn a_command_making_a_directory_again() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{f=1 g=1} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -605,7 +605,7 @@ fn a_command_swapping_its_anchor_by_two_renames() {
     .run()
     .pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -627,7 +627,7 @@ fn a_per_file_run_moving_its_file_out_of_the_tree() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{a=1}} per-file[d/a]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -640,7 +640,7 @@ fn a_per_file_run_moving_its_file_to_another_directory() {
     let watched = on(Watch::at("w").per_file()).with(Op::mkdir("w/d")).with(Op::mkdir("w/e"));
     moved_by_its_per_file_run(watched, "w/e/a").run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{a=1} e/{}} per-file[d/a]
         4006 idle
         end: idle; view = disk; reference = disk
@@ -656,7 +656,7 @@ fn a_command_appending_in_place_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{f=1} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -677,7 +677,7 @@ fn a_command_creating_a_file_content_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2002 #1 held {d/{f=2}} diff m:[d/f]
             4004 idle
             end: idle; view = disk; reference = disk
@@ -705,8 +705,8 @@ fn an_inner_watchs_command_writing_inside_an_outer_watchs_run() {
         .run()
         .pins(
             "
-            4 w idle
-            6 in idle
+            2 in idle
+            2 w idle
             2004 w #1 held {a=1 in/{b=1}} diff c:[a]
             2408 in #1 held {b=1 t=1} diff c:[t]
             3410 in idle
@@ -737,7 +737,7 @@ fn bound_by_a_second_watch(lasts: u64, attached: At) -> Scenario {
 fn a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
     bound_by_a_second_watch(3000, At::fire(1, 1000)).run().pins(
         "
-        4 w idle
+        2 w idle
         2004 w #1 held {f=1 trig=1} diff c:[trig]
         3006 w2 idle
         5006 w idle
@@ -752,7 +752,7 @@ fn a_second_watch_binding_a_file_the_command_wrote_while_it_runs() {
 fn a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
     bound_by_a_second_watch(2000, At::fire(1, 2000)).run().pins(
         "
-        4 w idle
+        2 w idle
         2004 w #1 held {f=1 trig=1} diff c:[trig]
         4006 w2 idle
         4006 w idle
@@ -767,7 +767,7 @@ fn a_second_watch_binding_a_file_the_command_wrote_at_its_exit() {
 fn a_second_watch_binding_a_file_the_command_wrote_just_after_its_exit() {
     bound_by_a_second_watch(2000, At::exit(1, 1)).run().pins(
         "
-        4 w idle
+        2 w idle
         2004 w #1 held {f=1 trig=1} diff c:[trig]
         4006 w idle
         4007 w2 idle
@@ -787,7 +787,7 @@ fn the_command_never_reports() {
         .run()
         .pins(
             "
-        4 idle
+        2 idle
         1504 #1 held {a=1 trig=1} diff c:[trig]
         9504 idle
         13602 #2 held {a=1 trig=1} diff c:[trig]
@@ -802,7 +802,7 @@ fn the_command_never_reports() {
 fn the_command_never_reports_detached_mid_run() {
     hung(Watch::at("w").detached(3000)).run().pins(
         "
-        4 idle
+        2 idle
         1504 #1 held {a=1 trig=1} diff c:[trig]
         9504 gone
         ",
@@ -824,7 +824,7 @@ fn the_command_never_reports_for_one_file_of_three() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             1504 #1 held {a=1 b=1 c=1} per-file[a,b,c]
             10104 idle
             20502 #2 held {a=1 b=1 c=2} per-file[b,c]
@@ -853,8 +853,8 @@ fn a_per_file_run_failing_for_the_file_it_moves_away_under_a_second_watch() {
         .run()
         .pins(
             "
-            4 w idle
-            4 w2 idle
+            2 w idle
+            2 w2 idle
             2004 w #1 held {a=1 b=1} per-file[a,b]
             2004 w2 #1 held {a=1 b=1} diff c:[a,b]
             2306 w2 idle
@@ -890,8 +890,8 @@ fn a_per_file_target_whose_slot_another_watch_reaped() {
         .run()
         .pins(
             "
-            4 w idle
-            4 w2 idle
+            2 w idle
+            2 w2 idle
             2004 w #1 held {a=1 t=1} per-file[t]
             2004 w2 #1 held {a=1 t=1} diff c:[t]
             2304 w2 idle
@@ -915,8 +915,8 @@ fn one_of_two_watches_of_one_mask_detached_mid_run() {
         .run()
         .pins(
             "
-            4 one idle
-            4 two idle
+            2 one idle
+            2 two idle
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
             2100 two gone
@@ -940,7 +940,7 @@ fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
         .run()
         .pins(
             "
-            4 one idle
+            2 one idle
             2004 one #1 held {trig=1} diff c:[trig]
             2200 one gone
             2304 two idle
@@ -967,7 +967,7 @@ fn five_long_commands(watch: Watch) -> Scenario {
 fn a_per_file_run_longer_than_four_max_settle() {
     five_long_commands(Watch::at("w")).at(15_000, Op::write("w/f6", 1)).run().pins(
         "
-        4 idle
+        2 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
         14004 idle
         15504 #2 held {f1..f6=1} per-file[f6]
@@ -983,7 +983,7 @@ fn a_per_file_run_longer_than_four_max_settle() {
 fn a_per_file_run_longer_than_four_max_settle_detached_mid_run() {
     five_long_commands(Watch::at("w").detached(3000)).run().pins(
         "
-        4 idle
+        2 idle
         1504 #1 held {f1..f5=1} per-file[f1,f2,f3,f4,f5]
         14004 gone
         ",

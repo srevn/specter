@@ -16,7 +16,7 @@ fn triggered(events: ClassSet) -> Scenario {
 fn a_quiet_command() {
     triggered(DEFAULT).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -28,7 +28,7 @@ fn a_quiet_command() {
 fn a_quiet_command_structure_only() {
     triggered(STRUCTURE).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         2306 idle
         end: idle; view = disk; reference = disk
@@ -41,7 +41,7 @@ fn a_quiet_command_structure_only() {
 fn the_command_makes_a_file() {
     triggered(DEFAULT).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         2306 idle
         end: idle; view = disk; reference = disk
@@ -53,7 +53,7 @@ fn the_command_makes_a_file() {
 fn the_command_makes_a_file_structure_only() {
     triggered(STRUCTURE).at(At::fire(1, 50), Op::write("w/out", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         2306 idle
         end: idle; view = disk; reference = disk
@@ -73,7 +73,7 @@ fn an_append_across_the_exit() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {big.bin=0 trigger.txt=1} diff c:[trigger.txt]
             5006 idle
             7806 #2 held {big.bin=20 trigger.txt=1} diff m:[big.bin]
@@ -92,7 +92,7 @@ fn a_delete_after_the_exit() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1 victim.txt=1} diff c:[trig]
             2304 idle
             3706 #2 held {trig=1} diff d:[victim.txt]
@@ -107,7 +107,7 @@ fn a_delete_after_the_exit() {
 fn a_create_just_after_a_quiet_exit() {
     triggered(DEFAULT).at(At::exit(1, 1), Op::write("w/x", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         2304 idle
         3309 #2 held {a=1 trig=1 x=1} diff c:[x]
@@ -131,7 +131,7 @@ fn a_change_after_a_directory_unreadable_across_a_quiet_exit() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2002 #1 held {big.bin=2 locked/{}} diff m:[big.bin]
             2302 idle
             3794 #2 held {big.bin=3 locked/{}} diff m:[big.bin]
@@ -150,7 +150,7 @@ fn a_delete_after_the_exit_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1 victim.txt=1} diff c:[trig]
             2306 idle
             3706 #2 held {trig=1} diff d:[victim.txt]
@@ -164,7 +164,7 @@ fn a_delete_after_the_exit_structure_only() {
 fn a_create_half_a_settle_after_the_exit_structure_only() {
     triggered(STRUCTURE).at(At::exit(1, 500), Op::write("w/x", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a=1 trig=1} diff c:[trig]
         2306 idle
         3808 #2 held {a=1 trig=1 x=1} diff c:[x]
@@ -204,7 +204,7 @@ fn a_change_after_a_refused_exit_read() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             4006 idle
             6708 #2 held {a/{f=2} b/{g=2} trig=2} diff m:[a/f,b/g,trig]
@@ -219,7 +219,7 @@ fn a_change_after_a_refused_exit_read() {
 fn a_change_after_a_refused_exit_read_left_locked() {
     locked_before_the_exit().at(At::exit(1, 700), Op::append("w/trig", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         4006 idle
         12706 idle
@@ -240,7 +240,7 @@ fn the_branch_the_run_wrote_made_unreadable_before_the_exits_read() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             4006 idle
             6708 #2 held {a/{f=2} b/{g=1} trig=2} diff m:[a/f,trig]
@@ -261,7 +261,7 @@ fn the_anchor_made_unsearchable_before_the_exits_read() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             4006 idle
             6708 #2 held {a/{f=2} b/{g=1} trig=2} diff m:[a/f,trig]
@@ -276,7 +276,7 @@ fn the_anchor_made_unsearchable_before_the_exits_read() {
 fn a_create_the_exits_walk_reads() {
     writing_one_branch().at(At::exit(1, 1), Op::write("w/a/n", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{f=2 n=1} b/{g=1} trig=1} diff c:[a/n]
         5307 idle
@@ -290,7 +290,7 @@ fn a_create_the_exits_walk_reads() {
 fn a_create_the_exits_walk_does_not_read() {
     writing_one_branch().at(At::exit(1, 2), Op::write("w/a/n", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5010 #2 held {a/{f=2 n=1} b/{g=1} trig=1} diff c:[a/n]
         5310 idle
@@ -310,7 +310,7 @@ fn appended_after_the_exit(after: u64) -> Scenario {
 fn an_append_the_exits_walk_reads() {
     appended_after_the_exit(1).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{e=1 f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{e=2 f=2} b/{g=1} trig=1} diff m:[a/e]
         5307 idle
@@ -324,7 +324,7 @@ fn an_append_the_exits_walk_reads() {
 fn an_append_the_exits_walk_does_not_read() {
     appended_after_the_exit(2).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{e=1 f=1} b/{g=1} trig=1} diff c:[trig]
         5008 #2 held {a/{e=2 f=2} b/{g=1} trig=1} diff m:[a/e]
         5308 idle
@@ -343,7 +343,7 @@ fn a_delete_the_exits_walk_does_not_read_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1 victim.txt=1} diff c:[trig]
             2306 idle
             4309 #2 held {trig=1} diff d:[victim.txt]
@@ -358,7 +358,7 @@ fn a_delete_the_exits_walk_does_not_read_structure_only() {
 fn a_create_in_another_branch_before_the_exits_read() {
     writing_one_branch().at(At::exit(1, 1), Op::write("w/b/n", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5010 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
         5310 idle
@@ -371,7 +371,7 @@ fn a_create_in_another_branch_before_the_exits_read() {
 fn a_create_in_another_branch_after_the_exits_read() {
     writing_one_branch().at(At::exit(1, 2), Op::write("w/b/n", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5010 #2 held {a/{f=2} b/{g=1 n=1} trig=1} diff c:[b/n]
         5310 idle
@@ -384,7 +384,7 @@ fn a_create_in_another_branch_after_the_exits_read() {
 fn an_append_in_another_branch_before_the_exits_read() {
     writing_one_branch().at(At::exit(1, 1), Op::append("w/b/g", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {a/{f=2} b/{g=2} trig=1} diff m:[b/g]
         5307 idle
@@ -397,7 +397,7 @@ fn an_append_in_another_branch_before_the_exits_read() {
 fn an_append_in_another_branch_after_the_exits_read() {
     writing_one_branch().at(At::exit(1, 2), Op::append("w/b/g", 1)).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5008 #2 held {a/{f=2} b/{g=2} trig=1} diff m:[b/g]
         5308 idle
@@ -411,7 +411,7 @@ fn an_append_in_another_branch_after_the_exits_read() {
 fn the_branch_the_run_wrote_removed_before_the_exits_read() {
     writing_one_branch().at(At::exit(1, 1), Op::remove_all("w/a")).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 #2 held {b/{g=1} trig=1} diff d:[a,a/f]
         5307 idle
@@ -439,7 +439,7 @@ fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
         .run()
         .pins(
             "
-            4 w idle
+            2 w idle
             2004 w #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
             2506 w2 idle
             5008 w2 #1 held {a/{f=2} b/{g=3} trig=1} diff c:[b/g] d:[b/g]
@@ -464,7 +464,7 @@ fn a_writer_left_behind() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 log=1 trig=1} diff c:[trig]
             2306 idle
             4406 #2 held {a=1 log=5 out=1 trig=1} diff m:[log]
@@ -484,7 +484,7 @@ fn a_writer_left_behind_creates_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 trig=1} diff c:[trig]
             2306 idle
             4508 #2 held {a=1 c1..c3=1 out=1 trig=1} diff c:[c1..c3]
@@ -504,7 +504,7 @@ fn a_create_in_a_directory_the_run_made_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 trig=1} diff c:[trig]
             2306 idle
             4312 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
@@ -523,7 +523,7 @@ fn a_failed_run_then_a_change() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 trig=1} diff c:[trig]
             2306 idle
             7004 #2 held {a=1 new=1 out=1 trig=1} diff c:[new,out,trig]
@@ -542,7 +542,7 @@ fn a_failed_run_then_a_net_zero_change_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {prime.txt=1} diff c:[prime.txt]
             2306 idle
             8402 #2 held {prime.txt=1} diff c:[prime.txt]
@@ -566,8 +566,8 @@ fn a_run_failing_for_one_of_two_watches_of_one_mask() {
         .run()
         .pins(
             "
-            4 one idle
-            4 two idle
+            2 one idle
+            2 two idle
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
             2304 one idle
@@ -596,12 +596,11 @@ fn a_failed_run_on_an_anchor_lost_and_restored() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {prime.txt=1} diff c:[prime.txt]
             2304 idle
-            4000 pending
-            5006 #2 held {n=1} diff c:[n] d:[prime.txt]
-            5306 idle
+            5004 #2 held {n=1} diff c:[n] d:[prime.txt]
+            5304 idle
             10004 #3 held {later=1 n=1} diff c:[later,n] d:[prime.txt]
             10304 idle
             end: idle; view = disk; reference = disk
@@ -624,7 +623,7 @@ fn unreadable_after_the_exit() -> Scenario {
 fn the_exits_read_unreadable_to_the_ceiling_structure_only() {
     unreadable_after_the_exit().until(15_000).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
         2306 idle
         end: idle; disk {d/{} out/{late.txt=1 o1=1} prime.txt=1}; view {d/{} prime.txt=1}; \
@@ -641,7 +640,7 @@ fn the_exits_read_unreadable_then_a_later_change_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{} prime.txt=1} diff c:[prime.txt]
             2306 idle
             12308 #2 held {d/{} later.txt=1 out/{late.txt=1 o1=1} prime.txt=1} diff \
@@ -671,8 +670,8 @@ fn nested(events: ClassSet) -> Scenario {
 fn an_inner_watchs_tail_under_an_outer() {
     nested(DEFAULT).run().pins(
         "
-        4 w idle
-        6 in idle
+        2 in idle
+        2 w idle
         2004 in #1 held {b=1 trig=1} diff c:[trig]
         2306 in idle
         3108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
@@ -687,8 +686,8 @@ fn an_inner_watchs_tail_under_an_outer() {
 fn an_inner_watchs_tail_under_an_outer_structure_only() {
     nested(STRUCTURE).run().pins(
         "
-        4 w idle
-        6 in idle
+        2 in idle
+        2 w idle
         2004 in #1 held {b=1 trig=1} diff c:[trig]
         2306 in idle
         3108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
@@ -711,7 +710,7 @@ fn net_zero_around_the_exits_read(removed: u64) -> Scenario {
 fn a_net_zero_change_straddling_the_exits_read() {
     net_zero_around_the_exits_read(2).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5008 idle
         end: idle; view = disk; reference = disk
@@ -724,7 +723,7 @@ fn a_net_zero_change_straddling_the_exits_read() {
 fn a_net_zero_change_before_the_exits_read() {
     net_zero_around_the_exits_read(1).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {a/{f=1} b/{g=1} trig=1} diff c:[trig]
         5007 idle
         end: idle; view = disk; reference = disk
@@ -741,7 +740,7 @@ fn the_commands_last_write_heard_after_its_exit() {
         .run()
         .pins(
             "
-        4 idle
+        2 idle
         2004 #1 held {d/{f=1} trig=1} diff c:[trig]
         4004 idle
         5007 #2 held {d/{f=2} trig=1} diff m:[d/f]
@@ -762,7 +761,7 @@ fn a_write_after_the_exit_into_a_file_the_run_made() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 trig=1} diff c:[trig]
             2306 idle
             end: idle; view = disk; reference = disk
@@ -782,7 +781,7 @@ fn a_create_after_the_exit_in_a_directory_the_run_made_structure_only() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 trig=1} diff c:[trig]
             3310 #2 held {a=1 out/{o1=1 x=1} trig=1} diff c:[out/x]
             3612 idle
@@ -802,7 +801,7 @@ fn a_failed_per_file_run_then_a_change() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 trig=1} per-file[trig]
             2306 idle
             7004 #2 held {a=1 new=1 out=1 trig=1} per-file[trig,new]
@@ -823,7 +822,7 @@ fn a_per_file_run_failing_for_one_file() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {a=1 b=1} per-file[a,b]
             2604 idle
             7004 #2 held {a=1 b=1 c=1} per-file[a,c]
@@ -846,7 +845,7 @@ fn a_per_file_run_failing_for_one_file_of_a_new_directory() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{a=1 b=1}} per-file[d/a,d/b]
             2604 idle
             7004 #2 held {c=1 d/{a=1 b=1}} per-file[d/a,c]
@@ -865,7 +864,7 @@ fn forced(events: ClassSet, count: usize) -> Scenario {
 fn a_forced_fire_the_writer_going_on() {
     forced(DEFAULT, 24).run().pins(
         "
-        4 idle
+        2 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
         5304 idle
         8904 #2 held {f01..f24=1} diff c:[f16..f24]
@@ -879,7 +878,7 @@ fn a_forced_fire_the_writer_going_on() {
 fn a_forced_fire_the_writer_going_on_structure_only() {
     forced(STRUCTURE, 24).run().pins(
         "
-        4 idle
+        2 idle
         5002 #1 forced held {f01..f14=1} diff c:[f01..f14]
         5304 idle
         8904 #2 held {f01..f24=1} diff c:[f16..f24]
@@ -895,7 +894,7 @@ fn a_forced_fire_the_writer_going_on_structure_only() {
 fn an_entry_made_just_after_the_forced_walks_read() {
     forced(DEFAULT, 14).at(5002, Op::write("w/f15", 1)).run().pins(
         "
-        4 idle
+        2 idle
         5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
         6307 #2 held {f01..f15=1} diff c:[f15]
         6607 idle
@@ -915,7 +914,7 @@ fn an_entry_made_just_after_the_forced_walks_read_the_writer_going_on() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8406 #2 held {f01..f23=1 out=1} diff c:[f15..f23,out]
             8706 idle
@@ -936,7 +935,7 @@ fn an_entry_made_just_after_the_forced_walks_read_appended_across_the_exit() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8102 #2 held {f01..f14=1 f15=3} diff c:[f15]
             8402 idle
@@ -957,7 +956,7 @@ fn an_entry_made_just_after_the_forced_walks_read_appended_by_the_command() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5002 #1 forced held {f01..f15=1} view {f01..f14=1} diff c:[f01..f14]
             8006 #2 held {f01..f14=1 f15=2 out=1} diff c:[f15,out]
             8306 idle
@@ -976,7 +975,7 @@ fn a_write_between_the_forced_walks_read_and_the_watch() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             5002 #1 forced held {f01..f14=1 late=2} view {f01..f14=1 late=1} diff c:[f01..f14,late]
             6304 #2 held {f01..f14=1 late=2} diff m:[late]
             6604 idle
@@ -996,7 +995,7 @@ fn an_entry_made_just_after_a_forced_read_of_an_unchanged_tree() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             6006 #1 held {late=1} diff c:[late]
             6306 idle
             end: idle; view = disk; reference = disk
@@ -1014,7 +1013,7 @@ fn the_command_writes_as_it_dies() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             1504 #1 held {a=1 trig=1} diff c:[trig]
             9511 idle
             end: idle; disk {a=1 late=1 trig=1}; view = disk; reference {a=1}

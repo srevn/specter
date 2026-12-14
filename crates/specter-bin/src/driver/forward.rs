@@ -165,11 +165,9 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::EventNoConsumer { .. }
         | D::WatchOpRejected { .. }
         | D::BoundNotAsRead { .. }
-        | D::PendingPathProbeVanished { .. }
-        | D::PendingPathProbeFailed { .. }
+        | D::PendingPathLookFailed { .. }
         | D::PendingPathAwaitingSegment { .. }
         | D::PendingPathUnwatchable { .. }
-        | D::PendingPathRetriesExhausted { .. }
         | D::PendingPathMaterialized { .. }
         | D::ReapPendingCancelled { .. }
         | D::ProfileReaped { .. }

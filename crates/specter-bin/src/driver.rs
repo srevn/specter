@@ -320,18 +320,16 @@ mod tests {
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMetadata, LogConfig};
-    use specter_core::testkit::{empty_program, key, segment_observed};
+    use specter_core::testkit::{empty_program, key};
     use specter_core::{
-        ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryKind,
-        EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-        ProfileId, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubId, SubParameters,
-        SubRef, WatchFailure, WatchOutcome,
+        ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryStat, FsEvent,
+        LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+        ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubId, SubParameters, SubRef,
+        WatchFailure, WatchOutcome,
     };
-    use specter_engine::testkit::{
-        DEFAULT_EVENTS, Harness, anchor_request, probe_response, watches,
-    };
-    use specter_engine::{Engine, StepOutput, TreeSnapshot, Watch, WatchReaction};
-    use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher};
+    use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
+    use specter_engine::{Engine, Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
+    use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher, UNSERVED_STAT};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
     use std::ops::ControlFlow;
@@ -390,8 +388,8 @@ mod tests {
     ///
     /// The rig's watcher holds none of the watches the engine's harness bound, and places a watch
     /// of its own at any slot it is asked for: a view of the slot reads it as another object. A step
-    /// that asks only where no tree is viewed — a descent's prefix, as a reload at rest asks — is
-    /// answered as the harness's watcher answers it.
+    /// that asks only where no tree is viewed — a new watch's anchor and the directory above it, as
+    /// a reload at rest asks — is answered as the harness's watcher answers it.
     fn rig_over<const N: usize>(paths: [&str; N], text: &str, config_path: PathBuf) -> TestRig {
         std::fs::write(&config_path, text).expect("write the config");
         let (config, metadata) =
@@ -981,7 +979,6 @@ settle    = "50ms"
 
     mod reload {
         use super::*;
-        use specter_core::WatchState;
 
         /// A `[[watch]]` named `name` on `path` running `true`, and `knobs`, a line each.
         fn block(name: &str, path: &str, knobs: &[&str]) -> String {
@@ -1028,15 +1025,6 @@ actions = [{{ exec = ["true"] }}]
         fn events(watch: Watch<'_>) -> ClassSet {
             match watch.reaction() {
                 WatchReaction::Spawn { events, .. } | WatchReaction::Mint { events, .. } => events,
-            }
-        }
-
-        /// The state of a watch whose anchor's next name, `awaits`, is not yet seen under `under`.
-        fn pending(awaits: &str, under: &str) -> WatchState {
-            WatchState::Pending {
-                awaits: awaits.into(),
-                under: Path::new(under).into(),
-                unwatchable: None,
             }
         }
 
@@ -1336,7 +1324,7 @@ actions = [{{ exec = ["{exec}"] }}]
         }
 
         /// A watch renamed at rest is another watch: the old name leaves, its tree with it, and the
-        /// new one looks for its anchor from `/`.
+        /// new one finds its anchor anew, its Seed reading.
         #[test]
         fn a_watch_renamed_at_rest_starts_from_the_tree_it_finds() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1348,14 +1336,14 @@ actions = [{{ exec = ["{exec}"] }}]
             assert!(rig.driver.engine.watch("a").is_none(), "the old name leaves");
             let b = watch(&rig, "b");
             assert_eq!(
-                (b.profile() == stood, b.state(Instant::now())),
-                (false, pending("srv", "/")),
-                "the new name looks for a tree of its own"
+                (b.profile() == stood, b.label()),
+                (false, StateLabel::Verifying),
+                "the new name reads a tree of its own"
             );
         }
 
-        /// A watch added at the seat a reload moves another watch off takes no tree of it: both look
-        /// for the anchor from `/`.
+        /// A watch added at the seat a reload moves another watch off takes no tree of it: each finds
+        /// the anchor anew, its Seed reading over no view.
         #[test]
         fn a_watch_added_at_the_seat_an_edited_watch_leaves_takes_no_tree_of_it() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1364,14 +1352,16 @@ actions = [{{ exec = ["{exec}"] }}]
 
             let edited = block("a", "/srv/x", &[]) + &block("z", "/srv/x", &["hidden = true"]);
             reload_to(&mut rig, &edited);
-            let now = Instant::now();
-            assert_eq!(watch(&rig, "a").state(now), pending("srv", "/"), "the added watch");
-            assert_eq!(watch(&rig, "z").state(now), pending("srv", "/"), "the edited one");
+            for name in ["a", "z"] {
+                let arrived = watch(&rig, name);
+                assert_eq!(arrived.label(), StateLabel::Verifying, "{name}");
+                assert!(arrived.view().is_none(), "{name} holds a view it never read");
+            }
         }
 
         /// Two watches a reload trades the paths of at rest both start from the tree they find: each
-        /// leaves before either arrives, so neither takes the tree the other stood on, and each looks
-        /// for its anchor from `/`.
+        /// leaves before either arrives, so neither takes the tree the other stood on, and each finds
+        /// its anchor anew, its Seed reading.
         #[test]
         fn two_watches_trading_paths_at_rest_both_start_from_the_tree_they_find() {
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1381,31 +1371,13 @@ actions = [{{ exec = ["{exec}"] }}]
             let stood = watch(&rig, "b").profile();
 
             reload_to(&mut rig, &(block("a", "/srv/y", &[]) + &block("b", "/srv/x", &[])));
-            let now = Instant::now();
             let a = watch(&rig, "a");
             assert_eq!(
-                (a.profile() == stood, a.state(now)),
-                (false, pending("srv", "/")),
+                (a.profile() == stood, a.label()),
+                (false, StateLabel::Verifying),
                 "a takes no tree b stood on"
             );
-            assert_eq!(watch(&rig, "b").state(now), pending("srv", "/"), "b looks afresh");
-        }
-
-        /// Siblings alone under their parent, both edited by one reload, each look from `/`: each
-        /// leaves before either arrives, their parent with them, and no watch stands below `/`.
-        #[test]
-        fn siblings_alone_under_their_parent_both_edited_each_look_from_the_root() {
-            let temp_dir = tempfile::TempDir::new().unwrap();
-            let config_path = temp_dir.path().join("specter.toml");
-            let siblings = block("a", "/srv/p/a", &[]) + &block("b", "/srv/p/b", &[]);
-            let mut rig = rig_over(["/srv/p/a/", "/srv/p/b/"], &siblings, config_path);
-
-            let hidden = ["hidden = true"];
-            let edited = block("a", "/srv/p/a", &hidden) + &block("b", "/srv/p/b", &hidden);
-            reload_to(&mut rig, &edited);
-            let now = Instant::now();
-            assert_eq!(watch(&rig, "a").state(now), pending("srv", "/"));
-            assert_eq!(watch(&rig, "b").state(now), pending("srv", "/"));
+            assert_eq!(watch(&rig, "b").label(), StateLabel::Verifying, "b reads afresh");
         }
 
         /// A reload of a file whose blocks moved but not changed, and a `disable` then an `enable`
@@ -1879,7 +1851,7 @@ actions   = [{{ exec = ["true"] }}]
             ..request
         };
         let mut harness = Harness::new(["/w/"]);
-        harness.attach(per_file);
+        harness.want(per_file);
         harness.read("w");
         for file in 0..3000 {
             harness.disk_mut().create(&format!("/w/f{file:04}"));
@@ -1906,7 +1878,7 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut stream = subscribe(&mut rig);
         let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
+        harness.want(request("w", "/w"));
         harness.read("w");
         harness.disk_mut().create("/w/a");
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -1948,29 +1920,27 @@ actions   = [{{ exec = ["true"] }}]
     // step: an ask's answer is handled before anything leaves
     // ============================================================
 
-    /// The step in which a watch's descent finds its anchor asks for the anchor's watch beside the
-    /// Seed's walk. The sensor refuses the watch, and the walk never reaches the prober: the engine's
-    /// step answers the refusal before anything leaves, which parks the watch and cancels the walk
-    /// in its place.
+    /// A step that sends a held anchor's walk and asks for its watch, which the sensor refuses, sends
+    /// no walk: the engine's step answers the refusal before anything leaves, which parks the watch
+    /// and cancels the walk in its place. Here an overflow reseeds a watch at rest and asks again
+    /// for the directory it stands on, then for its anchor.
     #[test]
     fn a_refused_anchors_walk_is_never_submitted() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let now = Instant::now();
-        let attach = watches([request("a", "/a")]);
-        rig.driver.step(attach, now);
-        let profile = rig.driver.engine.watch("a").expect("the watch attached").profile();
-        let submitted = rig.prober.take_submitted();
-        let [look @ ProbeRequest::Descent { .. }] = submitted.as_slice() else {
-            panic!("the descent looks: {submitted:?}")
-        };
-        rig.driver.reactor.watcher_mut().fail_next_watch(WatchFailure::Pressure { errno: 24 });
+        let mut harness = Harness::new(["/a/"]);
+        harness.want(request("a", "/a"));
+        harness.read("a");
+        let profile = harness.watch("a").profile();
+        rig.driver.engine = harness.into_engine();
+        let watcher = rig.driver.reactor.watcher_mut();
+        watcher.answer_next_watch(WatchOutcome::Placed(UNSERVED_STAT));
+        watcher.fail_next_watch(WatchFailure::Pressure { errno: 24 });
 
-        let found = probe_response(look, segment_observed(Some(EntryKind::Dir)));
-        rig.driver.step(found, now);
+        rig.driver.step(Input::SensorOverflow, Instant::now());
 
-        assert!(rig.prober.take_submitted().is_empty(), "the Seed's walk is never submitted");
+        assert!(rig.prober.take_submitted().is_empty(), "the reseed's walk is never submitted");
         assert_eq!(
             rig.prober.take_cancelled(),
             [profile],
@@ -3053,7 +3023,7 @@ actions = [{ exec = ["true"] }]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
+        harness.want(request("w", "/w"));
         harness.read("w");
         let w = harness.watch("w");
         let profile = w.profile();
@@ -3104,7 +3074,7 @@ actions = [{ exec = ["true"] }]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut harness = Harness::new(["/w/"]);
-        harness.attach(request("w", "/w"));
+        harness.want(request("w", "/w"));
         harness.read("w");
         harness.disk_mut().create("/w/a");
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));

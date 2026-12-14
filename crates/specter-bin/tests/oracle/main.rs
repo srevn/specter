@@ -8,7 +8,7 @@
 //! after its exit (`exit`).
 //!
 //! Every world here holds its watched tree at `w`, under a watch named `w`, `settle` 1 s and
-//! `max_settle` 8 s unless the scenario says otherwise. Its cold Seed reads `w` at 3 and pins at 4.
+//! `max_settle` 8 s unless the scenario says otherwise. Its cold Seed reads `w` at 1 and pins at 2.
 
 mod anchor;
 mod daemon;

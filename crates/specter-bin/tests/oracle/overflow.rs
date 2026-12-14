@@ -14,7 +14,7 @@ fn an_overflow_inside_the_window_then_an_append() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2802 #1 held {f=2} diff c:[f]
             3102 idle
             end: idle; view = disk; reference = disk
@@ -33,7 +33,7 @@ fn an_overflow_losing_a_change_made_after_the_closing_read_read() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             3008 #1 held {f=1 g=1} diff c:[f,g]
             3308 idle
             end: idle; view = disk; reference = disk
@@ -56,7 +56,7 @@ fn an_overflow_losing_an_append_off_the_bursts_chains() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2504 #1 held {d1/{f=2} d2/{g=2}} diff m:[d1/f,d2/g]
             2804 idle
             end: idle; view = disk; reference = disk
@@ -75,7 +75,7 @@ fn an_overflow_after_the_closing_read_read_losing_nothing() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2504 #1 held {f=2} diff c:[f]
             2804 idle
             end: idle; view = disk; reference = disk
@@ -92,7 +92,7 @@ fn an_overflow_while_the_command_runs() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -109,7 +109,7 @@ fn an_overflow_losing_a_create_in_a_subdirectory_while_the_command_runs() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {sub/{a=1} trig=1} diff c:[trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -132,7 +132,7 @@ fn an_overflow_losing_a_create_at_the_top_level_while_the_command_runs() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {d/{a=1 trig=1}} diff c:[d/trig]
             4006 idle
             end: idle; view = disk; reference = disk
@@ -150,7 +150,7 @@ fn an_overflow_inside_the_exits_read() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {trig=1} diff c:[trig]
             5008 #2 held {out=1 trig=1} diff c:[out]
             5308 idle
@@ -164,7 +164,7 @@ fn an_overflow_inside_the_exits_read() {
 fn an_overflow_losing_a_change_on_a_watch_that_never_ran() {
     watch(DEFAULT).at(1000, Op::write("w/x", 1)).overflow(1000).run().pins(
         "
-        4 idle
+        2 idle
         2004 #1 held {x=1} diff c:[x]
         2304 idle
         end: idle; view = disk; reference = disk
@@ -181,7 +181,7 @@ fn an_overflow_losing_a_change_on_a_per_file_watch_that_ran() {
         .run()
         .pins(
             "
-            4 idle
+            2 idle
             2004 #1 held {prime.txt=1} per-file[prime.txt]
             2304 idle
             6004 #2 held {prime.txt=1 x=1} per-file[x]
@@ -206,8 +206,8 @@ fn an_overflow_losing_a_change_under_an_inner_and_an_outer_watch() {
         .run()
         .pins(
             "
-            4 w idle
-            6 in idle
+            2 in idle
+            2 w idle
             2004 in #1 held {trig=1} diff c:[trig]
             2304 in idle
             2307 w #1 held {in/{trig=1}} diff c:[in/trig]
