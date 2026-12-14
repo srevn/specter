@@ -382,7 +382,9 @@ fn a_directory_on_a_pending_path_replaced_by_a_file() {
         .run()
         .pins(
             "
-            end: pending; view unset; reference unset
+            5004 #1 held {} diff ∅
+            5304 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -427,8 +429,12 @@ fn a_directory_on_a_watched_path_replaced_by_a_file() {
     watched_path_renamed_away().at(1000, Op::write("d", 1)).at(3000, Op::remove("d")).run().pins(
         "
         8 idle
-        2002 parked
-        end: parked; disk {g=1}; view unset; reference {}
+        2002 pending
+        5008 #1 held {} diff ∅
+        5308 idle
+        7004 #2 held {g=1} diff c:[g]
+        7304 idle
+        end: idle; view = disk; reference = disk
         ",
     );
 }

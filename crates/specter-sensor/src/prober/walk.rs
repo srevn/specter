@@ -3,11 +3,12 @@
 //! walk.
 //!
 //! A walk reads a directory's level whole — the open, every entry, every child's `lstat` — before
-//! it enters any child directory, and it classifies a failed read in one place
-//! ([`WalkContext::level_fault`]), as one of three things said of the level:
+//! it enters any child directory, and says in one place ([`WalkContext::level_fault`]) what a failed
+//! read makes of the level, by the class [`ProbeFailureExt::from_io`] gives its error: one of three
+//! things.
 //!
-//! - **Gone** (`ENOENT`, `ENOTDIR`, `ELOOP`: no longer a directory): left out of its parent's
-//!   listing, and `Vanished` at the walk's root. A child's own `ENOENT` leaves the level whole.
+//! - **Gone**, no longer a directory: left out of its parent's listing, and `Vanished` at the walk's
+//!   root. A child's own `ENOENT` leaves the level whole.
 //! - **Want of a resource**: it says nothing of the tree, so the walk stops with `Failed(Pressure)`.
 //! - **Denied**, anything else: the level cannot be read whole, so it is denied as one, and what
 //!   stands in for it is decided by [`stand_in`] — its earlier listing, matched by name and identity,
@@ -123,22 +124,22 @@ impl WalkContext<'_> {
         prior.listing().filter(|listing| !self.owes_read(path, root_metadata, listing))
     }
 
-    /// What a failed read says of the level it was reading — the one place a walk classifies an
-    /// error. `read` is the path the read named: the level, or one of its children.
+    /// What a failed read says of the level it was reading, by its error's class. `read` is the path
+    /// the read named: the level, or one of its children.
     fn level_fault<T>(
         &self, read: &Path, error: &io::Error, prior: PriorDir<'_>,
     ) -> Result<ReachedDir<T>, ProbeFailure> {
         let anchor = self.anchor_path;
-        if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) {
-            tracing::trace!(?anchor, ?read, ?error, "probe_subtree: the level is gone");
-            return Ok(ReachedDir::Gone);
-        }
         match ProbeFailure::from_io(error) {
-            failure @ ProbeFailure::Pressure { .. } => {
+            None => {
+                tracing::trace!(?anchor, ?read, ?error, "probe_subtree: the level is gone");
+                Ok(ReachedDir::Gone)
+            }
+            Some(failure @ ProbeFailure::Pressure { .. }) => {
                 tracing::debug!(?anchor, ?read, ?error, "probe_subtree: want of a resource");
                 Err(failure)
             }
-            ProbeFailure::Denied { errno } => {
+            Some(ProbeFailure::Denied { errno }) => {
                 if matches!(prior, PriorDir::Denied) {
                     tracing::trace!(?anchor, ?read, ?error, "probe_subtree: still denied");
                 } else {
@@ -218,16 +219,16 @@ impl Drop for FrameGuard<'_> {
 
 /// One `lstat` of a file anchor. Anything but a regular file is `Vanished`, as is nothing at all.
 pub(super) fn probe_anchor_file(target_path: &Path) -> ProbeOutcome {
-    let metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
-        Err(e) => return ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
-    };
-    if !metadata.is_file() {
-        return ProbeOutcome::Vanished;
+    match uninterrupted(|| std::fs::symlink_metadata(target_path))
+        .map_err(|e| ProbeFailure::from_io(&e))
+    {
+        // `is_file` upholds `from_metadata`'s non-directory precondition.
+        Ok(metadata) if metadata.is_file() => {
+            ProbeOutcome::AnchorOk(LeafEntry::from_metadata(&metadata))
+        }
+        Ok(_) | Err(None) => ProbeOutcome::Vanished,
+        Err(Some(failure)) => ProbeOutcome::Failed(failure),
     }
-    // `is_file` upholds `from_metadata`'s non-directory precondition.
-    ProbeOutcome::AnchorOk(LeafEntry::from_metadata(&metadata))
 }
 
 /// The walk of the directory at `target_path` under `scan_config`, measured from `anchor_path`, over
@@ -236,11 +237,12 @@ pub(super) fn probe_subtree(
     target_path: &Path, anchor_path: &Path, scan_config: &ScanConfig,
     prior: Option<&Arc<DirSnapshot>>, obligation: &ProofObligation,
 ) -> ProbeOutcome {
-    let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path)) {
+    let root_metadata = match uninterrupted(|| std::fs::symlink_metadata(target_path))
+        .map_err(|e| ProbeFailure::from_io(&e))
+    {
         Ok(metadata) if metadata.is_dir() => DirMetadata::from_metadata(&metadata),
-        Ok(_) => return ProbeOutcome::Vanished,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeOutcome::Vanished,
-        Err(e) => return ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
+        Ok(_) | Err(None) => return ProbeOutcome::Vanished,
+        Err(Some(failure)) => return ProbeOutcome::Failed(failure),
     };
     let Some(mut frame) = Frame::new(target_path, anchor_path) else {
         return ProbeOutcome::Failed(walker_fault(target_path, "a walk rooted outside its anchor"));
@@ -273,22 +275,20 @@ pub(super) fn probe_subtree(
 /// than an absence. The two `lstat`s are not atomic; the next event re-probes whatever the second
 /// saw.
 pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
-    match uninterrupted(|| std::fs::symlink_metadata(prefix.join(segment))) {
+    match uninterrupted(|| std::fs::symlink_metadata(prefix.join(segment)))
+        .map_err(|e| ProbeFailure::from_io(&e))
+    {
         Ok(metadata) => {
             ProbeOutcome::SegmentObserved { kind: Some(EntryKind::from(metadata.file_type())) }
         }
-        // `ENOTDIR`: a component on the way stopped being a directory.
-        Err(error)
-            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) =>
+        Err(None) => match uninterrupted(|| std::fs::symlink_metadata(prefix))
+            .map_err(|e| ProbeFailure::from_io(&e))
         {
-            match uninterrupted(|| std::fs::symlink_metadata(prefix)) {
-                Ok(metadata) if metadata.is_dir() => ProbeOutcome::SegmentObserved { kind: None },
-                Ok(_) => ProbeOutcome::Vanished,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => ProbeOutcome::Vanished,
-                Err(e) => ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
-            }
-        }
-        Err(e) => ProbeOutcome::Failed(ProbeFailure::from_io(&e)),
+            Ok(metadata) if metadata.is_dir() => ProbeOutcome::SegmentObserved { kind: None },
+            Ok(_) | Err(None) => ProbeOutcome::Vanished,
+            Err(Some(failure)) => ProbeOutcome::Failed(failure),
+        },
+        Err(Some(failure)) => ProbeOutcome::Failed(failure),
     }
 }
 
@@ -2305,5 +2305,35 @@ mod tests {
             matches!(outcome, ProbeOutcome::Failed(_)),
             "EACCES at the prefix is Failed (retain + diagnostic), got {outcome:?}",
         );
+    }
+
+    mod absence {
+        use super::*;
+
+        /// A file on the way, or a link on the way that loops, leaves nothing at a path's name: every
+        /// probe's read of it is gone, as a missing path's is.
+        #[test]
+        fn a_path_under_a_file_or_through_a_looping_link_is_vanished_to_every_probe() {
+            let temp_dir = TempDir::new().unwrap();
+            let file = temp_dir.path().join("file");
+            std::fs::write(&file, b"x").unwrap();
+            let link = temp_dir.path().join("loop");
+            std::os::unix::fs::symlink(&link, &link).unwrap();
+            let scan_config = ScanConfig::from(SubtreeScan::builder().build());
+
+            for path in [file.join("a"), link.join("a")] {
+                for (probe, outcome) in [
+                    ("probe_anchor_file", probe_anchor_file(&path)),
+                    ("probe_subtree", first_walk(&path, &scan_config)),
+                    // Both its reads miss: the segment's, then the prefix's own.
+                    ("probe_descent", probe_descent(&path, "b")),
+                ] {
+                    assert!(
+                        matches!(outcome, ProbeOutcome::Vanished),
+                        "{probe} of {path:?}: {outcome:?}"
+                    );
+                }
+            }
+        }
     }
 }

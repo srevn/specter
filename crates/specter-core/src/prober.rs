@@ -224,15 +224,16 @@ impl ProofAuthority {
 }
 
 /// Why a probe could not answer, in what the read said: the path refused it, or the daemon lacked a
-/// resource.
+/// resource. Absence is no failure: a probe that finds nothing at its path answers
+/// [`ProbeOutcome::Vanished`].
 ///
 /// `errno` is the operator's context, never a switch. The sensor classifies the errno
 /// (`ProbeFailureExt::from_io`): `core` may not name `libc`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProbeFailure {
-    /// The path refused the read (`EACCES`, `EIO`, …): a fact about the path. Absence is the caller's
-    /// to draw first. A fault in the prober itself answers as one, with `EIO`.
+    /// The path refused the read (`EACCES`, `EIO`, …): a fact about the path. A fault in the prober
+    /// itself answers as one, with `EIO`.
     Denied { errno: i32 },
     /// The daemon lacked a resource (`EMFILE`, `ENFILE`, `ENOSPC`, `ENOMEM`, `EAGAIN`) at some read
     /// the probe made: it observed nothing, and says nothing of the path.
@@ -263,8 +264,7 @@ pub enum ProbeOutcome {
     /// [`Self::Failed`], exactly as the other request shapes. Carrying no payload a verdict could
     /// fold is the type-level statement that structural queries are not quiescence observations.
     SegmentObserved { kind: Option<EntryKind> },
-    /// Path absent (`ENOENT`) or kind mismatch (file probe found dir, dir probe found file). Routed
-    /// to whichever `dispatch_*_vanished` corresponds to the Profile's state.
+    /// Nothing at the path, or a kind mismatch (file probe found dir, dir probe found file).
     Vanished,
     /// The probe could not answer. A walk stops at the first read that wants a resource, and fails
     /// at a root it can neither read whole nor stand on an earlier listing for; a refusal below the

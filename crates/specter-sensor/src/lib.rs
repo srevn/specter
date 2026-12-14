@@ -58,26 +58,31 @@ impl WatchFailureExt for WatchFailure {
 }
 
 /// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from any read a probe
-/// makes. The dual of [`WatchFailureExt`]: `core` may not name `libc`, so the errno match lives here.
+/// makes.
+///
+/// The dual of [`WatchFailureExt`], save that it draws absence itself: every read a probe makes
+/// resolves a name and refuses no link at it, so its errno alone says whether anything is there.
+/// `core` may not name `libc`, so the errno match lives here.
 pub trait ProbeFailureExt: Sized {
-    /// Want of a resource, or a refusal by the path. Absence is the caller's to draw first: what
-    /// reads as absent differs between a probe's root and the reads a walk makes below it.
+    /// Want of a resource, or a refusal by the path; `None` where the read found nothing at its name:
+    /// no entry, a component on the way that is no directory, or a link on the way that loops.
     ///
     /// # Preconditions
     ///
     /// The error comes from a read — an `lstat`, a directory's open or its next entry — so `ENOSPC`
     /// is never a full disk: a read writes nothing. And the read was made through `uninterrupted`,
     /// so the error is never an interruption.
-    fn from_io(error: &io::Error) -> Self;
+    fn from_io(error: &io::Error) -> Option<Self>;
 }
 
 impl ProbeFailureExt for ProbeFailure {
-    fn from_io(error: &io::Error) -> Self {
+    fn from_io(error: &io::Error) -> Option<Self> {
         match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => None,
             Some(
                 errno @ (libc::EMFILE | libc::ENFILE | libc::ENOSPC | libc::ENOMEM | libc::EAGAIN),
-            ) => Self::Pressure { errno },
-            other => Self::Denied { errno: other.unwrap_or(libc::EIO) },
+            ) => Some(Self::Pressure { errno }),
+            other => Some(Self::Denied { errno: other.unwrap_or(libc::EIO) }),
         }
     }
 }
@@ -447,16 +452,20 @@ mod tests {
         assert_eq!(refused.map_err(|e| e.raw_os_error()), Err(Some(libc::EACCES)));
     }
 
-    /// A read that failed says one of two things: the daemon lacked a resource — nothing about the
-    /// path, so the probe retries — or the path refused it. Want of kernel memory is the former.
+    /// A read that failed says one of three things: nothing is at its name; the daemon lacked a
+    /// resource — nothing about the path, so the probe retries; or the path refused it. Want of
+    /// kernel memory is a want of a resource.
     #[test]
-    fn probe_classifier_tells_want_of_a_resource_from_a_refusal() {
+    fn probe_classifier_tells_absence_want_of_a_resource_and_a_refusal_apart() {
         let class = |errno| ProbeFailure::from_io(&io::Error::from_raw_os_error(errno));
-        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOSPC, libc::ENOMEM, libc::EAGAIN] {
-            assert_eq!(class(errno), ProbeFailure::Pressure { errno }, "errno {errno}");
+        for errno in [libc::ENOENT, libc::ENOTDIR, libc::ELOOP] {
+            assert_eq!(class(errno), None, "errno {errno}");
         }
-        for errno in [libc::EACCES, libc::EIO, libc::ELOOP, libc::ENOTDIR] {
-            assert_eq!(class(errno), ProbeFailure::Denied { errno }, "errno {errno}");
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOSPC, libc::ENOMEM, libc::EAGAIN] {
+            assert_eq!(class(errno), Some(ProbeFailure::Pressure { errno }), "errno {errno}");
+        }
+        for errno in [libc::EACCES, libc::EIO] {
+            assert_eq!(class(errno), Some(ProbeFailure::Denied { errno }), "errno {errno}");
         }
     }
 

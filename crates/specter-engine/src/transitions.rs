@@ -990,10 +990,10 @@ impl Engine {
     }
 
     /// Unhealable-loss terminal: [`Self::lose_anchor`], then park. The wrapper for the loss routes
-    /// where an immediate descent would tight-loop against a condition descent cannot fix — the three
-    /// probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`ELOOP`/`EIO`: the anchor typically
-    /// never left disk, so probe → fail repeats) and `refuse`'s anchor purge (the kernel refused
-    /// the watch, so materialize → Watch → reject repeats).
+    /// where an immediate descent would tight-loop against a condition descent cannot fix — the
+    /// probe-`Failed { Denied }` dispatches (path-fatal `EACCES`/`EIO`: the anchor typically never
+    /// left disk, so probe → fail repeats) and `refuse`'s anchor purge (the kernel refused the watch,
+    /// so materialize → Watch → reject repeats).
     ///
     /// The park is the typed home of "anchorless, awaiting recovery or operator action": the Profile
     /// leaves every burst-routing surface (`covering_profiles` filters `Parked`) and gains the

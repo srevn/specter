@@ -563,7 +563,7 @@ impl Disk {
     /// its kind, `Vanished` where the prefix is no directory; a subtree by the target's listing under
     /// the request's scan, each entry's place counted from the anchor, `Vanished` where the target
     /// is no directory; a file anchor by its leaf, `Vanished` where it is no regular file. A read
-    /// whose path crosses a file is `Vanished` too, where the walker answers it `Failed`.
+    /// whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
     ///
     /// Every directory in scope is read afresh, as a walk under no obligation and over no prior reads
     /// it: the walker's skip of a directory whose stamp has not moved is the sensor's to test. A
