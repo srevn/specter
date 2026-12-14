@@ -341,12 +341,15 @@ it `show` says what the watch waits for.
   taking the name ends it, and the watch reads it
   ([configuration.md](configuration.md#when-a-watch-runs)). `show` says
   `waiting for <name> under <directory>`.
-- **`parked`** — the watch gave up on its path for now: the path's read
-  was denied, its kernel watch refused, or it is gone with no parent left
-  to wait in. An entry made or removed beside it resumes it, as do
-  `disable` and `enable`, a reload that replaces the watch, and the kernel
-  dropping change notices; a repair of the path's permissions alone is not
-  heard. `show` says `resumes at a change in <directory>`.
+- **`parked`** — a refusal stopped the watch for now: its path's read was
+  denied, the kernel refused a watch on its path or on the directory it
+  would wait in, or a directory on the way may not be searched. It waits
+  in the nearest directory above that takes a watch, which `show` names
+  (`resumes at a change in <directory>`), and in none where every
+  directory up to `/` refuses. An entry made or removed in that directory
+  resumes it, as do `disable` and `enable`, a reload that replaces the
+  watch, and the kernel dropping change notices; a repair of the path's
+  permissions alone is not heard.
 - **`batching`** — a change woke the watch, and it rests before its next
   read. While the quiet window governs, `show` says `quiet 37s of 2m`: the
   tree has been quiet that long of the `settle` it waits for, and each
