@@ -88,8 +88,8 @@ impl Engine {
     }
 
     /// The pure step: `input` at `now`, deterministic and total, with no call out. What it hands
-    /// back is sealed ([`StepOutput::sort_for_emission`]), the watches it asks for left in it, in
-    /// slot order, for the round ([`Self::answer_watches`]).
+    /// back is sealed ([`StepOutput::sort_for_emission`]), the slots it owes the sensor a word on
+    /// left in it for the round ([`Self::answer_watches`]).
     #[must_use]
     pub(crate) fn dispatch(&mut self, input: Input, now: Instant) -> StepOutput {
         let mut out = StepOutput::default();
@@ -474,8 +474,8 @@ impl Engine {
     /// **Trichotomy invariant** (preserved from prior shape, now within the quartet). Anchor and
     /// descent-prefix are mutually exclusive at any moment: either the Profile is `Pending` (descent
     /// prefix only) or materialized (anchor + descendants + watch-root parent). The clamp recovery
-    /// path (a refused watch op) leaves the Profile with no contributions; the purge fan-out cleans
-    /// up the bookkeeping.
+    /// path (a refused watch) leaves the Profile with no contributions; the purge fan-out cleans up
+    /// the bookkeeping.
     ///
     /// # Partial order
     ///
@@ -751,9 +751,7 @@ mod tests {
     use super::*;
     use crate::input::Input;
     use crate::model::TimerKind;
-    use crate::testkit::{
-        DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, probe_response, watches,
-    };
+    use crate::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, SETTLE, anchor_request, watches};
     use specter_core::{
         ClassSet, FsEvent, ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId,
         SubAttachRequest,
@@ -782,7 +780,7 @@ mod tests {
             .iter()
             .any(|d| matches!(d, specter_core::Diagnostic::EventOnUnwatchedResource { .. }));
         assert!(has_diagnostic);
-        assert!(out.watch_ops.is_empty());
+        assert!(out.asks.is_empty());
         assert!(out.probe_ops().is_empty());
         assert!(out.effects().is_empty());
     }
@@ -807,40 +805,10 @@ mod tests {
     fn an_empty_set_over_an_empty_engine_says_and_asks_nothing() {
         let mut engine = Engine::new();
         let out = engine.dispatch(watches([]), Instant::now());
-        assert!(out.watch_ops.is_empty());
+        assert!(out.asks.is_empty());
         assert!(out.probe_ops().is_empty());
         assert!(out.effects().is_empty());
         assert!(out.diagnostics.is_empty());
-    }
-
-    /// The pure step's output is sealed: the watches a read's commit asks for are in slot order,
-    /// whatever order the commit made them in, for the round to put. The outer watch's read lists
-    /// `a`, then `b`, whose slot the inner watch's attach made before `a`'s, and widens `b`'s watch
-    /// to its own mask.
-    #[test]
-    fn step_output_is_sorted() {
-        let mut harness = Harness::new(["/root/a/", "/root/b/"]);
-        harness.attach(anchor_request("inner", "/root/b"));
-        harness.read("inner");
-        harness.attach(SubAttachRequest {
-            events: DEFAULT_EVENTS,
-            ..anchor_request("outer", "/root")
-        });
-        let seed = harness.request("outer").clone();
-        let outcome = harness.disk().probe(&seed);
-        let now = harness.now();
-        let mut engine = harness.into_engine();
-
-        let out = engine.dispatch(probe_response(&seed, outcome), now);
-
-        let asked: Vec<(ResourceId, Arc<Path>)> = out
-            .watch_ops
-            .iter()
-            .map(|op| (op.resource(), engine.tree.path_of(op.resource()).expect("a live slot")))
-            .collect();
-        assert!(asked.is_sorted_by_key(|(resource, _)| *resource), "{asked:?}");
-        let paths: Vec<&Path> = asked.iter().map(|(_, path)| path.as_ref()).collect();
-        assert_eq!(paths, [Path::new("/root/b"), Path::new("/root/a")], "b's slot is the older");
     }
 
     /// A timer no burst holds is no deadline and never pops, early or due: the heap's reads drop it

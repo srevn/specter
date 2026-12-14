@@ -1,94 +1,63 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what its news does
 //! to the claims waiting at the slot.
 //!
-//! A claim's arrival or release, and an overflow, send the sensor what the Tree's edge says it is
-//! owed ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]), and a departure or a refusal unbinds
-//! the slot ([`Tree::depart`], [`Tree::refuse`]). Every op is put to the watcher the engine is lent,
-//! and its answer handled where it is put, in the step's round ([`Engine::answer_watches`]). Nothing
-//! at the name is the slot's departure, not a failure; a failure routes one way, whatever the install
-//! met; and a watch that binds answers with the stat taken once its registration stood, which the
-//! engine compares with the views the registration cannot vouch for. A watch that stood vouches for
-//! every change after it was registered, so what it cannot vouch for is a read taken before: the
-//! view of a claim that read its entry first and has just asked, and — where the registration is
-//! new — every view on the slot.
+//! A claim's arrival or release, and an overflow, owe the sensor a word of the slot where the Tree's
+//! edge says so ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]), and a departure or a refusal
+//! unbinds the slot ([`Tree::depart`], [`Tree::refuse`]). A step's asks are the slots it owes a word
+//! on, each beside the claims that asked: the step's round puts each to the watcher the engine is
+//! lent once, as the Tree holds the slot at its turn, and handles its answer where it is put
+//! ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a failure; a
+//! failure routes one way, whatever the install met; and a watch that binds answers with the stat
+//! taken once its registration stood, which the engine compares with the views the registration
+//! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
+//! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
+//! has just asked, and — where the registration is new — every view on the slot.
 
 use crate::Engine;
-use crate::model::{ContribKey, EntryNote, ProfileState, Release, Tree, TreeSnapshot};
+use crate::model::{ContribKey, EntryNote, ProfileState, Tree, TreeSnapshot};
 use crate::output::StepOutput;
-use crate::path::empty_path;
 use crate::transitions::{NoteOrigin, ParkNarration};
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
     FsIdentity, LeafEntry, ProfileId, ResourceId, WatchFailure, WatchOutcome, Watcher, listing_at,
 };
-use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[derive(Debug)]
-pub(crate) enum WatchOp {
-    /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's union
-    /// ([`crate::model::Resource::events_union`]); `ClassSet::EMPTY` registers the identity floor
-    /// alone. `asker` is the claim whose arrival asked, none where a release narrowed the union or
-    /// an overflow asked again, and the answer's handler reads it ([`Engine::on_watch_outcome`]).
-    Watch {
-        resource: ResourceId,
-        path: Arc<Path>,
-        events: ClassSet,
-        asker: Option<ContribKey>,
-    },
-    Unwatch {
-        resource: ResourceId,
-    },
-}
-
-impl WatchOp {
-    /// The slot this op is for: what the seal orders a round's asks by
-    /// ([`StepOutput::sort_for_emission`]).
-    #[must_use]
-    pub(crate) const fn resource(&self) -> ResourceId {
-        match self {
-            Self::Watch { resource, .. } | Self::Unwatch { resource } => *resource,
-        }
-    }
-}
-
 /// `key` claims `resource`'s watch with `mask`, in place of what it claimed there before, and the
-/// sensor is asked, by `key`, where [`Tree::claim`] owes it an ask.
+/// sensor is owed a word of the slot, `key` among the claims that asked, where [`Tree::claim`] says
+/// so.
 pub(crate) fn claim_watch(
     tree: &mut Tree, resource: ResourceId, key: ContribKey, mask: ClassSet, out: &mut StepOutput,
 ) {
-    if let Some(events) = tree.claim(resource, key, mask) {
-        let path = tree.path_of(resource).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource, path, events, asker: Some(key) });
+    if tree.claim(resource, key, mask) {
+        let askers = out.asks.entry(resource).or_default();
+        if !askers.contains(&key) {
+            askers.push(key);
+        }
     }
 }
 
-/// `key` lets go of `resource`'s watch, and the sensor is sent what [`Tree::release`] owes it: the
-/// watch let go where no claim is left, or asked for again, by no claim, with the narrowed union.
-/// The slot stays: what else holds it is the Tree's to weigh ([`Tree::try_reap`]), where a holder
-/// lets go of it.
+/// `key` lets go of `resource`'s watch, and the sensor is owed a word of the slot where
+/// [`Tree::release`] says so: the watch let go where no claim is left, or asked for again with the
+/// narrowed union. A claim that asked stays among those that did: what an answer tells it reads what
+/// it holds then ([`Engine::on_watch_outcome`]). The slot stays: what else holds it is the Tree's
+/// to weigh ([`Tree::try_reap`]), where a holder lets go of it.
 pub(crate) fn release_watch(
     tree: &mut Tree, resource: ResourceId, key: ContribKey, out: &mut StepOutput,
 ) {
-    match tree.release(resource, key) {
-        Release::Unchanged => {}
-        Release::Narrowed(events) => {
-            let path = tree.path_of(resource).unwrap_or_else(empty_path);
-            out.watch_ops.push(WatchOp::Watch { resource, path, events, asker: None });
-        }
-        Release::Emptied => out.watch_ops.push(WatchOp::Unwatch { resource }),
+    if tree.release(resource, key) {
+        out.asks.entry(resource).or_default();
     }
 }
 
-/// An overflow lost what `resource`'s watch said, and the sensor is asked for it again, by no claim,
-/// where [`Tree::reask`] owes it an ask.
+/// An overflow lost what `resource`'s watch said, and the sensor is owed a word of the slot again,
+/// by no claim, where [`Tree::reask`] says so.
 pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, out: &mut StepOutput) {
-    if let Some(events) = tree.reask(resource) {
-        let path = tree.path_of(resource).unwrap_or_else(empty_path);
-        out.watch_ops.push(WatchOp::Watch { resource, path, events, asker: None });
+    if tree.reask(resource) {
+        out.asks.entry(resource).or_default();
     }
 }
 
@@ -111,12 +80,10 @@ impl EventCarriers {
         self.descents.is_empty() && self.recoveries.is_empty()
     }
 
-    /// The carriers but the descent that asked for the slot's watch: its walk went with the ask,
+    /// The carriers but each descent that asked for the slot's watch: its walk went with its ask,
     /// and follows the registration.
-    fn but_asker(mut self, asker: Option<ContribKey>) -> Self {
-        if let Some(ContribKey::DescentPrefix(owner)) = asker {
-            self.descents.retain(|descent| *descent != owner);
-        }
+    fn but_askers(mut self, askers: &[ContribKey]) -> Self {
+        self.descents.retain(|descent| !askers.contains(&ContribKey::DescentPrefix(*descent)));
         self
     }
 }
@@ -137,14 +104,14 @@ impl Viewer {
         }
     }
 
-    /// Who says what a bind `asker` asked for found against this view: the view's own claim, or
-    /// another — or no claim, as an overflow's ask and a narrowed union's are.
-    fn origin(self, asker: Option<ContribKey>) -> NoteOrigin {
+    /// Who says what a bind `askers` asked for found against this view: the view's own claim, where
+    /// it is among them, or another — or no claim, as an overflow's ask and a narrowed union's are.
+    fn origin(self, askers: &[ContribKey]) -> NoteOrigin {
         let own = match self {
             Self::Anchor(profile) => ContribKey::Anchor(profile),
             Self::Entry(profile) => ContribKey::Descendant(profile),
         };
-        if asker == Some(own) { NoteOrigin::Own } else { NoteOrigin::Other }
+        if askers.contains(&own) { NoteOrigin::Own } else { NoteOrigin::Other }
     }
 }
 
@@ -258,75 +225,65 @@ impl Engine {
         }
     }
 
-    /// Put `out`'s watch ops to `watcher`, and handle each answer at `now` into `out`, until none
-    /// is left: the asks an answer makes are the next round's.
+    /// Put each slot `out` owes the sensor a word on to `watcher`, and handle its answer at `now`
+    /// into `out`, until none is owed. The least slot owed is always next, one an answer has just
+    /// owed among them, and is put once however many edges owed it, as the Tree holds it then: its
+    /// watch asked for its union where a claim holds it, let go where none does.
     ///
-    /// An answer's asks are put after every op of the round it was made in: it may let go of what a
-    /// later op of that round asked for, and its op for that slot must follow. Each round's asks
-    /// are put in slot order, a slot's in the order they were made.
-    ///
-    /// It ends. An answer asks for a watch in two ways only. It lets a claim go — an anchor's loss,
-    /// a refusal's purge, a descent's rewind from a slot — and removes one of the contributions that
+    /// It ends. An answer owes a word in two ways only. It lets a claim go — an anchor's loss, a
+    /// refusal's purge, a descent's rewind from a slot — and removes one of the contributions that
     /// exist; or a descent arrives at a slot — at an anchor's loss, which comes to a Profile once,
     /// since nothing in the loop anchors one; at a rewind, a segment toward `/`, which nothing in
     /// the loop undoes; or at a park's end, which an answer at the park's parent or anchor slot
     /// brings — once to a park from before the loop, and to one the loop made only after the loss
-    /// or rewind that made it. No answer commits a view or fires. So the rounds are bounded by what
-    /// each Profile can climb, and the loop asserts, in debug builds, a bound only a spin reaches:
-    /// a climb from every slot, for every Profile, and back.
+    /// or rewind that made it. No answer commits a view or fires. So the asks are bounded: the slots
+    /// owed as the round starts, each once, whatever the step reaped, and what the answers owe by
+    /// the claims each Profile holds and what it can climb. The loop asserts, in debug builds, a
+    /// bound only a spin reaches: those slots, and two asks of every slot for every Profile.
     pub(crate) fn answer_watches(
         &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
     ) {
-        let bound = 2 * (self.tree.len() + 1) * (self.profiles.len() + 1);
-        let mut rounds = 0;
-        while !out.watch_ops.is_empty() {
-            rounds += 1;
-            debug_assert!(rounds <= bound, "the answers keep asking: {rounds} rounds");
-            // Taken whole before the first ask, so the asks an answer pushes into `out` are the next
-            // round's.
-            for op in mem::take(&mut out.watch_ops) {
-                match op {
-                    WatchOp::Watch { resource, path, events, asker } => {
-                        let outcome = watcher.watch(resource, &path, events);
-                        self.on_watch_outcome(resource, asker, outcome, now, out);
-                    }
-                    WatchOp::Unwatch { resource } => watcher.unwatch(resource),
+        let bound = out.asks.len() + 2 * (self.tree.len() + 1) * (self.profiles.len() + 1);
+        let mut asked = 0;
+        while let Some((id, askers)) = out.asks.pop_first() {
+            asked += 1;
+            debug_assert!(asked <= bound, "the answers keep asking: {asked} asks");
+            match self.tree.get(id).filter(|resource| resource.is_claimed()) {
+                Some(resource) => {
+                    let outcome = watcher.watch(id, resource.path(), resource.events_union());
+                    self.on_watch_outcome(id, &askers, outcome, now, out);
                 }
+                None => watcher.unwatch(id),
             }
-            out.sort_for_emission();
         }
+        out.sort_for_emission();
     }
 
-    /// What `outcome`, the answer to `resource`'s watch that `asker` asked for, tells the claims at
-    /// the slot. A slot reaped, or one no claim leans on any more, since its op was emitted has
-    /// nothing left to tell.
+    /// What `outcome`, the answer to `resource`'s watch that `askers` asked for, tells the claims
+    /// at the slot.
     fn on_watch_outcome(
-        &mut self, resource: ResourceId, asker: Option<ContribKey>, outcome: WatchOutcome,
+        &mut self, resource: ResourceId, askers: &[ContribKey], outcome: WatchOutcome,
         now: Instant, out: &mut StepOutput,
     ) {
         match outcome {
             // The watch stood: only a claim that read its entry before it asked holds a read the
             // watch did not cover. One let go since its ask took its entry out of the view with it.
             WatchOutcome::Kept(bound) => {
-                if let Some(ContribKey::Descendant(profile)) = asker {
-                    self.check_view(
-                        Viewer::Entry(profile),
-                        NoteOrigin::Own,
-                        resource,
-                        &bound,
-                        now,
-                        out,
-                    );
+                for &asker in askers {
+                    if let ContribKey::Descendant(profile) = asker {
+                        let viewer = Viewer::Entry(profile);
+                        self.check_view(viewer, NoteOrigin::Own, resource, &bound, now, out);
+                    }
                 }
             }
             // A new registration vouches for no read before it: what waits there for a watch looks
-            // again — but a descent that asked, whose walk went with its ask — and every view on
+            // again — but each descent that asked, whose walk went with its ask — and every view on
             // the slot is compared.
             WatchOutcome::Placed(bound) => {
-                let carriers = self.classify_event_carriers(resource).but_asker(asker);
+                let carriers = self.classify_event_carriers(resource).but_askers(askers);
                 self.reobserve(&carriers, out);
                 for viewer in self.viewers(resource) {
-                    self.check_view(viewer, viewer.origin(asker), resource, &bound, now, out);
+                    self.check_view(viewer, viewer.origin(askers), resource, &bound, now, out);
                 }
             }
             // The slot's departure, told to every claim that leans on it, whatever its mask: each
@@ -335,7 +292,7 @@ impl Engine {
                 let carriers = self.classify_event_carriers(resource);
                 self.depart(resource, &carriers, now, out);
                 for viewer in self.viewers(resource) {
-                    self.depart_view(viewer, viewer.origin(asker), resource, now, out);
+                    self.depart_view(viewer, viewer.origin(askers), resource, now, out);
                 }
             }
             WatchOutcome::Failed(failure) => self.refuse(resource, failure, out),
@@ -438,14 +395,10 @@ impl Engine {
         }
     }
 
-    /// The one route of a watch op whose install failed, whatever it met: the slot is unbound
+    /// The one route of an ask the sensor refused, whatever its install met: the slot is unbound
     /// ([`Tree::refuse`]), and every claim on it but a view's — as anchor, watch-root parent or
     /// descent prefix, several at once — is purged with its owner's bookkeeping. Each purge is
     /// narrated beside the slot's `WatchOpRejected`.
-    ///
-    /// A slot let go since its op was emitted — by the step that emitted it, or by an answer handled
-    /// before this one in the same round — is a no-op beside the `WatchOpRejected` diagnostic: its
-    /// claims left with their flags, so the slot names none.
     fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
         out.diagnostics.push(Diagnostic::WatchOpRejected { resource, failure });
 
@@ -497,19 +450,20 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewVerdict, WatchOp, claim_watch, release_watch};
+    use super::{ViewVerdict, claim_watch, release_watch};
     use crate::Engine;
     use crate::input::Input;
     use crate::model::{ContribKey, DescentState, Resource, Tree, TreeSnapshot};
     use crate::output::StepOutput;
-    use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request};
+    use crate::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, asks};
+    use smallvec::smallvec;
     use specter_core::testkit::file_leaf;
     use specter_core::{
         ClassSet, DescentWitness, Diagnostic, DirMetadata, EntryKind, EntryStat, FsIdentity,
         ProbeOutcome, ProbeResponse, ProfileId, ResourceId, Stamp, StateLabel, SubAttachRequest,
         WatchOutcome,
     };
-    use std::path::Path;
+    use std::collections::BTreeMap;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// A regular file's stat, as the fixtures' leaves are read: size `size`, mtime the epoch.
@@ -594,7 +548,7 @@ mod tests {
         };
         let placed = |engine: &mut Engine, stat| {
             let mut out = StepOutput::default();
-            engine.on_watch_outcome(anchor, None, WatchOutcome::Placed(stat), now, &mut out);
+            engine.on_watch_outcome(anchor, &[], WatchOutcome::Placed(stat), now, &mut out);
             out
         };
         let stamp = leaf.stamp().expect("a regular file's");
@@ -636,7 +590,7 @@ mod tests {
 
         let placed = WatchOutcome::Placed(dir(4, 0));
         let mut out = StepOutput::default();
-        engine.on_watch_outcome(q, Some(ContribKey::DescentPrefix(asker)), placed, now, &mut out);
+        engine.on_watch_outcome(q, &[ContribKey::DescentPrefix(asker)], placed, now, &mut out);
 
         assert_eq!(label(&engine, parked), StateLabel::Pending, "the park descends anew from q");
         assert_eq!(engine.probe_correlation(asker), Some(walking), "the asker's walk stands");
@@ -652,28 +606,6 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    /// A refusal at a slot no claim holds — every claim let go since its ask was put — is said, and
-    /// moves nothing: no claim to purge, no watch to ask for or let go. Here `/`, which a descent
-    /// held and left behind on its way to the anchor.
-    #[test]
-    fn a_refusal_at_a_slot_no_claim_holds_is_said_and_moves_nothing() {
-        let mut harness = Harness::new(["/p/w/"]);
-        harness.attach(anchor_request("w", "/p/w"));
-        harness.read("w");
-        let (profile, now) = (harness.watch("w").profile(), harness.now());
-        let mut engine = harness.into_engine();
-        let w = engine.profiles.get(profile).expect("at rest").resource();
-        let root = engine.tree.ancestors(w).last().expect("w lies under /");
-
-        let mut out = StepOutput::default();
-        engine.on_watch_outcome(root, None, WatchOutcome::Failed(PRESSURE), now, &mut out);
-
-        assert!(out.watch_ops.is_empty(), "{:?}", out.watch_ops);
-        let line = Diagnostic::WatchOpRejected { resource: root, failure: PRESSURE };
-        assert_eq!(out.diagnostics[..], [line], "said alone");
-        assert_eq!(label(&engine, profile), StateLabel::Idle);
-    }
-
     /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::default();
@@ -682,23 +614,22 @@ mod tests {
         (tree, anchor)
     }
 
-    /// A claim the Tree owes an ask is sent as a `Watch` by its key, with the slot's path and union.
+    /// A claim the Tree owes an ask owes its slot a word, the claim among those that asked, once
+    /// however often it asks before the slot's turn: here again, for another class. The round puts
+    /// the slot's union then.
     #[test]
     fn claim_watch_asks_by_its_key() {
         let (mut tree, resource) = fresh();
         let mut out = StepOutput::default();
         let key = ContribKey::Anchor(ProfileId::default());
         claim_watch(&mut tree, resource, key, ClassSet::CONTENT, &mut out);
-        let [WatchOp::Watch { resource: watched, path, events, asker }] = &out.watch_ops[..] else {
-            panic!("one watch asked for: {:?}", out.watch_ops)
-        };
-        assert_eq!(
-            (*watched, &**path, *events, *asker),
-            (resource, Path::new("/anchor"), ClassSet::CONTENT, Some(key))
-        );
+        claim_watch(&mut tree, resource, key, ClassSet::METADATA, &mut out);
+        assert_eq!(out.asks, BTreeMap::from([(resource, smallvec![key])]));
+        assert_eq!(asks(&tree, &out), [(resource, Some(ClassSet::METADATA))]);
     }
 
-    /// A release that narrows the union asks again by no claim; the last one lets the watch go.
+    /// A release that narrows the union owes its slot a word, by no claim; so does the last one,
+    /// which the round puts as a let-go.
     #[test]
     fn release_watch_asks_for_a_narrowed_union_and_lets_the_last_claim_go() {
         let (mut tree, resource) = fresh();
@@ -707,22 +638,20 @@ mod tests {
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
         claim_watch(&mut tree, resource, anchor, ClassSet::CONTENT, &mut out);
         claim_watch(&mut tree, resource, parent, ClassSet::METADATA, &mut out);
-        out.watch_ops.clear();
+        out.asks.clear();
 
         release_watch(&mut tree, resource, anchor, &mut out);
-        assert!(matches!(
-            out.watch_ops[..],
-            [WatchOp::Watch { resource: r, events: ClassSet::METADATA, asker: None, .. }] if r == resource
-        ));
-        out.watch_ops.clear();
+        assert_eq!(out.asks, BTreeMap::from([(resource, smallvec![])]));
+        assert_eq!(asks(&tree, &out), [(resource, Some(ClassSet::METADATA))]);
+        out.asks.clear();
 
         release_watch(&mut tree, resource, parent, &mut out);
-        assert!(matches!(out.watch_ops[..], [WatchOp::Unwatch { resource: r }] if r == resource));
+        assert_eq!(asks(&tree, &out), [(resource, None)]);
         assert_eq!(tree.get(resource).map(Resource::watch_demand), Some(0), "the slot stays");
     }
 
     /// The round where no test of the edge reads it: a watcher of its own answers `/` empty, as no
-    /// stated disk does, so the rounds end where nothing is found even there; and a read an answer
+    /// stated disk does, so the round ends where nothing is found even there; and a read an answer
     /// cancels in the step that would send it never leaves, which the step's probe ops alone show.
     mod round {
         use super::*;

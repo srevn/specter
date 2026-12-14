@@ -112,29 +112,22 @@ fn an_overflow_asks_again_for_each_bound_watch() {
     assert_eq!(harness.watcher().asks()[asked..], ["/w/departed", "/w/viewed"], "at its commit");
 }
 
-/// A round's asks are put in the order their slots were made, whichever answer made them. Two
-/// descents wait at `/q/a` and `/r/b`, `/r`'s slot made before `/q`'s by a watch since detached;
-/// both removed unheard, an overflow asks for both in one round, where each answer rewinds its
-/// descent to the parent, `/q`'s rewind made first, and the next round asks for `/r` first.
+/// A step's asks are put least slot first, and a slot an answer owes a word on is put in its turn
+/// among those still owed. Two descents wait at `/q/a` and `/r/b`; both removed unheard, an overflow
+/// owes both a word, and each answer rewinds its descent to the parent: `/q`, which `/q/a`'s answer
+/// owes, is put before `/r/b`, owed since the step began, its slot being the lesser.
 #[test]
-fn a_rounds_asks_are_put_in_slot_order() {
-    let mut harness = Harness::new(["/r/c/", "/q/a/", "/r/b/"]);
-    harness.attach(request("c", "/r/c"));
-    harness.read("c");
+fn a_steps_asks_are_put_least_slot_first_an_answers_among_them() {
+    let mut harness = Harness::new(["/q/a/", "/r/b/"]);
     harness.attach(request("a", "/q/a/x"));
     harness.attach(request("b", "/r/b/y"));
-    harness.unwant("c");
     harness.disk_mut().remove("/q/a");
     harness.disk_mut().remove("/r/b");
     let asked = harness.watcher().asks().len();
 
     harness.step(Input::SensorOverflow);
 
-    assert_eq!(
-        harness.watcher().asks()[asked..],
-        ["/q/a", "/r/b", "/r", "/q"],
-        "the rewind to /q is made first, /r asked first"
-    );
+    assert_eq!(harness.watcher().asks()[asked..], ["/q/a", "/q", "/r/b", "/r"]);
 }
 
 /// At an overflow the anchor's watch is asked for again. Where another object took its name since,

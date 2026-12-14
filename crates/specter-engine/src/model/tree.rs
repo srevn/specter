@@ -39,18 +39,6 @@ enum UnboundReason {
     Refused,
 }
 
-/// What the sensor is owed once a claim lets go of a slot's watch ([`Tree::release`]).
-#[must_use]
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum Release {
-    /// Nothing: the claim was not held, the union stands, or the slot is unbound.
-    Unchanged,
-    /// The union narrowed on a bound slot: the watch is asked for with it.
-    Narrowed(ClassSet),
-    /// No claim is left: the watch goes, whatever object it is on.
-    Emptied,
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
     resources: SlotMap<ResourceId, Resource>,
@@ -132,47 +120,44 @@ impl Tree {
         self.resources.get(parent)?.children.get(segment).copied()
     }
 
-    /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns the
-    /// union to ask the sensor for where an ask is owed — the slot held no claim or is unbound, the
-    /// union moved, or `key` is a descendant's, whose entry a walk read before its watch, and has
-    /// just arrived — and the slot is then bound, until its object leaves its name, the sensor
-    /// refuses its watch, or an overflow loses word of it ([`Self::depart`], [`Self::refuse`],
+    /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns
+    /// whether the sensor is owed a word of the slot — it held no claim or is unbound, the union
+    /// moved, or `key` is a descendant's, whose entry a walk read before its watch, and has just
+    /// arrived — and the slot is then bound, until its object leaves its name, the sensor refuses
+    /// its watch, or an overflow loses word of it ([`Self::depart`], [`Self::refuse`],
     /// [`Self::reask`]). A stale `id` owes nothing.
     #[must_use]
-    pub(crate) fn claim(
-        &mut self, id: ResourceId, key: ContribKey, mask: ClassSet,
-    ) -> Option<ClassSet> {
-        let resource = self.resources.get_mut(id)?;
+    pub(crate) fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> bool {
+        let Some(resource) = self.resources.get_mut(id) else {
+            return false;
+        };
         // The union a bound watch was registered for: none where the slot held no claim or was
         // unbound, its mark going with this claim, which then asks.
         let held = (self.unbound.remove(&id).is_none() && resource.is_claimed())
             .then(|| resource.events_union());
         let arrived = resource.contributions.insert(key, mask).is_none();
-        let union = resource.events_union();
-        (held != Some(union) || arrived && key.reads_first()).then_some(union)
+        held != Some(resource.events_union()) || arrived && key.reads_first()
     }
 
-    /// `key` lets go of `id`'s watch. A key `id` does not hold, or a stale `id`, owes nothing.
-    pub(crate) fn release(&mut self, id: ResourceId, key: ContribKey) -> Release {
+    /// `key` lets go of `id`'s watch. Returns whether the sensor is owed a word of the slot: no claim
+    /// is left, and the watch goes, whatever object it is on; or the union narrowed on a bound slot,
+    /// and the watch is asked for with it. A key `id` does not hold, or a stale `id`, owes nothing.
+    #[must_use]
+    pub(crate) fn release(&mut self, id: ResourceId, key: ContribKey) -> bool {
         let Some(resource) = self.resources.get_mut(id) else {
-            return Release::Unchanged;
+            return false;
         };
         let held = resource.events_union();
         if resource.contributions.remove(&key).is_none() {
-            return Release::Unchanged;
+            return false;
         }
         if !resource.is_claimed() {
             self.unbound.remove(&id);
-            return Release::Emptied;
+            return true;
         }
-        let union = resource.events_union();
         // An unbound slot is asked again by a claim that arrives, never by a narrowing: a refused
         // watch is not retried, and a departure's own releases would ask at a name holding nothing.
-        if union == held || self.unbound.contains_key(&id) {
-            Release::Unchanged
-        } else {
-            Release::Narrowed(union)
-        }
+        resource.events_union() != held && !self.unbound.contains_key(&id)
     }
 
     /// The object at `id` left its name: a bound slot is unbound by it. A refused slot stays refused:
@@ -191,22 +176,25 @@ impl Tree {
         }
     }
 
-    /// An overflow lost what `id`'s watch said, its object's departure maybe among it. Returns the
-    /// union to ask the sensor for again, by no claim, where a claim on the bound slot reads its
-    /// entry after its watch: no read asks for that watch again. A bound slot whose claims all read
-    /// first is unbound instead, and the commit that still shows its entry asks again, after its
-    /// read. A stale or unbound `id` owes nothing.
+    /// An overflow lost what `id`'s watch said, its object's departure maybe among it. Returns
+    /// whether the sensor is owed a word of the slot again, by no claim: where a claim on the bound
+    /// slot reads its entry after its watch, no read asks for that watch again. A bound slot whose
+    /// claims all read first is unbound instead, and the commit that still shows its entry asks
+    /// again, after its read. A stale or unbound `id` owes nothing.
     #[must_use]
-    pub(crate) fn reask(&mut self, id: ResourceId) -> Option<ClassSet> {
-        let resource = self
+    pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
+        let Some(resource) = self
             .resources
             .get(id)
-            .filter(|resource| resource.is_claimed() && !self.unbound.contains_key(&id))?;
+            .filter(|resource| resource.is_claimed() && !self.unbound.contains_key(&id))
+        else {
+            return false;
+        };
         if resource.contributions.keys().all(|key| key.reads_first()) {
             self.unbound.insert(id, UnboundReason::Departed);
-            return None;
+            return false;
         }
-        Some(resource.events_union())
+        true
     }
 
     /// The claimed slots whose object left its name, or an overflow lost word of it
@@ -353,7 +341,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContribKey, Release, Tree};
+    use super::{ContribKey, Resource, Tree};
     use proptest::prelude::*;
     use specter_core::{AttachPath, ClassSet, ProfileId, ResourceId};
     use std::path::PathBuf;
@@ -409,13 +397,13 @@ mod tests {
         let profile = ProfileId::default();
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
         let none = ClassSet::EMPTY;
-        assert_eq!(tree.claim(resource, anchor, none), Some(none), "a slot no claim held");
-        assert_eq!(tree.claim(resource, parent, none), None, "a bound watch, its union standing");
+        assert!(tree.claim(resource, anchor, none), "a slot no claim held");
+        assert!(!tree.claim(resource, parent, none), "a bound watch, its union standing");
         tree.depart(resource);
-        assert_eq!(tree.claim(resource, parent, none), Some(none), "a departed slot");
-        assert_eq!(tree.claim(resource, parent, none), None, "bound by the ask");
+        assert!(tree.claim(resource, parent, none), "a departed slot");
+        assert!(!tree.claim(resource, parent, none), "bound by the ask");
         tree.refuse(resource);
-        assert_eq!(tree.claim(resource, parent, none), Some(none), "a refused slot");
+        assert!(tree.claim(resource, parent, none), "a refused slot");
     }
 
     /// A claim asks where the union moves, its own mask replaced in it.
@@ -425,12 +413,12 @@ mod tests {
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
         let (anchor, parent) = (ContribKey::Anchor(profile), ContribKey::WatchRootParent(profile));
+        let union = |tree: &Tree| tree.get(resource).map(Resource::events_union);
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
-        assert_eq!(
-            tree.claim(resource, parent, ClassSet::STRUCTURE),
-            Some(ClassSet::CONTENT | ClassSet::STRUCTURE)
-        );
-        assert_eq!(tree.claim(resource, parent, ClassSet::CONTENT), Some(ClassSet::CONTENT));
+        assert!(tree.claim(resource, parent, ClassSet::STRUCTURE));
+        assert_eq!(union(&tree), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
+        assert!(tree.claim(resource, parent, ClassSet::CONTENT));
+        assert_eq!(union(&tree), Some(ClassSet::CONTENT));
     }
 
     /// A claim whose entry is read before its watch asks when it arrives, whatever stands; the same
@@ -442,8 +430,8 @@ mod tests {
         let profile = ProfileId::default();
         let _ = tree.claim(resource, ContribKey::Anchor(profile), ClassSet::CONTENT);
         let descendant = ContribKey::Descendant(profile);
-        assert_eq!(tree.claim(resource, descendant, ClassSet::CONTENT), Some(ClassSet::CONTENT));
-        assert_eq!(tree.claim(resource, descendant, ClassSet::CONTENT), None);
+        assert!(tree.claim(resource, descendant, ClassSet::CONTENT));
+        assert!(!tree.claim(resource, descendant, ClassSet::CONTENT));
     }
 
     /// A release narrows the union only on a bound slot, and owes nothing where the union stands or
@@ -461,12 +449,13 @@ mod tests {
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
         let _ = tree.claim(resource, parent, ClassSet::STRUCTURE);
         let _ = tree.claim(resource, descent, ClassSet::STRUCTURE);
-        assert_eq!(tree.release(resource, descent), Release::Unchanged, "the union stands");
-        assert_eq!(tree.release(resource, descent), Release::Unchanged, "a claim not held");
-        assert_eq!(tree.release(resource, parent), Release::Narrowed(ClassSet::CONTENT));
+        assert!(!tree.release(resource, descent), "the union stands");
+        assert!(!tree.release(resource, descent), "a claim not held");
+        assert!(tree.release(resource, parent), "the union narrows");
+        assert_eq!(tree.get(resource).map(Resource::events_union), Some(ClassSet::CONTENT));
         let _ = tree.claim(resource, parent, ClassSet::STRUCTURE);
         tree.depart(resource);
-        assert_eq!(tree.release(resource, parent), Release::Unchanged, "an unbound slot");
+        assert!(!tree.release(resource, parent), "an unbound slot");
     }
 
     /// The last claim's release lets the watch go whatever the slot's mark: the sensor keeps a
@@ -477,10 +466,10 @@ mod tests {
         let resource = tree.ensure_root();
         let key = ContribKey::Anchor(ProfileId::default());
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
-        assert_eq!(tree.release(resource, key), Release::Emptied, "a bound slot");
+        assert!(tree.release(resource, key), "a bound slot");
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
         tree.depart(resource);
-        assert_eq!(tree.release(resource, key), Release::Emptied, "a departed slot");
+        assert!(tree.release(resource, key), "a departed slot");
     }
 
     /// A claimed slot is departed from its departure to the ask that binds it, or the release that
@@ -536,8 +525,8 @@ mod tests {
         let _ = tree.claim(anchored, ContribKey::Anchor(profile), ClassSet::CONTENT);
         let _ = tree.claim(anchored, view, ClassSet::STRUCTURE);
         let _ = tree.claim(viewed, view, ClassSet::CONTENT);
-        assert_eq!(tree.reask(anchored), Some(ClassSet::CONTENT | ClassSet::STRUCTURE));
-        assert_eq!(tree.reask(viewed), None);
+        assert!(tree.reask(anchored));
+        assert!(!tree.reask(viewed));
         assert_eq!(tree.departed().collect::<Vec<_>>(), [viewed], "left to its commit");
         assert_eq!(
             tree.bound().collect::<Vec<_>>(),
@@ -545,7 +534,7 @@ mod tests {
             "an ask by no claim binds nothing"
         );
         tree.refuse(anchored);
-        assert_eq!(tree.reask(anchored), None, "an unbound slot owes nothing");
+        assert!(!tree.reask(anchored), "an unbound slot owes nothing");
     }
 
     /// A refusal overwrites a departure, and a departure no refusal: the refused slot's kept watch
@@ -572,9 +561,9 @@ mod tests {
         let key = ContribKey::Anchor(ProfileId::default());
         tree.depart(resource);
         tree.refuse(resource);
-        assert_eq!(tree.reask(resource), None);
-        assert_eq!(tree.claim(resource, key, ClassSet::CONTENT), None);
-        assert_eq!(tree.release(resource, key), Release::Unchanged);
+        assert!(!tree.reask(resource));
+        assert!(!tree.claim(resource, key, ClassSet::CONTENT));
+        assert!(!tree.release(resource, key));
     }
 
     fn any_segment() -> impl Strategy<Value = String> {

@@ -271,9 +271,8 @@ mod tests {
     use crate::input::Input;
     use crate::model::{AnchorClaim, Baseline, Profile, Resource};
     use crate::output::StepOutput;
-    use crate::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request};
+    use crate::testkit::{Harness, MAX_SETTLE, PRESSURE, anchor_request, asks};
     use crate::transitions::ParkNarration;
-    use crate::watch::WatchOp;
     use specter_core::{ClassSet, ProfileId, ResourceId, ResourceKind, SubAttachRequest};
     use std::time::Duration;
 
@@ -370,7 +369,7 @@ mod tests {
         };
 
         assert_eq!(after_first, after_second, "second invocation observes the same Profile state");
-        assert!(out2.watch_ops.is_empty(), "no watch ops; got {:?}", out2.watch_ops);
+        assert!(out2.asks.is_empty(), "no slot owed a word; got {:?}", out2.asks);
         assert!(out2.probe_ops().is_empty(), "no probe ops; got {:?}", out2.probe_ops());
         assert!(out2.diagnostics.is_empty(), "no diagnostics; got {:?}", out2.diagnostics);
         assert!(out2.effects().is_empty());
@@ -395,7 +394,7 @@ mod tests {
 
     /// The anchor claim's two edges are mirrors and both idempotent. Release flips a materialised
     /// `Held` to `None` and drops the anchor's contribution; a second release changes nothing and
-    /// emits no watch op (its guard reads the flag). Install restores `Held` with the contribution
+    /// owes no slot a word (its guard reads the flag). Install restores `Held` with the contribution
     /// at the Profile's mask — the anchor's union is the Profile's own again — and a second install
     /// changes nothing either: the flag says the contribution stands.
     #[test]
@@ -412,7 +411,7 @@ mod tests {
         let mut out = StepOutput::default();
         engine.release_anchor_claim(profile, &mut out);
         assert_eq!(claim(&engine), AnchorClaim::None, "a second release stays None");
-        assert!(out.watch_ops.is_empty(), "a second release emits nothing: {:?}", out.watch_ops);
+        assert!(out.asks.is_empty(), "a second release owes nothing: {:?}", out.asks);
 
         let mut out = StepOutput::default();
         engine.install_anchor_claim(profile, &mut out);
@@ -424,7 +423,7 @@ mod tests {
         let mut out = StepOutput::default();
         engine.install_anchor_claim(profile, &mut out);
         assert_eq!(engine.tree.get(anchor).unwrap().watch_demand(), 1);
-        assert!(out.watch_ops.is_empty(), "a second install emits nothing: {:?}", out.watch_ops);
+        assert!(out.asks.is_empty(), "a second install owes nothing: {:?}", out.asks);
     }
 
     /// One refusal at an anchor two Profiles share runs the anchor's loss for each claimer, which
@@ -471,7 +470,7 @@ mod tests {
             1,
             "no second bump on the cached parent",
         );
-        assert!(out.watch_ops.is_empty(), "no Watch op re-emitted: {:?}", out.watch_ops);
+        assert!(out.asks.is_empty(), "no slot owed a word again: {:?}", out.asks);
     }
 
     /// The cancel-first contract on `release_descent_prefix_claim`: called without a prior
@@ -494,8 +493,8 @@ mod tests {
     // ===== the release quartet =====
 
     /// What the four releases leave of a Profile's claims: the bookkeeping they clear — the Profile's
-    /// flags and view, each slot's `watch_demand` — and the ops they send the kernel, as a step hands
-    /// them on. Two runs that leave equal states acted alike.
+    /// flags and view, each slot's `watch_demand` — and what they ask of the kernel, as the round
+    /// puts it. Two runs that leave equal states acted alike.
     #[derive(Debug, Eq, PartialEq)]
     struct QuartetFinalState {
         anchor_claim: AnchorClaim,
@@ -504,7 +503,7 @@ mod tests {
         anchor_watch_demand: u32,
         parent_watch_demand: u32,
         nested_watch_demand: u32,
-        ops: Vec<(ResourceId, Option<ClassSet>)>,
+        asks: Vec<(ResourceId, Option<ClassSet>)>,
     }
 
     /// Run the release quartet in the order `perm` gives, over the fixture's three live claims, and
@@ -524,16 +523,6 @@ mod tests {
         for &index in &perm {
             releases[index](&mut engine, profile, &mut out);
         }
-        let mut ops: Vec<_> = out
-            .watch_ops
-            .iter()
-            .map(|op| match *op {
-                WatchOp::Watch { resource, events, .. } => (resource, Some(events)),
-                WatchOp::Unwatch { resource } => (resource, None),
-            })
-            .collect();
-        // As the step's seal hands them on: in slot order, a slot's in the order they were made.
-        ops.sort_by_key(|&(resource, _)| resource);
         let demand = |slot| engine.tree.get(slot).map_or(0, Resource::watch_demand);
         let live = engine.profiles.get(profile);
         QuartetFinalState {
@@ -543,7 +532,7 @@ mod tests {
             anchor_watch_demand: demand(anchor),
             parent_watch_demand: demand(parent),
             nested_watch_demand: demand(nested),
-            ops,
+            asks: asks(&engine.tree, &out),
         }
     }
 

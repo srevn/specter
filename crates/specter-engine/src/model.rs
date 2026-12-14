@@ -29,4 +29,4 @@ pub(crate) use profile::{
 pub use snapshot::TreeSnapshot;
 pub use sub::FireHistory;
 pub(crate) use sub::{MintNarration, MintSpec, Reaction, Sub, SubRegistry};
-pub(crate) use tree::{ContribKey, Release, Resource, Tree};
+pub(crate) use tree::{ContribKey, Resource, Tree};

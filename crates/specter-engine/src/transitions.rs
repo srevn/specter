@@ -1429,10 +1429,9 @@ mod tests {
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
-        DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, first_probe_correlation,
-        probe_requests, probes, seed_to_idle,
+        DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, asks,
+        first_probe_correlation, probe_requests, probes, seed_to_idle,
     };
-    use crate::watch::WatchOp;
     use specter_core::testkit::{anchor_ok, dir_snapshot, file_leaf, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectKey,
@@ -1658,11 +1657,9 @@ mod tests {
             "baseline kept across the loss",
         );
         assert!(live.view().is_none());
-        // watch_demand on anchor → 0; one Unwatch op emitted.
+        // watch_demand on anchor → 0; its watch let go.
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 0);
-        let unwatches =
-            out.watch_ops.iter().filter(|op| matches!(op, WatchOp::Unwatch { .. })).count();
-        assert!(unwatches >= 1);
+        assert!(asks(&engine.tree, &out).contains(&(root, None)), "{:?}", out.asks);
     }
 
     #[test]

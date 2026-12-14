@@ -1538,7 +1538,7 @@ mod tests {
         let (mut engine, profile) = engine_with_profile();
         let mut out = StepOutput::default();
         engine.finish_burst_to_idle(profile, &mut out);
-        assert!(out.watch_ops.is_empty());
+        assert!(out.asks.is_empty());
         assert!(out.probe_ops().is_empty());
     }
 

@@ -3,12 +3,12 @@
 //! Profiles and slots are named by their numbers.
 
 use super::SETTLE;
-use crate::model::{ActiveBurst, Deadline, PreFirePhase, ProfileState};
+use crate::model::{ActiveBurst, Deadline, PreFirePhase, ProfileState, Resource, Tree};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
-    Diagnostic, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ProfileId, TimerId,
+    ClassSet, Diagnostic, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
+    ProfileId, ResourceId, TimerId,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -57,6 +57,18 @@ pub(crate) fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item 
 #[must_use]
 pub(crate) fn probes(out: &StepOutput, profile: ProfileId) -> bool {
     matches!(out.probe_ops().get(&profile), Some(ProbeOp::Probe { .. }))
+}
+
+/// What `out` asks the sensor, in slot order, as the round puts it against `tree`: each slot it owes
+/// a word on, beside the union the slot's watch is asked for, or `None` where no claim holds the
+/// slot and it is let go ([`Engine::answer_watches`]).
+pub(crate) fn asks(tree: &Tree, out: &StepOutput) -> Vec<(ResourceId, Option<ClassSet>)> {
+    out.asks
+        .keys()
+        .map(|&resource| {
+            (resource, tree.get(resource).filter(|r| r.is_claimed()).map(Resource::events_union))
+        })
+        .collect()
 }
 
 /// The correlation of the first read `out` sends ([`probe_requests`]).

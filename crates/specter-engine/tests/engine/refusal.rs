@@ -171,11 +171,11 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
 }
 
 /// An outer watch's first read widens what an inner watch's anchor and one of its files are watched
-/// for, in one round; the kernel refuses the anchor's. Its answer parks the inner watch, which lets
-/// its claim on the file go: that narrowing is put after the round's widening of the same file, so
-/// the file is left watched for what the outer watch asks alone.
+/// for, in one step; the kernel refuses the anchor's. Its answer parks the inner watch, which lets
+/// its claim on the file go before the file's turn: the file is asked for once, for the union the
+/// Tree holds then, what the outer watch asks alone.
 #[test]
-fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
+fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
     let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
     let mut harness = Harness::new(["/p/w/f"]);
     harness.attach(request("inner", "/p/w", DEFAULT_EVENTS));
@@ -186,15 +186,7 @@ fn an_answers_release_lands_after_the_op_of_its_round_it_narrows() {
 
     harness.read("outer");
 
-    assert_eq!(
-        harness.watcher().asks()[asked..],
-        ["/p/w", "/p/w/f", "/p/w/f"],
-        "the round widens the inner anchor, then its file, and the next narrows the file"
-    );
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/w", "/p/w/f"]);
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked);
-    assert_eq!(
-        harness.watcher().watched("/p/w/f"),
-        Some(outer_mask),
-        "the file is watched for what the outer watch asks alone",
-    );
+    assert_eq!(harness.watcher().watched("/p/w/f"), Some(outer_mask));
 }

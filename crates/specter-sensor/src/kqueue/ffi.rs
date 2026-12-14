@@ -144,8 +144,8 @@ pub(super) fn kevent_drain(kqueue: &OwnedFd, out: &mut [Kevent]) -> io::Result<u
 /// open rather than being followed; no setting follows one. Both close on exec: every command the
 /// daemon spawns would otherwise inherit one descriptor per watched entry. Both open non-blocking:
 /// a bind opens no FIFO it has looked at, but one made at the name in the instant between would
-/// otherwise make the `open` wait for a writer on the thread that applies every watch op; the
-/// descriptor is only registered and `fstat`ed, so nothing else reads the flag.
+/// otherwise make the `open` wait for a writer on the thread every watch is asked on; the descriptor
+/// is only registered and `fstat`ed, so nothing else reads the flag.
 #[cfg(target_os = "macos")]
 const OPEN_FLAGS: c_int = libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
 #[cfg(target_os = "freebsd")]
@@ -232,7 +232,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// A FIFO with no writer opens at once: the open is non-blocking, so a FIFO made at a name in
-    /// the instant after a bind looked at it cannot hold the thread that applies the watch ops.
+    /// the instant after a bind looked at it cannot hold the thread every watch is asked on.
     #[test]
     fn open_for_watch_of_a_fifo_with_no_writer_returns_at_once() {
         let dir = tempfile::tempdir().expect("tempdir");

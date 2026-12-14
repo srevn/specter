@@ -1945,7 +1945,7 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     // ============================================================
-    // step: a watch op's answer is handled before anything leaves
+    // step: an ask's answer is handled before anything leaves
     // ============================================================
 
     /// The step in which a watch's descent finds its anchor asks for the anchor's watch beside the

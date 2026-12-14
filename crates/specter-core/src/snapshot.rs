@@ -315,8 +315,8 @@ impl Stamp {
 
 /// What one stat says of an entry a watch can be on: a regular file or a directory.
 ///
-/// A watch op answers with it ([`crate::WatchOutcome`]). Built from one `&Metadata`, as
-/// [`DirMetadata`] and [`LeafEntry`] are, so its identity and its stamp are one stat's.
+/// A watch answers with it ([`crate::WatchOutcome`]). Built from one `&Metadata`, as [`DirMetadata`]
+/// and [`LeafEntry`] are, so its identity and its stamp are one stat's.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum EntryStat {
     File { fs_id: FsIdentity, stamp: Stamp },

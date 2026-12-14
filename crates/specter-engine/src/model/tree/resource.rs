@@ -92,8 +92,8 @@ pub(crate) struct Resource {
     /// `Unknown` as `None`) or [`Resource::kind_or_file`] (Unknown → File).
     pub(super) kind: ResourceKind,
     /// Per-Resource map of contributors to the kernel-watch demand. `contributions.len()` is the
-    /// refcount; `OR` over the values is the per-Resource events mask passed to the sensor on
-    /// `WatchOp::Watch`. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
+    /// refcount; `OR` over the values is the per-Resource events mask the sensor is asked to watch
+    /// the slot for. Written by the Tree's edges alone ([`crate::model::Tree::claim`],
     /// [`crate::model::Tree::release`]).
     ///
     /// **Source of truth.** Coverage and Profile state are never walked to recompute the union; the
@@ -164,8 +164,8 @@ impl Resource {
         self.kind().is_some() || self.is_claimed()
     }
 
-    /// OR-fold of every contributor's `ClassSet` mask — the per-Resource events mask the sensor sees
-    /// on `WatchOp::Watch`. `ClassSet::EMPTY` when the Resource has no contributors.
+    /// OR-fold of every contributor's `ClassSet` mask — the per-Resource events mask the sensor is
+    /// asked to watch the slot for. `ClassSet::EMPTY` when the Resource has no contributors.
     ///
     /// The fold is O(k) over the contributions map; k is bounded by typical multi-Profile fan-out
     /// (single-digit).

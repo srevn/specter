@@ -347,7 +347,7 @@ impl Engine {
     /// Snapshot-then-consume: the `probe_correlation` projection borrows `&self`, the disarm needs
     /// `&mut self`, so they can't overlap; one owner is one state variant holding one slot, so every
     /// armed slot is enumerated exactly once. Its output is sealed like every other
-    /// `StepOutput`-returning entry point's, and holds no watch op for a round to answer.
+    /// `StepOutput`-returning entry point's, and owes no slot a word for the round to answer.
     #[must_use]
     pub fn cancel_all_probes(&mut self) -> StepOutput {
         let mut out = StepOutput::default();
@@ -575,8 +575,8 @@ mod tests {
     }
 
     /// The shutdown's drain cancels every read in flight, a cancel an owner in owner order, and asks
-    /// no watch and runs nothing: its output is sealed as a step's is, with nothing for a round to
-    /// answer.
+    /// no watch and runs nothing: its output is sealed as a step's is, with nothing for the round
+    /// to answer.
     #[test]
     fn cancel_all_probes_returns_sealed_output() {
         let mut harness = Harness::new(["/src/", "/dist/"]);
@@ -589,7 +589,7 @@ mod tests {
 
         let out = engine.cancel_all_probes();
 
-        assert!(out.watch_ops.is_empty(), "the drain asks no watch");
+        assert!(out.asks.is_empty(), "the drain asks no watch");
         assert!(out.effects().is_empty(), "the drain runs nothing");
         let owners: Vec<ProfileId> = out
             .probe_ops()

@@ -3,11 +3,11 @@
 //! Four streams ride one value; shapes and seal mechanisms differ because the consumers and roles
 //! differ:
 //!
-//! - **`watch_ops`** — the crate's `SmallVec<[WatchOp; 2]>`, the round's queue: the watches a step
-//!   has yet to ask for. Sorted by [`WatchOp::resource`]; resealed by
-//!   [`StepOutput::sort_for_emission`]. The round answers them into the value it takes them from
-//!   until none is left ([`crate::Engine::answer_watches`]), so no output [`crate::Engine::step`]
-//!   hands on holds one.
+//! - **`asks`** — the crate's `BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>`, the round's level:
+//!   the slots a step owes the sensor a word on, each beside the claims that asked. Order is
+//!   intrinsic to the [`ResourceId`] key, and a slot is owed once however many edges owe it. The
+//!   round takes the least slot until none is left ([`crate::Engine::answer_watches`]), so no output
+//!   [`crate::Engine::step`] hands on holds one.
 //! - **`probe_ops`** — private `BTreeMap<ProfileId, ProbeOp>`. Order is intrinsic to the
 //!   [`ProfileId`] key; sealed structurally — a per-owner last-writer-wins upsert
 //!   ([`StepOutput::push_probe_op`]) makes "at most one op per owner, in owner order" unrepresentable
@@ -23,13 +23,13 @@
 //! induce.
 //!
 //! Residual discipline: every `StepOutput`-returning entry point calls
-//! [`StepOutput::sort_for_emission`] before returning, and so does each round of
+//! [`StepOutput::sort_for_emission`] before returning, and so does the round,
 //! [`crate::Engine::answer_watches`], which writes answers into one.
 
+use crate::model::ContribKey;
 use crate::probe::ProbeOp;
-use crate::watch::WatchOp;
 use smallvec::SmallVec;
-use specter_core::{Diagnostic, Effect, ProfileId};
+use specter_core::{Diagnostic, Effect, ProfileId, ResourceId};
 use std::collections::BTreeMap;
 
 /// The three streams a step hands on, owned: probe ops by owner, effects in emission order,
@@ -40,7 +40,8 @@ pub(crate) type StepOutputParts =
 /// What a step hands on: the reads it sends and cancels, the Effects it runs and the lines it says.
 #[derive(Debug, Default)]
 pub struct StepOutput {
-    pub(crate) watch_ops: SmallVec<[WatchOp; 2]>,
+    /// The slots the sensor is owed a word on, each beside the claims that asked for its watch.
+    pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>,
     probe_ops: BTreeMap<ProfileId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
@@ -85,11 +86,10 @@ impl StepOutput {
         (self.probe_ops, self.effects, self.diagnostics)
     }
 
-    /// Seal the order-determined streams: `watch_ops` by [`WatchOp::resource`], `effects` by
-    /// [`Effect::sort_key`]. `probe_ops` is key-ordered by construction (no reseal); `diagnostics`
-    /// follow insertion order (not part of the contract).
+    /// Seal the order-determined stream: `effects` by [`Effect::sort_key`]. `asks` and `probe_ops`
+    /// are key-ordered by construction (no reseal); `diagnostics` follow insertion order (not part
+    /// of the contract).
     pub(crate) fn sort_for_emission(&mut self) {
-        self.watch_ops.sort_by_key(WatchOp::resource);
         self.effects.sort_by_key(Effect::sort_key);
     }
 }
@@ -99,9 +99,7 @@ mod tests {
     use super::*;
     use compact_str::CompactString;
     use specter_core::testkit::{self, key};
-    use specter_core::{
-        ClassSet, EffectKey, EffectTarget, ProbeCorrelation, ProbeRequest, ResourceId, SubId,
-    };
+    use specter_core::{EffectKey, EffectTarget, ProbeCorrelation, ProbeRequest, SubId};
     use std::sync::Arc;
 
     /// Test fixture for an [`Effect`] when only `(key, target)` matter (sort tests). `anchor` doubles
@@ -124,36 +122,6 @@ mod tests {
             target: shape,
             ..testkit::effect()
         }
-    }
-
-    /// The seal orders watch ops by slot, and keeps a slot's in the order they were made.
-    #[test]
-    fn sort_for_emission_orders_watch_ops_by_resource_id() {
-        let [resource1, resource2, resource3] = [key(1), key(2), key(3)];
-        let watch = |resource| WatchOp::Watch {
-            resource,
-            path: Arc::from(std::path::Path::new("/x")),
-            asker: None,
-            events: ClassSet::EMPTY,
-        };
-        let mut out = StepOutput::default();
-        out.watch_ops.push(WatchOp::Unwatch { resource: resource2 });
-        out.watch_ops.push(WatchOp::Unwatch { resource: resource3 });
-        out.watch_ops.push(watch(resource1));
-        out.watch_ops.push(watch(resource2));
-
-        out.sort_for_emission();
-
-        let emitted: Vec<(ResourceId, bool)> = out
-            .watch_ops
-            .iter()
-            .map(|op| (op.resource(), matches!(op, WatchOp::Watch { .. })))
-            .collect();
-        assert_eq!(
-            emitted,
-            [(resource1, true), (resource2, false), (resource2, true), (resource3, false)],
-            "resource2's ops in the order they were made",
-        );
     }
 
     /// Last-writer-wins per owner: a second op for an owner *replaces* the first, isomorphic to the
