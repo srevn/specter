@@ -155,7 +155,7 @@ impl Engine {
     }
 
     /// Re-enter recovery descent for a [`ProfileState::Parked`] Profile — the single park exit every
-    /// recovery trigger converges on: the event-scan arm of [`Self::classify_event_carriers`] (a
+    /// recovery trigger converges on: the recoveries of [`Self::classify_event_carriers`] (a
     /// `structure` change at `watch_root_parent` or at the co-claimed anchor slot),
     /// `on_sensor_overflow`'s Parked arm, and `join_profile`'s `Join::Parked` re-arm. **Every park
     /// exit is a descent entry, never a Seed** — a parked anchor may be gone or refused, so its exit
@@ -1007,10 +1007,9 @@ impl Engine {
 
     /// The single `Parked` writer — every park entry (the two loss wrappers' park arms and
     /// [`Self::release_descent_prefix_claim`]'s descent teardown) routes the state write through
-    /// here. Transitions through the `ProfileMap` chokepoint (counting the carrier edge; the dropped
-    /// prior is `Idle` or a disarmed `Pending` descent — `ProbeSlot`'s Drop tripwire enforces
-    /// cancel-first at the discard itself), asserts the park's anchor coherence (`Parked ⇒
-    /// Unclassified ∧ AnchorClaim::None`), and narrates.
+    /// here. Writes the state (the dropped prior is `Idle` or a disarmed `Pending` descent —
+    /// `ProbeSlot`'s Drop tripwire enforces cancel-first at the discard itself), asserts the park's
+    /// anchor coherence (`Parked ⇒ Unclassified ∧ AnchorClaim::None`), and narrates.
     ///
     /// `narration` keeps the operator stream honest in both directions: every *operational* park
     /// emits exactly one [`Diagnostic::ProfileParked`] (carrying the recovery channel, so a debug
@@ -1675,7 +1674,7 @@ mod tests {
         // a later reap releases nothing twice, and drop the view — it refers to a now-vanished slot
         // — while the baseline stays, for the anchor's return to be measured against. This root
         // anchor has no recovery parent, so the loss wrapper's fallback parks the Profile; the
-        // `Parked` state is what the event-scan recovery arm selects on later activity at the slot.
+        // `Parked` state is what the slot's recoveries select on later activity there.
         let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
         let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
         assert_eq!(engine.tree.get(root).unwrap().watch_demand(), 1);
@@ -1699,60 +1698,6 @@ mod tests {
             "baseline kept across the loss",
         );
         assert!(live.view().is_none());
-    }
-
-    #[test]
-    fn count_gate_zero_iff_no_carrier_and_anchor_loss_while_idle_balances_nonsteady() {
-        // Oracle (b): the O(1) carrier gate is sound. `nonsteady() == 0` ⇒ `classify_event_carriers`
-        // empty ∀ r — a healthy *anchored* Idle Profile is excluded by the pure state predicate
-        // (`Pending ∨ Parked`), so a quiet watcher never pins the gate. And the count stays balanced
-        // across the anchor-loss-while-Idle park (the loss wrapper's `Idle → Parked` edge through
-        // the `ProfileMap` chokepoint). The debug count-vs-full-scan tripwire inside
-        // `classify_event_carriers` runs on every covering scan here (and across the whole suite),
-        // so a desync panics in debug regardless of the explicit asserts below — this test pins the
-        // *implication* and the loss balance the tripwire alone does not state.
-        let (mut engine, profile, _sub, root, now) = engine_with_root_sub();
-        let now = seed_to_idle(&mut engine, profile, &dir_snapshot(&[]), now);
-
-        let empty =
-            |e: &Engine, resource: ResourceId| e.classify_event_carriers(resource).is_empty();
-
-        // Healthy anchored Idle ⇒ carrier-free steady state.
-        {
-            let live = engine.profiles.get(profile).unwrap();
-            assert!(live.view().is_some() && matches!(live.state(), ProfileState::Idle));
-        }
-        assert_eq!(
-            engine.profiles.nonsteady(),
-            0,
-            "a healthy anchored Idle Profile is excluded from the carrier count",
-        );
-        assert!(empty(&engine, root), "gate zero ⇒ no carrier at the anchor");
-
-        // Anchor lost while Idle: `Removed @ anchor` ⇒ the observed-loss wrapper. This root anchor
-        // has no recovery parent, so the fallback parks — a chokepointed `Idle → Parked` edge that
-        // must move the count 0 → 1.
-        let _ = engine.dispatch(
-            Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
-            now,
-        );
-
-        {
-            let live = engine.profiles.get(profile).unwrap();
-            assert!(matches!(live.state(), ProfileState::Parked) && live.view().is_none());
-        }
-        assert_eq!(
-            engine.profiles.nonsteady(),
-            1,
-            "the park's state edge recorded the carrier count (a zero here would \
-             false-skip the recovery scan)",
-        );
-        // The gated scan finds the park through its anchor-slot channel: the slot is the Profile's
-        // own anchor, so an event there is a recovery signal even with no watch_root_parent cached.
-        assert!(
-            !empty(&engine, root),
-            "the parked Profile is a recovery carrier at its own anchor slot"
-        );
     }
 
     // ---- a note at a slot no watch holds ----

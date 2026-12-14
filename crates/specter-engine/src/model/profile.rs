@@ -188,7 +188,7 @@ impl ProfileState {
     pub(crate) const fn detach_lifecycle(&self) -> DetachLifecycle {
         match self {
             // A parked Profile reaps synchronously alongside Idle / Pending: detaching the last Sub
-            // ends the park (and its nonsteady pin) — there is no burst to drain.
+            // ends the park — there is no burst to drain.
             Self::Idle | Self::Parked | Self::Pending(_) => DetachLifecycle::ReapNow,
             Self::Active(_, _) => DetachLifecycle::DeferToBurstEnd,
         }
@@ -1003,13 +1003,13 @@ pub struct AbsorbWindow {
 /// invariant: `ProfileConfig` (frozen identity ⇒ derived caches), `AnchorClassification` (the kind
 /// ⊕ the view), `TreeContributions` (deferred Tree releases — drift = refcount leak). The burst state
 /// machine needs no such wrapper: it is the plain module-private [`ProfileState`] field `state`,
-/// read via [`Self::state`] and transitioned through the map that counts its edges
-/// ([`ProfileMap::transition_state`], [`ProfileMap::map_state`]) / the typed-move accessors — its
-/// variants (`Idle | Parked | Pending | Active`) and their payloads (`DescentState`, the
-/// `ActiveBurst` split) are themselves the single source of every burst invariant. What releases a
-/// `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over the live tree), not a cached
-/// counter. A Sub's runs are counted on the Sub ([`crate::model::FireHistory`]); what a burst decides
-/// for every Sub of the Profile — a fold, a conclusion that owed no run — is counted here.
+/// read via [`Self::state`] and transitioned via [`Self::transition_state`], [`Self::map_state`]
+/// and the typed-move accessors — its variants (`Idle | Parked | Pending | Active`) and their
+/// payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of every burst
+/// invariant. What releases a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`] over
+/// the live tree), not a cached counter. A Sub's runs are counted on the Sub
+/// ([`crate::model::FireHistory`]); what a burst decides for every Sub of the Profile — a fold, a
+/// conclusion that owed no run — is counted here.
 #[derive(Debug)]
 pub(crate) struct Profile {
     /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
@@ -1210,12 +1210,11 @@ impl Profile {
     }
 
     /// Atomically install a descent-materialised anchor: transition `Pending → Idle` and classify
-    /// the anchor with the discovered `kind`, holding no view yet; the baseline stands. The map's
-    /// [`ProfileMap::materialize_anchor`] counts its `Pending → Idle` edge. The anchor claim is not
-    /// written here: the engine installs it together with its Tree contribution, in the same step,
-    /// before it launches the Seed burst — the `Idle` written here is a structural intermediate,
-    /// never observed. Both writes run under one `&mut self` so no reader sees a partial one. Inverse
-    /// of [`Self::clear_anchor_classification`].
+    /// the anchor with the discovered `kind`, holding no view yet; the baseline stands. The anchor
+    /// claim is not written here: the engine installs it together with its Tree contribution, in
+    /// the same step, before it launches the Seed burst — the `Idle` written here is a structural
+    /// intermediate, never observed. Both writes run under one `&mut self` so no reader sees a
+    /// partial one. Inverse of [`Self::clear_anchor_classification`].
     ///
     /// Debug-asserts the fresh-materialisation preconditions (`state == Pending`, no claim, anchor
     /// `Unclassified`); release builds compile the asserts out and still classify atomically.
@@ -1278,11 +1277,10 @@ impl Profile {
         }
     }
 
-    /// The **push** `state` writer: installs `new` and returns the prior; the map's
-    /// [`ProfileMap::transition_state`] counts the edge. Its **transform** dual, which computes the
-    /// new state from the consumed prior, is [`Self::map_state`]; [`Self::materialize_anchor`] is
-    /// the one write beside them, two fields at once. Preconditions live at the engine boundary (its
-    /// `require` gate), not here.
+    /// The **push** `state` writer: installs `new` and returns the prior. Its **transform** dual,
+    /// which computes the new state from the consumed prior, is [`Self::map_state`];
+    /// [`Self::materialize_anchor`] is the one write beside them, two fields at once. Preconditions
+    /// live at the engine boundary (its `require` gate), not here.
     const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
         std::mem::replace(&mut self.state, new)
     }
@@ -1290,7 +1288,7 @@ impl Profile {
     /// Transform `state` in place: extract the prior by value, hand it to `transform`, and install
     /// the [`ProfileState`] `transform` returns (alongside its auxiliary `R`, threaded back out).
     /// The **transform** dual of [`Self::transition_state`]'s **push**, for a new state computed
-    /// from the consumed prior; the map's [`ProfileMap::map_state`] counts the edge.
+    /// from the consumed prior.
     ///
     /// The `Idle` the `mem::replace` parks while `transform` runs is never observed: the engine step
     /// is synchronous and single-threaded, and `transform`'s returned state overwrites it before
@@ -1619,28 +1617,6 @@ impl Profile {
         )
     }
 
-    /// Whether this Profile can possibly *carry* an `FsEvent` dispatch responsibility — the
-    /// membership predicate of [`ProfileMap`]'s `nonsteady` carrier count, and the single source
-    /// both that counter's delta and its debug full-scan tripwire read.
-    ///
-    /// A carrier is either a `Pending` descent (`current_prefix == R`) or a `Parked` Profile
-    /// (recovery via `watch_root_parent == Some(R)` or its own co-claimed anchor slot). This is a
-    /// **pure state predicate** over exactly those two variants: every true carrier satisfies it
-    /// (soundness — the count-gate never under-counts; a channel-less park is counted too, a sound
-    /// over-approximation), and it is *tight* in the dimension that matters — a healthy `Idle`
-    /// Profile and a steady `Active` burst are excluded, so a quiet watcher coexisting with a storm
-    /// does not pin the count above zero.
-    ///
-    /// Because the predicate reads only `state`, whose writers the map's edges alone reach, every
-    /// edge flows through them: [`ProfileMap::transition_state`] / [`ProfileMap::map_state`] (the
-    /// push and transform writers) and [`ProfileMap::materialize_anchor`] (a two-field atomic write,
-    /// whose `Pending → Idle` move is a genuine `true → false` counting edge). [`ProfileMap::attach`]
-    /// / [`ProfileMap::detach`] derive the membership edges from the predicate directly.
-    #[must_use]
-    pub(crate) const fn is_nonsteady(&self) -> bool {
-        matches!(self.state, ProfileState::Pending(_) | ProfileState::Parked)
-    }
-
     /// Mutable descent payload — thin delegator to [`ProfileState::descent_state_mut`].
     pub(crate) const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         self.state.descent_state_mut()
@@ -1804,17 +1780,6 @@ impl Profile {
 #[derive(Debug, Default)]
 pub(crate) struct ProfileMap {
     profiles: SlotMap<ProfileId, Profile>,
-    /// Live count of Profiles satisfying [`Profile::is_nonsteady`] — the O(1) carrier gate the engine
-    /// reads before the O(P) `classify_event_carriers` scan. `is_nonsteady` is a pure `state`
-    /// predicate (`Pending ∨ Parked`), so it is maintained at exactly the `state` chokepoints:
-    /// [`Self::attach`] / [`Self::detach`] (the membership edges), [`Self::transition_state`] and
-    /// [`Self::map_state`] (the push and transform `state` writers), and [`Self::materialize_anchor`]
-    /// (the wrapper over [`Profile::materialize_anchor`]'s `transition_state` bypass — a true
-    /// `Pending → Idle` counting edge). A debug full-scan tripwire in
-    /// `Engine::classify_event_carriers` is the desync net: a missed `+` (under-count) would
-    /// false-skip a real carrier and is caught there; a missed `−` (over-count) only degrades the
-    /// gate to the status-quo scan (perf, never correctness).
-    nonsteady: usize,
 }
 
 impl ProfileMap {
@@ -1827,14 +1792,7 @@ impl ProfileMap {
     pub(crate) fn attach(&mut self, tree: &mut Tree, profile: Profile) -> ProfileId {
         let resource = profile.resource;
         let config_hash = profile.config_hash();
-        // Derived from the actual birth state, not assumed: a fresh `Profile::new` is `Idle`, outside
-        // the count, but reading the predicate keeps `nonsteady` exact even if a future construction
-        // path births a different state.
-        let born_nonsteady = profile.is_nonsteady();
         let id = self.profiles.insert(profile);
-        if born_nonsteady {
-            self.nonsteady += 1;
-        }
         tree.attach_profile(resource, config_hash, id);
         id
     }
@@ -1844,74 +1802,32 @@ impl ProfileMap {
     /// remain.
     pub(crate) fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
         let profile = self.profiles.remove(id)?;
-        if profile.is_nonsteady() {
-            self.nonsteady = self.nonsteady.saturating_sub(1);
-        }
         tree.detach_profile(profile.resource, id);
         Some(profile)
     }
 
-    /// Live carrier-eligibility count — the O(1) value `Engine::classify_event_carriers` consults
-    /// before its O(P) scan. `0` ⟺ no Profile can carry an `FsEvent` dispatch (every Profile is in
-    /// a steady `Active` burst or a healthy anchored `Idle`), so the scan is provably empty and
-    /// skipped.
-    #[must_use]
-    pub(crate) const fn nonsteady(&self) -> usize {
-        self.nonsteady
-    }
-
-    /// Apply one [`Profile::is_nonsteady`] edge to [`Self::nonsteady`] — the single source of the
-    /// carrier-count arithmetic, shared by the three `state`-edge reconcile paths:
-    /// [`Self::transition_state`], [`Self::map_state`], and [`Self::materialize_anchor`]. Saturating
-    /// on the `−` side so a (debug-tripwired) missed `+` upstream degrades the gate to the status-quo
-    /// scan rather than underflowing.
-    const fn apply_nonsteady_edge(&mut self, before: bool, after: bool) {
-        match (before, after) {
-            (false, true) => self.nonsteady += 1,
-            (true, false) => self.nonsteady = self.nonsteady.saturating_sub(1),
-            (false, false) | (true, true) => {}
-        }
-    }
-
-    /// Install `new` as `id`'s state, counting the edge into [`Self::nonsteady`]: the **push**
-    /// writer, beside the **transform** [`Self::map_state`]. Returns the prior state; `None` for a
-    /// stale id.
+    /// Install `new` as `id`'s state: the **push** writer, beside the **transform**
+    /// [`Self::map_state`]. Returns the prior state; `None` for a stale id.
     pub(crate) fn transition_state(
         &mut self, id: ProfileId, new: ProfileState,
     ) -> Option<ProfileState> {
-        let profile = self.profiles.get_mut(id)?;
-        let before = profile.is_nonsteady();
-        let prior = profile.transition_state(new);
-        let after = profile.is_nonsteady();
-        self.apply_nonsteady_edge(before, after);
-        Some(prior)
+        self.profiles.get_mut(id).map(|profile| profile.transition_state(new))
     }
 
-    /// Transform `id`'s state, counting the edge into [`Self::nonsteady`]: `transform` consumes the
-    /// prior and returns the new state beside an auxiliary `R`, which is handed back; `None` for a
-    /// stale id.
+    /// Transform `id`'s state: `transform` consumes the prior and returns the new state beside an
+    /// auxiliary `R`, which is handed back; `None` for a stale id.
     pub(crate) fn map_state<R>(
         &mut self, id: ProfileId, transform: impl FnOnce(ProfileState) -> (ProfileState, R),
     ) -> Option<R> {
-        let profile = self.profiles.get_mut(id)?;
-        let before = profile.is_nonsteady();
-        let auxiliary = profile.map_state(transform);
-        let after = profile.is_nonsteady();
-        self.apply_nonsteady_edge(before, after);
-        Some(auxiliary)
+        self.profiles.get_mut(id).map(|profile| profile.map_state(transform))
     }
 
     /// Install a descent-materialised anchor on `id` — `Pending → (Idle, classified)` in one
-    /// two-field write — counting its edge into [`Self::nonsteady`]: `Pending` is counted and `Idle`
-    /// is not. Nothing for a stale id.
+    /// two-field write. Nothing for a stale id.
     pub(crate) fn materialize_anchor(&mut self, id: ProfileId, kind: ResourceKind) {
-        let Some(profile) = self.profiles.get_mut(id) else {
-            return;
-        };
-        let before = profile.is_nonsteady();
-        profile.materialize_anchor(kind);
-        let after = profile.is_nonsteady();
-        self.apply_nonsteady_edge(before, after);
+        if let Some(profile) = self.profiles.get_mut(id) {
+            profile.materialize_anchor(kind);
+        }
     }
 
     #[must_use]
@@ -1933,17 +1849,12 @@ impl ProfileMap {
     }
 
     /// Count of Profiles doing something right now (`Pending ∨ Active`) — the operator-facing "in
-    /// flight" count distinct from [`Self::len`] (the total). Disjoint from [`Self::nonsteady`]:
-    /// `nonsteady` is the engine's carrier-eligibility predicate (`Pending ∨ Parked`), whereas this
-    /// projection is the operator's activity predicate. A healthy `Idle` and a `Parked` Profile are
-    /// both at rest and uncounted here (a park is a stuck state awaiting recovery, not in-flight
-    /// work — `StateLabel::Parked` is its operator surface); a `Pending` is counted by both; an
-    /// `Active` burst is counted here and excluded from `nonsteady` (the burst itself is the dispatch
-    /// authority — no recovery channel is needed).
+    /// flight" count distinct from [`Self::len`] (the total). A healthy `Idle` and a `Parked` Profile
+    /// are both at rest and uncounted (a park is a stuck state awaiting recovery, not in-flight work
+    /// — `StateLabel::Parked` is its operator surface).
     ///
     /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
-    /// request, human latency tolerance). A cached counter would belong on [`ProfileMap`] itself,
-    /// not on the projection helper that consumes it.
+    /// request, human latency tolerance).
     #[must_use]
     pub(crate) fn active_count(&self) -> usize {
         self.iter()
@@ -3173,26 +3084,20 @@ mod tests {
 
     /// [`ProfileMap::map_state`] is the transform dual of [`ProfileMap::transition_state`]: it hands
     /// the prior to the closure by value, installs the [`ProfileState`] the closure computes from
-    /// it, threads the auxiliary `R` back out, and reconciles [`ProfileMap::nonsteady`] across the
-    /// one resulting edge in a single reconcile. A stale id short-circuits to `None` without running
-    /// the closure: the `?` the fire-boundary callers (`finish_burst_to_idle`'s `.flatten()`) branch
-    /// on.
+    /// it, and threads the auxiliary `R` back out. A stale id short-circuits to `None` without
+    /// running the closure: the `?` the fire-boundary callers (`finish_burst_to_idle`'s `.flatten()`)
+    /// branch on.
     #[test]
-    fn map_state_transforms_reconciles_once_and_skips_stale() {
+    fn map_state_transforms_and_skips_stale() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let mut profiles = ProfileMap::default();
         let profile =
             profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
-        // A fresh Profile births steady Idle; the descent entry's `transition_state(Pending)` records
-        // the +1.
-        assert_eq!(profiles.nonsteady(), 0, "a fresh Profile births steady");
         let _ = profiles.transition_state(profile, pending(resource));
-        assert_eq!(profiles.nonsteady(), 1, "the Idle → Pending push records the carrier edge");
 
         // Transform Pending → Active(PreFire). The closure consumes the prior by value and computes
-        // the next from it; the auxiliary `R` is threaded back out. Pending → Active is a nonsteady
-        // true → false edge.
+        // the next from it; the auxiliary `R` is threaded back out.
         let auxiliary = profiles.map_state(profile, |prior| {
             assert!(
                 matches!(prior, ProfileState::Pending(_)),
@@ -3205,34 +3110,11 @@ mod tests {
             matches!(profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
             "the closure's computed state is installed",
         );
-        assert_eq!(
-            profiles.nonsteady(),
-            0,
-            "the single Active edge reconciled the carrier count once (1 → 0)",
-        );
 
         // A stale id never runs the closure and returns `None` — the outer `None`
         // `finish_burst_to_idle` flattens against.
         let stale: Option<()> = profiles.map_state(ProfileId::default(), |s| (s, ()));
         assert!(stale.is_none(), "stale id short-circuits to None without transforming");
-        assert_eq!(profiles.nonsteady(), 0, "a stale-id no-op leaves the carrier count untouched");
-    }
-
-    /// A parked Profile is a carrier while it lives, and its removal takes it out of the count, which
-    /// would otherwise hold the event scan's gate open for no carrier.
-    #[test]
-    fn detach_of_a_parked_profile_leaves_the_carrier_count() {
-        let mut tree = Tree::default();
-        let resource = tree.ensure_root();
-        let mut profiles = ProfileMap::default();
-        let profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
-        let _ = profiles.transition_state(profile, ProfileState::Parked);
-        assert_eq!(profiles.nonsteady(), 1, "a park counts");
-
-        let _ = profiles.detach(&mut tree, profile);
-
-        assert_eq!(profiles.nonsteady(), 0, "its removal leaves the count");
     }
 
     /// An anchor's loss takes its kind and view and leaves the baseline, whatever kind of object

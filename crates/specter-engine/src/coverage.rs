@@ -179,7 +179,7 @@ fn nearest_covering_ancestor(
 /// head guard and would otherwise dispatch here: an unfiltered park would run a full unanchored fire
 /// cycle off its `Idle`-shaped burst fork. Events at a descent prefix route via
 /// `classify_event_carriers` / `on_descent_event`; events at a parked anchor's slot route via the
-/// same scan's recovery arm. Filtering here makes the routing contract explicit: covering-Profile
+/// same function's recoveries. Filtering here makes the routing contract explicit: covering-Profile
 /// dispatch (Standard burst, anchor terminal event) only sees Profiles with a materialized anchor.
 #[must_use]
 pub(crate) fn covering_profiles(

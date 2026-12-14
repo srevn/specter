@@ -235,11 +235,6 @@ impl Engine {
     /// than via this helper. "Profile dies" has no next Seed burst, so resetting the classification
     /// would be wasted on a struct about to drop; see `reap_profile`'s rustdoc for the asymmetry
     /// rationale.
-    ///
-    /// **No carrier-count bookkeeping.** `Profile::is_nonsteady` is a pure state predicate (`Pending
-    /// ∨ Parked`); this coordinator writes no `state`, so the anchor clears below cannot move the
-    /// count — the caller's eventual park / descent entry records its own edge through the
-    /// `ProfileMap` chokepoints.
     pub(crate) fn discard_anchor_state(&mut self, id: ProfileId, out: &mut StepOutput) {
         // Order:
         //   1. release_descendant_claim runs first: it `take()`s the view, whose snapshot names every

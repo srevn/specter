@@ -470,8 +470,6 @@ impl crate::Engine {
         };
         let (entry, witness) = (descent.entry(), descent.witness());
 
-        // Through the ProfileMap chokepoint: the bundled `Pending → (Idle, classified)` write is a
-        // carrier-count edge (`Pending` counted, `Idle` not) the wrapper reconciles.
         self.profiles.materialize_anchor(id, kind);
 
         // Profile.resource was assigned to the anchor's slot at attach time; the materialised slot's

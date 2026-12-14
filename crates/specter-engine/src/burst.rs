@@ -602,11 +602,11 @@ impl Engine {
         }
         // Typed fire move PreFire → PostFire. `into_post_fire` consumes the pre-fire burst by value,
         // so the transform primitive `map_state` extracts the prior and installs the post-fire result
-        // in one reconcile — no swap-to-Idle-then-reinstall dance. `finish` rides across the fire
-        // boundary unchanged (a Reap set mid-batching survives the fire, honoured by
-        // `finish_burst_to_idle` at PostFire end). The non-PreFire arm is post-gate-impossible: it
-        // `debug_assert`s loudly and degrades by reinstalling the prior unchanged, never panicking
-        // a release daemon — the same should-never discipline as the timer handlers.
+        // in one move — no swap-to-Idle-then-reinstall dance. `finish` rides across the fire boundary
+        // unchanged (a Reap set mid-batching survives the fire, honoured by `finish_burst_to_idle`
+        // at PostFire end). The non-PreFire arm is post-gate-impossible: it `debug_assert`s loudly
+        // and degrades by reinstalling the prior unchanged, never panicking a release daemon — the
+        // same should-never discipline as the timer handlers.
         self.profiles.map_state(profile, |prior| match prior {
             ProfileState::Active(ActiveBurst::PreFire(burst), finish) => (
                 ProfileState::Active(
@@ -732,13 +732,13 @@ impl Engine {
         //
         // The Active arm installs `Idle` *inside* the transform, so the focal Profile is `Idle` for
         // the rest of the helper — the load-bearing exclusion from its own `has_holding_descendant`
-        // query (an Idle Profile holds no one) now holds structurally, not by post-swap sequencing.
+        // query (an Idle Profile holds no one) holds structurally, not by post-swap sequencing.
         // `finish` is captured here, not re-read after the swap, so the reap decision is locked in
         // at burst-end entry; the consumed burst (whose `ProbeSlot` the cancel-first precondition
         // guarantees disarmed) drops as the closure's `_` discards it. The Idle / Pending arm
-        // reinstalls the prior unchanged in the same single reconcile — no Idle-swap-then-restore —
-        // yielding `None`; the outer `None` is a stale id. Either flattens to "nothing to drain or
-        // reap" → return.
+        // reinstalls the prior unchanged in the same move — no Idle-swap-then-restore — yielding
+        // `None`; the outer `None` is a stale id. Either flattens to "nothing to drain or reap" →
+        // return.
         let Some(finish) = self
             .profiles
             .map_state(profile, |prior| match prior {
@@ -782,7 +782,7 @@ impl Engine {
         // `detach_sub` (last Sub detached mid-burst); we defer the reap to here so the Profile's
         // burst doesn't fire Effects against a Sub registry that no longer holds the reference.
         // `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm above
-        // installed it as part of the same single reconcile).
+        // installed it).
         if matches!(finish, BurstFinish::Reap { .. }) {
             self.reap_profile(profile, ReapTrigger::DeferredFromBurst, out);
         }
@@ -832,8 +832,8 @@ impl Engine {
         let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
         let parked = profile.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
-        // `map_state` extracts the prior and installs the restart in one reconcile. The non-Active
-        // arm is impossible past the test above: it `debug_assert`s and reinstalls the prior, never
+        // `map_state` extracts the prior and installs the restart in one move. The non-Active arm
+        // is impossible past the test above: it `debug_assert`s and reinstalls the prior, never
         // panicking a release daemon.
         self.profiles.map_state(id, |prior| match prior {
             ProfileState::Active(_, finish) => (

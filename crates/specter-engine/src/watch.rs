@@ -96,25 +96,17 @@ pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, out: &mut StepO
 /// The inline caps of 2 cover the typical shared parent, two Subs anchored at sibling children of
 /// it, without a heap allocation.
 ///
-/// `descents` (via `current_prefix`) and `recoveries` (`Parked`, via `watch_root_parent` or the
-/// co-claimed anchor slot) are honest parallel fields: the entry helpers genuinely differ
-/// ([`Engine::on_descent_event`] re-probes a live descent; `retry_anchor` re-enters descent from
-/// the park), so a merged list would only force a match-dispatch back into the two distinct helpers.
-/// After an observed loss the same Profile moves from the recoveries class to the descents class
-/// within the loss step itself — only probe-`Failed` / watch-rejection Profiles linger in the
-/// recoveries class.
+/// `descents`, whose prefix the slot is, and `recoveries`, the parks it can end, are honest parallel
+/// fields: the entry helpers genuinely differ ([`Engine::on_descent_event`] re-probes a live descent;
+/// [`Engine::retry_anchor`] re-enters descent from the park), so a merged list would only force a
+/// match-dispatch back into the two distinct helpers.
+#[derive(Default)]
 pub(crate) struct EventCarriers {
     descents: SmallVec<[ProfileId; 2]>,
     recoveries: SmallVec<[ProfileId; 2]>,
 }
 
 impl EventCarriers {
-    /// The no-carrier value: the O(1) carrier-gate return and the seed the scan pushes into. Both
-    /// `SmallVec`s start inline-empty, no allocation.
-    fn empty() -> Self {
-        Self { descents: SmallVec::new(), recoveries: SmallVec::new() }
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.descents.is_empty() && self.recoveries.is_empty()
     }
@@ -204,73 +196,34 @@ impl ViewVerdict {
 }
 
 impl Engine {
-    /// The Profiles waiting at `resource` for what its watch says, in one pass: an event at the slot
-    /// ([`Engine::on_fs_event`]) and an answer to an ask for its watch ([`Self::on_watch_outcome`])
-    /// each tell them.
+    /// The Profiles waiting at `id` for what its watch says, as the slot names them: each descent
+    /// whose prefix it is, by its claim there ([`ContribKey::DescentPrefix`]), which a descent holds
+    /// only where it waits; then each park it can end, of the watches that claim it as their anchor's
+    /// parent ([`ContribKey::WatchRootParent`]) and those anchored at it ([`Tree::profiles`]). A
+    /// parent's claim and an anchoring are a resting watch's as much as a parked one's, so each is
+    /// asked its state: at a directory many watches claim as their parent, one read a watch.
     ///
-    /// Two carrier classes:
-    ///
-    /// - **Descent** ([`ProfileId`]): Profiles currently descending whose
-    ///   `DescentState.current_prefix() == resource` (`ProfileState::Pending(descent)`). Each descent
-    ///   owner gets a fresh probe via [`Engine::on_descent_event`].
-    /// - **Recovery** ([`ProfileId`]): `Parked` Profiles whose `watch_root_parent == Some(resource)`
-    ///   **or** whose own anchor slot is `resource` (alive only via a co-claimer's FD — another
-    ///   Profile's parent claim, a co-anchored Profile, a descent prefix; a free, legitimate recovery
-    ///   signal). [`Engine::retry_anchor`] re-enters recovery descent. With `Parked` filtered out
-    ///   of `covering_profiles`, this arm is the *only* consumer of events at a parked anchor's slot,
-    ///   so the park's fate no longer depends on which event type arrives first. This is the
-    ///   probe-`Failed` / watch-rejection fallback only: an *observed* loss re-enters descent inside
-    ///   the loss step itself (`lose_anchor_to_descent`) and is `Pending` — the descents arm — before
-    ///   any later parent event can select it here.
-    ///
-    /// **O(1) carrier gate.** The scan body is O(profiles), but under a sustained storm every Profile
-    /// is in a steady `Active` burst, so it iterates the full registry only to return empty. The
-    /// registry maintains a `nonsteady` count of the carrier-*eligible* owners
-    /// ([`crate::model::Profile::is_nonsteady`]); when it is zero no carrier of either class can
-    /// exist, so the scan is provably empty and skipped in O(1) — the keeps-up-storm win an operator
-    /// feels as the daemon no longer pegging a core during a build.
-    ///
-    /// The count is over the pure state bucket `Pending ∨ Parked`, deliberately *not* the
-    /// per-resource index a naïve reading invites: the carrier predicates key on per-Profile fields
-    /// (`current_prefix`, `watch_root_parent`, the anchor slot), so a resource-keyed index would
-    /// have to be rewritten at every descent advance and park edge. The bucket instead
-    /// over-approximates to the state predicate — sound (every true carrier is `Pending` or `Parked`,
-    /// so a zero gate is never a false skip; a channel-less park over-counts harmlessly) and *tight*
-    /// where it matters: a healthy anchored `Idle` Profile and a steady `Active` burst are excluded,
-    /// so a quiet watcher coexisting with a storm does not defeat the gate. Every membership edge
-    /// flows through the `ProfileMap` state chokepoints (`transition_state` / `map_state` /
-    /// `materialize_anchor`). A `#[cfg(debug_assertions)]` full recount tripwire below pins each
-    /// maintained count every call; release pays only the O(1) compare.
-    pub(crate) fn classify_event_carriers(&self, resource: ResourceId) -> EventCarriers {
-        #[cfg(debug_assertions)]
-        {
-            debug_assert_eq!(
-                self.profiles.nonsteady(),
-                self.profiles.iter().filter(|(_, profile)| profile.is_nonsteady()).count(),
-                "ProfileMap.nonsteady desynced from a full carrier recount",
-            );
-        }
-        if self.profiles.nonsteady() == 0 {
-            return EventCarriers::empty();
-        }
-        let mut carriers = EventCarriers::empty();
-        for (id, profile) in self.profiles.iter() {
-            match profile.state() {
-                ProfileState::Pending(descent) if descent.current_prefix() == resource => {
-                    carriers.descents.push(id);
+    /// They come in the slot's order: its claims', then its anchored Profiles'.
+    pub(crate) fn classify_event_carriers(&self, id: ResourceId) -> EventCarriers {
+        let Some(resource) = self.tree.get(id) else {
+            return EventCarriers::default();
+        };
+        let parked = |profile: &ProfileId| {
+            self.profiles.get(*profile).is_some_and(|p| matches!(p.state(), ProfileState::Parked))
+        };
+        let mut carriers = EventCarriers::default();
+        for &claim in resource.contributions().keys() {
+            match claim {
+                ContribKey::DescentPrefix(profile) => carriers.descents.push(profile),
+                ContribKey::WatchRootParent(profile) if parked(&profile) => {
+                    carriers.recoveries.push(profile);
                 }
-                ProfileState::Parked
-                    if profile.watch_root_parent() == Some(resource)
-                        || profile.resource() == resource =>
-                {
-                    carriers.recoveries.push(id);
-                }
-                ProfileState::Pending(_)
-                | ProfileState::Parked
-                | ProfileState::Idle
-                | ProfileState::Active(_, _) => {}
+                ContribKey::Anchor(_)
+                | ContribKey::WatchRootParent(_)
+                | ContribKey::Descendant(_) => {}
             }
         }
+        carriers.recoveries.extend(self.tree.profiles(id).filter(parked));
         carriers
     }
 
