@@ -343,3 +343,137 @@ fn an_inner_anchor_replaced_before_the_outer_commits_it() {
             ",
         );
 }
+
+/// A watch waiting at `a/b/c` for `x`. `a/b` is renamed away at 1000, which no watch hears, and the
+/// file made in the moved `c` at 2000 is the one news that sends the watch looking. The path is made
+/// again from 3000.
+fn pending_path_renamed_away() -> Scenario {
+    Scenario::new()
+        .with(Op::mkdir("a"))
+        .with(Op::mkdir("a/b"))
+        .with(Op::mkdir("a/b/c"))
+        .watch(Watch::at("a/b/c/x"))
+        .at(1000, Op::rename("a/b", "a/gone"))
+        .at(2000, Op::write("a/gone/c/other", 1))
+        .at(3000, Op::mkdir("a/b"))
+        .at(3000, Op::mkdir("a/b/c"))
+        .at(4000, Op::mkdir("a/b/c/x"))
+        .until(8000)
+}
+
+/// `a_directory_on_a_pending_path_replaced_by_a_file`'s control: nothing takes the name.
+#[test]
+fn a_directory_on_a_pending_path_renamed_away() {
+    pending_path_renamed_away().run().pins(
+        "
+        5004 #1 held {} diff ∅
+        5304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A file takes `a/b`'s name at 1000, and goes at 2500.
+#[test]
+fn a_directory_on_a_pending_path_replaced_by_a_file() {
+    pending_path_renamed_away()
+        .at(1000, Op::write("a/b", 1))
+        .at(2500, Op::remove("a/b"))
+        .run()
+        .pins(
+            "
+            end: pending; view unset; reference unset
+            ",
+        );
+}
+
+/// A watch on `d/e/a`. `d` is renamed away at 1000, which no watch hears, and the file made in the
+/// moved anchor at 2000 sends a read to the anchor's path. The path is made again at 4000, and a
+/// file in it at 6000.
+fn watched_path_renamed_away() -> Scenario {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/e"))
+        .with(Op::mkdir("d/e/a"))
+        .watch(Watch::at("d/e/a"))
+        .at(1000, Op::rename("d", "gone"))
+        .at(2000, Op::write("gone/e/a/f", 1))
+        .at(4000, Op::mkdir("d"))
+        .at(4000, Op::mkdir("d/e"))
+        .at(4000, Op::mkdir("d/e/a"))
+        .at(6000, Op::write("d/e/a/g", 1))
+        .until(10_000)
+}
+
+/// `a_directory_on_a_watched_path_replaced_by_a_file`'s control: nothing takes the name.
+#[test]
+fn a_directory_on_a_watched_path_renamed_away() {
+    watched_path_renamed_away().run().pins(
+        "
+        8 idle
+        2002 pending
+        5008 #1 held {} diff ∅
+        5308 idle
+        7004 #2 held {g=1} diff c:[g]
+        7304 idle
+        end: idle; view = disk; reference = disk
+        ",
+    );
+}
+
+/// A file takes `d`'s name at 1000, and goes at 3000.
+#[test]
+fn a_directory_on_a_watched_path_replaced_by_a_file() {
+    watched_path_renamed_away().at(1000, Op::write("d", 1)).at(3000, Op::remove("d")).run().pins(
+        "
+        8 idle
+        2002 parked
+        end: parked; disk {g=1}; view unset; reference {}
+        ",
+    );
+}
+
+/// A watch on `d/w`, `d` of mode `0311` from before it attaches: the daemon may search `d` and not
+/// read it. The mode is put back at 2000, and a file made in `w` at 3000.
+#[test]
+fn a_path_through_a_directory_searched_and_not_read() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/w"))
+        .with(Op::chmod("d", 0o311))
+        .watch(Watch::at("d/w"))
+        .at(2000, Op::chmod("d", 0o755))
+        .at(3000, Op::write("d/w/f", 1))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            2 parked
+            end: parked; view unset; reference unset
+            ",
+        );
+}
+
+/// `deep` on `a/b/c`, three names under the root, and `late` on `l/m`, attached at 1000.
+#[test]
+fn a_watch_three_names_under_the_root_and_one_attached_late() {
+    Scenario::new()
+        .with(Op::mkdir("a"))
+        .with(Op::mkdir("a/b"))
+        .with(Op::mkdir("a/b/c"))
+        .with(Op::mkdir("l"))
+        .with(Op::mkdir("l/m"))
+        .watch(Watch::at("a/b/c").named("deep"))
+        .watch(Watch::at("l/m").named("late").attached(1000))
+        .until(3000)
+        .run()
+        .pins(
+            "
+            8 deep idle
+            1000 late pending
+            1006 late idle
+            end deep: idle; view = disk; reference = disk
+            end late: idle; view = disk; reference = disk
+            ",
+        );
+}
