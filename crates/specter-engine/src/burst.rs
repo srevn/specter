@@ -994,7 +994,7 @@ mod tests {
     ) -> (Engine, ProfileId) {
         let mut harness = Harness::new([anchor]);
         let path = anchor.trim_end_matches('/');
-        harness.want(SubAttachRequest { scan, events, ..anchor_request("w", path) });
+        harness.attach(SubAttachRequest { scan, events, ..anchor_request("w", path) });
         let (profile, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();
         let _ = seed_to_idle_with(&mut engine, profile, seed, now);

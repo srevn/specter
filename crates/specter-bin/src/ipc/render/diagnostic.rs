@@ -171,10 +171,10 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "segment", segment)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::PendingPathMaterialized { profile, anchor, was, witness } => {
+        Diagnostic::PendingPathMaterialized { profile, anchor, prior, witness } => {
             field(out, styler, "profile", profile)?;
             field(out, styler, "anchor", anchor)?;
-            field(out, styler, "was", was)?;
+            field(out, styler, "prior", prior)?;
             field(out, styler, "witness", witness)
         }
         Diagnostic::ReapPendingCancelled { profile }

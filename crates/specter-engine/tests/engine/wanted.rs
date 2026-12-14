@@ -40,7 +40,7 @@ fn one_level() -> SubtreeScan {
 #[test]
 fn a_removal_mid_burst_defers_the_reap() {
     let mut harness = Harness::new(["/src/a"]);
-    harness.want(request("A", "/src"));
+    harness.attach(request("A", "/src"));
     harness.read("A");
     let profile = harness.watch("A").profile();
     harness.disk_mut().write("/src/a", 1);
@@ -48,7 +48,7 @@ fn a_removal_mid_burst_defers_the_reap() {
     harness.advance_to_read("A");
     let read = harness.request("A").clone();
 
-    harness.unwant("A");
+    harness.detach("A");
     assert!(harness.engine().watch("A").is_none(), "removed");
     assert_eq!(harness.engine().active_profile_count(), 1, "its tree reads on");
 
@@ -64,7 +64,7 @@ fn a_removal_mid_burst_defers_the_reap() {
 #[test]
 fn a_parameters_edit_mid_burst_rebinds_in_place() {
     let mut harness = Harness::new(["/src/a"]);
-    harness.want(request("A", "/src"));
+    harness.attach(request("A", "/src"));
     harness.read("A");
     let sub = harness.watch("A").id();
     harness.disk_mut().write("/src/a", 1);
@@ -73,7 +73,7 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
     let watch = request("A", "/src");
     let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
 
-    let edit = harness.want(SubAttachRequest { parameters, ..watch });
+    let edit = harness.step(watches([SubAttachRequest { parameters, ..watch }]));
 
     let rebound =
         Diagnostic::SubRebound { sub: SubRef { id: sub, name: "A".into(), minted_by: None } };
@@ -87,11 +87,11 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
 #[test]
 fn a_settle_edit_moves_the_next_window() {
     let mut harness = Harness::new(["/src/"]);
-    harness.want(request("A", "/src"));
+    harness.attach(request("A", "/src"));
     harness.read("A");
     let watch = request("A", "/src");
     let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
-    harness.want(SubAttachRequest { parameters, ..watch });
+    harness.step(watches([SubAttachRequest { parameters, ..watch }]));
 
     harness.disk_mut().create("/src/x");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -111,7 +111,7 @@ fn a_settle_edit_moves_the_next_window() {
 #[test]
 fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
-    harness.want(request("test", "/var/w"));
+    harness.attach(request("test", "/var/w"));
     harness.read("test");
     let sub = harness.watch("test").id();
     harness.disk_mut().write("/var/w/big.bin", 2);
@@ -121,7 +121,7 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     harness.refuse_next("/var/w", PRESSURE);
     harness.step(Input::SensorOverflow);
     assert_eq!(harness.watch("test").label(), StateLabel::Parked);
-    harness.unwant("test");
+    harness.detach("test");
     assert_eq!(harness.engine().active_profile_count(), 0, "the park reaped at once");
 
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 2 });
@@ -139,11 +139,12 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
 #[test]
 fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
     let mut harness = Harness::new(["/src/"]);
-    harness.want(request("A", "/src"));
+    harness.attach(request("A", "/src"));
     harness.read("A");
     let (sub, profile) = (harness.watch("A").id(), harness.watch("A").profile());
 
-    let edit = harness.want(SubAttachRequest { scan: one_level(), ..request("A", "/src") });
+    let edit =
+        harness.step(watches([SubAttachRequest { scan: one_level(), ..request("A", "/src") }]));
 
     let a = SubRef { id: sub, name: "A".into(), minted_by: None };
     assert_eq!(detached(&edit), [(a, DetachReason::Replaced)]);
@@ -161,12 +162,14 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
 #[test]
 fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     let (template, minted) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
 
-    let edit = harness
-        .want(SubAttachRequest { scan: one_level(), ..discovery_request("disc", "/data/*") });
+    let edit = harness.step(watches([SubAttachRequest {
+        scan: one_level(),
+        ..discovery_request("disc", "/data/*")
+    }]));
 
     let disc = SubRef { id: template, name: "disc".into(), minted_by: None };
     let x = SubRef { id: minted, name: "disc@/data/x".into(), minted_by: Some(template) };
@@ -185,7 +188,7 @@ fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
 #[test]
 fn a_removed_dynamic_watch_cascades() {
     let mut harness = Harness::new(["/data/x/", "/data/y/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     let matches = ["disc@/data/x", "disc@/data/y"];
     for name in matches {
@@ -199,7 +202,7 @@ fn a_removed_dynamic_watch_cascades() {
         minted_by: Some(template),
     });
 
-    let removed = harness.unwant("disc");
+    let removed = harness.detach("disc");
 
     let [x, y] = minted;
     assert_eq!(
@@ -226,7 +229,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let mut harness = Harness::new(["/data/a/", "/data/b/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
     let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
-    harness.want(watch.clone());
+    harness.attach(watch.clone());
     harness.read("disc");
     let matches = ["disc@/data/a", "disc@/data/b"];
     for name in matches {
@@ -240,7 +243,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let mut edit = watch;
     edit.parameters.spawn = SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot);
 
-    let out = harness.want(edit);
+    let out = harness.step(watches([edit]));
 
     let disc = SubRef { id: template, name: "disc".into(), minted_by: None };
     assert_eq!(out.diagnostics[..], [Diagnostic::SubRebound { sub: disc }], "one line");
@@ -277,18 +280,19 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 fn a_template_rebind_moves_each_minted_window() {
     let mut harness = Harness::new(["/srv/x/"]);
     let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
-    harness.want(watch.clone());
+    harness.attach(watch.clone());
     harness.read("disc");
     harness.read("disc@/srv/x");
     let operator = request("op", "/srv/x");
     let parameters = SubParameters { settle: SETTLE * 3, ..operator.parameters.clone() };
-    harness.want(SubAttachRequest { parameters, ..operator });
+    let operator = SubAttachRequest { parameters, ..operator };
+    harness.attach(operator.clone());
     let shared = harness.watch("disc@/srv/x").profile();
     assert_eq!(harness.watch("op").profile(), shared, "premise: op joins the match's tree");
     let mut slow = watch;
     slow.parameters.settle = SETTLE * 5;
 
-    harness.want(slow);
+    harness.step(watches([slow, operator]));
     assert_eq!(harness.watch("disc@/srv/x").settle(), SETTLE * 5, "the rebind reaches the match");
 
     harness.disk_mut().create("/srv/x/f");
@@ -307,7 +311,7 @@ fn a_template_rebind_moves_each_minted_window() {
 #[test]
 fn an_arrival_at_the_seat_a_leaver_leaves_starts_from_the_tree_it_finds() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
-    harness.want(request("b", "/srv/x"));
+    harness.attach(request("b", "/srv/x"));
     harness.read("b");
     let left = harness.watch("b").profile();
 
@@ -327,7 +331,7 @@ fn an_arrival_at_the_seat_a_leaver_leaves_starts_from_the_tree_it_finds() {
 fn two_watches_trading_paths_at_rest_both_start_afresh() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
     for (name, anchor) in [("a", "/srv/x"), ("b", "/srv/y")] {
-        harness.want(request(name, anchor));
+        harness.attach(request(name, anchor));
         harness.read(name);
     }
     let left = ["a", "b"].map(|name| harness.watch(name).profile());
@@ -347,7 +351,7 @@ fn two_watches_trading_paths_at_rest_both_start_afresh() {
 fn a_watch_trading_onto_a_tree_in_a_burst_joins_it() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/f"]);
     for (name, anchor) in [("a", "/srv/x"), ("b", "/srv/y")] {
-        harness.want(request(name, anchor));
+        harness.attach(request(name, anchor));
         harness.read(name);
     }
     let tree = harness.watch("b").profile();
@@ -368,8 +372,8 @@ fn a_watch_trading_onto_a_tree_in_a_burst_joins_it() {
 #[test]
 fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
     let mut harness = Harness::new(["/srv/a/", "/srv/b/", "/srv/c/"]);
-    harness.want(request("a", "/srv/a"));
-    harness.want(request("b", "/srv/b"));
+    harness.attach(request("a", "/srv/a"));
+    harness.attach(request("b", "/srv/b"));
     let [a, b] = ["a", "b"].map(|name| SubRef {
         id: harness.watch(name).id(),
         name: name.into(),
@@ -400,10 +404,10 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
 #[test]
 fn a_dynamic_watchs_chain_edited_under_its_prefix_replaces_it() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/x*"));
+    harness.attach(discovery_request("disc", "/data/x*"));
     let disc = SubRef { id: harness.watch("disc").id(), name: "disc".into(), minted_by: None };
 
-    let edit = harness.want(discovery_request("disc", "/data/y*"));
+    let edit = harness.step(watches([discovery_request("disc", "/data/y*")]));
 
     assert_eq!(detached(&edit), [(disc, DetachReason::Replaced)]);
 }
@@ -413,7 +417,7 @@ fn a_dynamic_watchs_chain_edited_under_its_prefix_replaces_it() {
 #[test]
 fn a_path_edited_across_the_patterns_boundary_is_replaced_each_way() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(request("w", "/data"));
+    harness.attach(request("w", "/data"));
     let held = |harness: &Harness| SubRef {
         id: harness.watch("w").id(),
         name: "w".into(),
@@ -421,11 +425,11 @@ fn a_path_edited_across_the_patterns_boundary_is_replaced_each_way() {
     };
 
     let fixed = held(&harness);
-    let to_pattern = harness.want(discovery_request("w", "/data/*"));
+    let to_pattern = harness.step(watches([discovery_request("w", "/data/*")]));
     assert_eq!(detached(&to_pattern), [(fixed, DetachReason::Replaced)], "to a pattern");
 
     let dynamic = held(&harness);
-    let to_path = harness.want(request("w", "/data"));
+    let to_path = harness.step(watches([request("w", "/data")]));
     assert_eq!(detached(&to_path), [(dynamic, DetachReason::Replaced)], "to a path");
 }
 

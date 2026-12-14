@@ -88,14 +88,14 @@ pub(crate) enum ProfileProbeRoute {
 
 /// Debug-only consume-once tripwire.
 ///
-/// The structural laws make a double-dispatch unconstructable: the slot's `arm` asserts arm-once,
-/// and [`Engine::take_owner_probe`] disarms exactly once before any dispatch. This ledger is the
-/// *cross-step runtime witness* of that property — a [`crate::model::ProbeSlot`] is a single-step
-/// value and cannot carry per-owner history, so the engine owns the dispatch-once half of the proof.
-/// Correlations are minted off one monotone floor, so a correctly-consumed sequence dispatches
-/// strictly increasing correlations per owner; re-dispatching an already-consumed correlation is
-/// necessarily not above the per-owner high-water mark and trips the assert. Debug-only: zero cost,
-/// zero footprint in release.
+/// The structural laws make a double-dispatch unconstructable: a slot is born armed and nothing arms
+/// it again, and [`Engine::take_owner_probe`] disarms exactly once before any dispatch. This ledger
+/// is the *cross-step runtime witness* of that property — a [`crate::model::ProbeSlot`] is a
+/// single-step value and cannot carry per-owner history, so the engine owns the dispatch-once half
+/// of the proof. Correlations are minted off one monotone floor, so a correctly-consumed sequence
+/// dispatches strictly increasing correlations per owner; re-dispatching an already-consumed
+/// correlation is necessarily not above the per-owner high-water mark and trips the assert.
+/// Debug-only: zero cost, zero footprint in release.
 #[cfg(debug_assertions)]
 #[derive(Debug, Default)]
 pub(crate) struct DispatchLedger {
@@ -378,7 +378,7 @@ mod tests {
     fn cancel_all_probes_returns_sealed_output() {
         let mut harness = Harness::new(["/src/", "/dist/"]);
         for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
-            harness.want(anchor_request(name, anchor));
+            harness.attach(anchor_request(name, anchor));
         }
         let profiles =
             [harness.watch("build_src").profile(), harness.watch("build_dist").profile()];

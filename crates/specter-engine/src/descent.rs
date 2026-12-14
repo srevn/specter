@@ -10,7 +10,8 @@
 //! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a join
 //! all run that one procedure, and differ in what the watch has seen of its path when it starts. It
 //! converges from wherever the watch stands, so nothing of a look is kept between steps: only where
-//! the watch stands ([`Profile::prefix`]) and what it came to rest on ([`DescentFinding`]).
+//! the watch stands ([`Profile::prefix`]), what it came to rest on ([`DescentFinding`]) and whether
+//! it has seen its path incomplete ([`DescentWitness`]).
 
 use crate::Engine;
 use crate::engine::appearance;
@@ -140,7 +141,7 @@ impl Engine {
             out.diagnostics.push(Diagnostic::PendingPathMaterialized {
                 profile: id,
                 anchor,
-                was: descent.label(),
+                prior: descent.label(),
                 witness: descent.witness(),
             });
         }
@@ -203,7 +204,7 @@ impl Engine {
     /// across the move. That is also what ends a refused move: the watch climbs back to a directory
     /// it still stands on, and rests. Let go first, that directory would be asked for again, its
     /// answer would send the watch down, and the refusal would be met again, without end.
-    pub(crate) fn stand(&mut self, id: ProfileId, dir: ResourceId, out: &mut StepOutput) -> bool {
+    fn stand(&mut self, id: ProfileId, dir: ResourceId, out: &mut StepOutput) -> bool {
         let Some(profile) = self.profiles.get(id) else {
             return false;
         };

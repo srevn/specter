@@ -40,7 +40,7 @@ fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<ProfileId> {
 #[test]
 fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let mut harness = Harness::new(["/src/b/"]);
-    harness.want(request("build", "/src", ClassSet::CONTENT));
+    harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     let profile = harness.watch("build").profile();
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/b"]);
@@ -54,7 +54,7 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let parked = WatchState::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("build").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"], "the anchor's watch let go, and its view's");
-    let detach = harness.unwant("build");
+    let detach = harness.detach("build");
     let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
@@ -68,7 +68,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     let mut harness = Harness::new(["/src/"]);
     // Q's bound gives it a Profile of its own on the same anchor.
     for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-        harness.want(SubAttachRequest {
+        harness.attach(SubAttachRequest {
             events: ClassSet::CONTENT,
             max_settle,
             ..anchor_request(name, "/src")
@@ -93,7 +93,7 @@ fn anchor_claim_purged_for_two_profiles_each_no_panic() {
         assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
     }
 
-    let detach = harness.unwant("P");
+    let detach = harness.detach("P");
     let reaped = Diagnostic::ProfileReaped { profile: p, via: ReapTrigger::Immediate };
     assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
     assert_eq!(harness.watch("Q").state(harness.now()), waiting, "Q waits on");
@@ -107,7 +107,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
     let mut harness = Harness::new(["/var/log/"]);
     harness.watcher_mut().refuse("/var", PRESSURE);
 
-    let attached = harness.want(request("watch", "/var/log", ClassSet::CONTENT));
+    let attached = harness.attach(request("watch", "/var/log", ClassSet::CONTENT));
 
     assert_eq!(said(&attached), ["watch_op_rejected"]);
     assert_eq!(harness.watcher().held(), ["/", "/var/log"]);
@@ -131,7 +131,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
 #[test]
 fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() {
     let mut harness = Harness::new(["/foo/"]);
-    harness.want(request("watch", "/foo/bar", ClassSet::CONTENT));
+    harness.attach(request("watch", "/foo/bar", ClassSet::CONTENT));
     let profile = harness.watch("watch").profile();
     assert_eq!(harness.watcher().held(), ["/foo"]);
 
@@ -184,7 +184,7 @@ fn watches_refused_one_directory_in_one_step_are_told_one_refusal() {
 #[test]
 fn a_watch_whose_next_directory_refuses_keeps_where_it_stood() {
     let mut harness = Harness::new(["/a/"]);
-    harness.want(anchor_request("c", "/a/b/c"));
+    harness.attach(anchor_request("c", "/a/b/c"));
     harness.disk_mut().create("/a/b/");
     harness.watcher_mut().refuse("/a/b", PRESSURE);
     let asked = harness.watcher().asks().len();
@@ -206,7 +206,7 @@ fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
     harness.watcher_mut().refuse("/w", PRESSURE);
     harness.watcher_mut().refuse("/", PRESSURE);
 
-    let attached = harness.want(anchor_request("a", "/w/a"));
+    let attached = harness.attach(anchor_request("a", "/w/a"));
 
     assert_eq!(harness.watcher().asks(), ["/w", "/"]);
     assert_eq!(said(&attached), ["watch_op_rejected", "watch_op_rejected", "profile_parked"]);
@@ -223,7 +223,7 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     let mut harness = Harness::new(["/p/d/"]);
     harness.watcher_mut().refuse("/p/d", WatchFailure::Unwatchable { errno: 13 });
 
-    let attached = harness.want(request("d", "/p/d", ClassSet::CONTENT));
+    let attached = harness.attach(request("d", "/p/d", ClassSet::CONTENT));
 
     assert_eq!(harness.watcher().asks(), ["/p/d", "/p", "/p/d"]);
     assert_eq!(said(&attached), ["watch_op_rejected", "watch_op_rejected", "profile_parked"]);
@@ -247,18 +247,18 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
 fn a_profile_reaped_while_it_awaits_a_stand_lets_it_go() {
     let mut harness = Harness::new(["/x/", "/y/", "/z/", "/g/p/a/"]);
     for name in ["x", "y", "z"] {
-        harness.want(anchor_request(name, &format!("/{name}")));
+        harness.attach(anchor_request(name, &format!("/{name}")));
         harness.read(name);
     }
     // Freed in this order, their slots are taken again by `/g`, `/g/p` and `/g/p/a` so that `p`'s
     // number is the least and `g`'s the greatest: the anchor's turn comes before `g`'s.
     for name in ["y", "x", "z"] {
-        harness.unwant(name);
+        harness.detach(name);
     }
-    harness.want(request("a", "/g/p/a", DEFAULT_EVENTS));
+    harness.attach(request("a", "/g/p/a", DEFAULT_EVENTS));
     let profile = harness.watch("a").profile();
     // Its Seed reads: the burst runs on with no watch, to be reaped at its end.
-    harness.unwant("a");
+    harness.detach("a");
     harness.watcher_mut().refuse("/g/p", PRESSURE);
     harness.watcher_mut().refuse("/g/p/a", PRESSURE);
     let asked = harness.watcher().asks().len();
@@ -277,9 +277,9 @@ fn a_profile_reaped_while_it_awaits_a_stand_lets_it_go() {
 #[test]
 fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     let mut harness = Harness::new(["/p/w/"]);
-    harness.want(request("inner", "/p/w", ClassSet::CONTENT));
+    harness.attach(request("inner", "/p/w", ClassSet::CONTENT));
     harness.read("inner");
-    harness.want(request("outer", "/p", ClassSet::STRUCTURE));
+    harness.attach(request("outer", "/p", ClassSet::STRUCTURE));
     let inner = harness.watch("inner").profile();
 
     // The outer watch's first read claims `w`, widening its watch: the kernel refuses the widening.
@@ -291,7 +291,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "from rest");
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the refused ask, and no narrowing");
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");
-    harness.want(request("late", "/p/w", ClassSet::STRUCTURE));
+    harness.attach(request("late", "/p/w", ClassSet::STRUCTURE));
     assert_eq!(harness.watcher().asks().last(), Some(&Path::new("/p/w")), "the next claim asks");
 }
 
@@ -303,9 +303,9 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
 fn a_slot_narrowed_before_its_turn_is_asked_once_for_the_union_left() {
     let outer_mask = ClassSet::STRUCTURE | ClassSet::METADATA;
     let mut harness = Harness::new(["/p/w/f"]);
-    harness.want(request("inner", "/p/w", DEFAULT_EVENTS));
+    harness.attach(request("inner", "/p/w", DEFAULT_EVENTS));
     harness.read("inner");
-    harness.want(request("outer", "/p", outer_mask));
+    harness.attach(request("outer", "/p", outer_mask));
     harness.refuse_next("/p/w", PRESSURE);
     let asked = harness.watcher().asks().len();
 

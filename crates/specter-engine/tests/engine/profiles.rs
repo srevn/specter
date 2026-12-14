@@ -5,8 +5,8 @@
 
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
-    ClassSet, EffectCompletion, EffectOutcome, FsEvent, StateLabel, SubAttachRequest, SubtreeScan,
-    WatchState,
+    ClassSet, EffectCompletion, EffectOutcome, FsEvent, GlobPattern, ProbeFailure, ProbeOutcome,
+    StateLabel, SubAttachRequest, SubtreeScan, WatchState,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS};
@@ -21,7 +21,7 @@ use std::time::Duration;
 fn draining() -> Harness {
     let mut harness = Harness::new(["/src/mid/foo/"]);
     for (name, anchor) in [("parent", "/src"), ("child", "/src/mid/foo")] {
-        harness.want(request(name, anchor, DEFAULT_EVENTS));
+        harness.attach(request(name, anchor, DEFAULT_EVENTS));
         harness.read(name);
     }
     harness.disk_mut().create("/src/mid/foo/x");
@@ -48,7 +48,7 @@ fn parent_stays_gated_across_child_run_restart() {
     for (name, anchor, events) in
         [("parent", "/src", ClassSet::METADATA), ("child", "/src/foo", ClassSet::CONTENT)]
     {
-        harness.want(request(name, anchor, events));
+        harness.attach(request(name, anchor, events));
         harness.read(name);
     }
     let held = |harness: &Harness| harness.watch("parent").label() == StateLabel::Draining;
@@ -103,7 +103,7 @@ fn a_natural_answer_at_a_reached_deadline_fires_past_a_running_descendant_unforc
 fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
     let mut harness = draining();
 
-    harness.want(request("mid", "/src/mid", NO_EVENTS));
+    harness.attach(request("mid", "/src/mid", NO_EVENTS));
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "the attach keeps it");
 
     let fired = harness.conclude("child");
@@ -123,9 +123,9 @@ fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
 fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     let mut harness = Harness::new(["/src/mid/foo/"]);
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.want(SubAttachRequest { scan: one_level, ..request("a", "/src", DEFAULT_EVENTS) });
-    harness.want(request("b", "/src/mid", NO_EVENTS));
-    harness.want(request("p", "/src/mid/foo", DEFAULT_EVENTS));
+    harness.attach(SubAttachRequest { scan: one_level, ..request("a", "/src", DEFAULT_EVENTS) });
+    harness.attach(request("b", "/src/mid", NO_EVENTS));
+    harness.attach(request("p", "/src/mid/foo", DEFAULT_EVENTS));
     for name in ["a", "b", "p"] {
         harness.read(name);
     }
@@ -142,7 +142,7 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     harness.read("a");
     assert_eq!(harness.watch("a").label(), StateLabel::Draining, "p holds a, through b");
 
-    harness.unwant("b");
+    harness.detach("b");
     let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
         panic!("b's removal releases nothing: {:?}", harness.watch("a").label())
     };
@@ -155,17 +155,61 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     assert_eq!(read_ms(&harness, "a"), 0, "p's end releases a, off its chain");
 }
 
+/// A nested watch's run holds an outer watch back through the watch between them before that one
+/// has read, and where it holds no anchor at all: each anchor on the chain is the directory the
+/// Profile anchored at it holds it as, or, where that Profile holds none, the directory another
+/// anchor below it makes it, whatever its slot says. `outer` lists its anchor alone, so no read has
+/// listed `src`; and both take files by a pattern that a directory passes and that `src` and `m`,
+/// read as files, would not.
+#[test]
+fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read() {
+    for parked in [false, true] {
+        let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);
+        let rust = || SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
+        let one_level = rust().max_depth(NonZeroU32::new(1)).build();
+        harness
+            .attach(SubAttachRequest { scan: one_level, ..request("outer", "/p", DEFAULT_EVENTS) });
+        harness.read("outer");
+        harness.attach(request("inner", "/p/m/src", ClassSet::CONTENT));
+        harness.read("inner");
+        let between =
+            SubAttachRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) };
+        harness.attach(between);
+        if parked {
+            harness.answer("middle", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+        }
+        let middle = if parked { StateLabel::Parked } else { StateLabel::Verifying };
+        assert_eq!(
+            harness.watch("middle").label(),
+            middle,
+            "fixture: no read of it has listed src"
+        );
+
+        harness.disk_mut().write("/p/m/src/a", 1);
+        harness.inject("/p/m/src/a", FsEvent::Changed(ClassSet::CONTENT));
+        harness.conclude("inner");
+        assert_eq!(harness.watch("inner").label(), StateLabel::Awaiting, "fixture: inner runs");
+
+        harness.disk_mut().write("/p/f.rs", 1);
+        harness.inject("/p/f.rs", FsEvent::Changed(ClassSet::CONTENT));
+        let concluded = harness.conclude("outer");
+
+        assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "middle {middle:?}");
+        assert!(concluded.effects().is_empty(), "its run waits for inner's");
+    }
+}
+
 /// Two watches on one anchor whose scans differ have a tree each and share the anchor's watch, the
 /// second asking for nothing. A change there wakes both, and each reads it itself, again where a
 /// second change meets both reads in flight: a read of one tree stands in for none of the other's.
 #[test]
 fn co_located_trees_each_read_a_change_at_their_anchor() {
     let mut harness = Harness::new(["/src/"]);
-    harness.want(request("a", "/src", DEFAULT_EVENTS));
+    harness.attach(request("a", "/src", DEFAULT_EVENTS));
     harness.read("a");
     let asked = harness.watcher().asks().len();
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.want(SubAttachRequest { scan: one_level, ..request("b", "/src", DEFAULT_EVENTS) });
+    harness.attach(SubAttachRequest { scan: one_level, ..request("b", "/src", DEFAULT_EVENTS) });
     harness.read("b");
     assert_ne!(harness.watch("a").profile(), harness.watch("b").profile(), "a tree each");
     assert_eq!(harness.watcher().asks().len(), asked, "b asks for nothing");

@@ -22,7 +22,7 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 /// `w` on `/w`, at rest over `paths`.
 fn watching<const N: usize>(paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    harness.want(request("w", "/w"));
+    harness.attach(request("w", "/w"));
     harness.read("w");
     harness
 }
@@ -77,7 +77,7 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
 #[test]
 fn an_overflow_sends_a_waiting_watch_down_its_path() {
     let mut harness = Harness::new(["/a/"]);
-    harness.want(request("w", "/a/b"));
+    harness.attach(request("w", "/a/b"));
     let waiting = WatchState::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };
     assert_eq!(harness.watch("w").state(harness.now()), waiting);
     harness.disk_mut().create("/a/b/");
@@ -94,7 +94,7 @@ fn an_overflow_sends_a_waiting_watch_down_its_path() {
 #[test]
 fn an_overflow_asks_again_for_each_bound_watch() {
     let mut harness = Harness::new(["/w/viewed/", "/w/departed/", "/w/refused/"]);
-    harness.want(request("w", "/w"));
+    harness.attach(request("w", "/w"));
     harness.refuse_next("/w/refused", WatchFailure::Unwatchable { errno: 13 });
     harness.read("w");
     harness.disk_mut().rename("/w/departed", "/w/away");
@@ -118,8 +118,8 @@ fn an_overflow_asks_again_for_each_bound_watch() {
 #[test]
 fn a_steps_asks_are_put_least_slot_first_an_answers_among_them() {
     let mut harness = Harness::new(["/q/a/", "/r/b/"]);
-    harness.want(request("a", "/q/a/x"));
-    harness.want(request("b", "/r/b/y"));
+    harness.attach(request("a", "/q/a/x"));
+    harness.attach(request("b", "/r/b/y"));
     for refusing in ["/q/a", "/r/b"] {
         harness.watcher_mut().refuse(refusing, WatchFailure::Unwatchable { errno: 13 });
     }

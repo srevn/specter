@@ -1851,7 +1851,7 @@ actions   = [{{ exec = ["true"] }}]
             ..request
         };
         let mut harness = Harness::new(["/w/"]);
-        harness.want(per_file);
+        harness.attach(per_file);
         harness.read("w");
         for file in 0..3000 {
             harness.disk_mut().create(&format!("/w/f{file:04}"));
@@ -1878,7 +1878,7 @@ actions   = [{{ exec = ["true"] }}]
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut stream = subscribe(&mut rig);
         let mut harness = Harness::new(["/w/"]);
-        harness.want(request("w", "/w"));
+        harness.attach(request("w", "/w"));
         harness.read("w");
         harness.disk_mut().create("/w/a");
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -1930,7 +1930,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut harness = Harness::new(["/a/"]);
-        harness.want(request("a", "/a"));
+        harness.attach(request("a", "/a"));
         harness.read("a");
         let profile = harness.watch("a").profile();
         rig.driver.engine = harness.into_engine();
@@ -3023,7 +3023,7 @@ actions = [{ exec = ["true"] }]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut harness = Harness::new(["/w/"]);
-        harness.want(request("w", "/w"));
+        harness.attach(request("w", "/w"));
         harness.read("w");
         let w = harness.watch("w");
         let profile = w.profile();
@@ -3074,7 +3074,7 @@ actions = [{ exec = ["true"] }]
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
         let mut harness = Harness::new(["/w/"]);
-        harness.want(request("w", "/w"));
+        harness.attach(request("w", "/w"));
         harness.read("w");
         harness.disk_mut().create("/w/a");
         harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));

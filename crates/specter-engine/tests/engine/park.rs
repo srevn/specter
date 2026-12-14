@@ -24,9 +24,9 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     let mut harness = Harness::new(["/var/log/app/", "/var/log/syslog"]);
     // `R`'s anchor is under `P`'s: its claim above its anchor holds `/var/log` once `P` parks.
-    harness.want(request("R", "/var/log/app"));
+    harness.attach(request("R", "/var/log/app"));
     harness.read("R");
-    harness.want(request("P", "/var/log"));
+    harness.attach(request("P", "/var/log"));
     harness.read("P");
     harness.disk_mut().write("/var/log/syslog", 1);
     harness.inject("/var/log/syslog", FsEvent::Changed(ClassSet::CONTENT));
@@ -55,9 +55,9 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
 #[test]
 fn an_overflow_sends_a_parked_watch_down_its_path() {
     let mut harness = Harness::new(["/watch/src/"]);
-    harness.want(request("P", "/watch/src"));
+    harness.attach(request("P", "/watch/src"));
     harness.read("P");
-    harness.want(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("outer", "/watch") });
+    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("outer", "/watch") });
     harness.refuse_next("/watch/src", PRESSURE);
     harness.read("outer");
     let parked = WatchState::Parked { resumes_at: Some(path("/watch")) };
@@ -79,7 +79,7 @@ fn an_overflow_sends_a_parked_watch_down_its_path() {
 fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
     let mut harness = Harness::new(["/watch/"]);
     harness.watcher_mut().refuse("/watch", PRESSURE);
-    harness.want(request("A", "/watch/foo"));
+    harness.attach(request("A", "/watch/foo"));
     let parked = WatchState::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("A").state(harness.now()), parked);
     let asked = harness.watcher().asks().len();
@@ -97,7 +97,7 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
 fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
     let mut harness = Harness::new(["/watch/src/"]);
-    harness.want(request("P", "/watch/src"));
+    harness.attach(request("P", "/watch/src"));
     let deadline = harness.now() + MAX_SETTLE;
     while harness.watch("P").label() != StateLabel::Idle {
         harness.advance_to_read("P");
@@ -122,7 +122,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
 fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
     let mut harness = Harness::new(["/watch/src/"]);
-    harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..request("P", "/watch/src") });
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("P", "/watch/src") });
     harness.read("P");
     let found = harness.watch("P").baseline().clone();
     harness.disk_mut().create("/watch/src/a");

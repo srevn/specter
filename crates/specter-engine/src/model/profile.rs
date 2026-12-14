@@ -306,7 +306,10 @@ impl ProfileState {
     /// Whether the watch holds its anchor: in every state but [`Self::Pending`].
     #[must_use]
     pub(crate) const fn holds_anchor(&self) -> bool {
-        !matches!(self, Self::Pending(_))
+        match self {
+            Self::Idle | Self::Active(_, _) => true,
+            Self::Pending(_) => false,
+        }
     }
 
     /// What the watch last came to rest on and has seen of its path, while it holds no anchor: for
@@ -439,7 +442,10 @@ impl DescentFinding {
     /// in doubt; any other is an absence, the path seen incomplete.
     #[must_use]
     pub(crate) const fn is_refusal(self) -> bool {
-        matches!(self, Self::Failed(..) | Self::Refused(_))
+        match self {
+            Self::Failed(..) | Self::Refused(_) => true,
+            Self::Absent(_) | Self::Unwatchable(..) => false,
+        }
     }
 }
 
@@ -826,11 +832,11 @@ impl Profile {
     }
 
     /// The **push** `state` writer: installs `new` and returns the prior. Its **transform** dual,
-    /// which computes the new state from the consumed prior, is [`Self::map_state`]. Both move a
-    /// Profile that holds its anchor between rest and its burst: [`Self::materialize_anchor`] and
-    /// [`Self::discard_anchor`] are the two writes that leave and enter `Pending`, each with the
-    /// classification that goes with it. Preconditions live at the engine boundary (its `require`
-    /// gate), not here.
+    /// which computes the new state from the consumed prior, is [`Self::map_state`]. The engine moves
+    /// a Profile that holds its anchor between rest and its burst through both:
+    /// [`Self::materialize_anchor`] and [`Self::discard_anchor`] are the two writes that leave and
+    /// enter `Pending`, each with the classification that goes with it. Preconditions live at the
+    /// engine boundary (its `require` gate), not here.
     pub(crate) const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
         std::mem::replace(&mut self.state, new)
     }
@@ -1326,8 +1332,8 @@ impl ProfileMap {
     }
 
     /// Count of Profiles at work, by the word each reads: every one but those that read `idle` or
-    /// `parked` — the operator-facing "in flight" count distinct from [`Self::len`] (the total). A
-    /// watch that waits for a name of its path is counted, though nothing of it is in flight.
+    /// `parked` — what `status` says is active, distinct from [`Self::len`] (the total). A watch
+    /// that waits for a name of its path is counted, though nothing of it is in flight.
     ///
     /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
     /// request, human latency tolerance).
@@ -2580,8 +2586,7 @@ mod tests {
     }
 
     /// `ResourceKind::Unknown` is defensively dead: a look, a listing and a stat each say a file or
-    /// a directory. Release builds degrade to `Unclassified` rather than constructing an illegal
-    /// state; debug builds trip the `debug_assert!`.
+    /// a directory, and a debug build trips the `debug_assert!`.
     #[test]
     #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
     #[should_panic(expected = "a look, a listing and a stat say a kind")]

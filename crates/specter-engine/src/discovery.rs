@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn reconcile_without_dir_view_mints_nothing() {
         let mut harness = Harness::new(["/srv/"]);
-        harness.want(discovery_request("disc", "/srv/*"));
+        harness.attach(discovery_request("disc", "/srv/*"));
         let template = harness.watch("disc");
         let (sub, profile, now) = (template.id(), template.profile(), harness.now());
         let mut engine = harness.into_engine();

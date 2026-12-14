@@ -93,7 +93,7 @@ fn said(out: &StepOutput) -> Vec<&'static str> {
 /// The word and the witness `out` says a wait lifted with; `None` where it says no such line.
 fn lifted(out: &StepOutput) -> Option<(StateLabel, DescentWitness)> {
     out.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::PendingPathMaterialized { was, witness, .. } => Some((*was, *witness)),
+        Diagnostic::PendingPathMaterialized { prior, witness, .. } => Some((*prior, *witness)),
         _ => None,
     })
 }

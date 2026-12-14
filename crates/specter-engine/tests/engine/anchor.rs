@@ -25,7 +25,7 @@ fn an_anchor_whose_watch_finds_nothing_is_seen_to_go_before_any_seed() {
     let mut harness = Harness::new(["/w/"]);
     harness.watcher_mut().answer_next("/w", WatchOutcome::Vanished);
 
-    harness.want(request("w", "/w", DEFAULT_EVENTS));
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
 
     assert_eq!(harness.watcher().asks(), ["/w", "/w", "/"]);
     let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
@@ -40,7 +40,7 @@ fn an_anchor_whose_watch_finds_nothing_is_seen_to_go_before_any_seed() {
 #[test]
 fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
     let mut harness = Harness::new(["/var/log"]);
-    harness.want(request("watch", "/var/log", NO_EVENTS));
+    harness.attach(request("watch", "/var/log", NO_EVENTS));
     assert!(matches!(harness.request("watch"), ProbeRequest::AnchorFile { .. }), "a file's stat");
 
     harness.disk_mut().remove("/var/log");
@@ -57,7 +57,7 @@ fn recovery_from_file_to_dir_anchor_uses_subtree_probe() {
 #[test]
 fn recovery_from_dir_to_file_anchor_uses_anchor_file_probe() {
     let mut harness = Harness::new(["/src/build/"]);
-    harness.want(request("watch", "/src/build", NO_EVENTS));
+    harness.attach(request("watch", "/src/build", NO_EVENTS));
     assert!(matches!(harness.request("watch"), ProbeRequest::Subtree { .. }), "a directory's walk");
 
     harness.disk_mut().remove("/src/build");
@@ -73,7 +73,7 @@ fn recovery_from_dir_to_file_anchor_uses_anchor_file_probe() {
 #[test]
 fn anchor_loss_via_probe_failed_recovers_via_subtree() {
     let mut harness = Harness::new(["/var/log"]);
-    harness.want(request("watch", "/var/log", NO_EVENTS));
+    harness.attach(request("watch", "/var/log", NO_EVENTS));
     harness.answer("watch", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
     let parked = WatchState::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
@@ -93,7 +93,7 @@ fn anchor_loss_via_probe_failed_recovers_via_subtree() {
 #[test]
 fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
     let mut harness = Harness::new(["/watch/app.log"]);
-    harness.want(request("static", "/watch/app.log", DEFAULT_EVENTS));
+    harness.attach(request("static", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("static");
     let found = harness.watch("static").baseline().clone();
 
@@ -120,7 +120,7 @@ fn replace_of_anchor_runs_where_its_return_differs_from_the_baseline() {
 #[test]
 fn parent_event_before_departure_still_recovers_and_fires() {
     let mut harness = Harness::new(["/watch/app.log"]);
-    harness.want(request("ordering-race", "/watch/app.log", DEFAULT_EVENTS));
+    harness.attach(request("ordering-race", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("ordering-race");
     harness.disk_mut().replace("/watch/app.log");
 
@@ -149,7 +149,7 @@ fn parent_event_before_departure_still_recovers_and_fires() {
 #[test]
 fn standard_vanished_recovers_live_anchor_and_fires() {
     let mut harness = Harness::new(["/watch/data/f.txt"]);
-    harness.want(request("data", "/watch/data", DEFAULT_EVENTS));
+    harness.attach(request("data", "/watch/data", DEFAULT_EVENTS));
     harness.read("data");
     harness.disk_mut().write("/watch/data/f.txt", 1);
     harness.inject("/watch/data/f.txt", FsEvent::Changed(ClassSet::CONTENT));
@@ -173,7 +173,7 @@ fn standard_vanished_recovers_live_anchor_and_fires() {
 #[test]
 fn replace_storm_within_settle_window_fires_once() {
     let mut harness = Harness::new(["/watch/app.log"]);
-    harness.want(request("storm", "/watch/app.log", DEFAULT_EVENTS));
+    harness.attach(request("storm", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("storm");
 
     for _ in 0..3 {
@@ -194,7 +194,7 @@ fn replace_storm_within_settle_window_fires_once() {
 #[test]
 fn repeated_departure_mid_verifying_cancels_and_recovers() {
     let mut harness = Harness::new(["/watch/app.log"]);
-    harness.want(request("mid-verify", "/watch/app.log", DEFAULT_EVENTS));
+    harness.attach(request("mid-verify", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("mid-verify");
     harness.disk_mut().replace("/watch/app.log");
     harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
@@ -223,7 +223,7 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
 #[test]
 fn delete_then_write_awaits_narrated_then_recovers() {
     let mut harness = Harness::new(["/watch/app.log"]);
-    harness.want(request("del-then-write", "/watch/app.log", DEFAULT_EVENTS));
+    harness.attach(request("del-then-write", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("del-then-write");
     let profile = harness.watch("del-then-write").profile();
 
@@ -255,7 +255,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
 /// in flight, rooted at `f`'s listing.
 fn walking_below_the_anchor() -> Harness {
     let mut harness = Harness::new(["/w/d/e/f"]);
-    harness.want(request("w", "/w", DEFAULT_EVENTS));
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     harness.disk_mut().write("/w/d/e/f", 1);
     harness.inject("/w/d/e/f", FsEvent::Changed(ClassSet::CONTENT));
@@ -330,7 +330,7 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
 /// again, and the read after the run in flight, rooted at `f`'s listing.
 fn rebasing_below_the_anchor() -> Harness {
     let mut harness = Harness::new(["/w/d/f"]);
-    harness.want(request("w", "/w", DEFAULT_EVENTS));
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
     harness.disk_mut().write("/w/d/f", 1);
     harness.inject("/w/d/f", FsEvent::Changed(ClassSet::CONTENT));

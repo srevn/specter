@@ -615,12 +615,12 @@ mod tests {
 
     /// An anchor's own read is compared as an entry's is: a file anchor bound as read draws nothing;
     /// moved, it is named itself, and opens a burst from rest; another file under its name is its
-    /// loss, its path seen incomplete. No round places a watch on an anchor its Seed has read, so
-    /// the cell hands the engine each answer itself.
+    /// loss, its path seen incomplete. No round places a watch anew on the very object a Seed has
+    /// read, which the first two answers are of, so the cell hands the engine each answer itself.
     #[test]
     fn a_placed_watch_compares_a_file_anchors_own_read() {
         let mut harness = Harness::new(["/w/f"]);
-        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("f", "/w/f") });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("f", "/w/f") });
         harness.read("f");
         let (profile, now) = (harness.watch("f").profile(), harness.now());
         let mut engine = harness.into_engine();
@@ -662,8 +662,8 @@ mod tests {
     fn a_placed_watch_sends_down_what_rests_there_on_an_absence_or_is_anchored_there() {
         let mut harness = Harness::new(["/q/r/"]);
         harness.watcher_mut().refuse("/q/r", PRESSURE);
-        harness.want(anchor_request("waits", "/q/x"));
-        harness.want(anchor_request("refused", "/q/r/s"));
+        harness.attach(anchor_request("waits", "/q/x"));
+        harness.attach(anchor_request("refused", "/q/r/s"));
         let (waits, refused) = (harness.watch("waits"), harness.watch("refused"));
         assert_eq!((waits.label(), refused.label()), (StateLabel::Pending, StateLabel::Parked));
         let (waits, now) = (waits.profile(), harness.now());
@@ -805,7 +805,7 @@ mod tests {
         fn a_held_anchor_refused_as_its_walk_is_sent_never_sends_it() {
             let mut harness = Harness::new(["/w/a/"]);
             harness
-                .want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", "/w/a") });
+                .attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("a", "/w/a") });
             harness.read("a");
             harness.refuse_next("/w/a", PRESSURE);
             let profile = harness.watch("a").profile();

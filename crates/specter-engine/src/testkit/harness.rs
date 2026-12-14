@@ -32,7 +32,7 @@ pub struct Harness {
     watcher: DiskWatcher,
     /// The read each Profile has in flight, keyed as the prober keys it.
     reads: BTreeMap<ProfileId, ProbeRequest>,
-    /// The watches last stepped as wanted: what [`Self::want`] and [`Self::unwant`] each step one
+    /// The watches last stepped as wanted: what [`Self::attach`] and [`Self::detach`] each step one
     /// request off.
     wanted: WatchSet,
     now: Instant,
@@ -97,7 +97,7 @@ impl Harness {
     /// out of flight, the step's watch asks and looks answered from the disk, each read it sends
     /// held in flight in place of its owner's last, and each it cancels let go. A response to a read
     /// no longer in flight takes none out: the engine's gate says it is stale. A set of watches it
-    /// steps is the one [`Self::want`] and [`Self::unwant`] step off from then on.
+    /// steps is the one [`Self::attach`] and [`Self::detach`] step off from then on.
     pub fn step(&mut self, input: Input) -> StepOutput {
         if let Input::Watches(wanted) = &input {
             self.wanted = wanted.clone();
@@ -123,18 +123,21 @@ impl Harness {
         out
     }
 
-    /// The watches wanted with `request` among them, stepped, and nothing read: it attaches, or the
-    /// watch of its name is brought to it. A watch that attaches looks down its path in the step:
-    /// where its anchor is there its Seed's read waits in flight for the test, and where the disk
-    /// lacks a name, or a refusal stops it, it rests.
-    pub fn want(&mut self, request: SubAttachRequest) -> StepOutput {
+    /// The watches wanted with `request` more, stepped, and nothing read: its watch attaches, and
+    /// looks down its path in the step. Where its anchor is there its Seed's read waits in flight
+    /// for the test, and where the disk lacks a name, or a refusal stops it, it rests. Panics where
+    /// a watch of its name is wanted already: an edit of a watch states the set it means
+    /// ([`watches`]).
+    pub fn attach(&mut self, request: SubAttachRequest) -> StepOutput {
+        let name = &request.name;
+        assert!(self.wanted.get(name).is_none(), "a watch named {name} is wanted already");
         let wanted = self.wanted.iter().cloned().chain([Arc::new(request)]).collect();
         self.step(Input::Watches(wanted))
     }
 
     /// The watches wanted less the watch `watch`, stepped. Panics where none of them is named
     /// `watch`.
-    pub fn unwant(&mut self, watch: &str) -> StepOutput {
+    pub fn detach(&mut self, watch: &str) -> StepOutput {
         assert!(self.wanted.get(watch).is_some(), "no watch named {watch} is wanted");
         let wanted = self.wanted.iter().filter(|request| request.name != watch).cloned().collect();
         self.step(Input::Watches(wanted))
@@ -262,7 +265,7 @@ pub const fn probe_response(read: &ProbeRequest, outcome: ProbeOutcome) -> Input
 }
 
 /// The watches `requests` say, as the input that hands them whole: a set a test states, where
-/// [`Harness::want`] and [`Harness::unwant`] step one request off the last.
+/// [`Harness::attach`] and [`Harness::detach`] step one request off the last.
 #[must_use]
 pub fn watches(requests: impl IntoIterator<Item = SubAttachRequest>) -> Input {
     Input::Watches(requests.into_iter().map(Arc::new).collect())
@@ -797,7 +800,7 @@ mod tests {
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
         let mut harness = Harness::new(["/w/a"]);
-        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         harness.read("w");
         harness
     }

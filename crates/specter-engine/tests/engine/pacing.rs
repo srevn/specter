@@ -11,7 +11,7 @@ use std::time::Duration;
 /// `build` on `/src`, hearing its files' content alone, at rest over `paths`.
 fn watching<const N: usize>(paths: [&str; N]) -> Harness {
     let mut harness = Harness::new(paths);
-    harness.want(request("build", "/src", ClassSet::CONTENT));
+    harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     harness
 }
@@ -43,7 +43,7 @@ fn dense_event_storm_converges_naturally_below_burst_deadline() {
 #[test]
 fn an_event_during_a_walk_keeps_the_walk() {
     let mut harness = Harness::new(["/src/a.rs"]);
-    harness.want(request("build", "/src", DEFAULT_EVENTS));
+    harness.attach(request("build", "/src", DEFAULT_EVENTS));
     let seed = harness.request("build").correlation();
     harness.disk_mut().create("/src/b.rs");
 

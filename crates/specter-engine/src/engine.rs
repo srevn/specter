@@ -34,10 +34,10 @@ pub struct Engine {
     pub(crate) timers: TimerHeap,
     /// The engine-wide [`ProbeCorrelation`] monotone floor — the one engine-resident probe datum:
     /// every other probe-bearing fact homes on its owner's state slot ([`crate::probe`]). A launch
-    /// mints in the expression that arms its slot, so no correlation is held outside one:
-    /// [`crate::model::ProbeSlot`]'s arm-once assert and `Drop` tripwire guard it only from there.
-    /// Phantom-typed distinct from `effect_correlations`: the two id spaces stay structurally
-    /// separate at the type level.
+    /// mints in the expression that arms its slot, so no correlation is held outside one: a
+    /// [`crate::model::ProbeSlot`] is born armed over it, and the slot's `Drop` tripwire guards it
+    /// only from there. Phantom-typed distinct from `effect_correlations`: the two id spaces stay
+    /// structurally separate at the type level.
     pub(crate) correlations: MonotonicCounter<ProbeCorrelation>,
     /// Monotonic counter for [`CorrelationId`] minting: each emitted `Effect` takes the next id, so
     /// one fire's Effects take consecutive ones — the [`crate::model::Run`] its burst awaits.
@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn the_heap_is_read_past_the_timers_no_burst_holds() {
         let mut harness = Harness::new(["/w/a"]);
-        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         let stale = harness.now() + MAX_SETTLE;
         harness.read("w");
         harness.advance(SETTLE);

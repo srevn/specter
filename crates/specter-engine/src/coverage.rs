@@ -134,9 +134,13 @@ fn classify_chain(
 fn nearest_covering_ancestor(
     tree: &Tree, profiles: &ProfileMap, child: ProfileId, scratch: &mut ScanPath,
 ) -> Option<ProfileId> {
-    let anchor = profiles.get(child)?.resource();
-    // The anchor's kind as routing reads a target's (`covering_profiles`).
-    let target_kind = tree.get(anchor).map_or(ResourceKind::File, Resource::kind_or_file);
+    let child = profiles.get(child)?;
+    let anchor = child.resource();
+    // The anchor's kind is its Profile's to say: no read of that Profile kinds its own anchor's slot.
+    // A Profile that holds none is a hop of a chain, another Profile anchored below it, so it is
+    // anchored at a directory: read as a file, an ancestor's `pattern` would refuse it and release
+    // a `Draining` burst early.
+    let target_kind = child.kind().unwrap_or(ResourceKind::Dir);
     let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
     let mut current = anchor;
     loop {

@@ -18,7 +18,7 @@ use std::time::Duration;
 #[test]
 fn vanished_during_seed_diagnoses() {
     let mut harness = Harness::new(["/log.txt"]);
-    harness.want(anchor_request("fmt", "/log.txt"));
+    harness.attach(anchor_request("fmt", "/log.txt"));
     assert_eq!(harness.watch("fmt").label(), StateLabel::Verifying, "a Seed reads at its birth");
 
     harness.disk_mut().remove("/log.txt");
@@ -35,7 +35,7 @@ fn vanished_during_seed_diagnoses() {
 #[test]
 fn failed_during_seed_diagnoses() {
     let mut harness = Harness::new(["/log.txt"]);
-    harness.want(anchor_request("fmt", "/log.txt"));
+    harness.attach(anchor_request("fmt", "/log.txt"));
     let denied = ProbeFailure::Denied { errno: 13 };
 
     let failed = harness.answer("fmt", ProbeOutcome::Failed(denied));
@@ -49,7 +49,7 @@ fn failed_during_seed_diagnoses() {
 #[test]
 fn seed_burst_descendants_watched_via_first_probe() {
     let mut harness = Harness::new(["/src/foo.rs", "/src/bar/"]);
-    harness.want(anchor_request("build", "/src"));
+    harness.attach(anchor_request("build", "/src"));
     let asked = harness.watcher().asks().len();
 
     harness.read("build");
@@ -63,7 +63,7 @@ fn seed_burst_descendants_watched_via_first_probe() {
 #[test]
 fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
     let mut harness = Harness::new(["/w/"]);
-    harness.want(request("w", "/w", ClassSet::STRUCTURE));
+    harness.attach(request("w", "/w", ClassSet::STRUCTURE));
     harness.read("w");
     let listed = |harness: &Harness| -> Vec<String> {
         let Some(TreeSnapshot::Dir(view)) = harness.watch("w").view() else { panic!("a listing") };
@@ -97,7 +97,7 @@ fn an_answer_that_does_not_conclude_is_the_view_and_an_unread_one_is_not() {
 #[test]
 fn an_unread_directory_is_named_once_until_a_full_read() {
     let mut harness = Harness::new(["/w/"]);
-    harness.want(request("w", "/w", DEFAULT_EVENTS));
+    harness.attach(request("w", "/w", DEFAULT_EVENTS));
     harness.read("w");
 
     harness.disk_mut().create("/w/a/");
@@ -140,7 +140,7 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
 fn force_fire_emits_effect_with_forced_true() {
     let mut harness = Harness::new(["/src/a"]);
     let max_settle = SETTLE * 2;
-    harness.want(SubAttachRequest {
+    harness.attach(SubAttachRequest {
         events: DEFAULT_EVENTS,
         max_settle,
         ..anchor_request("build", "/src")
@@ -179,7 +179,7 @@ fn force_fire_emits_effect_with_forced_true() {
 fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
     let mut harness = Harness::new(["/src/"]);
     // A bound inside the window: the deadline falls before the closing read is due.
-    harness.want(SubAttachRequest {
+    harness.attach(SubAttachRequest {
         events: DEFAULT_EVENTS,
         max_settle: SETTLE / 2,
         ..anchor_request("build", "/src")

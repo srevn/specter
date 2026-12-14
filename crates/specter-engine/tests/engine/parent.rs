@@ -11,14 +11,14 @@ use specter_engine::testkit::{Harness, NO_EVENTS, anchor_request};
 #[test]
 fn a_watch_watches_its_anchors_parent_until_it_detaches() {
     let mut harness = Harness::new(["/p/src/"]);
-    harness.want(anchor_request("watch", "/p/src"));
+    harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
     let watcher = harness.watcher();
     assert_eq!(watcher.asks(), ["/p/src", "/p"], "each asked for once");
     assert_eq!(watcher.held(), ["/p", "/p/src"]);
     assert_eq!(watcher.watched("/p"), Some(ClassSet::STRUCTURE), "the parent's listing");
 
-    harness.unwant("watch");
+    harness.detach("watch");
 
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
@@ -28,7 +28,7 @@ fn a_watch_watches_its_anchors_parent_until_it_detaches() {
 #[test]
 fn an_entry_made_beside_the_anchor_reaches_no_watch() {
     let mut harness = Harness::new(["/p/src/"]);
-    harness.want(anchor_request("watch", "/p/src"));
+    harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
     harness.disk_mut().create("/p/other/");
 
@@ -56,7 +56,7 @@ fn an_entry_made_beside_the_anchor_reaches_no_watch() {
 #[test]
 fn a_parent_renamed_away_under_a_held_anchor_reaches_no_watch() {
     let mut harness = Harness::new(["/p/src/"]);
-    harness.want(anchor_request("watch", "/p/src"));
+    harness.attach(anchor_request("watch", "/p/src"));
     harness.read("watch");
     harness.disk_mut().rename("/p", "/q");
 
@@ -76,7 +76,7 @@ fn a_parent_renamed_away_under_a_held_anchor_reaches_no_watch() {
 #[test]
 fn a_watch_on_the_root_watches_no_parent() {
     let mut harness = Harness::new([]);
-    harness.want(anchor_request("watch", "/"));
+    harness.attach(anchor_request("watch", "/"));
     harness.read("watch");
 
     assert_eq!(harness.watcher().held(), ["/"]);
@@ -89,16 +89,16 @@ fn a_watch_on_the_root_watches_no_parent() {
 fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
     let mut harness = Harness::new(["/p/a/", "/p/b/"]);
     for name in ["a", "b"] {
-        harness.want(anchor_request(name, &format!("/p/{name}")));
+        harness.attach(anchor_request(name, &format!("/p/{name}")));
         harness.read(name);
     }
     let asked = harness.watcher().asks().len();
 
-    harness.unwant("a");
+    harness.detach("a");
     assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE), "b's parent still");
     assert_eq!(harness.watcher().asks().len(), asked, "and asked nothing again");
 
-    harness.unwant("b");
+    harness.detach("b");
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -108,12 +108,12 @@ fn watches_that_share_a_parent_hold_its_watch_until_the_last_detaches() {
 fn a_parents_own_watch_narrows_back_when_the_watch_under_it_detaches() {
     let mut harness = Harness::new(["/p/src/"]);
     for (name, anchor) in [("outer", "/p"), ("inner", "/p/src")] {
-        harness.want(anchor_request(name, anchor));
+        harness.attach(anchor_request(name, anchor));
         harness.read(name);
     }
     assert_eq!(harness.watcher().watched("/p"), Some(ClassSet::STRUCTURE));
 
-    harness.unwant("inner");
+    harness.detach("inner");
 
     assert_eq!(harness.watcher().watched("/p"), Some(NO_EVENTS), "the outer watch's own mask");
 }

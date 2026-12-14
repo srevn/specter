@@ -88,7 +88,7 @@ fn conclude_denied<const N: usize>(
 /// the look the change owes in flight as the burst's deadline falls.
 fn looking_at_the_deadline<const N: usize>(made: [&str; N]) -> Harness {
     let mut harness = Harness::new(["/srv/"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     for entry in made {
         harness.disk_mut().create(entry);
@@ -125,7 +125,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     // Beside the matches, what the chain's scan leaves out: a name off the chain, a file where the
     // chain names a directory, and what lies below a match.
     let mut harness = Harness::new(["/srv/a/log/deep", "/srv/a/other/", "/srv/b/log", "/srv/c"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
 
     let out = harness.read("disc");
 
@@ -179,7 +179,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 #[test]
 fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
     let mut harness = Harness::new(["/data/x/", "/data/y/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.watcher_mut().refuse("/data/y", PRESSURE);
     let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
 
@@ -200,7 +200,7 @@ fn identically_driven_engines_mint_identically() {
     let drive = || {
         let mut harness = Harness::new(["/data/x/", "/data/y/"]);
         for name in ["alpha", "beta"] {
-            harness.want(discovery_request(name, "/data/*"));
+            harness.attach(discovery_request(name, "/data/*"));
         }
         let out = harness.read("alpha");
         let watches: Vec<(String, SubId, ProfileId)> = harness
@@ -219,7 +219,7 @@ fn identically_driven_engines_mint_identically() {
 #[test]
 fn a_pattern_under_the_root_watches_no_parent() {
     let mut harness = Harness::new(["/x/"]);
-    harness.want(discovery_request("disc", "/*"));
+    harness.attach(discovery_request("disc", "/*"));
     assert_eq!(harness.watch("disc").label(), StateLabel::Verifying, "its Seed reads at once");
     assert_eq!(harness.watcher().asks(), ["/"], "its anchor's watch alone");
 
@@ -235,7 +235,7 @@ fn a_pattern_under_the_root_watches_no_parent() {
 #[test]
 fn a_prefix_found_at_once_enumerates_cold() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
 
     let out = harness.conclude("disc");
 
@@ -253,7 +253,7 @@ fn a_prefix_found_at_once_enumerates_cold() {
 #[test]
 fn witnessed_appearance_mints_a_watch_that_fires() {
     let mut harness = Harness::new(["/srv/", "/staging/app/"]);
-    harness.want(discovery_request("disc", "/srv/*"));
+    harness.attach(discovery_request("disc", "/srv/*"));
     harness.read("disc");
 
     harness.disk_mut().rename("/staging/app", "/srv/app");
@@ -273,8 +273,8 @@ fn witnessed_appearance_mints_a_watch_that_fires() {
 fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
     let mut harness = Harness::new(["/data/", "/staging/in/a/"]);
     // Its look finds no `in` under `/data`: it waits there.
-    harness.want(discovery_request("alpha", "/data/in/*"));
-    harness.want(discovery_request("beta", "/data/in/*"));
+    harness.attach(discovery_request("alpha", "/data/in/*"));
+    harness.attach(discovery_request("beta", "/data/in/*"));
     assert_eq!(harness.watch("beta").profile(), harness.watch("alpha").profile(), "one walk");
 
     harness.disk_mut().rename("/staging/in", "/data/in");
@@ -300,7 +300,7 @@ fn a_prefix_seen_absent_delivers_appearances_to_every_template_on_it() {
 #[test]
 fn storm_coalesces_into_one_window_and_one_reconcile() {
     let mut harness = Harness::new(["/data/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
 
     for entry in ["/data/x/", "/data/y/", "/data/z.log"] {
@@ -365,7 +365,7 @@ fn a_look_at_the_ceiling_is_not_lowered_and_the_closing_read_is() {
 #[test]
 fn minted_seed_burst_deadline_derives_from_reconcile_now() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.advance(Duration::from_secs(1));
 
     harness.read("disc");
@@ -387,7 +387,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
     for link in ["/srv/a/current", "/srv/b/current"] {
         harness.disk_mut().symlink(link);
     }
-    harness.want(discovery_request("disc", "/srv/*/current"));
+    harness.attach(discovery_request("disc", "/srv/*/current"));
 
     let out = harness.read("disc");
 
@@ -422,7 +422,7 @@ fn unsupported_terminus_skips_mint_and_warns_once() {
 #[test]
 fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     let mut harness = Harness::new(["/srv/a/", "/srv/s/"]);
-    harness.want(discovery_request("disc", "/srv/*"));
+    harness.attach(discovery_request("disc", "/srv/*"));
     harness.read("disc");
     for name in ["disc@/srv/a", "disc@/srv/s"] {
         harness.read(name);
@@ -453,7 +453,7 @@ fn fanout_threshold_warns_exactly_once() {
     for i in 0..=1000 {
         harness.disk_mut().create(&format!("/big/d{i:04}/"));
     }
-    harness.want(discovery_request("disc", "/big/*"));
+    harness.attach(discovery_request("disc", "/big/*"));
     let warned = |out: &StepOutput| -> Vec<usize> {
         out.diagnostics
             .iter()
@@ -483,7 +483,7 @@ fn watches_kept_beneath_a_denied_directory_count_toward_fanout() {
     for i in 0..1000 {
         harness.disk_mut().create(&format!("/big/held/m{i:04}/"));
     }
-    harness.want(discovery_request("disc", "/big/*/*"));
+    harness.attach(discovery_request("disc", "/big/*/*"));
     let warned = |out: &StepOutput| {
         out.diagnostics
             .iter()
@@ -514,7 +514,7 @@ fn watches_kept_beneath_a_denied_directory_count_toward_fanout() {
 #[test]
 fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     let mut harness = Harness::new(["/srv/b/log/", "/attic/"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/b/log");
     let match_watch = harness.watch("disc@/srv/b/log").id();
@@ -549,7 +549,7 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
 fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/x/", "/srv/y/"]);
     for name in ["first", "second"] {
-        harness.want(discovery_request(name, "/srv/*/log"));
+        harness.attach(discovery_request(name, "/srv/*/log"));
     }
     assert_eq!(harness.watch("second").profile(), harness.watch("first").profile(), "one walk");
 
@@ -608,7 +608,7 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
 #[test]
 fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/x/log/", "/srv/y/"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
     conclude_denied(&mut harness, "disc", ["/srv/x", "/srv/y"]);
     harness.read("disc@/srv/a/log");
     // `x` opens, and `b` is made, holding a match, in an overflow's window, its notes lost.
@@ -653,7 +653,7 @@ fn a_branch_denied_at_the_ceiling_opens_cold_through_an_overflow_reseed() {
 #[test]
 fn opened_branch_mints_cold_beside_appearances() {
     let mut harness = Harness::new(["/srv/a/log/", "/srv/b/log/", "/srv/d/"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
     conclude_denied(&mut harness, "disc", ["/srv/b", "/srv/d"]);
     harness.read("disc@/srv/a/log");
 
@@ -692,7 +692,7 @@ fn opened_branch_mints_cold_beside_appearances() {
 fn second_template_shares_the_walk_and_mints_per_template() {
     let mut harness = Harness::new(["/data/x/"]);
     for name in ["disc1", "disc2"] {
-        harness.want(discovery_request(name, "/data/*"));
+        harness.attach(discovery_request(name, "/data/*"));
     }
     assert_eq!(harness.watch("disc2").profile(), harness.watch("disc1").profile(), "one walk");
 
@@ -721,11 +721,11 @@ fn second_template_shares_the_walk_and_mints_per_template() {
 #[test]
 fn template_join_on_an_idle_walk_reseeds_and_mints_cold() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc1", "/data/*"));
+    harness.attach(discovery_request("disc1", "/data/*"));
     harness.read("disc1");
     assert_eq!(harness.watch("disc1").label(), StateLabel::Idle, "premise: the walk at rest");
 
-    harness.want(discovery_request("disc2", "/data/*"));
+    harness.attach(discovery_request("disc2", "/data/*"));
     assert_eq!(harness.watch("disc2").profile(), harness.watch("disc1").profile(), "it joins");
     assert!(harness.watch("disc2").is_probing(), "the join reads the walk at once");
     let out = harness.read("disc2");
@@ -759,14 +759,14 @@ fn template_join_on_an_idle_walk_reseeds_and_mints_cold() {
 #[test]
 fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     let mut harness = Harness::new(["/data/a"]);
-    harness.want(discovery_request("alpha", "/data/*"));
+    harness.attach(discovery_request("alpha", "/data/*"));
     harness.read("alpha");
     harness.read("alpha@/data/a");
     // `beta` mints under another scan: its match's watch is on a tree of its own.
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.want(SubAttachRequest { scan: one_level, ..discovery_request("beta", "/data/*") });
+    harness.attach(SubAttachRequest { scan: one_level, ..discovery_request("beta", "/data/*") });
     let alpha_tree = harness.watch("alpha@/data/a").profile();
-    let detach = harness.unwant("alpha");
+    let detach = harness.detach("alpha");
     let reaped = Diagnostic::ProfileReaped { profile: alpha_tree, via: ReapTrigger::Immediate };
     assert!(
         detach.diagnostics.contains(&reaped),
@@ -796,7 +796,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
 fn second_template_detach_leaves_siblings_minted_set_intact() {
     let mut harness = Harness::new(["/data/x/"]);
     for name in ["disc1", "disc2"] {
-        harness.want(discovery_request(name, "/data/*"));
+        harness.attach(discovery_request(name, "/data/*"));
     }
     harness.read("disc1");
     harness.read("disc1@/data/x");
@@ -810,7 +810,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
         minted_by: Some(disc1),
     };
 
-    let out = harness.unwant("disc1");
+    let out = harness.detach("disc1");
 
     assert_eq!(
         detached(&out),
@@ -834,7 +834,7 @@ fn second_template_detach_leaves_siblings_minted_set_intact() {
 fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     let mut harness = Harness::new(["/srv/a/log/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
-    harness.want(SubAttachRequest {
+    harness.attach(SubAttachRequest {
         events: DEFAULT_EVENTS,
         ..discovery_request("disc", "/srv/*/log")
     });
@@ -876,7 +876,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let mut per_file =
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
     per_file.parameters.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
-    harness.want(per_file);
+    harness.attach(per_file);
     harness.read("disc");
     harness.read("disc@/data/x");
 
@@ -918,8 +918,10 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
 fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
     let mut harness = Harness::new(["/data/a/", "/data/b/", "/data/c/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
-    harness
-        .want(SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") });
+    harness.attach(SubAttachRequest {
+        events: DEFAULT_EVENTS,
+        ..discovery_request("disc", "/data/*")
+    });
     harness.read("disc");
     let matches = ["disc@/data/a", "disc@/data/b", "disc@/data/c"];
     for name in matches {
@@ -957,14 +959,14 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
 fn a_file_appearing_onto_a_running_watch_is_noted_as_a_file() {
     let mut harness = Harness::new(["/data/"]);
     let watch = |request: SubAttachRequest| SubAttachRequest { events: DEFAULT_EVENTS, ..request };
-    harness.want(watch(discovery_request("disc", "/data/*")));
+    harness.attach(watch(discovery_request("disc", "/data/*")));
     harness.read("disc");
     harness.disk_mut().create("/data/o");
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance(Duration::ZERO);
     harness.read("disc");
     // An operator's watch on `o` runs on a write before the dynamic watch's burst closes.
-    harness.want(watch(anchor_request("operator", "/data/o")));
+    harness.attach(watch(anchor_request("operator", "/data/o")));
     harness.read("operator");
     harness.disk_mut().write("/data/o", 5);
     harness.inject("/data/o", FsEvent::Changed(ClassSet::CONTENT));
@@ -993,9 +995,9 @@ fn a_file_appearing_onto_a_running_watch_is_noted_as_a_file() {
 #[test]
 fn mid_burst_discovery_descendant_does_not_drain_covering_watch() {
     let mut harness = Harness::new(["/srv/apps/a/log/"]);
-    harness.want(request("outer", "/srv", DEFAULT_EVENTS));
+    harness.attach(request("outer", "/srv", DEFAULT_EVENTS));
     harness.read("outer");
-    harness.want(discovery_request("disc", "/srv/apps/*/log"));
+    harness.attach(discovery_request("disc", "/srv/apps/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/apps/a/log");
 
@@ -1019,12 +1021,12 @@ fn mid_burst_discovery_descendant_does_not_drain_covering_watch() {
 #[test]
 fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let mut harness = Harness::new(["/srv/apps/a/log/"]);
-    harness.want(request("outer", "/srv", DEFAULT_EVENTS));
+    harness.attach(request("outer", "/srv", DEFAULT_EVENTS));
     harness.read("outer");
     // The matches hear their tree's listings, so a change in one wakes it.
     let template =
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/apps/*/log") };
-    harness.want(template);
+    harness.attach(template);
     harness.read("disc");
     harness.read("disc@/srv/apps/a/log");
 
@@ -1055,7 +1057,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
 #[test]
 fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     let mut harness = Harness::new(["/srv/a/log/"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/a/log");
     let template = harness.watch("disc").id();
@@ -1099,7 +1101,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
 #[test]
 fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     let mut harness = Harness::new(["/data/x.log"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     harness.read("disc@/data/x.log");
     let template = harness.watch("disc").id();
@@ -1149,8 +1151,10 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
 fn terminus_replace_keeps_minted_watch_and_re_fires() {
     let mut harness = Harness::new(["/data/x.log"]);
     // The matches hear their files' content, so a write wakes one.
-    harness
-        .want(SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") });
+    harness.attach(SubAttachRequest {
+        events: DEFAULT_EVENTS,
+        ..discovery_request("disc", "/data/*")
+    });
     harness.read("disc");
     harness.read("disc@/data/x.log");
     harness.disk_mut().write("/data/x.log", 1);
@@ -1195,7 +1199,7 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
 #[test]
 fn ancestor_rename_reaps_old_minted_and_mints_new() {
     let mut harness = Harness::new(["/srv/a/log/", "/attic/"]);
-    harness.want(discovery_request("disc", "/srv/*/log"));
+    harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/a/log");
     let template = harness.watch("disc").id();
@@ -1242,12 +1246,12 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
 #[test]
 fn a_mixed_tree_at_a_match_survives_its_loss_without_remint() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     harness.read("disc@/data/x");
     let match_watch = harness.watch("disc@/data/x").id();
     // The identity `discovery_request` mints under.
-    harness.want(anchor_request("co-resident", "/data/x"));
+    harness.attach(anchor_request("co-resident", "/data/x"));
     let tree = harness.watch("disc@/data/x").profile();
     assert_eq!(harness.watch("co-resident").profile(), tree, "premise: it joins the match's tree");
 
@@ -1274,7 +1278,7 @@ fn a_mixed_tree_at_a_match_survives_its_loss_without_remint() {
 #[test]
 fn prefix_rm_rf_recovery_preserves_minted_watch() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     harness.read("disc@/data/x");
     let match_watch = harness.watch("disc@/data/x").id();
@@ -1314,7 +1318,7 @@ fn prefix_rm_rf_recovery_preserves_minted_watch() {
 #[test]
 fn a_tree_removed_above_the_anchor_is_waited_for_where_its_path_stops() {
     let mut harness = Harness::new(["/a/b/c/x/"]);
-    harness.want(discovery_request("disc", "/a/b/c/*"));
+    harness.attach(discovery_request("disc", "/a/b/c/*"));
     harness.read("disc");
     harness.read("disc@/a/b/c/x");
     let match_watch = harness.watch("disc@/a/b/c/x").id();
@@ -1356,7 +1360,7 @@ fn a_tree_removed_above_the_anchor_is_waited_for_where_its_path_stops() {
 #[test]
 fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above() {
     let mut harness = Harness::new(["/p/w/a/", "/p/w/b/", "/p/w/c/"]);
-    harness.want(discovery_request("disc", "/p/w/*"));
+    harness.attach(discovery_request("disc", "/p/w/*"));
     harness.read("disc");
     let matches = ["disc@/p/w/a", "disc@/p/w/b", "disc@/p/w/c"];
     for name in matches {
@@ -1388,7 +1392,7 @@ fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above(
 #[test]
 fn repeated_loss_recovery_cycles_hold_the_watches_one_holds() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     harness.read("disc@/data/x");
     let match_watch = harness.watch("disc@/data/x").id();
@@ -1431,7 +1435,7 @@ fn repeated_loss_recovery_cycles_hold_the_watches_one_holds() {
 #[test]
 fn overflow_reseed_recovers_missed_mints() {
     let mut harness = Harness::new(["/data/x/"]);
-    harness.want(discovery_request("disc", "/data/*"));
+    harness.attach(discovery_request("disc", "/data/*"));
     harness.read("disc");
     harness.read("disc@/data/x");
     let template = harness.watch("disc").id();

@@ -71,8 +71,10 @@ crate::words!(BurstHelper {
 });
 
 /// A Profile's state as [`Diagnostic::InvalidBurstTransition`] names it, coarser than
-/// [`crate::StateLabel`]: a burst is told apart only by whether it has fired, so a phase a burst
-/// gains moves no word.
+/// [`crate::StateLabel`].
+///
+/// A burst is told apart only by whether it has fired, so a phase a burst gains moves no word, and
+/// a watch without its anchor is `pending` whichever word it reads.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ProfileStateDiscriminant {
     Idle,
@@ -131,7 +133,8 @@ crate::words!(ReapTrigger { Immediate: "immediate", DeferredFromBurst: "deferred
 /// What a watch without its anchor has seen of its path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DescentWitness {
-    /// Never incomplete: an anchor it finds may have been there all along, so its Seed pins cold.
+    /// Never incomplete: an anchor it finds may have been there all along, so its Seed is told of
+    /// no appearance.
     Unobserved,
     /// Seen incomplete: an anchor it finds after that appeared, and its Seed is told so.
     Appeared,
@@ -359,13 +362,13 @@ pub enum Diagnostic {
         segment: CompactString,
         kind: UnwatchableKind,
     },
-    /// A watch that waited holds its anchor: `was` is the word it read while it waited, `pending`
+    /// A watch that waited holds its anchor: `prior` is the word it read while it waited, `pending`
     /// or `parked`, and `witness` what it had seen of its path. A watch that found its anchor before
     /// it came to rest says nothing: its [`Self::SubAttached`] or its [`Self::SubFired`] is its line.
     PendingPathMaterialized {
         profile: ProfileId,
         anchor: ResourceId,
-        was: StateLabel,
+        prior: StateLabel,
         witness: DescentWitness,
     },
     /// A Profile whose last Sub detached mid-burst, its reap owed at the burst's end, took a new

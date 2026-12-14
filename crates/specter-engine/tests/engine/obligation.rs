@@ -16,7 +16,7 @@ use std::time::Duration;
 /// read. The harness, and the step whose answer abandoned it.
 fn abandoned() -> (Harness, StepOutput) {
     let mut harness = Harness::new(["/src/a", "/src/b"]);
-    harness.want(request("test", "/src", DEFAULT_EVENTS));
+    harness.attach(request("test", "/src", DEFAULT_EVENTS));
     harness.read("test");
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));

@@ -757,7 +757,7 @@ impl Engine {
     /// found by it: a file saved by rename never reads `pending`, and no later save's first note
     /// can meet a watch with no anchor. What the anchor returns with is measured against the baseline
     /// the loss left, or, where it was never read, against absence ([`Profile::note_appeared`]).
-    pub(crate) fn lose_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
+    fn lose_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
         if self.discard_anchor(profile, DescentWitness::Appeared, out).is_some() {
             out.descents.insert(profile);
         }
@@ -768,7 +768,8 @@ impl Engine {
     /// path, of which a refusal says nothing, and the watch is stopped at its anchor as one refused
     /// the directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
     /// directory above, whose next change has it look again. It does not look now: the name holds
-    /// what the watch just held, and a look would find it, ask and be refused inside one step.
+    /// what the watch just held, and a look would find it and be refused again, its watch inside
+    /// this step and its read a walk's round trip on.
     ///
     /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
     /// so nothing it rests on says the denial is the same.
@@ -903,7 +904,8 @@ impl Engine {
     /// - [`ProbeFailure::Denied`] at the anchor — it refused its `lstat`, or could be read neither
     ///   whole nor from an earlier listing, or the prober faulted. The anchor's identity is in
     ///   question: [`Diagnostic::ProbeFailed`], then [`Self::refuse_anchor`], not its loss, since
-    ///   an anchor that is still there would be found, read and denied again inside one step.
+    ///   an anchor that is still there would be found, read and denied again, a walk's round trip
+    ///   at a time, for as long as it is denied.
     /// - [`ProbeFailure::Denied`] at a root below the anchor — a directory the walk had cause to
     ///   read and could not: the answer an unread walk rooted there gives, its certificate naming
     ///   the root, so it is taken as that answer is ([`Self::dispatch_pre_fire_unread`]). It says
@@ -1155,7 +1157,7 @@ mod tests {
     -> (Engine, specter_core::ProfileId, specter_core::SubId, ResourceId, Instant) {
         let mut harness = Harness::new([]);
         let request = anchor_request("test-sub", "/");
-        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
         let watch = harness.watch("test-sub");
         let (profile, sub, now) = (watch.profile(), watch.id(), harness.now());
         let engine = harness.into_engine();
@@ -1168,7 +1170,7 @@ mod tests {
     fn seeding() -> Harness {
         let mut harness = Harness::new(["/anchor/a"]);
         let request = anchor_request("test-sub", "/anchor");
-        harness.want(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request });
         harness
     }
 
@@ -1205,7 +1207,7 @@ mod tests {
     fn kind_mismatched_response_routes_through_lose_anchor_debug() {
         let mut harness = Harness::new(["/anchor"]);
         let request = anchor_request("test-sub", "/anchor");
-        harness.want(SubAttachRequest { events: ClassSet::METADATA, ..request });
+        harness.attach(SubAttachRequest { events: ClassSet::METADATA, ..request });
         harness.read("test-sub");
         // A chmod opens a burst, whose closing read stats the file.
         harness.inject("/anchor", FsEvent::Changed(ClassSet::METADATA));
@@ -1309,7 +1311,7 @@ mod tests {
     #[test]
     fn fs_event_for_unwatched_resource_emits_diagnostic() {
         let mut harness = Harness::new(["/p/w/"]);
-        harness.want(anchor_request("w", "/p/w"));
+        harness.attach(anchor_request("w", "/p/w"));
         harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
         let profile = harness.watch("w").profile();
         let anchor = harness.engine().profiles.get(profile).expect("parked").resource();
@@ -1349,7 +1351,7 @@ mod tests {
     fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
         let mut harness = seeding();
         let profile = harness.watch("test-sub").profile();
-        harness.unwant("test-sub");
+        harness.detach("test-sub");
         let mut engine = harness.into_engine();
         let walk = engine
             .probe_correlation(profile)
@@ -1390,12 +1392,12 @@ mod tests {
             let request = anchor_request(name, "/anchor");
             let settle = Duration::from_millis(millis);
             let parameters = SubParameters { settle, ..request.parameters };
-            harness.want(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
+            harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
         }
         let profile = harness.watch("fast").profile();
         let resource = harness.engine().profiles.get(profile).expect("attached").resource();
-        harness.unwant("slow");
-        harness.unwant("fast");
+        harness.detach("slow");
+        harness.detach("fast");
         let mut engine = harness.into_engine();
         assert_eq!(
             engine.profiles.get(profile).unwrap().state().burst_finish(),
@@ -1546,7 +1548,7 @@ mod tests {
     #[test]
     fn absorb_window_is_inert_for_discovery() {
         let mut harness = Harness::new(["/data/"]);
-        harness.want(crate::testkit::discovery_request("disc", "/data/*"));
+        harness.attach(crate::testkit::discovery_request("disc", "/data/*"));
         harness.read("disc");
         let (sub, profile, t1) =
             (harness.watch("disc").id(), harness.watch("disc").profile(), harness.now());

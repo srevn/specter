@@ -132,7 +132,7 @@ pub fn minted<const N: usize>(matches: [&str; N]) -> Harness {
     for name in matches {
         harness.disk_mut().create(&format!("/srv/{name}/"));
     }
-    harness.want(discovery_request("disc", "/srv/*"));
+    harness.attach(discovery_request("disc", "/srv/*"));
     harness.read("disc");
     harness
 }
@@ -361,14 +361,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::PendingPathMaterialized {
                 profile: key(58),
                 anchor: key(59),
-                was: StateLabel::Parked,
+                prior: StateLabel::Parked,
                 witness: DescentWitness::Unobserved,
             },
             json!({
                 "diag": "pending_path_materialized", "level": "info",
-                "profile": id(58), "anchor": id(59), "was": "parked", "witness": "unobserved",
+                "profile": id(58), "anchor": id(59), "prior": "parked", "witness": "unobserved",
             }),
-            "profile=4294967354  anchor=4294967355  was=parked  witness=unobserved",
+            "profile=4294967354  anchor=4294967355  prior=parked  witness=unobserved",
         ),
         (
             Diagnostic::ReapPendingCancelled { profile: key(60) },
