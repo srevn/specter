@@ -533,23 +533,6 @@ pub enum Diagnostic {
         helper: BurstHelper,
         observed: ProfileStateDiscriminant,
     },
-    /// A probe response's payload shape contradicts the route the engine requested: a `Verifying` /
-    /// `Rebasing` (proof) probe received the structural `SegmentObserved`. The burst parks what it
-    /// owes a read and ends as a walk that read nothing does, keeping its anchor and baseline (a
-    /// walker defect is not an anchor-identity change).
-    ///
-    /// Distinct from siblings on the same response path:
-    /// - [`Self::StaleProbeResponse`] — a *correlation* drift; here the correlation matched (the
-    ///   response gate proved the response correlates to the live carrier), so this variant carries
-    ///   no correlation — it would be pure noise.
-    /// - [`Self::AnchorKindMismatch`] — a *kind* divergence on a successfully-lowered snapshot
-    ///   (`File` vs `Dir`), not a payload-shape violation. That arm operates one step later, on a
-    ///   response that already parsed as a proof.
-    ///
-    /// Structurally unreachable — the emission choke kinds each probe off the owner's state and the
-    /// pool dispatches 1:1, so a correct walker never returns a shape the route cannot accept. An
-    /// emission signals a walker-side routing regression.
-    WalkerContractViolated { owner: ProfileId },
 }
 
 /// Gives `$name` its tags, a row a variant.
@@ -614,6 +597,5 @@ tags!(Diagnostic {
     DiscoveryFanoutThreshold: "discovery_fanout_threshold",
     DiscoverySubReaped: "discovery_sub_reaped",
     DiscoveryDenied: "discovery_denied",
-    InvalidBurstTransition: "invalid_burst_transition",
-    WalkerContractViolated: "walker_contract_violated"
+    InvalidBurstTransition: "invalid_burst_transition"
 });

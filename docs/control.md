@@ -443,7 +443,6 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `sub_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). |
 | `sub_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `sub_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
-| `walker_contract_violated` | error | A daemon fault in a read's answer, recovered. Report it. |
 | `watch_op_rejected` | debug, warn, error | The kernel refused a watch at `resource` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it, and a refusal that only repeats is not said again. |
 
 ## Error codes

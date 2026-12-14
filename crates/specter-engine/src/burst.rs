@@ -701,9 +701,9 @@ impl Engine {
         // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
         // Every production caller consumes the slot first by structural category — the categories
         // are mutually exclusive and each call site satisfies exactly one:
-        //  - Response-path dispatchers (every arm reached through `on_probe_response`, the
-        //    walker-contract-violated one included) run only after the typed demux disarmed via
-        //    take_owner_probe; nothing between that disarm and the call re-arms.
+        //  - Response-path dispatchers (every arm reached through `on_probe_response`) run only after
+        //    it disarmed the slot via take_owner_probe; nothing between that disarm and the call
+        //    re-arms.
         //  - The Awaiting-phase caller (on_effect_complete, at a zombie's last completion and,
         //    through restart_or_finish, at one of a run that left nothing to read) is guarded to
         //    Active(PostFire(Awaiting)) — Awaiting holds no slot.
@@ -1894,22 +1894,17 @@ mod tests {
         // Subtree variant carries `target_path` and the proof `obligation`; a Standard burst on a
         // Dir-anchored Profile produces `Chains`.
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        match request {
-            ProbeRequest::Subtree { target_path, obligation, .. } => {
-                assert_eq!(
-                    *target_path, anchor_path,
-                    "sibling component-LCA resolves to the anchor",
-                );
-                let ProofObligation::Chains(chains) = obligation else {
-                    panic!("Standard burst obligation must be Chains; got {obligation:?}");
-                };
-                assert_eq!(chains.iter().count(), 2);
-            }
-            other => panic!(
+        let ProbeRequest::Subtree { target_path, obligation, .. } = request else {
+            panic!(
                 "Standard burst on Dir-anchored Profile must emit ProbeRequest::Subtree; \
-                 got {other:?}",
-            ),
-        }
+                 got {request:?}",
+            );
+        };
+        assert_eq!(*target_path, anchor_path, "sibling component-LCA resolves to the anchor");
+        let ProofObligation::Chains(chains) = obligation else {
+            panic!("Standard burst obligation must be Chains; got {obligation:?}");
+        };
+        assert_eq!(chains.iter().count(), 2);
         let _ = engine.cancel_all_probes();
     }
 
@@ -1937,16 +1932,14 @@ mod tests {
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        match request {
-            ProbeRequest::Subtree { target_path, obligation, .. } => {
-                assert_eq!(*target_path, anchor_path, "rooted at the anchor, not at what was told");
-                assert!(
-                    matches!(obligation, ProofObligation::WholeSubtree),
-                    "the whole subtree, no frame taken from the view unread; got {obligation:?}",
-                );
-            }
-            other => panic!("expected ProbeRequest::Subtree; got {other:?}"),
-        }
+        let ProbeRequest::Subtree { target_path, obligation, .. } = request else {
+            panic!("expected ProbeRequest::Subtree; got {request:?}");
+        };
+        assert_eq!(*target_path, anchor_path, "rooted at the anchor, not at what was told");
+        assert!(
+            matches!(obligation, ProofObligation::WholeSubtree),
+            "the whole subtree, no frame taken from the view unread; got {obligation:?}",
+        );
         let _ = engine.cancel_all_probes();
     }
 
@@ -1993,20 +1986,15 @@ mod tests {
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let sub_path = engine.tree.path_of(sub).expect("sub path resolves");
         let root_path = engine.tree.path_of(root).expect("anchor path resolves");
-        match request {
-            ProbeRequest::Subtree { target_path, anchor_path, .. } => {
-                assert_eq!(*target_path, sub_path, "recursion root is the grandchildren's LCA");
-                assert_eq!(
-                    *anchor_path, root_path,
-                    "scope basis is the Profile anchor, not the LCA",
-                );
-                assert_ne!(
-                    target_path, anchor_path,
-                    "the split is real: the LCA is strictly below the anchor",
-                );
-            }
-            other => panic!("Standard burst must emit ProbeRequest::Subtree; got {other:?}"),
-        }
+        let ProbeRequest::Subtree { target_path, anchor_path, .. } = request else {
+            panic!("Standard burst must emit ProbeRequest::Subtree; got {request:?}");
+        };
+        assert_eq!(*target_path, sub_path, "recursion root is the grandchildren's LCA");
+        assert_eq!(*anchor_path, root_path, "scope basis is the Profile anchor, not the LCA");
+        assert_ne!(
+            target_path, anchor_path,
+            "the split is real: the LCA is strictly below the anchor",
+        );
         let _ = engine.cancel_all_probes();
     }
 
@@ -2038,17 +2026,15 @@ mod tests {
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
-        match request {
-            ProbeRequest::Subtree { target_path, anchor_path: emitted_anchor, .. } => {
-                assert_eq!(*target_path, anchor_path, "sibling-LCA resolves to the anchor");
-                assert_eq!(*emitted_anchor, anchor_path, "anchor_path field carries the anchor");
-                assert!(
-                    Arc::ptr_eq(target_path, emitted_anchor),
-                    "target == anchor takes the Arc::clone fast path (one allocation)",
-                );
-            }
-            other => panic!("Standard burst must emit ProbeRequest::Subtree; got {other:?}"),
-        }
+        let ProbeRequest::Subtree { target_path, anchor_path: emitted_anchor, .. } = request else {
+            panic!("Standard burst must emit ProbeRequest::Subtree; got {request:?}");
+        };
+        assert_eq!(*target_path, anchor_path, "sibling-LCA resolves to the anchor");
+        assert_eq!(*emitted_anchor, anchor_path, "anchor_path field carries the anchor");
+        assert!(
+            Arc::ptr_eq(target_path, emitted_anchor),
+            "target == anchor takes the Arc::clone fast path (one allocation)",
+        );
         let _ = engine.cancel_all_probes();
     }
 

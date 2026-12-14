@@ -7,8 +7,7 @@
 //! Layered:
 //! - [`pool`]: `WorkerProber` lifecycle, the cancellation expectation map, and the shared
 //!   `run_worker` loop.
-//! - [`walk`]: pure-IO `probe_anchor_file`, `probe_subtree`, `probe_descent` walkers — one per
-//!   [`specter_core::ProbeRequest`] variant.
+//! - [`walk`]: the pure-IO walkers, one per [`specter_core::ProbeRequest`] variant.
 //!
 //! # Cancellation
 //!

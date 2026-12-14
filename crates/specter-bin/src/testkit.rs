@@ -703,11 +703,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             }),
             "profile=4294967476  helper=transition_to_verifying  observed=idle",
         ),
-        (
-            Diagnostic::WalkerContractViolated { owner: key(181) },
-            json!({"diag": "walker_contract_violated", "level": "error", "owner": id(181)}),
-            "owner=4294967477",
-        ),
     ]
     .into_iter()
     .map(|(diagnostic, line, fields)| (diagnostic, at_the_epoch(line), fields))

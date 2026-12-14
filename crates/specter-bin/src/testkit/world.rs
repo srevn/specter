@@ -799,7 +799,7 @@ impl World {
                 ProbeOutcome::SubtreeProven { snapshot, .. } => Some(TreeSnapshot::Dir(snapshot)),
                 ProbeOutcome::AnchorOk(leaf) => Some(TreeSnapshot::File(leaf)),
                 ProbeOutcome::Vanished => None,
-                outcome => panic!("the end's read answered {outcome:?}"),
+                ProbeOutcome::Failed(failure) => panic!("the end's read failed: {failure:?}"),
             }
         });
         End {
@@ -868,9 +868,6 @@ impl World {
                     ProofObligation::WholeSubtree => "whole".to_owned(),
                 };
                 format!("@{} {read}", self.root.show(target_path))
-            }
-            ProbeRequest::Descent { target_path, segment, .. } => {
-                format!("descent @{} for {segment}", self.root.show(target_path))
             }
             ProbeRequest::AnchorFile { target_path, .. } => {
                 format!("anchor file @{}", self.root.show(target_path))

@@ -3,7 +3,7 @@
 
 use crate::{Engine, Input, ProbeOp, StepOutput, Watch};
 use compact_str::CompactString;
-use specter_core::testkit::{anchor_ok, proven, segment_observed};
+use specter_core::testkit::{anchor_ok, proven};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
     FsIdentity, LeafEntry, LookOutcome, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
@@ -634,11 +634,10 @@ impl Disk {
         dir.mtime = mtime;
     }
 
-    /// What a walk of the disk answers `request`, as the walker answers it: a descent's segment by
-    /// its kind, `Vanished` where the prefix is no directory; a subtree by the target's listing under
-    /// the request's scan, each entry's place counted from the anchor, `Vanished` where the target
-    /// is no directory; a file anchor by its leaf, `Vanished` where it is no regular file. A read
-    /// whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
+    /// What a walk of the disk answers `request`, as the walker answers it: a subtree by the target's
+    /// listing under the request's scan, each entry's place counted from the anchor, `Vanished` where
+    /// the target is no directory; a file anchor by its leaf, `Vanished` where it is no regular file.
+    /// A read whose way crosses a symbolic link is `Vanished`, where the walker follows the link.
     ///
     /// Every directory in scope is read afresh, as a walk under no obligation and over no prior reads
     /// it: the walker's skip of a directory whose stamp has not moved is the sensor's to test. A
@@ -646,12 +645,6 @@ impl Disk {
     #[must_use]
     pub fn probe(&self, request: &ProbeRequest) -> ProbeOutcome {
         match request {
-            ProbeRequest::Descent { target_path, segment, .. } => match self.find(target_path) {
-                Some(Object::Dir(prefix)) => {
-                    segment_observed(prefix.entries.get(segment.as_str()).map(Object::kind))
-                }
-                Some(Object::Leaf(_)) | None => ProbeOutcome::Vanished,
-            },
             ProbeRequest::Subtree { target_path, anchor_path, scan_config, .. } => {
                 match self.find(target_path) {
                     Some(Object::Dir(target)) => {

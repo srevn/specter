@@ -380,11 +380,10 @@ pub enum EntryKind {
 // Leaf-kind derivation
 // ---------------------------------------------------------------------------
 
-/// The **total** kind classification of one observed filesystem entity — the answer a structural
-/// query (an `lstat` of one name) reports for whatever it found, directory included. Distinct from
-/// a leaf's, whose missing `is_dir` arm is a deliberate contract (leaf construction is never reached
-/// for a directory); a structural query has no such precondition, so its classification must cover
-/// every kind.
+/// The total kind classification of one observed filesystem entity — what an `lstat` of one name
+/// reports for whatever it found, directory included. Distinct from a leaf's, whose missing `is_dir`
+/// arm is a deliberate contract (leaf construction is never reached for a directory); an `lstat` of
+/// a name has no such precondition, so its classification must cover every kind.
 impl From<std::fs::FileType> for EntryKind {
     fn from(file_type: std::fs::FileType) -> Self {
         if file_type.is_dir() {

@@ -2,8 +2,7 @@
 
 use crate::ids::{ProbeCorrelation, ProfileId};
 use crate::scan::ScanConfig;
-use crate::snapshot::{DirSnapshot, EntryKind, LeafEntry};
-use compact_str::CompactString;
+use crate::snapshot::{DirSnapshot, LeafEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Bound;
@@ -82,15 +81,14 @@ pub enum ProofObligation {
 /// The variant is the contract: the walker dispatches on it; the engine reads it back at no point.
 /// Each variant carries exactly the fields its walker arm consumes — no over-fetching.
 ///
-/// Boxing the heavy `Subtree` variant was considered and rejected: every non-Descent burst produces
-/// one, at most one Probe is in flight per burst, and `Arc<DirSnapshot>` baselines are already the
-/// dominant payload.
+/// `Subtree` is not boxed: every read of a directory sends one, a burst has one read in flight at
+/// most, and the listing it carries is behind an `Arc` already.
 #[derive(Debug, Clone)]
 pub enum ProbeRequest {
     /// File-anchor verify / Seed / Rebase. The walker runs a single `lstat` and returns
-    /// `ProbeOutcome::AnchorOk(LeafEntry)` (or `Vanished` on absent / kind-mismatch / `Failed { errno
-    /// }` on I/O). No baseline (a leaf has no descendants to skip), no `obligation` (a single `lstat`
-    /// is definitionally authoritative — no subtree to discharge a proof over).
+    /// `ProbeOutcome::AnchorOk(LeafEntry)` (or `Vanished` on absent / kind-mismatch / `Failed` on
+    /// I/O). No baseline (a leaf has no descendants to skip), no `obligation` (a single `lstat` is
+    /// definitionally authoritative — no subtree to discharge a proof over).
     AnchorFile {
         /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
         /// by the Sensor's expectation-map insertion.
@@ -136,35 +134,6 @@ pub enum ProbeRequest {
         /// What the walk must read afresh.
         obligation: ProofObligation,
     },
-    /// Pending-descent structural query: does `segment` exist under the prefix at `target_path`,
-    /// and as what kind? The walker answers with one `lstat(target_path/segment)` —
-    /// [`ProbeOutcome::SegmentObserved`]. Descent advances one path component per response, so the
-    /// engine's question is always about exactly one name; carrying that name on the wire scopes
-    /// the walker's work to the question (the alternative — enumerating the whole prefix level for
-    /// the engine to read one entry — pays one `lstat` per dirent on every re-probe, multiplied by
-    /// sibling churn at `/tmp`-class prefixes). No `obligation` (a structural query is not a
-    /// quiescence observation), and no `ScanConfig`: the Profile's user-facing filters never apply
-    /// — there is no enumeration to filter, and the segment is queried by name regardless of what
-    /// any pattern would say.
-    Descent {
-        /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
-        /// by the Sensor's expectation-map insertion.
-        owner: ProfileId,
-        /// Engine-monotonic correlation token — pairs request with response.
-        correlation: ProbeCorrelation,
-        /// Filesystem path of the descent prefix at probe-emission time. The engine routes the
-        /// response by `(owner, correlation)`; the walker only needs the path. `Arc::clone` of the
-        /// slot's materialised path — no rebuild.
-        target_path: Arc<Path>,
-        /// The awaited head segment of the descent's remaining path at emission time. Frozen for
-        /// the lifetime of the armed probe slot: every head mutation (forward advance, rewind
-        /// prepend) re-arms the slot with a freshly minted correlation, so a response that passes
-        /// the correlation gate is always an answer about the *current* head — the wire never needs
-        /// to echo the segment back. The kernel resolves the name during the walker's `lstat` (case
-        /// folding / Unicode normalization per filesystem), keeping descent consistent with watch
-        /// installation and anchor probes, which resolve the same user-spelled path.
-        segment: CompactString,
-    },
 }
 
 impl ProbeRequest {
@@ -172,21 +141,17 @@ impl ProbeRequest {
     #[must_use]
     pub const fn owner(&self) -> ProfileId {
         match self {
-            Self::AnchorFile { owner, .. }
-            | Self::Subtree { owner, .. }
-            | Self::Descent { owner, .. } => *owner,
+            Self::AnchorFile { owner, .. } | Self::Subtree { owner, .. } => *owner,
         }
     }
 
-    /// Correlation token. Used by the bin's expectation-map insertion in the sensor's
-    /// `Prober::submit` (via `WorkerProber`) and by the worker's post-run cleanup. Never read by
-    /// the engine after emit.
+    /// Correlation token — pairs request with response.
     #[must_use]
     pub const fn correlation(&self) -> ProbeCorrelation {
         match self {
-            Self::AnchorFile { correlation, .. }
-            | Self::Subtree { correlation, .. }
-            | Self::Descent { correlation, .. } => *correlation,
+            Self::AnchorFile { correlation, .. } | Self::Subtree { correlation, .. } => {
+                *correlation
+            }
         }
     }
 }
@@ -244,11 +209,10 @@ pub enum ProbeFailure {
 
 /// Walker outcome.
 ///
-/// Five variants. `Vanished` / `Failed` are intent-agnostic (the engine routes those by the Profile's
-/// state, not by request shape — a vanished anchor is a vanished anchor regardless of whether the
-/// walker was looking at a file or a directory). The success outcomes are **type-distinct by query
-/// kind**: a `Subtree` proof carries its [`ProofAuthority`] certificate; a `Descent` query gets a
-/// structural answer that cannot even name one.
+/// `Vanished` / `Failed` are intent-agnostic (the engine routes those by the Profile's state, not
+/// by request shape — a vanished anchor is a vanished anchor regardless of whether the walker was
+/// looking at a file or a directory). The success outcomes are distinct by the request's kind: a
+/// file's `AnchorOk`, and a directory's `SubtreeProven` with its [`ProofAuthority`] certificate.
 #[derive(Debug, Clone)]
 pub enum ProbeOutcome {
     /// `AnchorFile` request returned a leaf observation. Sole producer is the walker's
@@ -258,14 +222,6 @@ pub enum ProbeOutcome {
     AnchorOk(LeafEntry),
     /// `Subtree` request answered: the walk's listing of `target_path`, and its certificate.
     SubtreeProven { snapshot: Arc<DirSnapshot>, authority: ProofAuthority },
-    /// `Descent` request answered: a structural query gets a structural answer, not a snapshot. Sole
-    /// producer is the walker's `probe_descent`. `Some(kind)` — `lstat(prefix/segment)` succeeded;
-    /// the awaited segment exists with this kind. `None` — the prefix is a healthy directory but
-    /// the segment is absent (descent parks on the standing absence observation). A vanished or
-    /// non-directory prefix collapses to [`Self::Vanished`] (rewind) and a root I/O error to
-    /// [`Self::Failed`], exactly as the other request shapes. Carrying no payload a verdict could
-    /// fold is the type-level statement that structural queries are not quiescence observations.
-    SegmentObserved { kind: Option<EntryKind> },
     /// Nothing at the path, or a kind mismatch (file probe found dir, dir probe found file).
     Vanished,
     /// The probe could not answer. A walk stops at the first read that wants a resource, and fails

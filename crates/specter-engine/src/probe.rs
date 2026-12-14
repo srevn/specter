@@ -41,8 +41,7 @@ use crate::model::{ActiveBurst, PostFirePhase, PreFirePhase, Profile, ProfileSta
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use specter_core::{
-    DirSnapshot, LeafEntry, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProfileId,
-    ProofAuthority, ResourceId, ResourceKind, listing_at,
+    ProbeCorrelation, ProbeRequest, ProfileId, ResourceId, ResourceKind, listing_at,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -85,58 +84,6 @@ pub(crate) enum ProfileProbeRoute {
     Verifying { reach: Reach, target: ResourceId, sent: Instant },
     /// Profile post-fire rebase probe.
     Rebasing { target: ResourceId },
-}
-
-/// Engine-side proof-route payload. A `Verifying` / `Rebasing` probe — a `Subtree` / `AnchorFile`
-/// quiescence request — resolves to exactly these four shapes. [`TryFrom<ProbeOutcome>`] is the
-/// single parse from the protocol-erased wire enum; the structural [`ProbeOutcome::SegmentObserved`]
-/// is the one rejected shape (a proof route receiving a structural answer is a walker-contract
-/// violation — a segment observation is not a quiescence observation).
-///
-/// Parsing the wire enum into this narrower type at the demux seam makes the illegal pairing
-/// **unrepresentable** for the certifier and the pre-fire fan-out: [`ProbeOutcome::SegmentObserved`]
-/// cannot appear in a `ProofOutcome`, so the verdict floor needs no defensive arm against it — the
-/// exclusion holds at the type level rather than by assertion.
-#[derive(Debug)]
-pub(crate) enum ProofOutcome {
-    /// `AnchorFile` request returned a leaf observation. A single `lstat` has no mtime-skip concept,
-    /// so the lowering injects [`ProofAuthority::Authoritative`] — the wire carries no certificate
-    /// on this arm.
-    AnchorOk(LeafEntry),
-    /// `Subtree` request returned a directory observation plus the walker-stamped [`ProofAuthority`].
-    SubtreeProven { snapshot: Arc<DirSnapshot>, authority: ProofAuthority },
-    /// Anchor absent (`ENOENT`) or kind mismatch — routed to the caller's per-route `*_vanished`
-    /// cleanup.
-    Vanished,
-    /// Root I/O error — routed to the caller's per-route `*_failed` cleanup.
-    Failed(ProbeFailure),
-}
-
-/// Zero-size error returned by the [`ProofOutcome`] `TryFrom<ProbeOutcome>` parse when the wire
-/// payload's shape contradicts the route — the walker-contract violation the typed decode rejects
-/// at the demux seam.
-///
-/// Carries no payload: the offending variant is statically known (a proof route can only be violated
-/// by `SegmentObserved`), so the recovery helper names the shape in its dev assert without threading
-/// the value back. The marker exists so the `Err` type is intent-revealing rather than a bare `()`.
-pub(crate) struct WalkerContractViolation;
-
-impl TryFrom<ProbeOutcome> for ProofOutcome {
-    type Error = WalkerContractViolation;
-
-    /// Parse a proof-route response. `SegmentObserved` is the sole rejected shape; the other four
-    /// map across one-to-one.
-    fn try_from(outcome: ProbeOutcome) -> Result<Self, Self::Error> {
-        match outcome {
-            ProbeOutcome::AnchorOk(leaf) => Ok(Self::AnchorOk(leaf)),
-            ProbeOutcome::SubtreeProven { snapshot, authority } => {
-                Ok(Self::SubtreeProven { snapshot, authority })
-            }
-            ProbeOutcome::Vanished => Ok(Self::Vanished),
-            ProbeOutcome::Failed(failure) => Ok(Self::Failed(failure)),
-            ProbeOutcome::SegmentObserved { .. } => Err(WalkerContractViolation),
-        }
-    }
 }
 
 /// Debug-only consume-once tripwire.
@@ -420,40 +367,9 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProbeOp, ProofOutcome, WalkerContractViolation};
+    use super::ProbeOp;
     use crate::testkit::{Harness, anchor_request};
-    use specter_core::testkit::{dir_snapshot, file_leaf};
-    use specter_core::{EntryKind, ProbeFailure, ProbeOutcome, ProfileId, ProofAuthority};
-
-    /// The proof-route parse (`Verifying` / `Rebasing`) accepts the four quiescence shapes one-to-one
-    /// and rejects the structural `SegmentObserved` — the single walker-contract violation the typed
-    /// decode makes unrepresentable for the certifier downstream of the demux seam.
-    #[test]
-    fn proof_outcome_try_from_accepts_proof_shapes_rejects_segment_observed() {
-        assert!(matches!(
-            ProofOutcome::try_from(ProbeOutcome::AnchorOk(file_leaf(EntryKind::File, 1))),
-            Ok(ProofOutcome::AnchorOk(_)),
-        ));
-        assert!(matches!(
-            ProofOutcome::try_from(ProbeOutcome::SubtreeProven {
-                snapshot: dir_snapshot(&[]),
-                authority: ProofAuthority::Authoritative,
-            }),
-            Ok(ProofOutcome::SubtreeProven { .. }),
-        ));
-        assert!(matches!(
-            ProofOutcome::try_from(ProbeOutcome::Vanished),
-            Ok(ProofOutcome::Vanished),
-        ));
-        assert!(matches!(
-            ProofOutcome::try_from(ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 })),
-            Ok(ProofOutcome::Failed(_)),
-        ));
-        assert!(matches!(
-            ProofOutcome::try_from(ProbeOutcome::SegmentObserved { kind: None }),
-            Err(WalkerContractViolation),
-        ));
-    }
+    use specter_core::ProfileId;
 
     /// The shutdown's drain cancels every read in flight, a cancel an owner in owner order, and asks
     /// no watch and runs nothing: its output is sealed as a step's is, with nothing for the round

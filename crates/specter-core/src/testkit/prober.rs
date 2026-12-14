@@ -9,7 +9,6 @@ use std::path::Path;
 pub fn target_path(request: &ProbeRequest) -> &Path {
     match request {
         ProbeRequest::AnchorFile { target_path, .. }
-        | ProbeRequest::Subtree { target_path, .. }
-        | ProbeRequest::Descent { target_path, .. } => target_path,
+        | ProbeRequest::Subtree { target_path, .. } => target_path,
     }
 }

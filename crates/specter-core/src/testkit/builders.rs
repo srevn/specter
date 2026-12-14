@@ -142,17 +142,9 @@ pub const fn proven(snapshot: Arc<DirSnapshot>) -> ProbeOutcome {
     ProbeOutcome::SubtreeProven { snapshot, authority: ProofAuthority::Authoritative }
 }
 
-/// A `Descent` structural answer about the awaited head segment — `Some(kind)` present, `None` absent
-/// under a healthy prefix. No proof obligation (structural query, not a quiescence observation).
-#[must_use]
-pub const fn segment_observed(kind: Option<EntryKind>) -> ProbeOutcome {
-    ProbeOutcome::SegmentObserved { kind }
-}
-
-/// An `AnchorOk` outcome — a File/Symlink anchor's `lstat` result.
+/// An `AnchorOk` outcome — a file anchor's `lstat` result, as [`proven`] is a directory's walk.
 ///
-/// Completes the success-outcome trio with [`proven`] (`SubtreeProven`) and [`segment_observed`]
-/// (`SegmentObserved`); pair with [`file_leaf`] for a File-anchored read.
+/// Pair with [`file_leaf`] for a File-anchored read.
 #[must_use]
 pub const fn anchor_ok(leaf: LeafEntry) -> ProbeOutcome {
     ProbeOutcome::AnchorOk(leaf)

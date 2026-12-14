@@ -1,6 +1,5 @@
-//! The probe walkers, one per [`specter_core::ProbeRequest`] variant: [`probe_anchor_file`] and
-//! [`probe_descent`] each `lstat` one path; [`probe_subtree`] walks a directory and certifies the
-//! walk.
+//! The probe walkers, one per [`specter_core::ProbeRequest`] variant: a file anchor's `lstat`, and
+//! a directory's walk with its certificate.
 //!
 //! A walk reads a directory's level whole — the open, every entry, every child's `lstat` — before
 //! it enters any child directory, and says in one place ([`WalkContext::level_fault`]) what a failed
@@ -31,8 +30,8 @@ use crate::prober::PROBER_FAULT;
 use crate::{ProbeFailureExt, uninterrupted};
 use compact_str::CompactString;
 use specter_core::{
-    ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, LeafEntry, PriorDir,
-    ProbeFailure, ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath,
+    ChildEntry, DirChild, DirMetadata, DirSnapshot, FsIdentity, LeafEntry, PriorDir, ProbeFailure,
+    ProbeOutcome, ProofAuthority, ProofObligation, ScanConfig, ScanPath,
 };
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -269,29 +268,6 @@ pub(super) fn probe_subtree(
     }
 }
 
-/// A descent's structural query: does `segment` exist under `prefix`, and as what kind? On a miss,
-/// a second `lstat`, of the prefix, tells what is missing — the segment alone (`kind: None`), or
-/// the prefix itself (`Vanished`) — and an unreadable prefix is `Failed`, a non-observation rather
-/// than an absence. The two `lstat`s are not atomic; the next event re-probes whatever the second
-/// saw.
-pub(super) fn probe_descent(prefix: &Path, segment: &str) -> ProbeOutcome {
-    match uninterrupted(|| std::fs::symlink_metadata(prefix.join(segment)))
-        .map_err(|e| ProbeFailure::from_io(&e))
-    {
-        Ok(metadata) => {
-            ProbeOutcome::SegmentObserved { kind: Some(EntryKind::from(metadata.file_type())) }
-        }
-        Err(None) => match uninterrupted(|| std::fs::symlink_metadata(prefix))
-            .map_err(|e| ProbeFailure::from_io(&e))
-        {
-            Ok(metadata) if metadata.is_dir() => ProbeOutcome::SegmentObserved { kind: None },
-            Ok(_) | Err(None) => ProbeOutcome::Vanished,
-            Err(Some(failure)) => ProbeOutcome::Failed(failure),
-        },
-        Err(Some(failure)) => ProbeOutcome::Failed(failure),
-    }
-}
-
 /// The listing of the directory `frame` stands in — `stamp` the `lstat` taken as the walk entered
 /// it, `prior` what the earlier snapshot holds for it — naming in `denied` each directory the walk
 /// had cause to read and could not. It is the earlier listing itself where the read finds the
@@ -482,8 +458,8 @@ mod tests {
     //! The walks read real `tempfile::TempDir` fixtures — no mocking the filesystem.
 
     use super::{
-        Frame, LevelEntry, ReachedDir, WalkContext, enter, probe_anchor_file, probe_descent,
-        probe_subtree, read_level,
+        Frame, LevelEntry, ReachedDir, WalkContext, enter, probe_anchor_file, probe_subtree,
+        read_level,
     };
     use compact_str::CompactString;
     use specter_core::{
@@ -2224,89 +2200,6 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------- probe_descent
-    //
-    // `Descent` walks the walker's admit-all single-level descent policy — the variant carries no
-    // `ScanConfig`.
-
-    /// A present segment is observed with its total kind classification — directory included (the
-    /// engine pins the anchor kind from it) — and the query consults no `ScanConfig`: a name a
-    /// Subtree shape would filter (`.hidden` under `hidden=false`) is observed all the same, because
-    /// there is no enumeration to filter.
-    #[test]
-    fn probe_descent_observes_present_segment_with_total_kind() {
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::write(temp_dir.path().join("main.c"), b"x").unwrap();
-        std::fs::create_dir(temp_dir.path().join("subdir")).unwrap();
-        std::os::unix::fs::symlink("main.c", temp_dir.path().join("link")).unwrap();
-        std::fs::write(temp_dir.path().join(".hidden"), b"x").unwrap();
-
-        for (segment, kind) in [
-            ("main.c", EntryKind::File),
-            ("subdir", EntryKind::Dir),
-            ("link", EntryKind::Symlink),
-            (".hidden", EntryKind::File),
-        ] {
-            let outcome = probe_descent(temp_dir.path(), segment);
-            assert!(
-                matches!(
-                    outcome,
-                    ProbeOutcome::SegmentObserved { kind: Some(k) } if k == kind,
-                ),
-                "segment {segment:?} expected kind {kind:?}, got {outcome:?}",
-            );
-        }
-    }
-
-    /// An absent segment under a healthy prefix is the park answer — `kind: None` — not `Vanished`:
-    /// the prefix disambiguation `lstat` distinguishes "the segment alone is missing" from "the
-    /// prefix is gone".
-    #[test]
-    fn probe_descent_absent_segment_under_healthy_prefix_is_kind_none() {
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::write(temp_dir.path().join("other"), b"x").unwrap();
-
-        assert!(matches!(
-            probe_descent(temp_dir.path(), "missing"),
-            ProbeOutcome::SegmentObserved { kind: None },
-        ));
-    }
-
-    /// Both ways the prefix itself can stop being a walkable directory collapse to `Vanished` — the
-    /// rewind signal: absent outright (`ENOENT` on the disambiguation `lstat`), and atomically
-    /// replaced by a file (`ENOTDIR` on the segment `lstat`, then the disambiguation observes a
-    /// non-directory).
-    #[test]
-    fn probe_descent_gone_or_replaced_prefix_is_vanished() {
-        let temp_dir = TempDir::new().unwrap();
-
-        let absent_prefix = temp_dir.path().join("nonexistent");
-        assert!(matches!(probe_descent(&absent_prefix, "seg"), ProbeOutcome::Vanished));
-
-        let file_prefix = temp_dir.path().join("was-a-dir");
-        std::fs::write(&file_prefix, b"x").unwrap();
-        assert!(matches!(probe_descent(&file_prefix, "seg"), ProbeOutcome::Vanished));
-    }
-
-    /// An unsearchable prefix (`EACCES` on the segment `lstat`) is a non-observation, not an absence:
-    /// `Failed` retains descent state rather than parking on a false absence half of the appearance
-    /// witness.
-    #[test]
-    fn probe_descent_unsearchable_prefix_is_failed() {
-        let temp_dir = TempDir::new().unwrap();
-        let prefix = temp_dir.path().join("locked");
-        std::fs::create_dir(&prefix).unwrap();
-        std::fs::write(prefix.join("seg"), b"x").unwrap();
-        let _locked = Mode::set(&prefix, 0o000);
-
-        let outcome = probe_descent(&prefix, "seg");
-
-        assert!(
-            matches!(outcome, ProbeOutcome::Failed(_)),
-            "EACCES at the prefix is Failed (retain + diagnostic), got {outcome:?}",
-        );
-    }
-
     mod absence {
         use super::*;
 
@@ -2325,8 +2218,6 @@ mod tests {
                 for (probe, outcome) in [
                     ("probe_anchor_file", probe_anchor_file(&path)),
                     ("probe_subtree", first_walk(&path, &scan_config)),
-                    // Both its reads miss: the segment's, then the prefix's own.
-                    ("probe_descent", probe_descent(&path, "b")),
                 ] {
                     assert!(
                         matches!(outcome, ProbeOutcome::Vanished),

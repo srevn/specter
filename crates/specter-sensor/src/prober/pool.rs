@@ -68,7 +68,7 @@
 //! channel-disconnect path (the clean-shutdown signal).
 
 use crate::prober::PROBER_FAULT;
-use crate::prober::walk::{probe_anchor_file, probe_descent, probe_subtree};
+use crate::prober::walk::{probe_anchor_file, probe_subtree};
 use crate::{Prober, ProberResponseSender};
 use crossbeam::channel::{Receiver, Sender};
 use specter_core::{ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId};
@@ -290,7 +290,6 @@ fn run_probe(request: &ProbeRequest) -> ProbeOutcome {
         ProbeRequest::Subtree {
             target_path, anchor_path, scan_config, prior, obligation, ..
         } => probe_subtree(target_path, anchor_path, scan_config, prior.as_ref(), obligation),
-        ProbeRequest::Descent { target_path, segment, .. } => probe_descent(target_path, segment),
     }
 }
 
@@ -356,12 +355,11 @@ mod tests {
     use super::{ExpectedMap, WorkerProber, lock_expected, run_probe, run_worker};
     use crate::Prober;
     use crate::testkit::EngineIn;
-    use compact_str::CompactString;
     use crossbeam::channel::{Receiver, unbounded};
     use specter_core::testkit::{key, non_zero};
     use specter_core::{
-        EntryKind, ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
-        ProfileId, ProofObligation, ScanConfig, SubtreeScan,
+        ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+        ProofObligation, ScanConfig, SubtreeScan,
     };
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -389,9 +387,6 @@ mod tests {
     }
 
     // ---------------------------------------------------------------- run_probe dispatch
-    //
-    // `run_probe` is the variant-dispatch glue between `WorkerProber` and the three walker entry
-    // points. The cases below pin that each variant reaches the right walker.
 
     #[test]
     fn run_probe_dispatches_anchor_file_to_probe_anchor_file() {
@@ -414,27 +409,6 @@ mod tests {
             target_path: Arc::from(temp_dir.path()),
         };
         assert!(matches!(run_probe(&dir_request), ProbeOutcome::Vanished));
-    }
-
-    #[test]
-    fn run_probe_dispatches_descent_to_probe_descent() {
-        let profile = key(1);
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::write(temp_dir.path().join("alpha"), b"x").unwrap();
-
-        let request = ProbeRequest::Descent {
-            owner: profile,
-            correlation: ProbeCorrelation::from(1),
-            target_path: Arc::from(temp_dir.path()),
-            segment: CompactString::new("alpha"),
-        };
-        assert!(
-            matches!(
-                run_probe(&request),
-                ProbeOutcome::SegmentObserved { kind: Some(EntryKind::File) }
-            ),
-            "the wire's named segment reaches probe_descent and is observed present",
-        );
     }
 
     // ---------------------------------------------------------------- run_worker

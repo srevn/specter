@@ -181,8 +181,7 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::SensorOverflow
         | D::QuiescenceAbsorbed { .. }
         | D::AbsorbArmed { .. }
-        | D::InvalidBurstTransition { .. }
-        | D::WalkerContractViolated { .. } => None,
+        | D::InvalidBurstTransition { .. } => None,
     }
 }
 

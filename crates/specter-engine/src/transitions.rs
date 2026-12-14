@@ -11,12 +11,12 @@ use crate::model::{
     Reach, TimerKind, TreeSnapshot, WindowReopening, quiescence_verdict, reopens,
 };
 use crate::output::StepOutput;
-use crate::probe::{ProfileProbeRoute, ProofOutcome, WalkerContractViolation};
+use crate::probe::ProfileProbeRoute;
 use crate::watch::{reask_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectKey,
-    EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeResponse, ProfileId,
+    EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
     ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, TimerId, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
@@ -153,31 +153,15 @@ impl Engine {
         }
     }
 
-    /// Dispatch a [`ProbeResponse`]. Every probe — `Active(PreFire(Verifying))`,
-    /// `Active(PostFire(Rebasing))` — carries its correlation on a state-resident
-    /// [`crate::model::ProbeSlot`]. One uniform sequence, no per-carrier branch:
+    /// Dispatch a [`ProbeResponse`] to the read its owner has in flight: a pre-fire burst's
+    /// ([`Self::dispatch_pre_fire`]) or a post-fire one's ([`Self::dispatch_rebase`]), each handed
+    /// the answer whole.
     ///
-    /// **Gate.** `profile_probe_gate(response.owner)` yields the gated slot's own correlation and
-    /// routing class in one resolution. The response is gated by `correlation == received`; a
-    /// mismatch, or an absent gate (stale `ProfileId`, response after Cancel, response after a fresh
-    /// mint, out-of-order response, no probe in flight), leaves live state intact and yields
-    /// [`Diagnostic::StaleProbeResponse`].
-    ///
-    /// **Consume-once.** `take_owner_probe` disarms the slot exactly once, *after* the gate captured
-    /// the route and *before* any dispatch. The received correlation is absent from state before
-    /// dispatch, so it cannot route twice — disarm *is* the consume.
-    ///
-    /// **Routing.** [`Engine::profile_probe_gate`] captures the routing class *with* the staleness
-    /// correlation, one resolution ([`crate::probe::ProfileProbeRoute`] is [`Copy`]; the later disarm
-    /// leaves the carrier variant intact). The old `Some(c)`/no-route regression case folds
-    /// structurally into an absent gate (⇒ stale). Each route then *parses* the wire
-    /// [`ProbeOutcome`](specter_core::ProbeOutcome) into the typed engine-side outcome its consumers
-    /// accept, `ProofOutcome`, so an illegal `(route, outcome)` pairing is unrepresentable past the
-    /// parse and never reaches the certifier. A payload shape the route cannot accept (the structural
-    /// `SegmentObserved`) is a walker-contract violation: the parse fails and the arm emits one
-    /// honest `WalkerContractViolated`, parks what the burst owes a read and ends it as a walk that
-    /// read nothing does (its anchor and baseline stay: a walker defect is not an anchor-identity
-    /// change). The match is total over `ProfileProbeRoute`'s two variants.
+    /// A response that answers no read in flight — its owner gone, its read cancelled or sent again
+    /// ([`Self::profile_probe_gate`]) — changes nothing and says [`Diagnostic::StaleProbeResponse`].
+    /// One that does has its slot disarmed before its answer is dispatched, so no answer is
+    /// dispatched twice. An answer of another kind than the anchor's is the walker's breach, which
+    /// the certifier's kind guard catches ([`Self::certify_probe_response`]).
     pub(crate) fn on_probe_response(
         &mut self, response: ProbeResponse, now: Instant, out: &mut StepOutput,
     ) {
@@ -204,50 +188,14 @@ impl Engine {
         #[cfg(debug_assertions)]
         self.dispatch_ledger.record(profile, received);
 
-        // Parse the wire `ProbeOutcome` into the typed engine-side outcome the route's consumers
-        // accept; an illegal pairing (the `Err` arm) is a walker-contract violation routed to the
-        // route-appropriate recovery, unrepresentable past the parse.
         match route {
             ProfileProbeRoute::Verifying { reach, target, sent } => {
-                match ProofOutcome::try_from(response.outcome) {
-                    Ok(proof) => {
-                        self.dispatch_pre_fire(profile, reach, target, sent, proof, now, out);
-                    }
-                    Err(WalkerContractViolation) => {
-                        self.dispatch_burst_violation(profile, now, out);
-                    }
-                }
+                self.dispatch_pre_fire(profile, reach, target, sent, response.outcome, now, out);
             }
             ProfileProbeRoute::Rebasing { target } => {
-                match ProofOutcome::try_from(response.outcome) {
-                    Ok(proof) => self.dispatch_rebase(profile, target, proof, now, out),
-                    Err(WalkerContractViolation) => {
-                        self.dispatch_burst_violation(profile, now, out);
-                    }
-                }
+                self.dispatch_rebase(profile, target, response.outcome, now, out);
             }
         }
-    }
-
-    /// Recover a pre-fire (`Verifying`) or post-fire (`Rebasing`) burst from a walker-contract
-    /// violation — a proof-route probe whose payload resolved to the structural `SegmentObserved`
-    /// shape the route cannot accept. The typed [`ProofOutcome`] parse rejected the payload at the
-    /// demux seam; this recovers the burst.
-    ///
-    /// `debug_assert!` in dev/CI (a production walker never emits this shape), then in release emits
-    /// [`Diagnostic::WalkerContractViolated`] and ends the burst as every walk that read nothing
-    /// does ([`Engine::abandon_burst`]). **Not** the anchor's loss: a walker defect is not an
-    /// anchor-identity change, so the anchor watch, the view and the baseline stay. The probe slot
-    /// was disarmed by `take_owner_probe` before dispatch, as `restart_or_finish` asks.
-    fn dispatch_burst_violation(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
-        debug_assert!(
-            false,
-            "walker contract violated: a Verifying/Rebasing (proof) probe received \
-             a non-proof outcome (SegmentObserved) — a structural answer is not a \
-             quiescence observation (owner = {profile:?})",
-        );
-        out.diagnostics.push(Diagnostic::WalkerContractViolated { owner: profile });
-        self.abandon_burst(profile, now, out);
     }
 
     /// Certify a Verifying / Rebasing probe response — the part both routes share, before they part
@@ -270,18 +218,18 @@ impl Engine {
     ///   one the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
-        &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, last: bool,
+        &mut self, profile: ProfileId, target: ResourceId, outcome: ProbeOutcome, last: bool,
         now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
-        let (answer, authority) = match proof {
-            ProofOutcome::AnchorOk(leaf) => {
+        let (answer, authority) = match outcome {
+            ProbeOutcome::AnchorOk(leaf) => {
                 (TreeSnapshot::File(leaf), ProofAuthority::Authoritative)
             }
-            ProofOutcome::SubtreeProven { snapshot, authority } => {
+            ProbeOutcome::SubtreeProven { snapshot, authority } => {
                 (TreeSnapshot::Dir(snapshot), authority)
             }
-            ProofOutcome::Vanished => return CertifiedResponse::Vanished,
-            ProofOutcome::Failed(failure) => return CertifiedResponse::Failed(failure),
+            ProbeOutcome::Vanished => return CertifiedResponse::Vanished,
+            ProbeOutcome::Failed(failure) => return CertifiedResponse::Failed(failure),
         };
 
         let Some((denial, prior_kind)) =
@@ -401,10 +349,10 @@ impl Engine {
     /// nothing: the certifier already resolved the terminal.
     fn dispatch_pre_fire(
         &mut self, profile: ProfileId, reach: Reach, target: ResourceId, sent: Instant,
-        proof: ProofOutcome, now: Instant, out: &mut StepOutput,
+        outcome: ProbeOutcome, now: Instant, out: &mut StepOutput,
     ) {
         let last = reach == Reach::Close && self.is_deadline_reached(profile);
-        match self.certify_probe_response(profile, target, proof, last, now, out) {
+        match self.certify_probe_response(profile, target, outcome, last, now, out) {
             CertifiedResponse::Read(reopening) => {
                 self.dispatch_pre_fire_read(profile, reopening, reach, sent, now, out);
             }
@@ -429,10 +377,10 @@ impl Engine {
     /// `Vanished` / `Failed` ⇒ their rebase cleanups. `Degraded` ⇒ nothing: the certifier already
     /// resolved the terminal.
     fn dispatch_rebase(
-        &mut self, profile: ProfileId, target: ResourceId, proof: ProofOutcome, now: Instant,
+        &mut self, profile: ProfileId, target: ResourceId, outcome: ProbeOutcome, now: Instant,
         out: &mut StepOutput,
     ) {
-        match self.certify_probe_response(profile, target, proof, true, now, out) {
+        match self.certify_probe_response(profile, target, outcome, true, now, out) {
             CertifiedResponse::Read(_) => self.dispatch_rebase_read(profile, now, out),
             CertifiedResponse::Unread(denied) => {
                 self.dispatch_rebase_unread(profile, denied.iter(), now, out);
@@ -1152,31 +1100,16 @@ pub(crate) enum DriveOutcome {
 /// Certified outcome of a Verifying / Rebase probe response — the shared result of
 /// [`Engine::certify_probe_response`], routed differently by the two callers.
 ///
-/// The certifier accepts a typed `ProofOutcome` (a proof-route probe resolves to exactly `AnchorOk`
-/// / `SubtreeProven` / `Vanished` / `Failed`; the structural `SegmentObserved` shape is parsed out
-/// at the demux seam, so it is unrepresentable here), then performs the operation common to the two
-/// proof routes' routers — lower the outcome, guard kind agreement, and part an answer that read
-/// from one that could not, committing and sorting the first — and yields this result.
-///
 /// - `Read`: the walk read all it was sent for, its answer is committed, and what the commit reopened
 ///   the burst's window for ([`Engine::window_reopening`]).
 /// - `Unread`: the walk had cause to read these directories and could not; nothing is committed.
 /// - `Vanished` / `Failed`: nothing at the probe's root / a read there that failed; the caller routes
 ///   to its own per-route cleanup.
-/// - `Degraded`: the certifier resolved a terminal state and the caller does nothing. Three
-///   producers, each a contract-violation degrade: a kind mismatch (the certifier emitted
+/// - `Degraded`: the certifier met the breach of a contract no correct sensor breaks and resolved
+///   it, and the caller does nothing: a kind mismatch (the certifier emitted
 ///   [`Diagnostic::AnchorKindMismatch`] and tore the burst down through the anchor's loss); a commit
 ///   that could not reach the walk's root (the burst parked what it owed a read and ended); or an
 ///   absent Profile at the floor (a gate breach — nothing to tear down).
-///
-/// **Reachability.** Every `Degraded` producer is a contract-violation degrade, and all are
-/// unreachable on a correct sensor: the payload-shape violation (a proof route receiving
-/// `SegmentObserved`) is rejected before the certifier by the typed demux decode; the absent Profile
-/// cannot occur because the gate dispatches only on `Active(Verifying | Rebasing)`; the kind mismatch
-/// cannot occur because the walker collapses every on-disk Dir↔File swap to `Vanished` rather than
-/// returning a kind-divergent snapshot; and a walk's root is resolved against the view its answer
-/// meets, through directories the Profile's own claims hold. The channel exists to degrade these
-/// violations gracefully, not to handle a reachable fault.
 #[derive(Debug)]
 enum CertifiedResponse {
     Read(Option<WindowReopening>),
@@ -1199,7 +1132,7 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{Baseline, BurstFinish, PathScope, ProfileState, Resource, TreeSnapshot};
+    use crate::model::{Baseline, BurstFinish, ProfileState, Resource, TreeSnapshot};
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
@@ -1212,7 +1145,6 @@ mod tests {
         EffectOutcome, EntryKind, FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse,
         ProofAuthority, ResourceId, ResourceKind, StateLabel, SubAttachRequest, SubParameters,
     };
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// `test-sub` on `/`, hearing both classes of its tree's proof, its Seed's read in flight: the
@@ -1262,38 +1194,6 @@ mod tests {
     }
 
     // ---- an answer no walker gives its read ----
-
-    /// Walker contract: a Verifying / Rebasing probe response carries a quiescence observation
-    /// (`AnchorOk` / `SubtreeProven` / `Vanished` / `Failed`). A `SegmentObserved` outcome, which
-    /// no production walker answers a `Subtree` read with, is rejected at the demux seam: loud in a
-    /// debug build, and in a release one the burst ends as a walk that read nothing does. Here a
-    /// rebase told a change while it read: what its burst owes a read is parked, and the burst it
-    /// restarts owes it, told what was said.
-    #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "walker contract violated"))]
-    fn a_walk_answered_out_of_contract_is_loud_in_debug_and_parks_what_its_burst_owes() {
-        let mut harness = rebasing();
-        harness.disk_mut().write("/anchor/a", 3);
-        harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        let profile = harness.watch("test-sub").profile();
-
-        let out = harness.answer("test-sub", ProbeOutcome::SegmentObserved { kind: None });
-
-        let violation = Diagnostic::WalkerContractViolated { owner: profile };
-        assert!(out.diagnostics.contains(&violation), "{:?}", out.diagnostics);
-        let live = harness.engine().profiles.get(profile).expect("its tree");
-        let burst = live.pre_fire_burst().expect("a burst restarts");
-        let a: Arc<std::path::Path> = Arc::from(std::path::Path::new("/anchor/a"));
-        assert!(
-            matches!(&burst.owed, PathScope::Paths(owed) if owed.iter().eq([&a])),
-            "it owes what its burst parked, what its run absorbed: {:?}",
-            burst.owed,
-        );
-        assert!(
-            burst.named.files.contains(&a),
-            "it is told what was said since the rebase was sent"
-        );
-    }
 
     /// A listing answering a file anchor's stat is the walker's breach — a stat that finds a
     /// directory in the file's place answers it gone — loud in a debug build, and in a release one

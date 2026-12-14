@@ -279,7 +279,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "helper", helper)?;
             field(out, styler, "observed", observed)
         }
-        Diagnostic::WalkerContractViolated { owner } => field(out, styler, "owner", owner),
     }
 }
 
@@ -336,7 +335,7 @@ mod tests {
     use crate::ipc::wire::{WireLevel, WireLine, WireTime};
     use crate::testkit::{stream_lines, strip_ansi};
     use specter_core::testkit::key;
-    use specter_core::{Diagnostic, ProbeFailure, SubRef};
+    use specter_core::{Diagnostic, ProbeFailure, ResourceKind, SubRef};
     use std::num::NonZeroU32;
     use std::time::UNIX_EPOCH;
 
@@ -373,7 +372,11 @@ mod tests {
             profile: key(1),
             failure: ProbeFailure::Denied { errno: 13 },
         };
-        let breach = Diagnostic::WalkerContractViolated { owner: key(1) };
+        let breach = Diagnostic::AnchorKindMismatch {
+            profile: key(1),
+            prior_kind: ResourceKind::File,
+            response_kind: ResourceKind::Dir,
+        };
         for (diagnostic, hue, tag_hue) in [
             (fired, style::level(WireLevel::Info), style::FIRED),
             (failed, style::level(WireLevel::Warn), style::level(WireLevel::Warn)),
