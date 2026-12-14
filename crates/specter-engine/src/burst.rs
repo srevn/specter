@@ -147,24 +147,21 @@ impl Engine {
             named.note(trigger);
         }
 
-        self.profiles.transition_state(
-            id,
-            ProfileState::Active(
-                ActiveBurst::PreFire(Box::new(PreFireBurst::new(
-                    deadline,
-                    named,
-                    PathScope::Whole,
-                    opened,
-                    now,
-                    fold_latched,
-                    settle,
-                    |at| self.timers.schedule(at, id, TimerKind::Settle),
-                ))),
-                // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
-                // `mark_deferred_reap`.
-                BurstFinish::ReturnToIdle,
-            ),
-        );
+        profile.transition_state(ProfileState::Active(
+            ActiveBurst::PreFire(Box::new(PreFireBurst::new(
+                deadline,
+                named,
+                PathScope::Whole,
+                opened,
+                now,
+                fold_latched,
+                settle,
+                |at| self.timers.schedule(at, id, TimerKind::Settle),
+            ))),
+            // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
+            // `mark_deferred_reap`.
+            BurstFinish::ReturnToIdle,
+        ));
 
         // Its closing read goes at once, over the rest it was born to, whose timer drops unread.
         self.transition_to_verifying(id, Reach::Close, now, out);
@@ -204,24 +201,21 @@ impl Engine {
         let mut named = EntryNotes::default();
         named.note(trigger);
 
-        self.profiles.transition_state(
-            id,
-            ProfileState::Active(
-                ActiveBurst::PreFire(Box::new(PreFireBurst::new(
-                    deadline,
-                    named,
-                    parked,
-                    Some(opened),
-                    now,
-                    fold_latched,
-                    settle,
-                    |at| self.timers.schedule(at, id, TimerKind::Settle),
-                ))),
-                // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
-                // `mark_deferred_reap`.
-                BurstFinish::ReturnToIdle,
-            ),
-        );
+        profile.transition_state(ProfileState::Active(
+            ActiveBurst::PreFire(Box::new(PreFireBurst::new(
+                deadline,
+                named,
+                parked,
+                Some(opened),
+                now,
+                fold_latched,
+                settle,
+                |at| self.timers.schedule(at, id, TimerKind::Settle),
+            ))),
+            // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
+            // `mark_deferred_reap`.
+            BurstFinish::ReturnToIdle,
+        ));
     }
 
     /// `note` was said, from `origin`, while `profile`'s burst is in flight.
@@ -594,12 +588,13 @@ impl Engine {
     /// by no post-fire field — `is_timer_referenced` filters it out of the post-fire phases, so a
     /// late expiry is dropped silently by `pop_expired`. We do not cancel it eagerly: lazy
     /// invalidation is the cheaper path and `BurstDeadline` carries no payload that would leak.
-    pub(crate) fn transition_to_awaiting(
-        &mut self, profile: ProfileId, run: Run, out: &mut StepOutput,
-    ) {
-        if !self.require(profile, BurstHelper::TransitionToAwaiting, out) {
+    pub(crate) fn transition_to_awaiting(&mut self, id: ProfileId, run: Run, out: &mut StepOutput) {
+        if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
+        let Some(profile) = self.profiles.get_mut(id) else {
+            return;
+        };
         // Typed fire move PreFire → PostFire. `into_post_fire` consumes the pre-fire burst by value,
         // so the transform primitive `map_state` extracts the prior and installs the post-fire result
         // in one move — no swap-to-Idle-then-reinstall dance. `finish` rides across the fire boundary
@@ -607,7 +602,7 @@ impl Engine {
         // at PostFire end). The non-PreFire arm is post-gate-impossible: it `debug_assert`s loudly
         // and degrades by reinstalling the prior unchanged, never panicking a release daemon — the
         // same should-never discipline as the timer handlers.
-        self.profiles.map_state(profile, |prior| match prior {
+        profile.map_state(|prior| match prior {
             ProfileState::Active(ActiveBurst::PreFire(burst), finish) => (
                 ProfileState::Active(
                     ActiveBurst::PostFire(Box::new(burst.into_post_fire(run))),
@@ -625,7 +620,6 @@ impl Engine {
                 (other, ())
             }
         });
-        // `map_state`'s `Option<()>` is dropped: `None` is a stale id, dead after the entry gate.
     }
 
     /// Phase: `Awaiting → Rebasing` — the run is over, at its last completion, and its one read is
@@ -701,7 +695,7 @@ impl Engine {
     /// (the last Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after
     /// the Draining sweep — `via = DeferredFromBurst` distinguishes this path from the immediate
     /// reap in `detach_sub`. Otherwise the Profile rests at [`ProfileState::Idle`].
-    pub(crate) fn finish_burst_to_idle(&mut self, profile: ProfileId, out: &mut StepOutput) {
+    pub(crate) fn finish_burst_to_idle(&mut self, id: ProfileId, out: &mut StepOutput) {
         // Cancel-first entry precondition (debug). The `map_state` below consumes the prior burst;
         // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
         // Every production caller consumes the slot first by structural category — the categories
@@ -723,11 +717,14 @@ impl Engine {
         //    Borrow-clean: the &self projection ends before the &mut get_mut, and a stale id yields
         //    None so the assert holds trivially ahead of the get_mut early-return.
         debug_assert!(
-            self.probe_correlation(profile).is_none(),
+            self.probe_correlation(id).is_none(),
             "finish_burst_to_idle: probe slot still armed — the caller \
              must consume it first (cancel_owner_probe on an anchor's loss; \
-             take_owner_probe on a response path); profile = {profile:?}",
+             take_owner_probe on a response path); profile = {id:?}",
         );
+        let Some(profile) = self.profiles.get_mut(id) else {
+            return;
+        };
         // Consume the prior burst via `map_state` and read its `BurstFinish` directive out.
         //
         // The Active arm installs `Idle` *inside* the transform, so the focal Profile is `Idle` for
@@ -737,19 +734,13 @@ impl Engine {
         // at burst-end entry; the consumed burst (whose `ProbeSlot` the cancel-first precondition
         // guarantees disarmed) drops as the closure's `_` discards it. The Idle / Pending arm
         // reinstalls the prior unchanged in the same move — no Idle-swap-then-restore — yielding
-        // `None`; the outer `None` is a stale id. Either flattens to "nothing to drain or reap" →
-        // return.
-        let Some(finish) = self
-            .profiles
-            .map_state(profile, |prior| match prior {
-                ProfileState::Active(
-                    ActiveBurst::PreFire(_) | ActiveBurst::PostFire(_),
-                    finish,
-                ) => (ProfileState::Idle, Some(finish)),
-                other => (other, None),
-            })
-            .flatten()
-        else {
+        // `None`: nothing to drain or reap.
+        let Some(finish) = profile.map_state(|prior| match prior {
+            ProfileState::Active(ActiveBurst::PreFire(_) | ActiveBurst::PostFire(_), finish) => {
+                (ProfileState::Idle, Some(finish))
+            }
+            other => (other, None),
+        }) else {
             return;
         };
 
@@ -763,15 +754,15 @@ impl Engine {
         let reconfirm: SmallVec<[ProfileId; 4]> = self
             .profiles
             .iter()
-            .filter_map(|(id, candidate)| {
+            .filter_map(|(ancestor, candidate)| {
                 (candidate.state().is_draining()
                     && !crate::coverage::has_holding_descendant(
                         &self.tree,
                         &self.profiles,
-                        id,
+                        ancestor,
                         &mut self.coverage_scratch,
                     ))
-                .then_some(id)
+                .then_some(ancestor)
             })
             .collect();
         for ancestor in reconfirm {
@@ -784,7 +775,7 @@ impl Engine {
         // `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm above
         // installed it).
         if matches!(finish, BurstFinish::Reap { .. }) {
-            self.reap_profile(profile, ReapTrigger::DeferredFromBurst, out);
+            self.reap_profile(id, ReapTrigger::DeferredFromBurst, out);
         }
     }
 
@@ -835,7 +826,7 @@ impl Engine {
         // `map_state` extracts the prior and installs the restart in one move. The non-Active arm
         // is impossible past the test above: it `debug_assert`s and reinstalls the prior, never
         // panicking a release daemon.
-        self.profiles.map_state(id, |prior| match prior {
+        profile.map_state(|prior| match prior {
             ProfileState::Active(_, finish) => (
                 ProfileState::Active(
                     ActiveBurst::PreFire(Box::new(residual.into_pre_fire(

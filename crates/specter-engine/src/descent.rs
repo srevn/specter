@@ -213,22 +213,16 @@ impl crate::Engine {
              terminus' materialize_anchor precondition (profile = {id:?})",
         );
 
+        let Some(profile) = self.profiles.get_mut(id) else {
+            return;
+        };
         // State-flip Idle/Parked → Pending, constructed armed.
-        //
-        // Liveness needs no separate guard. The entry `debug_assert` carries the precondition in
-        // dev/CI; in release the construct-armed slot enforces liveness structurally — on the
-        // (synchronously unreachable) stale id `transition_state` no-ops and drops the constructed
-        // `Pending`, whose armed `ProbeSlot` trips its `Drop` guard loudly in every build, naming
-        // the orphaned correlation. The discard *is* the enforcement.
-        self.profiles.transition_state(
-            id,
-            ProfileState::Pending(DescentState::new(
-                prefix,
-                remaining,
-                ProbeSlot::armed(self.correlations.next()),
-                entry,
-            )),
-        );
+        profile.transition_state(ProfileState::Pending(DescentState::new(
+            prefix,
+            remaining,
+            ProbeSlot::armed(self.correlations.next()),
+            entry,
+        )));
 
         claim_watch(
             &mut self.tree,
@@ -441,8 +435,8 @@ impl crate::Engine {
     ///    witnessed descent owes its terminus Seed the appearance; an unwitnessed one (every segment
     ///    found on first observation — no absence half was ever observed) stays cold:
     ///    attach-over-existing pins silently, the restart-safe doctrine.
-    /// 2. Transition the Profile via [`crate::model::ProfileMap::materialize_anchor`] — atomic
-    ///    `Pending → Idle`, kind pin.
+    /// 2. Transition the Profile via [`crate::model::Profile::materialize_anchor`] — atomic `Pending
+    ///    → Idle`, kind pin.
     /// 3. Narrate [`Diagnostic::PendingPathMaterialized`] before the Seed, so the stream says the
     ///    anchor live before its baseline.
     /// 4. Seed at the anchor ([`Self::seed_at_anchor`]): its claim and its parent's, then the Seed
@@ -470,7 +464,9 @@ impl crate::Engine {
         };
         let (entry, witness) = (descent.entry(), descent.witness());
 
-        self.profiles.materialize_anchor(id, kind);
+        if let Some(profile) = self.profiles.get_mut(id) {
+            profile.materialize_anchor(kind);
+        }
 
         // Profile.resource was assigned to the anchor's slot at attach time; the materialised slot's
         // id should match by construction.

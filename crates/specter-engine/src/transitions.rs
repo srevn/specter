@@ -1019,12 +1019,10 @@ impl Engine {
     pub(crate) fn park_profile(
         &mut self, id: ProfileId, narration: ParkNarration, out: &mut StepOutput,
     ) {
-        if self.profiles.transition_state(id, ProfileState::Parked).is_none() {
-            return;
-        }
-        let Some(profile) = self.profiles.get(id) else {
+        let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
+        profile.transition_state(ProfileState::Parked);
         profile.debug_assert_anchor_coherent();
         if matches!(narration, ParkNarration::Operational) {
             out.diagnostics.push(Diagnostic::ProfileParked {

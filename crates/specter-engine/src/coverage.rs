@@ -709,24 +709,21 @@ mod tests {
             tree: &mut Tree, profiles: &mut ProfileMap, resource: ResourceId,
             builder: SubtreeScanBuilder, opened: Option<WindowOpening>,
         ) -> ProfileId {
-            let profile = profiles.attach(tree, profile_at(resource, builder.build()));
-            profiles.transition_state(
-                profile,
-                ProfileState::Active(
-                    ActiveBurst::PreFire(Box::new(PreFireBurst::new(
-                        TimerId::from(1),
-                        EntryNotes::default(),
-                        PathScope::default(),
-                        opened,
-                        Instant::now(),
-                        false,
-                        Duration::ZERO,
-                        |_| TimerId::from(2),
-                    ))),
-                    BurstFinish::ReturnToIdle,
-                ),
-            );
-            profile
+            let mut profile = profile_at(resource, builder.build());
+            profile.transition_state(ProfileState::Active(
+                ActiveBurst::PreFire(Box::new(PreFireBurst::new(
+                    TimerId::from(1),
+                    EntryNotes::default(),
+                    PathScope::default(),
+                    opened,
+                    Instant::now(),
+                    false,
+                    Duration::ZERO,
+                    |_| TimerId::from(2),
+                ))),
+                BurstFinish::ReturnToIdle,
+            ));
+            profiles.attach(tree, profile)
         }
 
         #[test]

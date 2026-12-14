@@ -1096,7 +1096,7 @@ impl Profile {
     ///
     /// `kind` is the anchor's classified shape at construction, projected into the
     /// `AnchorClassification` sum: `None` ⇒ `Unclassified` (a slot no read has classified; descent
-    /// materialisation classifies it via [`ProfileMap::materialize_anchor`], the first Seed-Ok via
+    /// materialisation classifies it via [`Self::materialize_anchor`], the first Seed-Ok via
     /// [`Self::install_view_dir`] / [`Self::install_view_file`]); `Some(Dir)` / `Some(File)` ⇒ a
     /// classified anchor with no snapshot or baseline yet (the first probe response grafts the view).
     /// `Some(Unknown)` is defensively dead: `Resource::kind()` maps `Unknown → None`, so the sole
@@ -1204,7 +1204,7 @@ impl Profile {
 
     /// Clear the anchor's classification at its loss: the kind and the view go, and the baseline
     /// stands, for the return to be measured against. Idempotent. Inverse of the classification
-    /// [`ProfileMap::materialize_anchor`] writes.
+    /// [`Self::materialize_anchor`] writes.
     pub(crate) fn clear_anchor_classification(&mut self) {
         self.anchor = AnchorClassification::Unclassified;
     }
@@ -1218,7 +1218,7 @@ impl Profile {
     ///
     /// Debug-asserts the fresh-materialisation preconditions (`state == Pending`, no claim, anchor
     /// `Unclassified`); release builds compile the asserts out and still classify atomically.
-    fn materialize_anchor(&mut self, kind: ResourceKind) {
+    pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) {
         debug_assert!(
             matches!(self.state, ProfileState::Pending(_)),
             "materialize_anchor: state must be Pending (was {:?})",
@@ -1281,7 +1281,7 @@ impl Profile {
     /// which computes the new state from the consumed prior, is [`Self::map_state`];
     /// [`Self::materialize_anchor`] is the one write beside them, two fields at once. Preconditions
     /// live at the engine boundary (its `require` gate), not here.
-    const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
+    pub(crate) const fn transition_state(&mut self, new: ProfileState) -> ProfileState {
         std::mem::replace(&mut self.state, new)
     }
 
@@ -1297,7 +1297,9 @@ impl Profile {
     ///
     /// Not `const` — it invokes `transform`, which `const fn` cannot; `transition_state` stays
     /// `const`. Preconditions live at the engine boundary, not here.
-    fn map_state<R>(&mut self, transform: impl FnOnce(ProfileState) -> (ProfileState, R)) -> R {
+    pub(crate) fn map_state<R>(
+        &mut self, transform: impl FnOnce(ProfileState) -> (ProfileState, R),
+    ) -> R {
         let prior = std::mem::replace(&mut self.state, ProfileState::Idle);
         let (new, auxiliary) = transform(prior);
         self.state = new;
@@ -1353,9 +1355,9 @@ impl Profile {
     }
 
     /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — a read of the state's
-    /// structural shape, *not* a variant transition (the variant-level move routes through
-    /// [`ProfileMap::transition_state`]). Sole production caller surface: `burst.rs` named helpers
-    /// — the single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
+    /// structural shape, *not* a variant transition (the variant-level move is
+    /// [`Self::transition_state`]'s). Sole production caller surface: `burst.rs` named helpers —
+    /// the single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
     /// [`Self::post_fire_burst_mut`].
     pub(crate) const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
         match &mut self.state {
@@ -1806,30 +1808,6 @@ impl ProfileMap {
         Some(profile)
     }
 
-    /// Install `new` as `id`'s state: the **push** writer, beside the **transform**
-    /// [`Self::map_state`]. Returns the prior state; `None` for a stale id.
-    pub(crate) fn transition_state(
-        &mut self, id: ProfileId, new: ProfileState,
-    ) -> Option<ProfileState> {
-        self.profiles.get_mut(id).map(|profile| profile.transition_state(new))
-    }
-
-    /// Transform `id`'s state: `transform` consumes the prior and returns the new state beside an
-    /// auxiliary `R`, which is handed back; `None` for a stale id.
-    pub(crate) fn map_state<R>(
-        &mut self, id: ProfileId, transform: impl FnOnce(ProfileState) -> (ProfileState, R),
-    ) -> Option<R> {
-        self.profiles.get_mut(id).map(|profile| profile.map_state(transform))
-    }
-
-    /// Install a descent-materialised anchor on `id` — `Pending → (Idle, classified)` in one
-    /// two-field write. Nothing for a stale id.
-    pub(crate) fn materialize_anchor(&mut self, id: ProfileId, kind: ResourceKind) {
-        if let Some(profile) = self.profiles.get_mut(id) {
-            profile.materialize_anchor(kind);
-        }
-    }
-
     #[must_use]
     pub(crate) fn get(&self, id: ProfileId) -> Option<&Profile> {
         self.profiles.get(id)
@@ -1877,7 +1855,7 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::{
         ChildEntry, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern, LeafEntry,
-        PatternSpec, ProfileId, ResourceId, ResourceKind, SubtreeScan,
+        PatternSpec, ResourceId, ResourceKind, SubtreeScan,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -2144,19 +2122,17 @@ mod tests {
             ProbeSlot::default(),
             DescentEntry::Attach,
         ));
-        let _prior = profiles.transition_state(profile, pending).expect("known id transitions");
+        profiles.get_mut(profile).expect("attached").transition_state(pending);
         assert_eq!(profiles.active_count(), 1, "Pending Profile is counted by active_count");
 
-        let _prior =
-            profiles.transition_state(profile, ProfileState::Idle).expect("known id transitions");
+        profiles.get_mut(profile).expect("attached").transition_state(ProfileState::Idle);
         assert_eq!(
             profiles.active_count(),
             0,
             "transitioning back to Idle excludes the Profile again",
         );
 
-        let _prior =
-            profiles.transition_state(profile, ProfileState::Parked).expect("known id transitions");
+        profiles.get_mut(profile).expect("attached").transition_state(ProfileState::Parked);
         assert_eq!(profiles.active_count(), 0, "a Parked Profile rests outside active_count");
     }
 
@@ -3080,41 +3056,6 @@ mod tests {
         let prior = profile.transition_state(ProfileState::Idle);
         assert!(matches!(prior, ProfileState::Pending(_)));
         assert!(matches!(profile.state(), ProfileState::Idle));
-    }
-
-    /// [`ProfileMap::map_state`] is the transform dual of [`ProfileMap::transition_state`]: it hands
-    /// the prior to the closure by value, installs the [`ProfileState`] the closure computes from
-    /// it, and threads the auxiliary `R` back out. A stale id short-circuits to `None` without
-    /// running the closure: the `?` the fire-boundary callers (`finish_burst_to_idle`'s `.flatten()`)
-    /// branch on.
-    #[test]
-    fn map_state_transforms_and_skips_stale() {
-        let mut tree = Tree::default();
-        let resource = tree.ensure_root();
-        let mut profiles = ProfileMap::default();
-        let profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS, None));
-        let _ = profiles.transition_state(profile, pending(resource));
-
-        // Transform Pending → Active(PreFire). The closure consumes the prior by value and computes
-        // the next from it; the auxiliary `R` is threaded back out.
-        let auxiliary = profiles.map_state(profile, |prior| {
-            assert!(
-                matches!(prior, ProfileState::Pending(_)),
-                "the closure consumes the prior state by value",
-            );
-            (active_pre_fire(), 0xABCD_u32)
-        });
-        assert_eq!(auxiliary, Some(0xABCD), "the live-id path threads the auxiliary R out");
-        assert!(
-            matches!(profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
-            "the closure's computed state is installed",
-        );
-
-        // A stale id never runs the closure and returns `None` — the outer `None`
-        // `finish_burst_to_idle` flattens against.
-        let stale: Option<()> = profiles.map_state(ProfileId::default(), |s| (s, ()));
-        assert!(stale.is_none(), "stale id short-circuits to None without transforming");
     }
 
     /// An anchor's loss takes its kind and view and leaves the baseline, whatever kind of object
