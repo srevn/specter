@@ -565,7 +565,7 @@ mod tests {
     use crate::signals::register_signal_handlers;
     use crossbeam::channel::unbounded;
     use specter_core::{
-        ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, FsEvent,
+        ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, FsEvent, LookOutcome,
         ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SubId, WatchOutcome,
     };
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
@@ -725,6 +725,10 @@ mod tests {
 
         fn unwatch(&mut self, resource: ResourceId) {
             self.inner.unwatch(resource);
+        }
+
+        fn look(&mut self, path: &Path) -> LookOutcome {
+            self.inner.look(path)
         }
     }
 

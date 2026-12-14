@@ -21,8 +21,8 @@ use crate::{
 use crossbeam::channel::Sender;
 use slotmap::SecondaryMap;
 use specter_core::{
-    ClassSet, DirMetadata, EntryStat, FsEvent, FsIdentity, ProbeRequest, ProbeResponse, ProfileId,
-    ResourceId, WatchOutcome,
+    ClassSet, DirMetadata, EntryKind, EntryStat, FsEvent, FsIdentity, LookOutcome, ProbeRequest,
+    ProbeResponse, ProfileId, ResourceId, WatchOutcome,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -183,6 +183,14 @@ impl Watcher for MockFsWatcher {
     fn unwatch(&mut self, resource: ResourceId) {
         self.installed.remove(resource);
     }
+
+    /// The kind of the stat a bind at `path` finds: a directory where no test served one.
+    fn look(&mut self, path: &Path) -> LookOutcome {
+        LookOutcome::Found(match self.stats.get(path).copied().unwrap_or(UNSERVED_STAT) {
+            EntryStat::File { .. } => EntryKind::File,
+            EntryStat::Dir(_) => EntryKind::Dir,
+        })
+    }
 }
 
 impl FsWatcher for MockFsWatcher {
@@ -238,6 +246,10 @@ impl Watcher for PacedMockFsWatcher {
 
     fn unwatch(&mut self, resource: ResourceId) {
         self.0.unwatch(resource);
+    }
+
+    fn look(&mut self, path: &Path) -> LookOutcome {
+        self.0.look(path)
     }
 }
 

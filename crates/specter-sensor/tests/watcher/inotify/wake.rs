@@ -8,7 +8,7 @@ use crate::queued;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use specter_core::testkit::key;
-use specter_core::{ClassSet, FsEvent, WatchOutcome};
+use specter_core::{ClassSet, EntryKind, FsEvent, LookOutcome, WatchOutcome};
 use specter_sensor::{FsWatcher, InotifyWatcher, Watcher, WatcherEvent};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
@@ -97,13 +97,21 @@ fn a_drain_answers_the_records_it_read_though_none_made_an_event() {
     assert!(buf.is_empty(), "and makes no event: {buf:?}");
 }
 
-/// A record queued inside a run of calls — asks or let-gos — is read off the kernel's queue by the
-/// call a pace after it, and waits for the next drain, which hands it over and counts it though the
-/// queue holds no more of it: the watcher owes that drain, as no record is left to wake a poll for
-/// it. A let-go queues its own `IN_IGNORED` after its read.
+/// A call a run makes of the watcher, which reads the kernel's queue where a pace has passed.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    Ask,
+    LetGo,
+    Look,
+}
+
+/// A record queued inside a run of calls — asks, let-gos or looks — is read off the kernel's queue
+/// by the call a pace after it, and waits for the next drain, which hands it over and counts it
+/// though the queue holds no more of it: the watcher owes that drain, as no record is left to wake
+/// a poll for it. A let-go queues its own `IN_IGNORED` after its read.
 #[test]
 fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
-    for let_go in [false, true] {
+    for call in [Call::Ask, Call::LetGo, Call::Look] {
         let temp_dir = TempDir::new().unwrap();
         let (a, b) = (temp_dir.path().join("a"), temp_dir.path().join("b"));
         let mut watcher = InotifyWatcher::new().unwrap();
@@ -118,14 +126,25 @@ fn a_record_read_inside_a_run_of_calls_waits_for_the_next_drain() {
         assert!(queued(&watcher, Duration::from_secs(2)), "a record is queued within two seconds");
         assert!(!watcher.owes(), "a record no read took is the kernel's");
         std::thread::sleep(InotifyWatcher::PACE);
-        if let_go {
-            watcher.unwatch(resource_b);
-        } else {
-            let outcome = watcher.watch(resource_b, &Arc::from(b.as_path()), ClassSet::CONTENT);
-            assert!(matches!(outcome, WatchOutcome::Kept(_)), "b kept: {outcome:?}");
-            assert!(!queued(&watcher, Duration::ZERO), "the ask a pace after it read the record");
+        match call {
+            Call::Ask => {
+                let outcome = watcher.watch(resource_b, &Arc::from(b.as_path()), ClassSet::CONTENT);
+                assert!(matches!(outcome, WatchOutcome::Kept(_)), "b kept: {outcome:?}");
+                assert!(
+                    !queued(&watcher, Duration::ZERO),
+                    "the ask a pace after it read the record"
+                );
+            }
+            Call::LetGo => watcher.unwatch(resource_b),
+            Call::Look => {
+                assert_eq!(watcher.look(&b), LookOutcome::Found(EntryKind::File), "b looked at");
+                assert!(
+                    !queued(&watcher, Duration::ZERO),
+                    "the look a pace after it read the record"
+                );
+            }
         }
-        assert!(watcher.owes(), "the call a pace after it read the record; let go: {let_go}");
+        assert!(watcher.owes(), "the call a pace after it read the record: {call:?}");
 
         let mut buf: Vec<WatcherEvent> = Vec::new();
         assert!(

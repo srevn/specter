@@ -1,14 +1,24 @@
-//! What both backends' binds share: the stat of what a descriptor is on, the look at its name once
-//! a watch is registered through it, the answers a bind gives where it places no watch, and what a
-//! watcher says of an answer: a warning at its first refusal for want of a resource, and a line where
-//! a bind finds nothing at its name.
+//! What both backends share: the look at a name a watcher is asked for, and of a bind the stat of
+//! what a descriptor is on, the look at its name once a watch is registered through it, the answers
+//! a bind gives where it places no watch, and what a watcher says of an answer: a warning at its
+//! first refusal for want of a resource, and a line where a bind finds nothing at its name.
 
-use crate::{WatchFailure, WatchFailureExt, uninterrupted};
-use specter_core::{EntryStat, FsIdentity, ResourceId, WatchOutcome};
+use crate::{ProbeFailure, ProbeFailureExt, WatchFailure, WatchFailureExt, uninterrupted};
+use specter_core::{EntryKind, EntryStat, FsIdentity, LookOutcome, ResourceId, WatchOutcome};
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
 use std::sync::Once;
+
+/// What `path` names, looked at as [`Watcher::look`](crate::Watcher::look) looks: one `lstat`, its
+/// absence drawn as any read's is ([`ProbeFailureExt::from_io`]).
+pub(crate) fn look(path: &Path) -> LookOutcome {
+    match uninterrupted(|| std::fs::symlink_metadata(path)).map_err(|e| ProbeFailure::from_io(&e)) {
+        Ok(metadata) => LookOutcome::Found(EntryKind::from(metadata.file_type())),
+        Err(None) => LookOutcome::Vanished,
+        Err(Some(failure)) => LookOutcome::Failed(failure),
+    }
+}
 
 /// What a watch is on. A bind puts one on a regular file or a directory and on nothing else, so no
 /// other kind reaches a translator or a normalizer.
@@ -134,11 +144,50 @@ pub(crate) fn named(path: &Path, id: FsIdentity) -> io::Result<Option<Metadata>>
 
 #[cfg(test)]
 mod tests {
-    use super::{WatchKind, failed, placed, unbound};
-    use specter_core::{EntryStat, WatchFailure, WatchOutcome};
+    use super::{WatchKind, failed, look, placed, unbound};
+    use crate::testkit::kernel::make_fifo;
+    use specter_core::{
+        EntryKind, EntryStat, LookOutcome, ProbeFailure, WatchFailure, WatchOutcome,
+    };
     use std::fs::{self, File};
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    /// A look finds each name's kind, a link's own and not its target's, and a FIFO's without opening
+    /// it, which no writer would let return. A name not there, one under a file and one through a
+    /// link that loops each hold nothing. A directory the daemon may search and not read lets the
+    /// look through; one it may not search refuses it.
+    #[test]
+    fn a_look_finds_a_names_kind_and_draws_a_reads_absence() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+        let dir = root.join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("file"), "x").unwrap();
+        symlink(&dir, root.join("link")).unwrap();
+        make_fifo(&root.join("fifo")).unwrap();
+        symlink(root.join("loop"), root.join("loop")).unwrap();
+
+        for (name, kind) in [
+            ("dir/file", EntryKind::File),
+            ("dir", EntryKind::Dir),
+            ("link", EntryKind::Symlink),
+            ("fifo", EntryKind::Special),
+        ] {
+            assert_eq!(look(&root.join(name)), LookOutcome::Found(kind), "{name}");
+        }
+        for name in ["missing", "dir/file/under", "loop/under"] {
+            assert_eq!(look(&root.join(name)), LookOutcome::Vanished, "{name}");
+        }
+
+        let denied = LookOutcome::Failed(ProbeFailure::Denied { errno: libc::EACCES });
+        for (mode, outcome) in [(0o311, LookOutcome::Found(EntryKind::File)), (0o000, denied)] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            let looked = look(&dir.join("file"));
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(looked, outcome, "under a directory of mode {mode:o}");
+        }
+    }
 
     /// A read of the bind's name that finds nothing there answers so, and one the name refused fails
     /// with what it met. A registration reads no name: even its `ENOENT` fails.

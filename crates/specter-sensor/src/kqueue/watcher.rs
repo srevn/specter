@@ -1,9 +1,9 @@
 //! `KqueueWatcher` — kqueue-backed `Watcher` and `FsWatcher` impl.
 //!
 //! Single-threaded: one thread owns the `KqueueWatcher` value and drives every `watch` / `unwatch`
-//! / `drain_ready` call. The kqueue fd is exposed via [`AsFd`] so a reactor can register it for
-//! edge-triggered readiness; `drain_ready` is non-blocking and drains the kqueue to empty on every
-//! call (satisfying the edge-triggered contract without caller discipline).
+//! / `look` / `drain_ready` call. The kqueue fd is exposed via [`AsFd`] so a reactor can register
+//! it for edge-triggered readiness; `drain_ready` is non-blocking and drains the kqueue to empty on
+//! every call (satisfying the edge-triggered contract without caller discipline).
 //!
 //! A slot's watch is a descriptor on one object, which kqueue follows wherever it goes: a name whose
 //! object is replaced keeps its old descriptor until the slot is bound again. So a bind looks at
@@ -22,7 +22,7 @@ use crate::held::{NoteSet, Notes, WatchedObject};
 use crate::kqueue::{ffi, normalize, translate};
 use crate::{FsWatcher, WatchCount, WatchFailure, Watcher, WatcherEvent, uninterrupted};
 use slotmap::{Key, KeyData, SecondaryMap};
-use specter_core::{ClassSet, Departure, EntryStat, FsEvent, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, LookOutcome, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -90,7 +90,7 @@ impl KqueueWatcher {
     fn bind(
         &mut self, resource: ResourceId, path: &Arc<Path>, events: ClassSet,
     ) -> Result<WatchOutcome, WatchOutcome> {
-        let found = look(path)?;
+        let (found, _) = bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path)))?;
         let kind = WatchKind::from_stat(found);
         let fflags = translate::class_set_to_fflags(events, kind);
         if let Some(KqueueEntry { file, held }) = self.by_resource.get_mut(resource)
@@ -147,11 +147,6 @@ impl KqueueEntry {
     }
 }
 
-/// What `path` holds, looked at without following or opening it.
-fn look(path: &Path) -> Result<EntryStat, WatchOutcome> {
-    bind::watchable(uninterrupted(|| std::fs::symlink_metadata(path))).map(|(stat, _)| stat)
-}
-
 /// Register `fd` on `kqueue` for `fflags`, its notes carrying `resource`.
 fn register(
     kqueue: &OwnedFd, fd: BorrowedFd<'_>, resource: ResourceId, fflags: u32,
@@ -172,6 +167,10 @@ impl Watcher for KqueueWatcher {
         // as it closes. Idempotent on stale ids.
         let removed = self.by_resource.remove(resource).is_some();
         tracing::debug!(r = %resource, removed, "kqueue unwatch");
+    }
+
+    fn look(&mut self, path: &Path) -> LookOutcome {
+        bind::look(path)
     }
 }
 

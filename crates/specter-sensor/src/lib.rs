@@ -57,12 +57,12 @@ impl WatchFailureExt for WatchFailure {
     }
 }
 
-/// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from any read a probe
-/// makes.
+/// Sensor-side extension on [`ProbeFailure`] that classifies an `io::Error` from a read: any a probe
+/// makes, and a watcher's look ([`Watcher::look`]).
 ///
-/// The dual of [`WatchFailureExt`], save that it draws absence itself: every read a probe makes
-/// resolves a name and refuses no link at it, so its errno alone says whether anything is there.
-/// `core` may not name `libc`, so the errno match lives here.
+/// The dual of [`WatchFailureExt`], save that it draws absence itself: every such read resolves a
+/// name and refuses no link at it, so its errno alone says whether anything is there. `core` may
+/// not name `libc`, so the errno match lives here.
 pub trait ProbeFailureExt: Sized {
     /// Want of a resource, or a refusal by the path; `None` where the read found nothing at its name:
     /// no entry, a component on the way that is no directory, or a link on the way that loops.

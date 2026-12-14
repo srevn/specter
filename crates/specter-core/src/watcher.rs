@@ -1,14 +1,15 @@
 //! What a watcher is asked and what it says: a slot's watch put on a name for the classes of change
-//! it hears or let go, what it found there, and what a watch says of its object.
+//! it hears or let go, a name looked at, what each found there, and what a watch says of its object.
 
 use crate::ids::ResourceId;
-use crate::snapshot::EntryStat;
+use crate::prober::ProbeFailure;
+use crate::snapshot::{EntryKind, EntryStat};
 use serde::de::{self, Error as _, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::Path;
 use std::sync::Arc;
 
-/// What the engine is lent to place and let go of kernel watches.
+/// What the engine is lent to place and let go of kernel watches, and to look at a name.
 pub trait Watcher {
     /// Put `resource`'s watch on what `path` names, registered for `events` — the slot's class union;
     /// `ClassSet::EMPTY` registers the identity floor alone — and answer what it found there.
@@ -17,6 +18,21 @@ pub trait Watcher {
     /// Let go of `resource`'s watch, where it holds one: the watch tells nothing after, whatever it
     /// had raised.
     fn unwatch(&mut self, resource: ResourceId);
+
+    /// What `path` names, looked at without following or opening it: nothing is registered.
+    #[must_use]
+    fn look(&mut self, path: &Path) -> LookOutcome;
+}
+
+/// What a watcher found at a name it looked at ([`Watcher::look`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum LookOutcome {
+    /// The name holds an entry of this kind.
+    Found(EntryKind),
+    /// Nothing is at the name, by the absence every read draws (`ProbeFailureExt::from_io`).
+    Vanished,
+    /// The path refused the lookup, or the daemon lacked a resource for it.
+    Failed(ProbeFailure),
 }
 
 /// What a watcher found when it put a slot's watch on a name ([`Watcher::watch`]).
@@ -38,7 +54,7 @@ pub enum WatchOutcome {
     Failed(WatchFailure),
 }
 
-/// What a watch's install met, as [`ProbeFailure`](crate::ProbeFailure) says what a read met.
+/// What a watch's install met, as [`ProbeFailure`] says what a read met.
 ///
 /// Absence is no failure: it answers [`WatchOutcome::Vanished`]. The engine routes every class alike;
 /// the class and its `errno` are the operator's.

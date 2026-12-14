@@ -6,9 +6,9 @@ use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven, segment_observed};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
-    FsIdentity, LeafEntry, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ResourceId,
-    ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure, WatchOutcome,
-    WatchSet, Watcher,
+    FsIdentity, LeafEntry, LookOutcome, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure,
+    WatchOutcome, WatchSet, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -280,7 +280,8 @@ pub fn watches(requests: impl IntoIterator<Item = SubAttachRequest>) -> Input {
     Input::Watches(requests.into_iter().map(Arc::new).collect())
 }
 
-/// A watcher that answers each ask from a stated disk, as a kernel answers a bind.
+/// A watcher that answers each ask from a stated disk, as a kernel answers a bind, and each look as
+/// an `lstat` does: by the kind the disk holds at the name, or nothing there.
 ///
 /// An ask takes the answer set for its path, once ([`Self::answer_next`]). Else nothing at the path
 /// is [`WatchOutcome::Vanished`], and what is there is bound with its stat, a directory's or a
@@ -406,6 +407,14 @@ impl Watcher for DiskWatcher {
 
     fn unwatch(&mut self, resource: ResourceId) {
         self.held.remove(&resource);
+    }
+
+    fn look(&mut self, path: &Path) -> LookOutcome {
+        match self.disk.find(path) {
+            None => LookOutcome::Vanished,
+            Some(Object::Dir(_)) => LookOutcome::Found(EntryKind::Dir),
+            Some(Object::Leaf(leaf)) => LookOutcome::Found(leaf.kind()),
+        }
     }
 }
 

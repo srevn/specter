@@ -223,9 +223,11 @@ impl ProofAuthority {
     }
 }
 
-/// Why a probe could not answer, in what the read said: the path refused it, or the daemon lacked a
-/// resource. Absence is no failure: a probe that finds nothing at its path answers
-/// [`ProbeOutcome::Vanished`].
+/// Why a read could not answer, in what it said: the path refused it, or the daemon lacked a
+/// resource.
+///
+/// Absence is no failure: a read that finds nothing at its path answers so, as
+/// [`ProbeOutcome::Vanished`] and [`crate::LookOutcome::Vanished`] do.
 ///
 /// `errno` is the operator's context, never a switch. The sensor classifies the errno
 /// (`ProbeFailureExt::from_io`): `core` may not name `libc`.
@@ -236,7 +238,7 @@ pub enum ProbeFailure {
     /// itself answers as one, with `EIO`.
     Denied { errno: i32 },
     /// The daemon lacked a resource (`EMFILE`, `ENFILE`, `ENOSPC`, `ENOMEM`, `EAGAIN`) at some read
-    /// the probe made: it observed nothing, and says nothing of the path.
+    /// it made: it observed nothing, and says nothing of the path.
     Pressure { errno: i32 },
 }
 

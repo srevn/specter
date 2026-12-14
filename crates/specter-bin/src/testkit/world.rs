@@ -57,10 +57,10 @@ use scenario::{Change, Exit, Placed, Target};
 use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
-    EffectOutcome, EffectScope, EffectTarget, PatternSpec, Placeholder, ProbeCorrelation,
-    ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId, ProofAuthority,
-    ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubAttachTarget,
-    SubParameters, Termination, WatchFailure, WatchOutcome, WatchSet,
+    EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
+    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
+    ProofAuthority, ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachRequest,
+    SubAttachTarget, SubParameters, Termination, WatchFailure, WatchOutcome, WatchSet,
 };
 use specter_engine::{Baseline, Engine, Input, ProbeOp, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
@@ -182,6 +182,10 @@ impl Watcher for Asks<'_> {
 
     fn unwatch(&mut self, resource: ResourceId) {
         self.watcher.unwatch(resource);
+    }
+
+    fn look(&mut self, path: &Path) -> LookOutcome {
+        self.watcher.look(path)
     }
 }
 

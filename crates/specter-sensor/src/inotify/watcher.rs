@@ -1,10 +1,10 @@
 //! `InotifyWatcher` — inotify-backed `Watcher` and `FsWatcher` impl.
 //!
 //! Single-threaded: one thread owns the [`InotifyWatcher`] value and drives every [`Watcher::watch`]
-//! / [`Watcher::unwatch`] / [`FsWatcher::drain_ready`] call. The inotify fd is exposed via [`AsFd`]
-//! so a reactor can register it for edge-triggered readiness; `drain_ready` is non-blocking and
-//! drains the inotify queue to empty on every call (satisfying the edge-triggered contract without
-//! caller discipline).
+//! / [`Watcher::unwatch`] / [`Watcher::look`] / [`FsWatcher::drain_ready`] call. The inotify fd is
+//! exposed via [`AsFd`] so a reactor can register it for edge-triggered readiness; `drain_ready` is
+//! non-blocking and drains the inotify queue to empty on every call (satisfying the edge-triggered
+//! contract without caller discipline).
 //!
 //! # Drop semantics
 //!
@@ -32,7 +32,7 @@ use crate::inotify::watches::{InotifyEntry, Watches};
 use crate::inotify::{ffi, normalize, record, translate};
 use crate::{FsWatcher, WatchCount, WatchFailure, Watcher, WatcherEvent};
 use libc::{IN_ATTRIB, IN_MOVE_SELF, IN_Q_OVERFLOW};
-use specter_core::{ClassSet, Departure, FsEvent, ResourceId, WatchOutcome};
+use specter_core::{ClassSet, Departure, FsEvent, LookOutcome, ResourceId, WatchOutcome};
 use std::convert::identity;
 use std::fs::File;
 use std::io;
@@ -253,15 +253,20 @@ impl Watcher for InotifyWatcher {
             tracing::debug!(r = %resource, wd, "inotify unwatch");
         }
     }
+
+    fn look(&mut self, path: &Path) -> LookOutcome {
+        self.read_when_due();
+        bind::look(path)
+    }
 }
 
 impl FsWatcher for InotifyWatcher {
     /// inotify queues a record a change, merging one only into an equal record just before it
     /// (`fs/notify/inotify/inotify_fsnotify.c inotify_merge`), and drops what comes past
     /// `max_queued_events`, 16384 by default: two writers that never pause fill that in a dozen
-    /// milliseconds, and read once a millisecond, never do. A watch or a let-go reads the queue
-    /// itself where a pace has passed since its last read (`InotifyWatcher::read_when_due`), so no
-    /// run of them leaves it unread for longer.
+    /// milliseconds, and read once a millisecond, never do. A watch, a let-go or a look reads the
+    /// queue itself where a pace has passed since its last read (`InotifyWatcher::read_when_due`),
+    /// so no run of them leaves it unread for longer.
     const PACE: Duration = Duration::from_millis(1);
 
     /// A slot whose watch another took is owed its departure (`Watches::place`), and the records a
