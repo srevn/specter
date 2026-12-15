@@ -89,8 +89,6 @@ fn list(socket: &Path) -> Vec<ListRowSnapshot> {
     }
 }
 
-// ---------- 1. Edit triggers reload (golden path) -------------------
-
 /// Editor-lifecycle smoke: a regular in-place edit of the live config is taken by the auto-reload:
 /// the config's watch pulses, the pulses settle, and the file's lstat differs from the one the daemon
 /// holds.
@@ -111,8 +109,6 @@ fn edit_triggers_reload() {
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
-
-// ---------- 2. SIGHUP still works with auto-reload on ---------------
 
 /// Two-pulse-source coexistence: with auto-reload enabled (default), SIGHUP retains its
 /// immediate-handle semantics.
@@ -141,8 +137,6 @@ fn sighup_still_works_with_auto_reload_on() {
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
-
-// ---------- 3. --no-config-watch suppresses auto-reload --------------
 
 /// `--no-config-watch` opt-out: a config edit does NOT trigger the auto-reload pipeline, one made
 /// while the daemon comes up among them: the daemon holds the config it read until a SIGHUP, which
@@ -180,8 +174,6 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- 4. Parse failure preserves running config ----------------
-
 /// Garbage TOML pulse logs the parse error and keeps the running config; a subsequent valid edit
 /// still reloads: the refusal holds the garbage file's lstat as the daemon's, and the next edit's
 /// lstat differs from it.
@@ -209,8 +201,6 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
-
-// ---------- 5. Concurrent SIGHUP + edit coalesces --------------------
 
 /// Two pulse sources hitting the bin in quick succession — the auto-reload's edit and a SIGHUP —
 /// must produce at least one reload (correctness) and at most two: a SIGHUP always reloads, and the
@@ -249,8 +239,6 @@ fn concurrent_sighup_and_edit_coalesces() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- 6. An edit during the start is taken by the auto-reload --
-
 /// An edit made while the daemon comes up, once it has read its config, is a note its config's watch
 /// holds: the auto-reload takes it once the daemon is up, as it takes any edit. The edit is waited
 /// on whole: a reload taken while the write is under way holds what the file held part-way, and the
@@ -271,8 +259,6 @@ fn an_edit_during_the_start_is_taken_by_the_auto_reload() {
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
-
-// ---------- 7. enabled toggle round-trips via auto-reload -----------
 
 /// Round-trip the operator-control surface: a watch is born enabled, then disabled via an edit, then
 /// re-enabled. Both transitions surface through the same reload: the disable leaves the daemon
@@ -315,8 +301,6 @@ fn enabled_toggle_round_trips_via_auto_reload() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-// ---------- 8. chmod fires an empty reload (mode path) ---------------
-
 /// `chmod` doesn't move mtime — only mode (and ctime, which we don't fingerprint). The bin's
 /// `FileMetadata` includes `mode` precisely so this case is observable. Behaviour: pulse → settle →
 /// lstat (mode differs from stored meta) → a reload of the unchanged file, which leaves each watch
@@ -349,8 +333,6 @@ fn chmod_triggers_empty_reload() {
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
-
-// ---------- 9. The log says each config taken ------------------------
 
 /// The start and a reload each say the config they took: every block, the dynamic watches the file
 /// enables, and the names it holds off.
