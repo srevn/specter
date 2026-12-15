@@ -202,13 +202,12 @@ mod tests {
         assert_eq!(absorb, Some(WireAbsorbWindow { expiry, mode: AbsorbMode::PersistUntil }));
     }
 
-    /// A name in the runtime-disabled set returns `Disabled { Runtime }`. The Sub is not in the
-    /// engine; the config may or may not also list it (this test omits the TOML entry to pin the
-    /// runtime branch in isolation).
+    /// A name `disable` holds off returns `Disabled { Runtime }`: the engine holds no watch of it,
+    /// and the file holds its block enabled, so the runtime branch is reached in isolation.
     #[test]
     fn show_runtime_disabled() {
         let engine = Engine::new();
-        let mut loader = fresh_loader(Config::from_str("").expect("empty"));
+        let mut loader = fresh_loader(config_from_watches(&[("paused", "/tmp", true)]));
         loader.disable("paused".into());
         let response = show(&engine, &fresh_state(), &loader, "paused", Instant::now());
         match response {

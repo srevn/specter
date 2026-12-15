@@ -102,17 +102,22 @@ mod tests {
     };
     use specter_config::Config;
     use specter_core::EffectOutcome;
+    use specter_engine::Input;
+    use specter_engine::testkit::Harness;
     use std::num::NonZeroU32;
     use std::str::FromStr;
 
     /// All three sources contribute rows; output is name-keyed and alphabetic.
     #[test]
     fn list_unions_engine_disabled_runtime_toml() {
-        let config =
-            config_from_watches(&[("attached_a", "/tmp/a", true), ("toml_off", "/tmp/b", false)]);
-        let harness = attached(&config);
-        let mut loader = fresh_loader(config);
+        let mut loader = fresh_loader(config_from_watches(&[
+            ("attached_a", "/tmp/a", true),
+            ("runtime_off", "/tmp/r", true),
+            ("toml_off", "/tmp/b", false),
+        ]));
         loader.disable("runtime_off".into());
+        let mut harness = Harness::new([]);
+        harness.step(Input::Watches(loader.wanted()));
 
         let response = list(harness.engine(), &fresh_state(), &loader);
 
@@ -163,13 +168,14 @@ mod tests {
     #[test]
     fn list_alphabetic_order_across_sources() {
         // Source order: TOML first (disabled), then runtime, then engine.
-        let config = config_from_watches(&[
+        let mut loader = fresh_loader(config_from_watches(&[
             ("zebra_toml", "/tmp/z", false),
+            ("middle_runtime", "/tmp/m", true),
             ("alpha_attached", "/tmp/a", true),
-        ]);
-        let harness = attached(&config);
-        let mut loader = fresh_loader(config);
+        ]));
         loader.disable("middle_runtime".into());
+        let mut harness = Harness::new([]);
+        harness.step(Input::Watches(loader.wanted()));
 
         let response = list(harness.engine(), &fresh_state(), &loader);
         let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();

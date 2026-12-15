@@ -132,7 +132,8 @@ mod tests {
     fn status_disabled_runtime_count_from_set() {
         let engine = Engine::new();
         let driver_state = fresh_state();
-        let mut loader = fresh_loader(Config::from_str("").expect("empty config parses"));
+        let mut loader =
+            fresh_loader(config_from_watches(&[("foo", "/tmp", true), ("bar", "/tmp", true)]));
         loader.disable("foo".into());
         loader.disable("bar".into());
 
