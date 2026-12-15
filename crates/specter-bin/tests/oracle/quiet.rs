@@ -1,6 +1,7 @@
 //! What a quiet window may be read as.
 
-use super::{DEFAULT, STRUCTURE, on, per_volume, per_watcher, primed, watch};
+use super::{DEFAULT, STRUCTURE, on, per_volume, primed, watch};
+use specter_bin::testkit::per_watcher;
 use specter_bin::testkit::world::{At, Op, Scenario, Watch};
 use specter_core::ClassSet;
 

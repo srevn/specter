@@ -741,3 +741,9 @@ fn at_the_epoch(mut line: Value) -> Value {
 pub fn id(number: u64) -> u64 {
     key::<SubId>(number).as_u64()
 }
+
+/// A pin where the platform's watcher decides it: kqueue's, or inotify's.
+#[must_use]
+pub fn per_watcher<T>(kqueue: T, inotify: T) -> T {
+    if cfg!(target_os = "linux") { inotify } else { kqueue }
+}

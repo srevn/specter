@@ -43,11 +43,6 @@ fn primed(scenario: Scenario) -> Scenario {
     scenario.at(1000, Op::write("w/prime.txt", 1))
 }
 
-/// A pin where the platform's watcher decides it: kqueue's, or inotify's.
-fn per_watcher<T>(kqueue: T, inotify: T) -> T {
-    if cfg!(target_os = "linux") { inotify } else { kqueue }
-}
-
 /// A pin where the volume decides it: one whose kernel raises a note for a write through a shared
 /// mapping, or FreeBSD's ZFS or tmpfs, which move the file's stamps and raise nothing.
 fn per_volume<T>(heard: T, unheard: T) -> T {

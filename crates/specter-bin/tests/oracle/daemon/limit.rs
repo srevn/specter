@@ -1,7 +1,7 @@
 //! The open-file limit.
 
 use super::{Sandbox, Watch};
-use crate::per_watcher;
+use specter_bin::testkit::per_watcher;
 use specter_bin::testkit::world::Op;
 use std::fs;
 use std::thread;

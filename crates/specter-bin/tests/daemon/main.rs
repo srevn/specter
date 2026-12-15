@@ -33,8 +33,9 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
 /// How often a wait reads what it waits on.
 const POLL: Duration = Duration::from_millis(50);
 
-/// One test's scratch directory: the config the daemon is handed, empty until a test writes one,
-/// and the log and the socket it makes.
+/// One test's scratch directory: the config the daemon is handed, empty until a test writes one, in
+/// a directory of its own, `etc`, and the log and the socket the daemon makes beside it. A test that
+/// removes, renames or fills the config's directory leaves the daemon's own files alone.
 struct Sandbox {
     _temp_dir: TempDir,
     dir: PathBuf,
@@ -47,16 +48,18 @@ impl Sandbox {
     fn new() -> Self {
         let temp_dir = TempDir::new().expect("tempdir");
         let dir = temp_dir.path().to_path_buf();
-        let config = dir.join("specter.toml");
+        let etc = dir.join("etc");
+        let config = etc.join("specter.toml");
         let log = dir.join("specter.log");
         let socket = dir.join("specter.sock");
+        fs::create_dir(&etc).expect("mkdir the config's directory");
         fs::write(&config, "").expect("write empty config");
         Self { _temp_dir: temp_dir, dir, config, log, socket }
     }
 
-    /// Full daemon log contents, for failure messages. A timeline-bearing assert that dumps the
-    /// daemon's own log at panic time turns a flaky CI line into a self-contained diagnosis —
-    /// re-running rarely reproduces what the log already recorded.
+    /// The daemon's log so far, empty before the daemon makes it. A timeline-bearing assert that
+    /// dumps it at panic time turns a flaky CI line into a self-contained diagnosis — re-running
+    /// rarely reproduces what the log already recorded.
     fn log_contents(&self) -> String {
         fs::read_to_string(&self.log).unwrap_or_default()
     }
@@ -166,26 +169,9 @@ fn wait_for_socket(socket: &Path, deadline: Duration) -> bool {
     false
 }
 
-/// Poll `log` until `predicate` matches the file's current contents, or `deadline` elapses. Returns
-/// the matching contents on success, `None` on timeout.
-fn wait_for_log<F: Fn(&str) -> bool>(
-    log: &Path, predicate: F, deadline: Duration,
-) -> Option<String> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        if let Ok(contents) = fs::read_to_string(log)
-            && predicate(&contents)
-        {
-            return Some(contents);
-        }
-        thread::sleep(POLL);
-    }
-    None
-}
-
 /// Wait for `child` to exit, polling at [`POLL`] up to [`SHUTDOWN_DEADLINE`]; past it, SIGKILL and
-/// reap it, and answer `TimedOut`, so a hang reads `child did not exit on SIGTERM` rather than
-/// blocking the test.
+/// reap it, and answer `TimedOut`, so a hang reads `child did not exit` rather than blocking the
+/// test.
 fn await_exit(child: &mut Child) -> io::Result<ExitStatus> {
     let stop = Instant::now() + SHUTDOWN_DEADLINE;
     while Instant::now() < stop {
@@ -197,7 +183,7 @@ fn await_exit(child: &mut Child) -> io::Result<ExitStatus> {
     let pid = Pid::from_raw(child.id().cast_signed());
     let _ = kill(pid, Signal::SIGKILL);
     let _ = child.wait();
-    Err(io::Error::new(io::ErrorKind::TimedOut, "child did not exit on SIGTERM"))
+    Err(io::Error::new(io::ErrorKind::TimedOut, "child did not exit"))
 }
 
 /// SIGTERM the daemon and await clean exit. Defuses the kill-on-drop guard: from here the child is
@@ -258,7 +244,7 @@ struct StatusResponseSnapshot {
 }
 
 /// Mirror of the `ReloadTrigger` words: a word no variant here spells fails the parse.
-#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum ReloadTriggerSnapshot {
     Sighup,
