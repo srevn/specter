@@ -152,6 +152,20 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
     assert_eq!(fired.effects().len(), 1, "the appearance runs: {:?}", fired.diagnostics);
 }
 
+/// At an overflow the anchor's watch is asked for again and finds nothing at its name, its departure
+/// lost to the overflow: the anchor is lost, the reseed's read cancelled unsent, and the watch looks
+/// down its path in that step, to wait for its name.
+#[test]
+fn an_anchor_gone_at_an_overflow_is_lost_and_waits_for_its_name() {
+    let mut harness = watching(["/w/"]);
+    harness.disk_mut().remove("/w");
+
+    harness.step(Input::SensorOverflow);
+
+    let waiting = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
+    assert_eq!(harness.watch("w").state(harness.now()), waiting);
+}
+
 /// The commit of a reseed's read asks again for each watch its view claims, and a watch that stood
 /// vouches for every change since it was asked but the read that claim made before asking, which
 /// its bind is compared with: a directory as read draws nothing; one an entry was made in after the
@@ -176,4 +190,22 @@ fn a_kept_watch_compares_the_view_of_the_claim_that_asked() {
     assert_eq!(harness.watch("w").label(), StateLabel::Batching, "a burst opens from rest");
     harness.advance_to_read("w");
     assert_eq!(chains(&harness, "w"), [Path::new("/w/d")], "the moved directory, read itself");
+}
+
+/// An overflow asks again, by no claim, for the watch on `d`, which a waiting watch stands on and
+/// `w`'s view lists, and the kernel keeps it: no claim there asked, so no view is compared, though
+/// an entry was made in `d` since `w` read it. The reseed reads it.
+#[test]
+fn a_kept_watch_compares_no_view_whose_claim_did_not_ask() {
+    let mut harness = watching(["/w/d/"]);
+    harness.attach(request("x", "/w/d/x/y"));
+    harness.disk_mut().create("/w/d/e");
+    let asked = harness.watcher().asks().len();
+
+    let overflowed = harness.step(Input::SensorOverflow);
+
+    assert!(harness.watcher().asks()[asked..].contains(&Path::new("/w/d")), "`d` asked again");
+    let named =
+        overflowed.diagnostics.iter().any(|line| matches!(line, Diagnostic::BoundNotAsRead { .. }));
+    assert!(!named, "{:?}", overflowed.diagnostics);
 }

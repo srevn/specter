@@ -9,7 +9,9 @@ use specter_core::{
     SubAttachRequest, WatchOutcome, WatchState,
 };
 use specter_engine::StepOutput;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request, watches,
+};
 use std::path::Path;
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
@@ -125,6 +127,26 @@ fn a_directory_placed_anew_under_a_held_watch_has_it_look_down_its_path() {
     assert_eq!(harness.watch("inner").state(harness.now()), waiting);
 }
 
+/// `a_directory_placed_anew_under_a_held_watch_has_it_look_down_its_path`, `inner`'s stand taken by
+/// a kept answer: `first`, anchored at `/p` under a mask that hears nothing, holds `/p`'s watch,
+/// and `inner`'s claim widens it to its listing, which the kernel keeps. `/p` swapped and placed
+/// anew, `inner` looks down its path all the same, to wait for `a`.
+#[test]
+fn a_stand_a_kept_answer_moved_is_put_in_doubt_when_placed_anew() {
+    let mut harness = Harness::new(["/p/a/"]);
+    harness.attach(anchor_request("first", "/p"));
+    harness.read("first");
+    harness.attach(anchor_request("inner", "/p/a"));
+    harness.read("inner");
+    harness.disk_mut().rename("/p", "/q");
+    harness.disk_mut().create("/p/");
+
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") });
+
+    let waiting = WatchState::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
+    assert_eq!(harness.watch("inner").state(harness.now()), waiting);
+}
+
 /// A held watch whose parent's departure is stale, the parent still there, finds its path whole and
 /// takes its stand anew; that ask finds nothing at the name, as a bind can where a look found it,
 /// so the watch holds its anchor on and stands on the directory above: three asks, its anchor's,
@@ -142,6 +164,26 @@ fn a_held_watch_whose_stand_taken_anew_finds_nothing_stands_above() {
     assert_eq!(harness.watcher().asks()[asked..], ["/p", "/", "/p/src"].map(Path::new));
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle, "it holds its anchor");
     assert_eq!(harness.watcher().watched("/"), Some(ClassSet::STRUCTURE), "it stands on `/`");
+}
+
+/// A held watch whose stand's watch, asked again, finds nothing looks down its path: `outer`,
+/// attached at `/p` under a wider mask than the listing the watch stands on it for, asks for `/p`'s
+/// watch, and the bind finds nothing there, as a bind can where a look found the name. The watch
+/// finds its path whole, asks for its anchor's watch again and holds on.
+#[test]
+fn a_held_watch_whose_stand_asked_again_finds_nothing_looks_down_its_path() {
+    let mut harness = Harness::new(["/p/src/"]);
+    harness.attach(anchor_request("watch", "/p/src"));
+    harness.read("watch");
+    let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
+    harness.watcher_mut().answer_next("/p", WatchOutcome::Vanished);
+
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") });
+
+    let src = Path::new("/p/src");
+    assert!(harness.watcher().looks()[looked..].contains(&src), "{:?}", harness.watcher().looks());
+    assert!(harness.watcher().asks()[asked..].contains(&src), "{:?}", harness.watcher().asks());
+    assert_eq!(harness.watch("watch").label(), StateLabel::Idle, "it holds its anchor");
 }
 
 /// A watch on `/g/p/w` whose parent refuses its watch stands on `/g`, whose listing is its one word
@@ -191,6 +233,24 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
     harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
     let read = harness.conclude("watch");
     assert!(read.effects().is_empty(), "the tree it finds runs nothing: {read:?}");
+}
+
+/// `b` waits in `/w` for `s`. `/w/s` is made with no note of it, and one set of watches attaches
+/// `a` at `/w/s` and joins a second watch to `b`, so one answer at `/w/s` holds `a`'s anchor and
+/// moves `b`'s stand off `/w`, the directory `a` stands on: the stand moves first and lets `/w` go,
+/// and `a`'s claim there asks for it again.
+#[test]
+fn an_anchor_held_as_a_stand_moves_off_its_parent() {
+    let mut harness = Harness::new(["/w/"]);
+    harness.attach(anchor_request("b", "/w/s/x/y"));
+    harness.disk_mut().create("/w/s/");
+    let asked = harness.watcher().asks().len();
+
+    let joined = ["b", "b2"].map(|name| anchor_request(name, "/w/s/x/y"));
+    harness.step(watches(joined.into_iter().chain([anchor_request("a", "/w/s")])));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/s", "/w"].map(Path::new));
+    assert_eq!(harness.watch("a").label(), StateLabel::Verifying, "its anchor held");
 }
 
 /// A watch on `/` watches no parent: its own anchor is all it asks for, at its own mask, and the

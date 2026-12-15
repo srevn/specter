@@ -7,10 +7,10 @@
 use super::{lifted, path, request, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryKind,
-    ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateLabel, UnwatchableKind,
-    WatchState, WindowAccount, WindowTrigger,
+    ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateLabel, SubAttachRequest,
+    UnwatchableKind, WatchState, WindowAccount, WindowTrigger,
 };
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, watches};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, WatchReaction};
 use std::time::Duration;
 
@@ -462,6 +462,50 @@ fn a_stand_on_a_directory_watched_for_other_classes_awaits_its_widening() {
     assert_eq!(harness.watch("deep").state(harness.now()), waiting);
 }
 
+/// A directory placed anew puts an absence in doubt, and no refusal: `/q`, swapped with no note of
+/// it, is bound anew by a watch attached there under a wider mask than the listing two watches rest
+/// on it for. The one that waits there for a name looks down its path again and finds it; the one a
+/// refusal of `/q/r` stopped is told nothing, and `/q/r` is not asked again.
+#[test]
+fn a_directory_placed_anew_sends_down_a_watch_waiting_there_and_no_refused_one() {
+    let mut harness = Harness::new(["/q/r/"]);
+    harness.watcher_mut().refuse("/q/r", PRESSURE);
+    harness.attach(request("waits", "/q/x", NO_EVENTS));
+    harness.attach(request("refused", "/q/r/s", NO_EVENTS));
+    let (waits, refused) = (harness.watch("waits"), harness.watch("refused"));
+    assert_eq!((waits.label(), refused.label()), (StateLabel::Pending, StateLabel::Parked));
+    harness.disk_mut().rename("/q", "/old");
+    for made in ["/q/", "/q/r/", "/q/x"] {
+        harness.disk_mut().create(made);
+    }
+    let asked = harness.watcher().asks().len();
+
+    let placed = harness.attach(request("outer", "/q", DEFAULT_EVENTS));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/q", "/", "/q/x"]);
+    assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(harness.watch("refused").label(), StateLabel::Parked);
+}
+
+/// A name placed anew sends down each watch anchored there that waits elsewhere: `/q/x`, made with
+/// no note of it, is bound by a second watch attached there under a Profile of its own, and the watch
+/// that waits in `/q` for it finds its anchor and holds it.
+#[test]
+fn a_name_placed_anew_sends_down_a_watch_waiting_for_it() {
+    let mut harness = Harness::new(["/q/"]);
+    harness.attach(request("waits", "/q/x", NO_EVENTS));
+    harness.disk_mut().create("/q/x");
+
+    // Its bound gives it a Profile of its own on the same anchor, under the same mask.
+    let max_settle = MAX_SETTLE + Duration::from_secs(1);
+    let second = SubAttachRequest { max_settle, ..request("second", "/q/x", NO_EVENTS) };
+    let placed = harness.attach(second);
+
+    assert_ne!(harness.watch("second").profile(), harness.watch("waits").profile());
+    assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
+    assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
+}
+
 /// An anchor whose watch another Profile's claim holds bound is held as it is found, with no ask:
 /// that watch stood before the look.
 #[test]
@@ -473,10 +517,7 @@ fn an_anchor_whose_watch_stands_is_held_with_no_ask() {
 
     // Its bound gives it a Profile of its own on the same anchor, under the same mask.
     let max_settle = MAX_SETTLE + Duration::from_secs(1);
-    let second = specter_core::SubAttachRequest {
-        max_settle,
-        ..request("second", "/src", ClassSet::CONTENT)
-    };
+    let second = SubAttachRequest { max_settle, ..request("second", "/src", ClassSet::CONTENT) };
     harness.attach(second);
 
     assert_ne!(harness.watch("second").profile(), harness.watch("first").profile());

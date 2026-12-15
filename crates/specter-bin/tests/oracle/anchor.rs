@@ -624,6 +624,32 @@ fn a_parent_swapped_as_a_watch_attaches_at_it() {
         );
 }
 
+/// `q` on `d`, at rest over `d/f`. After the drain at 1000 `d/f` is saved by rename, and `p` attaches
+/// at `d/f` in that instant, under `q`'s mask.
+#[test]
+fn a_file_saved_by_rename_as_a_watch_attaches_at_it() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::write("d/f", 1))
+        .watch(Watch::at("d").named("q"))
+        .watch(Watch::at("d/f").named("p").attached(1000))
+        .after_drain(1000, Op::write("d/f.new", 2))
+        .after_drain(1000, Op::rename("d/f.new", "d/f"))
+        .until(8000)
+        .run()
+        .pins(
+            "
+            2 q idle
+            2005 p #1 held file=2 diff c:[.]
+            2305 p idle
+            2308 q #1 held {f=2} diff c:[f] d:[f]
+            2608 q idle
+            end q: idle; view = disk; reference = disk
+            end p: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A watch on `x/build/out`, its first run's command lasting 2 s. 100 ms into the run `x/build` is
 /// renamed away, it is made again `made` ms into the run, and by 500 ms the path is whole again with
 /// a file in it, as a deploy's `mv current old; mv new current` leaves it. After the run a file is

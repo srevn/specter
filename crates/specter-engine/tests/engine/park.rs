@@ -5,8 +5,8 @@
 
 use super::{lifted, path, said};
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome, StateLabel,
-    SubAttachRequest, WatchState,
+    ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome,
+    StateLabel, SubAttachRequest, WatchState,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
@@ -46,6 +46,27 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
     let watched = harness.watcher().watched("/var/log");
     assert_eq!(watched, Some(ClassSet::STRUCTURE | ClassSet::CONTENT), "its anchor's claim back");
+}
+
+/// A parked watch whose anchor another watch's view keeps watched is sent down its path by its
+/// anchor's departure: `/var/log`, swapped for a new directory, is found in that step, said as a
+/// wait lifted.
+#[test]
+fn a_departure_of_a_parked_watchs_own_anchor_finds_what_took_its_name() {
+    let mut harness = Harness::new(["/var/log/"]);
+    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("T", "/var") });
+    harness.read("T");
+    harness.attach(request("P", "/var/log"));
+    harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    let parked = WatchState::Parked { resumes_at: Some(path("/var")) };
+    assert_eq!(harness.watch("P").state(harness.now()), parked);
+    harness.disk_mut().rename("/var/log", "/var/old");
+    harness.disk_mut().create("/var/log/");
+
+    let departed = harness.inject("/var/log", FsEvent::Gone(Departure::Renamed));
+
+    assert_eq!(lifted(&departed), Some((StateLabel::Parked, DescentWitness::Unobserved)));
+    assert_eq!(harness.watch("P").label(), StateLabel::Verifying, "its Seed reads the anchor");
 }
 
 /// An overflow sends a parked watch down its path, where it reseeds a watch at rest, and the anchor

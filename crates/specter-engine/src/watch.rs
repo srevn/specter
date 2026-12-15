@@ -697,33 +697,6 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    /// A new registration puts an absence in doubt, and no refusal: of two watches that rest on one
-    /// directory, the one that waits for a name looks down its path again, and the one a refusal
-    /// stopped is told nothing. A watch anchored at the slot with no claim there looks too: the name
-    /// may hold its anchor now. No round places a watch on a slot a watch rests on that is not sent
-    /// down by the step itself, so the cell hands the engine each answer itself.
-    #[test]
-    fn a_placed_watch_sends_down_what_rests_there_on_an_absence_or_is_anchored_there() {
-        let mut harness = Harness::new(["/q/r/"]);
-        harness.watcher_mut().refuse("/q/r", PRESSURE);
-        harness.attach(anchor_request("waits", "/q/x"));
-        harness.attach(anchor_request("refused", "/q/r/s"));
-        let (waits, refused) = (harness.watch("waits"), harness.watch("refused"));
-        assert_eq!((waits.label(), refused.label()), (StateLabel::Pending, StateLabel::Parked));
-        let (waits, now) = (waits.profile(), harness.now());
-        let mut engine = harness.into_engine();
-        let x = engine.profiles.get(waits).expect("waiting").resource();
-        let q = engine.tree.parent(x).expect("/q/x lies under /q");
-        let placed = |engine: &mut Engine, slot| {
-            let mut out = StepOutput::default();
-            engine.on_watch_outcome(slot, &[], WatchOutcome::Placed(dir(4, 0)), now, &mut out);
-            out.descents
-        };
-
-        assert_eq!(placed(&mut engine, q), BTreeSet::from([waits]), "where both rest");
-        assert_eq!(placed(&mut engine, x), BTreeSet::from([waits]), "where one is anchored");
-    }
-
     /// A Tree holding `/anchor`, which no claim holds yet.
     fn fresh() -> (Tree, ResourceId) {
         let mut tree = Tree::default();
