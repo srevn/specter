@@ -3,11 +3,9 @@
 //!
 //! The mock watcher holds the watches it installed; tests inject events for `drain_ready` to deliver
 //! synchronously. It owns a `UnixStream::pair()` readiness substrate: every `inject` /
-//! `inject_overflow` writes one byte to the write side, making the read side (the `AsFd` surface)
-//! readable; `drain_ready` reads the substrate to empty before draining the queued events. This pins
-//! the edge-triggered readiness contract `FsWatcher` requires — a reactor (`mio::Poll`, `libc::poll`,
-//! etc.) registering [`AsFd::as_fd`] observes the same drain-or-stall semantics as a real kqueue /
-//! inotify fd.
+//! `inject_overflow` writes one byte to the write side, and each byte wakes a reactor registered on
+//! the read side (the `AsFd` surface); `drain_ready` reads the substrate to empty before draining
+//! the queued events.
 //!
 //! The mocks hold no FFI, no kqueue and no platform gates — they compile on every Unix target (Linux
 //! CI, macOS dev, FreeBSD prod). Production builds opt out via the `testkit` Cargo feature.
@@ -72,11 +70,9 @@ pub struct MockFsWatcher {
     /// What a bind stats at a path, as a test serves it ([`Self::serve`]); [`UNSERVED_STAT`]
     /// elsewhere.
     stats: BTreeMap<PathBuf, EntryStat>,
-    /// Read side of the readiness substrate, set non-blocking. A reactor (`mio::Poll`, `libc::poll`)
-    /// registering [`AsFd::as_fd`] sees this fd; it becomes readable when `inject` /
-    /// `inject_overflow` has written to `write_fd` and `drain_ready` has not yet drained it.
-    /// Edge-triggered semantics require `drain_ready` to read to empty before returning — otherwise
-    /// the next inject would not trigger a fresh edge.
+    /// Read side of the readiness substrate, set non-blocking. A reactor registering [`AsFd::as_fd`]
+    /// sees this fd; it becomes readable when `inject` / `inject_overflow` has written to `write_fd`
+    /// and `drain_ready` has not yet drained it.
     read_fd: UnixStream,
     /// Write side of the readiness substrate. Bumped one byte per `inject` / `inject_overflow` to
     /// drive a readability edge on `read_fd`. Set non-blocking so a runaway test doesn't deadlock
@@ -109,7 +105,7 @@ impl MockFsWatcher {
 
     /// Queue a per-resource event for delivery on the next `drain_ready` call. The queue drains
     /// entirely on drain — caller is responsible for re-injecting between successive drains. Bumps
-    /// the readiness substrate so a reactor on [`AsFd::as_fd`] sees the fd transition to readable.
+    /// the readiness substrate, which wakes a reactor on [`AsFd::as_fd`].
     pub fn inject(&mut self, resource: ResourceId, event: FsEvent) {
         self.queued_events.push((resource, event));
         self.bump_fd();
@@ -117,7 +113,7 @@ impl MockFsWatcher {
 
     /// Overflow the queue: the next `drain_ready` call tells it once, as [`WatcherEvent::Overflow`]
     /// after any queued per-resource events, however many overflows came before it. Bumps the
-    /// readiness substrate so a reactor on [`AsFd::as_fd`] sees the fd transition to readable.
+    /// readiness substrate, which wakes a reactor on [`AsFd::as_fd`].
     pub fn inject_overflow(&mut self) {
         self.overflowed = true;
         self.bump_fd();
@@ -207,11 +203,14 @@ impl FsWatcher for MockFsWatcher {
     }
 
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
-        // 1. Drain the readiness substrate to empty. Edge-triggered reactors require this: leaving
-        //    residual bytes strands the next event behind a missing not-readable→readable edge. The
-        //    drain ends at EAGAIN under O_NONBLOCK, the substrate empty; at `Ok(0)`, socket EOF,
-        //    which cannot come while `self` owns `write_fd`; and at any other error, which the mock
-        //    swallows, the queued-events path below delivering still.
+        // 1. Drain the readiness substrate to empty, so it stays bounded and `bump_fd` finds room.
+        //    A byte left unread holds back no wake: a socket wakes its reader's reactor at each send,
+        //    whatever it holds unread (xnu `bsd/kern/uipc_socket2.c` and FreeBSD
+        //    `sys/kern/uipc_sockbuf.c` `sowakeup`, Linux `net/unix/af_unix.c` `unix_stream_sendmsg`
+        //    into `fs/eventpoll.c` `ep_poll_callback`). The drain ends at EAGAIN under O_NONBLOCK,
+        //    the substrate empty; at `Ok(0)`, socket EOF, which cannot come while `self` owns
+        //    `write_fd`; and at any other error, which the mock swallows, the queued-events path
+        //    below delivering still.
         let mut sink = [0u8; 64];
         while uninterrupted(|| (&self.read_fd).read(&mut sink)).is_ok_and(|count| count > 0) {}
         // 2. Hand over what the mock owes, then the queued events and the overflow, a record each.
