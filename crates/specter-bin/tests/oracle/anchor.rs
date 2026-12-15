@@ -1,6 +1,6 @@
 //! A watch's anchor: not there yet, unreadable, lost, replaced or made again.
 
-use super::{DEFAULT, per_file, replacing};
+use super::{DEFAULT, STRUCTURE, per_file, replacing};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 
 /// A watch waiting for `w/x/y`; `x` is made as a file at 1000.
@@ -617,6 +617,96 @@ fn a_parent_swapped_as_a_watch_attaches_at_it() {
             4002 outer idle
             end inner: pending; view unset; reference {}
             end outer: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A watch on `x/build/out`, its first run's command lasting 2 s. 100 ms into the run `x/build` is
+/// renamed away, it is made again `made` ms into the run, and by 500 ms the path is whole again with
+/// a file in it, as a deploy's `mv current old; mv new current` leaves it. After the run a file is
+/// made in the new `out` at 8000, `x/build` is renamed away at 10000, and a file is made in what
+/// moved at 12000.
+fn parent_rebuilt_during_its_run(made: u64) -> Scenario {
+    Scenario::new()
+        .with(Op::mkdir("x"))
+        .with(Op::mkdir("x/build"))
+        .with(Op::mkdir("x/build/out"))
+        .watch(Watch::at("x/build/out"))
+        .at(1000, Op::write("x/build/out/f", 1))
+        .command(1, Command::lasting(2000))
+        .at(At::fire(1, 100), Op::rename("x/build", "x/old"))
+        .at(At::fire(1, made), Op::mkdir("x/build"))
+        .at(At::fire(1, 500), Op::mkdir("x/build/out"))
+        .at(At::fire(1, 500), Op::write("x/build/out/f", 1))
+        .at(8000, Op::write("x/build/out/g", 1))
+        .at(10_000, Op::rename("x/build", "x/gone"))
+        .at(12_000, Op::write("x/gone/out/h", 1))
+        .until(15_000)
+}
+
+/// `x/build` made again with the rest of the path, 500 ms into the run.
+#[test]
+fn a_watched_paths_parent_moved_and_made_again_during_its_run() {
+    parent_rebuilt_during_its_run(500).run().pins(
+        "
+        2 idle
+        2004 #1 held {f=1} diff c:[f]
+        4004 idle
+        end: idle; view {f=1}; reference {f=1}
+        ",
+    );
+}
+
+/// `x/build` made again at once, and `out` in it 400 ms later.
+#[test]
+fn a_watched_paths_parent_swapped_during_its_run_for_one_without_it() {
+    parent_rebuilt_during_its_run(100).run().pins(
+        "
+        2 idle
+        2004 #1 held {f=1} diff c:[f]
+        4004 idle
+        end: idle; view {f=1}; reference {f=1}
+        ",
+    );
+}
+
+/// `outer` on `x/build/out`, its mask its listing alone, and `inner` on `x/build/out/logs`, which
+/// stands on `outer`'s anchor. `x/build` is renamed away at 1000, which raises nothing on `out` or
+/// `logs`; a file is made in the moved `logs` at 2000; the path is made again at 4000, and a file
+/// in the new `logs` at 6000.
+#[test]
+fn a_watched_paths_parent_renamed_away_above_a_watch_inside_it() {
+    Scenario::new()
+        .with(Op::mkdir("x"))
+        .with(Op::mkdir("x/build"))
+        .with(Op::mkdir("x/build/out"))
+        .with(Op::mkdir("x/build/out/logs"))
+        .watch(Watch::at("x/build/out").named("outer").events(STRUCTURE))
+        .watch(Watch::at("x/build/out/logs").named("inner"))
+        .at(1000, Op::rename("x/build", "x/old"))
+        .at(2000, Op::write("x/old/out/logs/f", 1))
+        .at(4000, Op::mkdir("x/build"))
+        .at(4000, Op::mkdir("x/build/out"))
+        .at(4000, Op::mkdir("x/build/out/logs"))
+        .at(6000, Op::write("x/build/out/logs/g", 1))
+        .until(10_000)
+        .run()
+        .pins(
+            "
+            2 inner idle
+            2 outer idle
+            2002 inner pending
+            2044 outer pending
+            5002 inner #1 held {} diff ∅
+            5302 inner idle
+            5305 outer #1 held {logs/{}} diff c:[logs] d:[logs]
+            5607 outer idle
+            7004 inner #2 held {g=1} diff c:[g]
+            7304 inner idle
+            7307 outer #2 held {logs/{g=1}} diff c:[logs/g]
+            7609 outer idle
+            end outer: idle; view = disk; reference = disk
+            end inner: idle; view = disk; reference = disk
             ",
         );
 }
