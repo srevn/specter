@@ -456,7 +456,7 @@ fn a_watched_paths_parent_renamed_away() {
         .pins(
             "
             2 idle
-            2002 pending
+            1000 pending
             5002 #1 held {} diff ∅
             5302 idle
             7004 #2 held {g=1} diff c:[g]
@@ -486,10 +486,11 @@ fn a_parent_swapped_as_a_second_watch_attaches_under_it() {
         .pins(
             "
             2 one idle
+            1001 one pending
             1002 two idle
             4004 two #1 held {f=1} diff c:[f]
             4304 two idle
-            end one: idle; view {}; reference {}
+            end one: pending; view unset; reference {}
             end two: idle; view = disk; reference = disk
             ",
         );
@@ -513,11 +514,8 @@ fn a_watched_paths_parent_moved_and_a_link_left_at_its_name() {
         .pins(
             "
             2 idle
-            3004 #1 held {f=1} diff c:[f]
-            3304 idle
-            5004 #2 held {f=1 g=1} diff c:[g]
-            5304 idle
-            end: idle; view = disk; reference = disk
+            1000 pending
+            end: pending; disk {f=1 g=1}; view unset; reference {}
             ",
         );
 }
@@ -541,7 +539,9 @@ fn a_watched_paths_parent_swapped_for_one_holding_its_name() {
         .pins(
             "
             2 idle
-            end: idle; disk {y=1}; view {x=1}; reference {x=1}
+            2004 #1 held {y=1} diff c:[y] d:[x]
+            2304 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -562,8 +562,9 @@ fn a_file_anchors_parent_swapped_before_its_first_read_is_answered() {
         .run()
         .pins(
             "
-            2 idle
-            end: idle; disk file=2; view file=1; reference file=1
+            1006 #1 held file=2 diff c:[.]
+            1306 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -588,7 +589,10 @@ fn an_unwatchable_parent_of_a_watched_path_renamed_away() {
         .pins(
             "
             2 idle
-            end: idle; disk {}; view ~ disk; reference ~ disk
+            1000 pending
+            3002 #1 held {} diff ∅
+            3302 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
@@ -612,9 +616,8 @@ fn a_parent_swapped_as_a_watch_attaches_at_it() {
         .pins(
             "
             2 inner idle
+            1000 inner pending
             1002 outer idle
-            3002 inner pending
-            4002 outer idle
             end inner: pending; view unset; reference {}
             end outer: idle; view = disk; reference = disk
             ",
@@ -651,8 +654,11 @@ fn a_watched_paths_parent_moved_and_made_again_during_its_run() {
         "
         2 idle
         2004 #1 held {f=1} diff c:[f]
-        4004 idle
-        end: idle; view {f=1}; reference {f=1}
+        4006 idle
+        9004 #2 held {f=1 g=1} diff c:[g]
+        9304 idle
+        10000 pending
+        end: pending; view unset; reference {f=1 g=1}
         ",
     );
 }
@@ -664,8 +670,11 @@ fn a_watched_paths_parent_swapped_during_its_run_for_one_without_it() {
         "
         2 idle
         2004 #1 held {f=1} diff c:[f]
-        4004 idle
-        end: idle; view {f=1}; reference {f=1}
+        4006 idle
+        9004 #2 held {f=1 g=1} diff c:[g]
+        9304 idle
+        10000 pending
+        end: pending; view unset; reference {f=1 g=1}
         ",
     );
 }
@@ -695,8 +704,8 @@ fn a_watched_paths_parent_renamed_away_above_a_watch_inside_it() {
             "
             2 inner idle
             2 outer idle
-            2002 inner pending
-            2044 outer pending
+            1000 outer pending
+            1000 inner pending
             5002 inner #1 held {} diff ∅
             5302 inner idle
             5305 outer #1 held {logs/{}} diff c:[logs] d:[logs]

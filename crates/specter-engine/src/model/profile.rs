@@ -618,11 +618,11 @@ pub(crate) struct Profile {
     /// fresh query over the live tree ([`Self::holds_ancestors`]), not cached here.
     state: ProfileState,
     /// The directory of its path its one claim above its anchor stands on
-    /// ([`crate::model::ContribKey::Prefix`]): where it waits, or, while it holds its anchor, where
-    /// it last came to stand. `None` where its anchor is `/`, and where no directory it would stand
-    /// on has bound. Written with its claim's edge on the Tree, by [`Self::replace_prefix`] and
-    /// [`Self::leave_prefix`]; a claim under its key on any other slot awaits an answer, inside a
-    /// step's round alone.
+    /// ([`crate::model::ContribKey::Prefix`]): where it waits, or, while it holds its anchor, the
+    /// nearest directory above it that bound, by an answer, when it last came to stand. `None` where
+    /// its anchor is `/`, and where no directory it would stand on has bound. Written with its
+    /// claim's edge on the Tree, by [`Self::replace_prefix`] and [`Self::leave_prefix`]; a claim
+    /// under its key on any other slot awaits an answer, inside a step's round alone.
     prefix: Option<ResourceId>,
     /// Operator `absorb` window, or `None` when no fold is armed. The per-Profile *intent* that
     /// drives each burst's per-burst fold latch: a burst consults it once at birth

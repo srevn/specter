@@ -336,9 +336,10 @@ it `show` says what the watch waits for.
   after a run — `show` says what it left, read at the next change: `3
   paths left unread`, the first named, or `the whole tree left unread`.
 - **`pending`** — its path is not there yet: since its attach, since the
-  path was deleted, or while a symlink or a special file holds the name,
-  which `show` names (`a symlink holds the name`). A file or a directory
-  taking the name ends it, and the watch reads it
+  path was deleted or moved away, or while a symlink or a special file
+  holds a name on it, which `show` names at the path's last name (`a
+  symlink holds the name`). A file or a directory taking the name ends
+  it, and the watch reads it
   ([configuration.md](configuration.md#when-a-watch-runs)). `show` says
   `waiting for <name> under <directory>`.
 - **`parked`** — a refusal stopped the watch for now: its path's read was

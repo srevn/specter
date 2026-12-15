@@ -1,6 +1,6 @@
 //! `StepOutput` — the engine's per-step buffer.
 //!
-//! Five streams ride one value; shapes and seal mechanisms differ because the consumers and roles
+//! Six streams ride one value; shapes and seal mechanisms differ because the consumers and roles
 //! differ:
 //!
 //! - **`asks`** — the crate's `BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>`, the round's level:
@@ -8,9 +8,10 @@
 //!   intrinsic to the [`ResourceId`] key, and a slot is owed once however many edges owe it. The
 //!   round takes the least slot until none is left ([`crate::Engine::answer_watches`]), so no output
 //!   [`crate::Engine::step`] hands on holds one.
-//! - **`descents`** — the crate's `BTreeSet<ProfileId>`, the round's too: the watches that look down
-//!   their paths once no ask is left, a watch once however many handlers send it. The round takes
-//!   them whole, a batch, so no output [`crate::Engine::step`] hands on holds one either.
+//! - **`descents`** and **`doubts`** — the crate's `BTreeSet<ProfileId>`s, the round's too: the
+//!   watches that look down their paths once no ask is left, a watch once a set however many handlers
+//!   send it — to find its anchor, or to say whether it still holds it. The round takes both whole,
+//!   a batch, so no output [`crate::Engine::step`] hands on holds one either.
 //! - **`probe_ops`** — private `BTreeMap<ProfileId, ProbeOp>`. Order is intrinsic to the
 //!   [`ProfileId`] key; sealed structurally — a per-owner last-writer-wins upsert
 //!   ([`StepOutput::push_probe_op`]) makes "at most one op per owner, in owner order" unrepresentable
@@ -47,6 +48,9 @@ pub struct StepOutput {
     pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>,
     /// The watches without their anchor that look down their paths once no ask is left.
     pub(crate) descents: BTreeSet<ProfileId>,
+    /// The watches that hold their anchor, news of the directory each stands on having put that hold
+    /// in doubt, that look down their paths once no ask is left.
+    pub(crate) doubts: BTreeSet<ProfileId>,
     probe_ops: BTreeMap<ProfileId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
@@ -91,9 +95,9 @@ impl StepOutput {
         (self.probe_ops, self.effects, self.diagnostics)
     }
 
-    /// Seal the order-determined stream: `effects` by [`Effect::sort_key`]. `asks`, `descents` and
-    /// `probe_ops` are key-ordered by construction (no reseal); `diagnostics` follow insertion order
-    /// (not part of the contract).
+    /// Seal the order-determined stream: `effects` by [`Effect::sort_key`]. `asks`, `descents`,
+    /// `doubts` and `probe_ops` are key-ordered by construction (no reseal); `diagnostics` follow
+    /// insertion order (not part of the contract).
     pub(crate) fn sort_for_emission(&mut self) {
         self.effects.sort_by_key(Effect::sort_key);
     }

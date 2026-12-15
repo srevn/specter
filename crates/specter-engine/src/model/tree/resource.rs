@@ -31,8 +31,9 @@ pub(crate) enum ContribKey {
     Anchor(ProfileId),
     /// A directory of the Profile's path above its anchor: the one it stands on
     /// ([`crate::model::Profile::prefix`]), where it waits for the path below or hears its anchor's
-    /// name come and go, or one it would stand on, awaiting the answer that says so — inside a step's
-    /// round alone. Mask is `STRUCTURE`.
+    /// name come and go, and whose own going, or a watch placed anew there, puts a held anchor in
+    /// doubt; or one it would stand on, awaiting the answer that says so — inside a step's round
+    /// alone. Mask is `STRUCTURE`.
     Prefix(ProfileId),
     /// Profile's view lists the entry at this Resource, below its anchor, and the commit that showed
     /// it asked for its watch. Mask is `Profile.events`, or no class for a mount point, which is

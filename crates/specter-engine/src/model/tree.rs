@@ -32,8 +32,9 @@ const FS_ROOT_SEGMENT: &str = "/";
 /// Why a claimed slot's watch is not taken to be on the object under its name.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum UnboundReason {
-    /// The watched object left its name — a departure note, an ask that found nothing there — or an
-    /// overflow lost word of it ([`Tree::reask`]): the commit that still shows the entry asks again.
+    /// The watched object left its name — a departure note, an ask that found nothing there, a look
+    /// that found a held anchor's path stopped short of it — or word of it is in doubt
+    /// ([`Tree::reask`]): the commit that still shows the entry asks again.
     Departed,
     /// The sensor could not put the watch on the name's object.
     Refused,
@@ -176,11 +177,12 @@ impl Tree {
         }
     }
 
-    /// An overflow lost what `id`'s watch said, its object's departure maybe among it. Returns
-    /// whether the sensor is owed a word of the slot again, by no claim: where a claim on the bound
-    /// slot reads its entry after its watch, no read asks for that watch again. A bound slot whose
-    /// claims all read first is unbound instead, and the commit that still shows its entry asks
-    /// again, after its read. A stale or unbound `id` owes nothing.
+    /// What `id`'s watch said is in doubt, its object's departure maybe among it: an overflow lost
+    /// some of it, or news above a held anchor put in doubt that the watch is on the object its name
+    /// holds. Returns whether the sensor is owed a word of the slot again, by no claim: where a claim
+    /// on the bound slot reads its entry after its watch, no read asks for that watch again. A bound
+    /// slot whose claims all read first is unbound instead, and the commit that still shows its entry
+    /// asks again, after its read. A stale or unbound `id` owes nothing.
     #[must_use]
     pub(crate) fn reask(&mut self, id: ResourceId) -> bool {
         let Some(resource) = self

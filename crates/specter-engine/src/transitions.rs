@@ -32,8 +32,9 @@ impl Engine {
     ///    `Unwatch` and the Sensor's drain).
     /// 2. The slot's carriers ([`Self::classify_event_carriers`]): a departure is the slot's object
     ///    leaving its name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]).
-    ///    A watch's claim above its anchor registers STRUCTURE-only, so carrier dispatch is
-    ///    unfiltered.
+    ///    Carrier dispatch is unfiltered: a watch's claim above its anchor registers STRUCTURE alone,
+    ///    so a note of another class reaches it only at a slot a wider claim shares, and has it look
+    ///    as a listing's does.
     /// 3. Per covering Profile:
     ///    - A departure at the anchor is the anchor's, whatever its mask ([`Self::depart_anchor`])
     ///      — uniform across static, mixed, and minted Profiles.
@@ -72,7 +73,7 @@ impl Engine {
         let carriers = self.classify_event_carriers(id);
         let classes = match event {
             FsEvent::Changed(classes) => {
-                self.reobserve(&carriers, out);
+                self.reobserve(id, &carriers, out);
                 classes
             }
             FsEvent::Gone(_) => {
@@ -89,12 +90,12 @@ impl Engine {
             id,
             &mut self.coverage_scratch,
         );
-        if covering.is_empty() && out.descents.is_empty() {
-            // No consumer: no Profile covers the slot, and the note sent no watch down its path — a
-            // claim that does nothing with a note is no consumer of it, as a held watch's on its
-            // directory is of an entry made beside its anchor. Distinct from
-            // `EventOnUnwatchedResource` (the `watch_demand == 0` race earlier) so log levels can
-            // diverge.
+        if covering.is_empty() && out.descents.is_empty() && out.doubts.is_empty() {
+            // No consumer: no Profile covers the slot, and the note sent no watch down its path, to
+            // find its anchor or to say whether it still holds it — a claim that does nothing with
+            // a note is no consumer of it, as a held watch's on its anchor's directory is of an entry
+            // made beside its anchor. Distinct from `EventOnUnwatchedResource` (the `watch_demand ==
+            // 0` race earlier) so log levels can diverge.
             out.diagnostics.push(Diagnostic::EventNoConsumer { resource: id });
             return;
         }
@@ -698,9 +699,9 @@ impl Engine {
     /// ([`Profile::discard_anchor`]). The baseline stands, for the anchor's return to be measured
     /// against, and so does its claim above its anchor: the watch stands where it stood.
     ///
-    /// Returns the anchor's slot where a Profile is left to find it again: not where it held none
-    /// to discard — a second loss said of one anchor in a step changes nothing — nor where the
-    /// burst's end honoured a deferred reap ([`BurstFinish::Reap`]), which took the Profile.
+    /// Returns whether a Profile is left to find its anchor again: not where it held none to discard
+    /// — a second loss said of one anchor in a step changes nothing — nor where the burst's end
+    /// honoured a deferred reap ([`BurstFinish::Reap`]), which took the Profile.
     ///
     /// The claims go before the burst ends, so a reap that end runs finds nothing of the anchor to
     /// let go. A walk's answer reaches this with its slot disarmed already, so the cancel sends
@@ -708,27 +709,33 @@ impl Engine {
     #[must_use]
     fn discard_anchor(
         &mut self, id: ProfileId, witness: DescentWitness, out: &mut StepOutput,
-    ) -> Option<ResourceId> {
-        let anchor = self
+    ) -> bool {
+        let Some(anchor) = self
             .profiles
             .get(id)
             .filter(|profile| profile.state().holds_anchor())
-            .map(Profile::resource)?;
+            .map(Profile::resource)
+        else {
+            return false;
+        };
         self.cancel_owner_probe(id, out);
         release_view(id, &mut self.tree, &mut self.profiles, out);
         release_watch(&mut self.tree, anchor, ContribKey::Anchor(id), out);
         self.finish_burst_to_idle(id, out);
-        self.profiles.get_mut(id)?.discard_anchor(witness);
-        Some(anchor)
+        let Some(profile) = self.profiles.get_mut(id) else {
+            return false;
+        };
+        profile.discard_anchor(witness);
+        true
     }
 
-    /// `profile`'s anchor left its name — an event said so, or a bind found another object there,
-    /// or none — as what the Profile is doing takes it. While its run is awaited it is the run's:
-    /// the command may have made it, so the run absorbs the whole subtree
-    /// ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the anchor's path, a
-    /// replaced anchor as any change the run made, whose commit asks for its watch again, and a gone
-    /// one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the loss
-    /// ([`Self::lose_anchor`]).
+    /// `profile`'s anchor left its name — an event said so, a bind found another object there, or
+    /// none, or a look found its path no longer reaches it — as what the Profile is doing takes it.
+    /// While its run is awaited it is the run's: the command may have made it, so the run absorbs
+    /// the whole subtree ([`Self::owe_whole_subtree`]), and the rebase sent at its end reads the
+    /// anchor's path, a replaced anchor as any change the run made, whose commit asks for its watch
+    /// again, and a gone one as the loss ([`Self::dispatch_rebase_vanished`]). Otherwise it is the
+    /// loss ([`Self::lose_anchor`]).
     pub(crate) fn depart_anchor(
         &mut self, profile: ProfileId, out: &mut StepOutput,
     ) -> DriveOutcome {
@@ -752,30 +759,33 @@ impl Engine {
     /// this step's round ([`Self::descend`]).
     ///
     /// "Anchor lost" and "anchor not there yet" are one state: a slot's identity is `(parent,
-    /// segment)` and survives delete-and-recreate. The watch stands on its anchor's directory
-    /// already, so a name not there is believed on its first look, and a replacement on the disk is
+    /// segment)` and survives delete-and-recreate. Where the watch stands on its anchor's directory
+    /// already, a name not there is believed on its first look, and a replacement on the disk is
     /// found by it: a file saved by rename never reads `pending`, and no later save's first note
     /// can meet a watch with no anchor. What the anchor returns with is measured against the baseline
     /// the loss left, or, where it was never read, against absence ([`Profile::note_appeared`]).
     fn lose_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        if self.discard_anchor(profile, DescentWitness::Appeared, out).is_some() {
+        if self.discard_anchor(profile, DescentWitness::Appeared, out) {
             out.descents.insert(profile);
         }
     }
 
-    /// `profile`'s anchor refused it — its watch, by the slot's answer ([`Self::refuse`]), or its
-    /// read, by a walk denied at it: the discard ([`Self::discard_anchor`]), nothing seen of its
-    /// path, of which a refusal says nothing, and the watch is stopped at its anchor as one refused
-    /// the directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
-    /// directory above, whose next change has it look again. It does not look now: the name holds
-    /// what the watch just held, and a look would find it and be refused again, its watch inside
-    /// this step and its read a walk's round trip on.
+    /// `profile`'s anchor refused it — its watch, by the slot's answer ([`Self::refuse`]), its read,
+    /// by a walk denied at it, or the look down its path, by a lookup denied on the way
+    /// ([`Self::descend`]): the discard ([`Self::discard_anchor`]), nothing seen of its path, of
+    /// which a refusal says nothing, and the watch is stopped at `refusal`, as one refused the
+    /// directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
+    /// directory above the slot it was met at, whose next change has it look again. It does not look
+    /// now: a look would meet the refusal again, the anchor's watch inside this step, its read a
+    /// walk's round trip on, and a lookup at once.
     ///
     /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
     /// so nothing it rests on says the denial is the same.
-    pub(crate) fn refuse_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        if let Some(anchor) = self.discard_anchor(profile, DescentWitness::Unobserved, out) {
-            self.stop(profile, DescentFinding::Refused(anchor), out);
+    pub(crate) fn refuse_anchor(
+        &mut self, profile: ProfileId, refusal: DescentFinding, out: &mut StepOutput,
+    ) {
+        if self.discard_anchor(profile, DescentWitness::Unobserved, out) {
+            self.stop(profile, refusal, out);
         }
     }
 
@@ -934,7 +944,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
-                self.refuse_anchor(profile, out);
+                self.refuse_anchor(profile, DescentFinding::Refused(anchor), out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
@@ -1032,7 +1042,7 @@ impl Engine {
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });
-                self.refuse_anchor(profile, out);
+                self.refuse_anchor(profile, DescentFinding::Refused(anchor), out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
                 out.diagnostics.push(Diagnostic::ProbeFailed { profile, failure });

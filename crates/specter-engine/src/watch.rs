@@ -1,24 +1,30 @@
 //! A slot's watch: the claims that ask for it, the answer each ask brings, and what its news tells
-//! the watches waiting at the slot.
+//! the watches that stand or wait there.
 //!
-//! A claim's arrival or release, and an overflow, owe the sensor a word of the slot where the Tree's
-//! edge says so ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]), and a departure or a refusal
-//! unbinds the slot ([`Tree::depart`], [`Tree::refuse`]). A step's asks are the slots it owes a word
-//! on, each beside the claims that asked: the step's round puts each to the watcher the engine is
-//! lent once, as the Tree holds the slot at its turn, and handles its answer where it is put; where
-//! no ask is left, the watches without their anchor look down their paths, a batch at a time
-//! ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a failure; a
-//! failure routes one way, whatever the install met; and a watch that binds answers with the stat
-//! taken once its registration stood, which the engine compares with the views the registration
-//! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
-//! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
-//! has just asked, and — where the registration is new — every view on the slot, and every read in
-//! flight there, which may have read the object the registration left.
+//! A claim's arrival or release, an overflow, and a hold in doubt found whole owe the sensor a word
+//! of the slot where the Tree's edge says so ([`Tree::claim`], [`Tree::release`], [`Tree::reask`]),
+//! and a departure or a refusal unbinds the slot ([`Tree::depart`], [`Tree::refuse`]). A step's asks
+//! are the slots it owes a word on, each beside the claims that asked: the step's round puts each
+//! to the watcher the engine is lent once, as the Tree holds the slot at its turn, and handles its
+//! answer where it is put; where no ask is left, the watches the step sent down their paths look, a
+//! batch at a time ([`Engine::answer_watches`]). Nothing at the name is the slot's departure, not a
+//! failure; a failure routes one way, whatever the install met; and a watch that binds answers with
+//! the stat taken once its registration stood, which the engine compares with the views the
+//! registration cannot vouch for. A watch that stood vouches for every change after it was
+//! registered, so what it cannot vouch for is a read taken before: the view of a claim that read
+//! its entry first and has just asked, and — where the registration is new — every view on the slot,
+//! and every read in flight there, which may have read the object the registration left.
 //!
 //! A claim a watch without its anchor makes stands by its answer: the one above its anchor, and the
 //! anchor's own ([`Engine::stand`], [`Engine::claim_anchor`]). Between its claim and that answer it
 //! awaits, inside one round: a `Prefix` claim on a slot that is not its holder's prefix, an `Anchor`
 //! claim whose holder holds no anchor.
+//!
+//! A watch that holds its anchor stands by whichever claim bound the directory it stands on, on an
+//! object that name may no longer hold, and a note there says one object left one name. So news of
+//! that directory puts the hold in doubt — it left its name, a watch was placed anew there, or, above
+//! its anchor's directory, its listing moved — and the watch looks down its path to say whether it
+//! still holds its anchor ([`Engine::descend`]).
 
 use crate::Engine;
 use crate::model::{ContribKey, DescentFinding, EntryNote, Tree, TreeSnapshot};
@@ -60,8 +66,9 @@ pub(crate) fn release_watch(
     }
 }
 
-/// An overflow lost what `resource`'s watch said, and the sensor is owed a word of the slot again,
-/// by no claim, where [`Tree::reask`] says so.
+/// What `resource`'s watch said is in doubt — an overflow lost some of it, or news of the directory
+/// a watch that holds its anchor there stands on put the hold in doubt — and the sensor is owed a
+/// word of the slot again, by no claim, where [`Tree::reask`] says so.
 pub(crate) fn reask_watch(tree: &mut Tree, resource: ResourceId, out: &mut StepOutput) {
     if tree.reask(resource) {
         out.asks.entry(resource).or_default();
@@ -189,15 +196,20 @@ impl Engine {
         carriers
     }
 
-    /// The object at `resource` left its name — a note said so, or an ask found nothing there — and
-    /// `carriers` are the slot's: the slot is unbound ([`Tree::depart`]), and each claim a waiting
-    /// watch holds there goes. An anchor's, which awaited the answer, and a prefix's, with the prefix
-    /// where the watch stood there: each such watch that holds no anchor has seen its path
-    /// incomplete, and looks down it again. So does each watch anchored there with no claim: the
-    /// name may hold its anchor now.
+    /// The object at `resource` left its name — a note said so, an ask found nothing there, or a
+    /// look found a held anchor's path stopped short of it ([`Self::descend`]) — and `carriers` are
+    /// the slot's: the slot is unbound ([`Tree::depart`]), and each claim a watch holds there for
+    /// its path goes. An anchor's, which awaited the answer, and a prefix's, with the prefix where
+    /// the watch stood there: each such watch that holds no anchor has seen its path incomplete,
+    /// and looks down it again. So does each watch anchored there with no claim: the name may hold
+    /// its anchor now.
     ///
-    /// A watch that holds its anchor loses its stand there and no more: it stands on nothing above
-    /// its anchor until it next finds it.
+    /// A watch that holds its anchor and stood there looks down its path to say whether it still
+    /// does ([`Self::descend`]): the departure says one object left one name, and nothing of what
+    /// the names below it hold now. One whose claim there awaited the answer is stopped there, and
+    /// stands on the directory above ([`Self::stop`]): its path was found whole in this step before
+    /// the claim was made, and, put in doubt, it would look again at a name its look and its bind
+    /// disagree on, without end.
     pub(crate) fn depart(
         &mut self, resource: ResourceId, carriers: &EventCarriers, out: &mut StepOutput,
     ) {
@@ -216,24 +228,39 @@ impl Engine {
             let Some(profile) = self.profiles.get_mut(id) else {
                 continue;
             };
-            profile.leave_prefix(resource);
+            let stood = profile.leave_prefix(resource);
             if !profile.state().holds_anchor() {
                 profile.note_incomplete();
                 out.descents.insert(id);
+            } else if stood {
+                out.doubts.insert(id);
+            } else {
+                self.stop(id, DescentFinding::Absent(resource), out);
             }
         }
         out.descents.extend(&carriers.anchored);
     }
 
     /// A slot's watch said something of its object other than its departure — its listing moved, or
-    /// what an anchor's name holds did — and `carriers` are the slot's: each watch that stands there
-    /// without its anchor, and each anchored there without it, looks down its path again. A watch
-    /// that holds its anchor does nothing with the listing of the directory it stands on.
-    pub(crate) fn reobserve(&self, carriers: &EventCarriers, out: &mut StepOutput) {
+    /// what an anchor's name holds did — and `carriers` are `resource`'s: each watch that stands
+    /// there without its anchor, and each anchored there without it, looks down its path again.
+    ///
+    /// A watch that holds its anchor and stands there above its anchor's directory looks down its
+    /// path to say whether it still does ([`Self::descend`]): the listing is its one word of the
+    /// directories between. One that stands on its anchor's directory does nothing with the listing:
+    /// its anchor's own watch says the anchor's going.
+    pub(crate) fn reobserve(
+        &self, resource: ResourceId, carriers: &EventCarriers, out: &mut StepOutput,
+    ) {
         out.descents.extend(&carriers.anchors);
-        for &profile in &carriers.prefixes {
-            if self.profiles.get(profile).is_some_and(|p| !p.state().holds_anchor()) {
-                out.descents.insert(profile);
+        for &id in &carriers.prefixes {
+            let Some(profile) = self.profiles.get(id) else {
+                continue;
+            };
+            if !profile.state().holds_anchor() {
+                out.descents.insert(id);
+            } else if self.tree.parent(profile.resource()) != Some(resource) {
+                out.doubts.insert(id);
             }
         }
         out.descents.extend(&carriers.anchored);
@@ -241,22 +268,26 @@ impl Engine {
 
     /// Put each slot `out` owes the sensor a word on to `watcher`, and handle its answer at `now`
     /// into `out`; then, where none is owed, have the watches `out` sends down their paths look, a
-    /// batch ([`Self::descend`]); until neither is left. The least slot owed is always next, one an
-    /// answer has just owed among them, and is put once however many edges owed it, as the Tree holds
-    /// it then: its watch asked for its union where a claim holds it, let go where none does. A batch
-    /// runs only where no ask is left, so every look follows every bind asked before it, and no claim
+    /// batch ([`Self::descend`]): those that look for their anchor, and those that say whether they
+    /// still hold it; until neither is left. The least slot owed is always next, one an answer has
+    /// just owed among them, and is put once however many edges owed it, as the Tree holds it then:
+    /// its watch asked for its union where a claim holds it, let go where none does. A batch runs
+    /// only where no ask is left, so every look follows every bind asked before it, and no claim
     /// awaits an answer as a batch starts.
     ///
     /// It ends. Between two batches the asks drain: an answer owes a word only by letting a claim
     /// go, which removes one of the claims that exist, or by a climb, a directory toward `/`. And
     /// over a disk that stands still a watch takes one descent, one more after the bind of the
     /// directory it comes to wait in, and one more for each directory a climb binds above a refusal;
-    /// a further one needs the disk to move between a look and the bind after it. No answer commits
-    /// a view or fires. The loop asserts, in debug builds, a bound a spin reaches: the slots owed
-    /// as the round starts, whatever the step reaped, and two asks of every slot for every Profile,
-    /// between two batches; and as many batches. A writer that moves a watched path under its looks
-    /// that many times inside one step reaches it too. So does a name whose look finds a directory
-    /// or a file where its bind finds nothing, for good: there a release build's round does not end.
+    /// a further one needs the disk to move between a look and the bind after it. A hold is put in
+    /// doubt inside a round by a claim its watch stood on going, once a claim, or by a watch placed
+    /// anew on the directory it stands on, once a slot on a disk that stands still, and its look
+    /// then owes two asks at most, its anchor's and its stand's. No answer commits a view or fires.
+    /// The loop asserts, in debug builds, a bound a spin reaches: the slots owed as the round starts,
+    /// whatever the step reaped, and two asks of every slot for every Profile, between two batches;
+    /// and as many batches. A writer that moves a watched path under its looks that many times inside
+    /// one step reaches it too. So does a name whose look finds a directory or a file where its bind
+    /// finds nothing, for good: there a release build's round does not end.
     pub(crate) fn answer_watches(
         &mut self, watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
     ) {
@@ -273,14 +304,15 @@ impl Engine {
                     }
                     None => watcher.unwatch(id),
                 }
-            } else if out.descents.is_empty() {
+            } else if out.descents.is_empty() && out.doubts.is_empty() {
                 break;
             } else {
                 batches += 1;
                 debug_assert!(batches <= bound, "the descents keep looking: {batches} batches");
                 asked = 0;
-                let batch = std::mem::take(&mut out.descents);
-                self.descend(batch, watcher, now, out);
+                let descents = std::mem::take(&mut out.descents);
+                let doubts = std::mem::take(&mut out.doubts);
+                self.descend(descents, doubts, watcher, now, out);
             }
         }
         out.sort_for_emission();
@@ -323,10 +355,11 @@ impl Engine {
             }
             // A new registration vouches for no look and no read before it: beside the claims that
             // awaited it, told as a kept watch tells them, each watch that rests there on an absence
-            // looks again, as each anchored there with no claim does, and every view on the slot is
-            // compared. A watch that rests there on a refusal is told nothing: a registration puts
-            // no absence in doubt. The views are taken before the answer's holds: a hold this answer
-            // makes follows its registration, and one made before it was made over the object the
+            // looks again, as each anchored there with no claim does, each that stands there holding
+            // its anchor looks to say whether it still does, and every view on the slot is compared.
+            // A watch that rests there on a refusal is told nothing: a registration puts no absence
+            // in doubt. The views are taken before the answer's holds: a hold this answer makes
+            // follows its registration, and one made before it was made over the object the
             // registration left, read or not.
             WatchOutcome::Placed(bound) => {
                 let carriers = self.classify_event_carriers(resource);
@@ -340,6 +373,8 @@ impl Engine {
                             out.descents.insert(id);
                         }
                         self.move_prefix(id, resource, out);
+                    } else if profile.state().holds_anchor() {
+                        out.doubts.insert(id);
                     } else if profile.state().finding().is_some_and(|f| !f.is_refusal()) {
                         out.descents.insert(id);
                     }
@@ -516,7 +551,7 @@ impl Engine {
                         resource,
                         failure,
                     });
-                    self.refuse_anchor(profile, out);
+                    self.refuse_anchor(profile, refusal, out);
                 }
                 ContribKey::Anchor(profile) => {
                     release_watch(&mut self.tree, resource, claim, out);
