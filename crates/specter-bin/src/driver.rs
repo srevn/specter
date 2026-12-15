@@ -524,24 +524,21 @@ settle    = "50ms"
         client
     }
 
-    /// Pre-arm a zero-duration block timeout on the next `tick` by flagging `config_settle_until =
-    /// Some(now)`. The settle-expiry helper consumes the slot once the tick passes its expiry check,
-    /// so each call covers exactly one tick — the timeout collapses to `Duration::ZERO`,
-    /// `mio::Poll::poll` returns immediately, and the drain pass runs without waiting on a real
-    /// deadline.
-    fn arm_zero_timeout(rig: &mut TestRig) {
-        rig.driver.config_settle_until = Some(Instant::now());
+    /// Wake the rig's reactor as an actor's send does, with nothing sent: the next tick's poll ends
+    /// at once.
+    fn wake_reactor(rig: &TestRig) {
+        rig.driver.reactor.wake_handle().wake().expect("the reactor wakes");
     }
 
     /// Drive the rig's tick to the deadline, polling for a complete LF-delimited JSON response on
     /// `client`. Returns the parsed [`ResponsePayload`] or `None` on timeout. Each loop iteration
-    /// arms a zero-duration block timeout (so `tick` returns promptly) and reads whatever bytes the
-    /// kernel has buffered.
+    /// wakes the reactor (so `tick` returns promptly) and reads whatever bytes the kernel has
+    /// buffered.
     fn run_until_response(rig: &mut TestRig, client: &mut UnixStream) -> Option<ResponsePayload> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut buf: Vec<u8> = Vec::new();
         while Instant::now() < deadline {
-            arm_zero_timeout(rig);
+            wake_reactor(rig);
             let _ = rig.driver.tick();
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
@@ -598,7 +595,7 @@ settle    = "50ms"
         let mut bytes = Vec::new();
         let mut said = Vec::new();
         while said.len() < count && Instant::now() < deadline {
-            arm_zero_timeout(rig);
+            wake_reactor(rig);
             let _ = rig.driver.tick();
             let mut chunk = [0u8; 4096];
             match stream.read(&mut chunk) {
@@ -641,7 +638,7 @@ settle    = "50ms"
         rig.driver.dispatch_signal(signal_hook::consts::SIGINT, Instant::now());
         assert!(rig.driver.first_termination.is_some(), "first SIGINT arms first_termination");
 
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         assert_eq!(
             rig.driver.tick(),
             ControlFlow::Continue(()),
@@ -755,7 +752,7 @@ settle    = "50ms"
 
         rig.drop_effect_sink();
 
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         assert_eq!(
             rig.driver.tick(),
             ControlFlow::Break(()),
@@ -787,7 +784,7 @@ settle    = "50ms"
         // in CI.
         let mut spins = 0;
         while spins < 16 {
-            arm_zero_timeout(&mut rig);
+            wake_reactor(&rig);
             let _ = rig.driver.tick();
             spins += 1;
         }
@@ -815,7 +812,7 @@ settle    = "50ms"
         // Drop all clients; surviving conns terminate via EOF detection.
         drop(clients);
         for _ in 0..16 {
-            arm_zero_timeout(&mut rig);
+            wake_reactor(&rig);
             let _ = rig.driver.tick();
             if held(&rig) == 0 {
                 break;
@@ -844,7 +841,7 @@ settle    = "50ms"
         set_open_file_limit(256);
         let held: Vec<std::fs::File> =
             std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
         assert!(
             matches!(
@@ -933,7 +930,7 @@ settle    = "50ms"
 
         let _client_a = ipc_connect(&rig);
         let _client_b = ipc_connect(&rig);
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         let _ = rig.driver.tick();
 
         let token_a = mio::Token(TOKEN_CONN_BASE);
@@ -2211,7 +2208,7 @@ actions   = [{{ exec = ["true"] }}]
         // The client is in blocking mode by default (50ms read timeout). Tests below want to read
         // the structured Err line from the wire, so leave blocking but tighten the deadline through
         // the run_until_response polling loop.
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         let _ = rig.driver.tick();
         let token = mio::Token(TOKEN_CONN_BASE);
         assert!(rig.driver.ipc.conn_ref(token).is_some(), "client accepted on the first tick");
@@ -2261,7 +2258,7 @@ actions   = [{{ exec = ["true"] }}]
 
         // Drive ticks: the flush completes, close_after_flush observed, conn terminates.
         for _ in 0..5 {
-            arm_zero_timeout(&mut rig);
+            wake_reactor(&rig);
             let _ = rig.driver.tick();
             if rig.driver.ipc.conn_ref(token).is_none() {
                 break;
@@ -2290,7 +2287,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut rig = rig_for(config, config_path);
 
         let _client = ipc_connect(&rig);
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         let _ = rig.driver.tick();
         let token = mio::Token(TOKEN_CONN_BASE);
 
@@ -2314,7 +2311,7 @@ actions   = [{{ exec = ["true"] }}]
         // Drive ticks: arm_writable_interests adds WRITABLE; drain_writable flushes the small
         // response; queue empties; close_after_flush observed; terminate fires.
         for _ in 0..5 {
-            arm_zero_timeout(&mut rig);
+            wake_reactor(&rig);
             let _ = rig.driver.tick();
             if rig.driver.ipc.conn_ref(token).is_none() {
                 break;
@@ -2426,21 +2423,13 @@ actions   = [{{ exec = ["true"] }}]
 
     /// IPC `Reload` routes through the driver-side reload pipeline and records `last_reload_via =
     /// Ipc`.
-    ///
-    /// Seeds `loader.config_metadata` with the on-disk lstat so the per-tick
-    /// `apply_config_settle_expiry` (driven by the test rig's zero-timeout arming) is a silent drop.
-    /// Without this seed the settle-expiry's lstat filter would observe drift against the rig's
-    /// `dummy_metadata()` placeholder and fire an extra auto-reload, inflating `reload_count`.
     #[test]
     fn ipc_reload_via_pipeline_records_ipc_trigger() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         std::fs::write(&config_path, "").expect("write empty config");
         let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path.clone());
-        rig.driver
-            .loader
-            .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("lstat ok"));
+        let mut rig = rig_for(config, config_path);
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
@@ -2471,10 +2460,6 @@ actions = [{ exec = ["true"] }]
             .expect("write a config under the max_settle floor");
         let refusal =
             Config::from_path_with_metadata(&config_path).expect_err("the floor refuses it");
-        // The refused file's lstat, so no auto-reload of it runs in the round trip's ticks.
-        rig.driver
-            .loader
-            .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("lstat ok"));
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
@@ -2836,7 +2821,7 @@ actions = [{ exec = ["true"] }]
         let mut ack_bytes: Vec<u8> = Vec::new();
         let deadline_ack = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline_ack {
-            arm_zero_timeout(&mut rig);
+            wake_reactor(&rig);
             let _ = rig.driver.tick();
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
@@ -2880,7 +2865,7 @@ actions = [{ exec = ["true"] }]
         let deadline_diagnostic = Instant::now() + Duration::from_secs(2);
         let mut diagnostic_bytes: Vec<u8> = Vec::new();
         while Instant::now() < deadline_diagnostic {
-            arm_zero_timeout(&mut rig);
+            wake_reactor(&rig);
             let _ = rig.driver.tick();
             let mut chunk = [0u8; 1024];
             match client.read(&mut chunk) {
@@ -2933,7 +2918,7 @@ actions = [{ exec = ["true"] }]
             .expect("send into wake'd channel");
 
         let start = Instant::now();
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         let _ = rig.driver.tick();
         let elapsed = start.elapsed();
         assert!(
@@ -2963,7 +2948,7 @@ actions = [{ exec = ["true"] }]
             })
             .expect("send into wake'd channel");
 
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         let _ = rig.driver.tick();
         // No panic / no hang ⇒ the tick consumed the EffectComplete via the Reactor's TOKEN_WAKER
         // arm.
@@ -3011,7 +2996,7 @@ actions = [{ exec = ["true"] }]
         // Both inputs reach the engine in one tick. The drain order (sensor before effects) is
         // enforced inside `tick`; observation is the absence of a panic / hang and the tick returning
         // Continue.
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
     }
 
@@ -3034,7 +3019,7 @@ actions = [{ exec = ["true"] }]
         rig.driver.engine = harness.into_engine();
         rig.driver.reactor.watcher_mut().inject_overflow();
 
-        arm_zero_timeout(&mut rig);
+        wake_reactor(&rig);
         assert_eq!(rig.driver.tick(), ControlFlow::Continue(()));
 
         let walks = rig.prober.take_submitted();
