@@ -139,8 +139,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// schema and round-trip-validates the input against it. Either kind of parse failure (malformed
     /// JSON or unknown field) enqueues a [`ResponsePayload::Err`] with `code =
     /// WireErrorCode::Malformed` and continues; the client gets one structured error frame and the
-    /// conn stays open for the next line. (A repeat-offender peer trips the read-accumulator-size
-    /// guard in [`super::Hub::read_conn_into_lines`] and the conn terminates on the next drain pass.)
+    /// conn stays open for the next line.
     ///
     /// The trailing `\n` is stripped before serde sees the bytes — mirror of the standard
     /// `BufRead::read_line` convention; the JSON parser would reject a trailing newline as a
@@ -203,29 +202,21 @@ impl<W: FsWatcher> EngineDriver<W> {
                 let response = project::status(
                     &self.engine,
                     &self.driver_state,
-                    self.loader.disabled_runtime(),
-                    self.loader.current_config(),
-                    self.loader.path(),
+                    &self.loader,
                     self.reactor.watcher().count(),
                     now,
                 );
                 self.respond(token, &ResponsePayload::Status(response));
             }
             WireRequest::List => {
-                let response = project::list(
-                    &self.engine,
-                    &self.driver_state,
-                    self.loader.disabled_runtime(),
-                    self.loader.current_config(),
-                );
+                let response = project::list(&self.engine, &self.driver_state, &self.loader);
                 self.respond(token, &ResponsePayload::List(response));
             }
             WireRequest::Show { name } => {
                 let response = project::show(
                     &self.engine,
                     &self.driver_state,
-                    self.loader.disabled_runtime(),
-                    self.loader.current_config(),
+                    &self.loader,
                     name.as_str(),
                     now,
                 );

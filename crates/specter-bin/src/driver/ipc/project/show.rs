@@ -5,11 +5,8 @@
 //! dynamic watch among them; `disable` and `absorb` take a watch's own name alone
 //! ([`crate::driver::ipc`]).
 
-use std::collections::BTreeSet;
 use std::time::Instant;
 
-use compact_str::CompactString;
-use specter_config::Config;
 use specter_core::millis;
 use specter_engine::{AbsorbWindow, Engine, Watch, WatchReaction};
 
@@ -17,30 +14,26 @@ use crate::driver::DriverState;
 use crate::ipc::protocol::{
     DisabledSource, ShowResponse, SubDetails, WireAbsorbWindow, WireMintedAbsorbing, WireReaction,
 };
+use crate::loader::Loader;
 
 use super::{program, project_last_run, project_wall};
 
-/// Resolve `name` and emit the matching [`ShowResponse`] arm.
-///
-/// Resolution is total:
-/// 1. [`Engine::watch`] finds a watch by `name` — a declared watch, a dynamic one, or a match one
-///    minted → `Active`.
-/// 2. `disabled_runtime.contains(name)` → `Disabled { Runtime }`
-/// 3. `config.disabled().contains(name)` → `Disabled { Toml }`
-/// 4. otherwise → `Unknown`
+/// Resolve `name` into the matching [`ShowResponse`] arm: the watch the engine holds by it
+/// ([`Engine::watch`]: a declared watch, a dynamic one, or a match one minted), or why it holds none
+/// — held off by `disable`, then by the file, so a name both hold off answers the override's — or
+/// `Unknown`.
 pub(crate) fn show(
-    engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
-    config: &Config, name: &str, now: Instant,
+    engine: &Engine, driver_state: &DriverState, loader: &Loader, name: &str, now: Instant,
 ) -> ShowResponse {
     if let Some(watch) = engine.watch(name) {
         return ShowResponse::Active(Box::new(details(watch, driver_state, now)));
     }
 
-    if disabled_runtime.contains(name) {
+    if loader.disabled_runtime().contains(name) {
         return ShowResponse::Disabled { name: name.to_string(), source: DisabledSource::Runtime };
     }
 
-    if config.disabled().contains(name) {
+    if loader.current_config().disabled().contains(name) {
         return ShowResponse::Disabled { name: name.to_string(), source: DisabledSource::Toml };
     }
 
@@ -120,12 +113,10 @@ mod tests {
     use crate::ipc::protocol::{
         DisabledSource, ShowResponse, WireAbsorbWindow, WireLastRun, WireReaction,
     };
-    use crate::testkit::{attached, config_from_watches, fresh_state, minted, ran};
-    use compact_str::CompactString;
+    use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state, minted, ran};
     use specter_config::Config;
     use specter_core::{AbsorbMode, ClassSet, EffectOutcome, Failures, Termination, WatchState};
     use specter_engine::{Engine, Input, WatchReaction};
-    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::str::FromStr;
     use std::time::{Duration, Instant};
@@ -140,8 +131,7 @@ mod tests {
         let response = show(
             harness.engine(),
             &fresh_state(),
-            &BTreeSet::new(),
-            &config,
+            &fresh_loader(config),
             "watched",
             Instant::now(),
         );
@@ -178,7 +168,7 @@ mod tests {
         let (harness, config, _) = ran(EffectOutcome::Failed(Termination::Exit { code: 3 }));
         let driver_state = fresh_state();
         let response =
-            show(harness.engine(), &driver_state, &BTreeSet::new(), &config, "w", Instant::now());
+            show(harness.engine(), &driver_state, &fresh_loader(config), "w", Instant::now());
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
@@ -200,7 +190,7 @@ mod tests {
         let window = Duration::from_mins(1);
         harness.step(Input::ArmAbsorb { sub, duration: Some(window) });
         let driver_state = fresh_state();
-        let response = show(harness.engine(), &driver_state, &BTreeSet::new(), &config, "w", ended);
+        let response = show(harness.engine(), &driver_state, &fresh_loader(config), "w", ended);
         let ShowResponse::Active(details) = response else {
             panic!("expected Active, got {response:?}")
         };
@@ -218,16 +208,9 @@ mod tests {
     #[test]
     fn show_runtime_disabled() {
         let engine = Engine::new();
-        let mut disabled = BTreeSet::new();
-        disabled.insert(CompactString::const_new("paused"));
-        let response = show(
-            &engine,
-            &fresh_state(),
-            &disabled,
-            &Config::from_str("").expect("empty"),
-            "paused",
-            Instant::now(),
-        );
+        let mut loader = fresh_loader(Config::from_str("").expect("empty"));
+        loader.disable("paused".into());
+        let response = show(&engine, &fresh_state(), &loader, "paused", Instant::now());
         match response {
             ShowResponse::Disabled { name, source } => {
                 assert_eq!(name, "paused");
@@ -246,8 +229,7 @@ mod tests {
         let response = show(
             harness.engine(),
             &fresh_state(),
-            &BTreeSet::new(),
-            &config,
+            &fresh_loader(config),
             "off_by_toml",
             Instant::now(),
         );
@@ -268,8 +250,7 @@ mod tests {
         let response = show(
             &engine,
             &fresh_state(),
-            &BTreeSet::new(),
-            &Config::from_str("").expect("empty"),
+            &fresh_loader(Config::from_str("").expect("empty")),
             "ghost",
             Instant::now(),
         );
@@ -285,11 +266,10 @@ mod tests {
     fn show_says_a_name_held_off_twice_is_the_overrides() {
         let config = config_from_watches(&[("twice", "/w", false)]);
         let harness = attached(&config);
-        let mut disabled = BTreeSet::new();
-        disabled.insert(CompactString::const_new("twice"));
+        let mut loader = fresh_loader(config);
+        loader.disable("twice".into());
 
-        let response =
-            show(harness.engine(), &fresh_state(), &disabled, &config, "twice", Instant::now());
+        let response = show(harness.engine(), &fresh_state(), &loader, "twice", Instant::now());
         assert!(
             matches!(response, ShowResponse::Disabled { source: DisabledSource::Runtime, .. }),
             "{response:?}",
@@ -312,23 +292,17 @@ mod tests {
             harness.step(Input::ArmAbsorb { sub, duration: Some(window) });
         }
         let driver_state = fresh_state();
-        let empty = Config::from_str("").expect("empty");
-        let minted_absorbing = |now| match show(
-            harness.engine(),
-            &driver_state,
-            &BTreeSet::new(),
-            &empty,
-            "disc",
-            now,
-        ) {
-            ShowResponse::Active(d) => match d.reaction {
-                WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
-                other @ WireReaction::Spawn { .. } => {
-                    panic!("expected a mint row, got {other:?}")
-                }
-            },
-            other => panic!("expected Active, got {other:?}"),
-        };
+        let loader = fresh_loader(Config::from_str("").expect("empty"));
+        let minted_absorbing =
+            |now| match show(harness.engine(), &driver_state, &loader, "disc", now) {
+                ShowResponse::Active(d) => match d.reaction {
+                    WireReaction::Mint { minted_absorbing, .. } => minted_absorbing,
+                    other @ WireReaction::Spawn { .. } => {
+                        panic!("expected a mint row, got {other:?}")
+                    }
+                },
+                other => panic!("expected Active, got {other:?}"),
+            };
 
         let summary = minted_absorbing(armed_at + Duration::from_secs(2)).expect("two are live");
         assert_eq!(summary.armed, 2, "a window past its expiry is not counted");
@@ -356,8 +330,7 @@ mod tests {
         let response = show(
             harness.engine(),
             &fresh_state(),
-            &BTreeSet::new(),
-            &Config::from_str("").expect("empty"),
+            &fresh_loader(Config::from_str("").expect("empty")),
             "disc@/srv/a",
             Instant::now(),
         );
@@ -388,14 +361,8 @@ mod tests {
             "fixture lowered to a template (load-bearing precondition)",
         );
 
-        let response = show(
-            harness.engine(),
-            &fresh_state(),
-            &BTreeSet::new(),
-            &config,
-            "disc",
-            Instant::now(),
-        );
+        let response =
+            show(harness.engine(), &fresh_state(), &fresh_loader(config), "disc", Instant::now());
         match response {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "disc");

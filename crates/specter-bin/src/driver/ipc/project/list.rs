@@ -4,15 +4,14 @@
 //! [`BTreeMap`]-keyed by name: the first population to name a row keeps it, and the rows come out
 //! in the names' order. The map allocates once a request, at an operator's pace, and drops on send.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use compact_str::CompactString;
-use specter_config::Config;
 use specter_core::millis;
 use specter_engine::{Engine, Watch, WatchReaction};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKind};
+use crate::loader::Loader;
 
 use super::{project_last_run, project_wall};
 
@@ -22,22 +21,19 @@ use super::{project_last_run, project_wall};
 /// said once it has.
 ///
 /// A key borrows its name from its source, each of which outlives the map; a row owns its own.
-pub(crate) fn list(
-    engine: &Engine, driver_state: &DriverState, disabled_runtime: &BTreeSet<CompactString>,
-    config: &Config,
-) -> ListResponse {
+pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader) -> ListResponse {
     let mut rows: BTreeMap<&str, ListRow> = BTreeMap::new();
 
     for watch in engine.watches() {
         rows.insert(watch.name(), attached_row(watch, driver_state));
     }
 
-    for name in disabled_runtime {
+    for name in loader.disabled_runtime() {
         rows.entry(name.as_str())
             .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Runtime));
     }
 
-    for name in config.disabled() {
+    for name in loader.current_config().disabled() {
         rows.entry(name.as_str())
             .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Toml));
     }
@@ -101,12 +97,11 @@ mod tests {
     use super::{list, project_wall};
     use crate::ipc::protocol::{DisabledSource, WireLastRun, WireReactionKind};
     use crate::testkit::{
-        attached, config_from_watches, fresh_state, minted, ran, woken_over_its_baseline,
+        attached, config_from_watches, fresh_loader, fresh_state, minted, ran,
+        woken_over_its_baseline,
     };
-    use compact_str::CompactString;
     use specter_config::Config;
     use specter_core::EffectOutcome;
-    use std::collections::BTreeSet;
     use std::num::NonZeroU32;
     use std::str::FromStr;
 
@@ -116,10 +111,10 @@ mod tests {
         let config =
             config_from_watches(&[("attached_a", "/tmp/a", true), ("toml_off", "/tmp/b", false)]);
         let harness = attached(&config);
-        let mut disabled = BTreeSet::new();
-        disabled.insert(CompactString::const_new("runtime_off"));
+        let mut loader = fresh_loader(config);
+        loader.disable("runtime_off".into());
 
-        let response = list(harness.engine(), &fresh_state(), &disabled, &config);
+        let response = list(harness.engine(), &fresh_state(), &loader);
 
         assert_eq!(
             response.rows.len(),
@@ -154,10 +149,10 @@ mod tests {
     fn list_row_says_a_name_held_off_twice_is_the_overrides() {
         let config = config_from_watches(&[("twice", "/w", false)]);
         let harness = attached(&config);
-        let mut disabled = BTreeSet::new();
-        disabled.insert(CompactString::const_new("twice"));
+        let mut loader = fresh_loader(config);
+        loader.disable("twice".into());
 
-        let response = list(harness.engine(), &fresh_state(), &disabled, &config);
+        let response = list(harness.engine(), &fresh_state(), &loader);
 
         let [row] = &response.rows[..] else { panic!("one row a name: {:?}", response.rows) };
         assert_eq!(row.disabled, Some(DisabledSource::Runtime));
@@ -173,10 +168,10 @@ mod tests {
             ("alpha_attached", "/tmp/a", true),
         ]);
         let harness = attached(&config);
-        let mut disabled = BTreeSet::new();
-        disabled.insert(CompactString::const_new("middle_runtime"));
+        let mut loader = fresh_loader(config);
+        loader.disable("middle_runtime".into());
 
-        let response = list(harness.engine(), &fresh_state(), &disabled, &config);
+        let response = list(harness.engine(), &fresh_state(), &loader);
         let names: Vec<_> = response.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
@@ -190,7 +185,7 @@ mod tests {
     #[test]
     fn list_counts_a_woken_burst_that_ran_nothing_suppressed() {
         let (harness, config) = woken_over_its_baseline();
-        let response = list(harness.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let response = list(harness.engine(), &fresh_state(), &fresh_loader(config));
         let row = &response.rows[0];
         assert_eq!((row.fire_count, row.dedup_suppressed_count), (Some(0), Some(1)));
     }
@@ -201,7 +196,7 @@ mod tests {
     fn list_row_says_how_the_last_run_ended() {
         let (harness, config, fired) = ran(EffectOutcome::Ok);
         let driver_state = fresh_state();
-        let response = list(harness.engine(), &driver_state, &BTreeSet::new(), &config);
+        let response = list(harness.engine(), &driver_state, &fresh_loader(config));
         let at = project_wall(&driver_state, harness.now());
         let ended = WireLastRun { at, commands: NonZeroU32::MIN, failures: None };
         let row = &response.rows[0];
@@ -215,7 +210,7 @@ mod tests {
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
         let harness = attached(&config);
-        let response = list(harness.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let response = list(harness.engine(), &fresh_state(), &fresh_loader(config));
         let row = &response.rows[0];
 
         assert_eq!(row.name, "only");
@@ -242,7 +237,7 @@ mod tests {
         let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
         let harness = attached(&config);
 
-        let response = list(harness.engine(), &fresh_state(), &BTreeSet::new(), &config);
+        let response = list(harness.engine(), &fresh_state(), &fresh_loader(config));
         assert_eq!(response.rows.len(), 1);
         let row = &response.rows[0];
         assert_eq!(row.name, "disc");
@@ -263,8 +258,7 @@ mod tests {
         let response = list(
             harness.engine(),
             &fresh_state(),
-            &BTreeSet::new(),
-            &Config::from_str("").expect("empty config"),
+            &fresh_loader(Config::from_str("").expect("empty config")),
         );
         let row = response
             .rows
