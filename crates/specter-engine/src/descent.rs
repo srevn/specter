@@ -222,15 +222,15 @@ impl Engine {
         self.start_seed_burst(id, trigger, now, out);
     }
 
-    /// `id` is stopped at `finding`: a look down its path met it, the slot refused the watch its
-    /// stand or its anchor, or, where it holds its anchor, an ask of the directory it would stand
-    /// on found nothing. An absence marks its path seen incomplete, believed or not; then the watch
-    /// comes to stand on the directory above the finding's slot, and waits there ([`Self::wait`]) —
-    /// now where it stands there, and by the answer where its claim there awaits one
-    /// ([`Self::on_watch_outcome`]). So a refusal climbs: a watch refused the directory it would
-    /// stand on stands on the one above, and where it ends does not turn on where it stood. Where
-    /// no directory is above, `/` having refused its watch, it waits standing where it stood, deaf
-    /// to its path until an overflow, a watch that joins it or a reload.
+    /// `id` is stopped at `finding`: a look down its path met it, or an ask at the slot of its stand
+    /// or of its anchor was refused there or found nothing ([`Self::refuse`], [`Self::vanish`]). An
+    /// absence marks its path seen incomplete, believed or not; then the watch comes to stand on
+    /// the directory above the finding's slot, and waits there ([`Self::wait`]) — now where it stands
+    /// there, and by the answer where its claim there awaits one ([`Self::on_watch_outcome`]). So
+    /// an ask's finding climbs: a watch refused the directory it would stand on, or told nothing is
+    /// there, stands on the one above, and where it ends does not turn on where it stood. Where no
+    /// directory is above, `/` having refused its watch, it waits standing where it stood, deaf to
+    /// its path until an overflow, a watch that joins it or a reload.
     pub(crate) fn stop(&mut self, id: ProfileId, finding: DescentFinding, out: &mut StepOutput) {
         if !finding.is_refusal()
             && let Some(profile) = self.profiles.get_mut(id)

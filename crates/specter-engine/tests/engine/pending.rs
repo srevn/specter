@@ -8,7 +8,7 @@ use super::{lifted, path, request, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryKind,
     ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateLabel, SubAttachRequest,
-    UnwatchableKind, WatchState, WindowAccount, WindowTrigger,
+    UnwatchableKind, WatchOutcome, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, WatchReaction};
@@ -416,6 +416,25 @@ fn a_directory_gone_between_its_look_and_its_bind_is_waited_for_above() {
     let waiting = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("a").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/"]);
+}
+
+/// A bind that finds another object at its name than the one it registered, the name renamed over
+/// as the ask is put, finds nothing there, and the watch that asked rests on it: standing on the
+/// directory above, which another watch holds bound, it says it waits for the name. The rename's
+/// note at that directory sends it down its path, and it finds its anchor, said as its wait lifted.
+#[test]
+fn an_anchor_renamed_over_as_it_binds_is_awaited_until_the_rename_is_heard() {
+    let mut harness = Harness::new(["/w/a", "/w/v"]);
+    harness.attach(request("v", "/w/v", NO_EVENTS));
+    harness.disk_mut().replace("/w/a");
+    harness.watcher_mut().answer_next("/w/a", WatchOutcome::Vanished);
+
+    let rests = harness.attach(request("a", "/w/a", NO_EVENTS));
+    assert_eq!(said(&rests), ["pending_path_awaiting_segment"]);
+
+    let heard = harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
+    assert_eq!(said(&heard), ["pending_path_materialized"]);
+    assert_eq!(lifted(&heard), Some((StateLabel::Pending, DescentWitness::Appeared)));
 }
 
 /// Two watches that come to one directory in one step share its one bind, and a name made as that

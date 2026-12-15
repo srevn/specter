@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::time::Duration;
 
-/// An anchor whose own watch finds nothing at its name is not held: the ask is the name's departure,
-/// seen, so no Seed is born on the look's word, the watch looks again, and what it then finds there
-/// appeared. Here the first ask alone answers as if the anchor were gone, the disk holding it before
-/// and after: the anchor is asked for twice, and its directory only once it is held.
+/// An anchor whose own watch finds nothing at its name is not held: the ask is the name's absence,
+/// seen, which the watch rests on standing on its directory, so no Seed is born on the look's word;
+/// the directory's answer sends it down its path again, and what it then finds there appeared. Here
+/// the first ask alone answers as if the anchor were gone, the disk holding it before and after:
+/// the anchor is asked for twice, its directory between.
 #[test]
 fn an_anchor_whose_watch_finds_nothing_is_seen_to_go_before_any_seed() {
     let mut harness = Harness::new(["/w/"]);
@@ -27,7 +28,7 @@ fn an_anchor_whose_watch_finds_nothing_is_seen_to_go_before_any_seed() {
 
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
 
-    assert_eq!(harness.watcher().asks(), ["/w", "/w", "/"]);
+    assert_eq!(harness.watcher().asks(), ["/w", "/", "/w"]);
     let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("its Seed reads: {:?}", harness.watch("w").state(harness.now()))
     };
