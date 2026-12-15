@@ -172,10 +172,8 @@ pub(crate) struct Sub {
     /// [`crate::model::Profile::resource`] (the same write-once join axis on the Profile side).
     profile: ProfileId,
     /// What this Sub does when its Profile settles. Module-private: external consumers read through
-    /// [`Self::reaction`] and the typed projections ([`Self::settle`] / [`Self::minted_by`] /
-    /// [`Self::is_template`] / [`Self::spawn_spec`] / [`Self::mint_spec`]), and every mutation flows
-    /// through its registry edge (fire history, the template's state, rebind — the registry holds
-    /// the sole `&mut Sub`).
+    /// [`Self::reaction`] and the typed projections, and every mutation flows through its registry
+    /// edge (fire history, the template's state, rebind — the registry holds the sole `&mut Sub`).
     reaction: Reaction,
 }
 
@@ -254,14 +252,6 @@ impl Sub {
             Reaction::Spawn { minted_by, .. } => *minted_by,
             Reaction::Mint { .. } => None,
         }
-    }
-
-    /// Whether this Sub is a discovery template — its reaction is minting Subs, never firing Effects.
-    /// A template comes from a request's [`specter_core::SubAttachTarget::Pattern`] alone, which
-    /// seats it on the chain Profile its pattern names.
-    #[must_use]
-    const fn is_template(&self) -> bool {
-        matches!(self.reaction, Reaction::Mint { .. })
     }
 
     /// The spawn payload when this Sub's reaction is `Spawn` — `None` for a `Mint` Sub, which has
@@ -407,7 +397,7 @@ impl SubRegistry {
     /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted sits
     /// on — one per Sub, by the mint dedup ([`Self::minted_at`]). Empty for a stale id.
     pub(crate) fn firing_profiles(&self, id: SubId) -> impl Iterator<Item = ProfileId> {
-        let own = self.subs.get(id).filter(|s| !s.is_template());
+        let own = self.subs.get(id).filter(|s| s.spawn_spec().is_some());
         let minted = self
             .minted(id)
             .map(|minted| self.subs.get(minted).expect("a minted set holds live Subs"));
@@ -1035,7 +1025,7 @@ mod tests {
             },
         );
 
-        assert!(rebound.is_some_and(Sub::is_template), "the template comes back, rebound");
+        assert!(rebound.and_then(Sub::mint_spec).is_some(), "the template comes back, rebound");
         let runs = |sub| {
             reg.get(sub)
                 .and_then(Sub::spawn_spec)

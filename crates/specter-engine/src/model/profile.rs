@@ -913,9 +913,9 @@ impl Profile {
     /// Whether this Profile holds its covering ancestors' fire back: its burst runs a command, or
     /// may. Past its fire it does, whatever fired it, until the burst ends; a restart is in place,
     /// so the hold carries into it. Before its fire it does where something asked it for quiet
-    /// ([`PreFireBurst::opened`]), unless nothing it concludes can run one: a pattern's burst
-    /// reconciles its matches, a zombie's ([`BurstFinish::Reap`]) has no Sub, and one born under
-    /// `absorb` ([`ProfileState::is_fold_latched`]) folds.
+    /// ([`PreFireBurst::opened`]) and what it concludes can run one: its scan is a subtree's
+    /// ([`ScanConfig::subtree`]), a Sub is left on it ([`BurstFinish::ReturnToIdle`]), and it was
+    /// not born under `absorb` to fold ([`ProfileState::is_fold_latched`]).
     ///
     /// A hold that drops before its burst ends — its last Sub detached, or `absorb` armed while it
     /// settles — is swept by nothing: an ancestor already draining for it is released at that burst's
@@ -927,7 +927,7 @@ impl Profile {
             ProfileState::Active(ActiveBurst::PreFire(burst), BurstFinish::ReturnToIdle) => {
                 burst.opened.is_some()
                     && !burst.fold_latched.is_latched()
-                    && self.config().match_chain().is_none()
+                    && self.config().subtree().is_some()
             }
             ProfileState::Active(ActiveBurst::PreFire(_), BurstFinish::Reap { .. })
             | ProfileState::Idle
