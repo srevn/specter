@@ -821,9 +821,9 @@ impl Profile {
     }
 
     /// It stands on `dir` from now on; returns the directory it leaves, for its claim there to be
-    /// let go.
-    pub(crate) const fn replace_prefix(&mut self, dir: ResourceId) -> Option<ResourceId> {
-        self.prefix.replace(dir)
+    /// let go: none where it stood on `dir` already, or on none.
+    pub(crate) fn replace_prefix(&mut self, dir: ResourceId) -> Option<ResourceId> {
+        self.prefix.replace(dir).filter(|left| *left != dir)
     }
 
     /// It stands on `resource` no longer, where it did; returns whether it did.

@@ -30,11 +30,11 @@ impl Engine {
     /// Routing:
     /// 1. Idempotence guard — `watch_demand == 0` ⇒ `EventOnUnwatchedResource` + drop (race between
     ///    `Unwatch` and the Sensor's drain).
-    /// 2. The slot's carriers ([`Self::classify_event_carriers`]): a departure is the slot's object
-    ///    leaving its name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]).
-    ///    Carrier dispatch is unfiltered: a watch's claim above its anchor registers STRUCTURE alone,
-    ///    so a note of another class reaches it only at a slot a wider claim shares, and has it look
-    ///    as a listing's does.
+    /// 2. The watches that stand or wait at the slot: a departure is the slot's object leaving its
+    ///    name ([`Self::depart`]), a change has them look again ([`Self::reobserve`]). Neither reads
+    ///    the note's classes: a watch's claim above its anchor registers STRUCTURE alone, so a note
+    ///    of another class reaches it only at a slot a wider claim shares, and has it look as a
+    ///    listing's does.
     /// 3. Per covering Profile:
     ///    - A departure at the anchor is the anchor's, whatever its mask ([`Self::depart_anchor`])
     ///      — uniform across static, mixed, and minted Profiles.
@@ -70,14 +70,13 @@ impl Engine {
         let note = EntryNote::new(Arc::clone(resource.path()), event);
         let resource_kind = resource.kind_or_file();
 
-        let carriers = self.classify_event_carriers(id);
         let classes = match event {
             FsEvent::Changed(classes) => {
-                self.reobserve(id, &carriers, out);
+                self.reobserve(id, out);
                 classes
             }
             FsEvent::Gone(_) => {
-                self.depart(id, &carriers, out);
+                self.depart(id, out);
                 departure_class(resource_kind)
             }
         };

@@ -38,12 +38,11 @@ impl Engine {
     /// each watch's.
     ///
     /// - A held watch whose path reaches its anchor has the anchor's watch asked again
-    ///   ([`Self::reask_anchor`]). Where its path stops, the look is a third sayer of the anchor
-    ///   slot's departure, beside its note and a bind that found nothing, and it is told as theirs
-    ///   is ([`Self::depart`]); the watch stands where its path stops ([`Self::stop`]), then its
-    ///   anchor goes, the run's while one is awaited ([`Self::depart_anchor`]). Where a lookup is
-    ///   refused, its anchor refuses it ([`Self::refuse_anchor`]), the refusal saying nothing of
-    ///   its path.
+    ///   ([`Self::reask_anchor`]). Where its path stops, the look is a second sayer of the anchor
+    ///   slot's departure, beside its note, and it is told as the note is ([`Self::depart`]); the
+    ///   watch stands where its path stops ([`Self::stop`]), then its anchor goes, the run's while
+    ///   one is awaited ([`Self::depart_anchor`]). Where a lookup is refused, its anchor refuses it
+    ///   ([`Self::refuse_anchor`]), the refusal saying nothing of its path.
     /// - A watch without its anchor claims the anchor it finds ([`Self::claim_anchor`]), or stops
     ///   where its path does ([`Self::stop`]).
     ///
@@ -78,8 +77,7 @@ impl Engine {
                 // stands on the anchor hears it now. Standing first, the watch keeps a stand where
                 // that run leaves its hold.
                 Err(finding) => {
-                    let carriers = self.classify_event_carriers(anchor);
-                    self.depart(anchor, &carriers, out);
+                    self.depart(anchor, out);
                     self.stop(profile, finding, out);
                     self.depart_anchor(profile, out);
                 }

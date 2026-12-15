@@ -237,8 +237,9 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
 
 /// `b` waits in `/w` for `s`. `/w/s` is made with no note of it, and one set of watches attaches
 /// `a` at `/w/s` and joins a second watch to `b`, so one answer at `/w/s` holds `a`'s anchor and
-/// moves `b`'s stand off `/w`, the directory `a` stands on: the stand moves first and lets `/w` go,
-/// and `a`'s claim there asks for it again.
+/// moves `b`'s stand off `/w`, the directory `a` stands on: the anchor is held first, and its claim
+/// on `/w` arrives while `b`'s watch still stands there, so `a` stands on that watch and `/w` is
+/// asked nothing.
 #[test]
 fn an_anchor_held_as_a_stand_moves_off_its_parent() {
     let mut harness = Harness::new(["/w/"]);
@@ -249,7 +250,7 @@ fn an_anchor_held_as_a_stand_moves_off_its_parent() {
     let joined = ["b", "b2"].map(|name| anchor_request(name, "/w/s/x/y"));
     harness.step(watches(joined.into_iter().chain([anchor_request("a", "/w/s")])));
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/w/s", "/w"].map(Path::new));
+    assert_eq!(harness.watcher().asks()[asked..], ["/w/s"].map(Path::new));
     assert_eq!(harness.watch("a").label(), StateLabel::Verifying, "its anchor held");
 }
 

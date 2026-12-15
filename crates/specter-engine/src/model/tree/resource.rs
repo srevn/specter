@@ -24,6 +24,10 @@ use std::sync::Arc;
 /// from owner state — contribution attribution is **data**, not a derivation. The Tree's edges
 /// ([`crate::model::Tree::claim`], [`crate::model::Tree::release`]) write the map by key; there is
 /// no walk-the-registry recompute.
+///
+/// The variants' order is the order a slot's news is told to its claims in, an anchor's before a
+/// prefix's ([`crate::Engine::claims`]): swapped, a hold and a stand's move that meet in one answer
+/// ask for a directory again.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum ContribKey {
     /// The Profile's own anchor, `Profile.resource`: held, or, on a Profile that holds no anchor,
