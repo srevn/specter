@@ -20,7 +20,7 @@
 //! [`WireRequest`] per line, and writes the response into the conn's `write_queue`. There is no
 //! [`crossbeam::channel`] envelope, no `bounded(1)` reply channel (the same thread that parsed the
 //! line also writes the response), and no per-request `Arc<AtomicBool>` shutdown gate (a mutating
-//! verb is gated on the driver's own `first_termination`, where each line is dispatched).
+//! verb is gated on the driver's own `first_termination`).
 //!
 //! # Engine in-unwind silence
 //!
@@ -33,6 +33,7 @@ use super::conns::ConnRole;
 use super::hub::{EnqueueOutcome, ReadOutcome};
 use super::project;
 use crate::driver::EngineDriver;
+use crate::driver::reload::ReloadRefusal;
 use crate::ipc::framing::{InfallibleSerialize, parse_strict};
 use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
 use compact_str::CompactString;
@@ -131,6 +132,17 @@ impl<W: FsWatcher> EngineDriver<W> {
         let _ = self.ipc.enqueue_response(token, payload);
     }
 
+    /// Answer `token` what every mutating verb is answered once a stop has begun.
+    fn respond_shutting_down(&mut self, token: Token) {
+        self.respond(
+            token,
+            &ResponsePayload::Err {
+                code: WireErrorCode::ShuttingDown,
+                error: "daemon shutting down; mutating verbs refused".into(),
+            },
+        );
+    }
+
     /// Parse and dispatch one LF-delimited line as a [`WireRequest`].
     ///
     /// Strict parse via [`parse_strict`]: a typoed operator JSON
@@ -150,15 +162,14 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// # Mutating-verb shutdown gate
     ///
-    /// `Reload`, `Disable`, `Enable`, and `Absorb` are gated on
-    /// `EngineDriver::first_termination.is_none()` — once the driver has observed a SIGINT / SIGTERM,
-    /// mutating verbs refuse with [`WireErrorCode::ShuttingDown`]. The actuator is in the middle of
-    /// its grace pipeline; admitting a fresh `engine.step` from `Reload` (which can attach new Subs
-    /// that arm probes), `Disable` / `Enable` (which mutate engine state), or `Absorb` (which arms
-    /// a window and may retro-latch an in-flight burst) would invalidate the shutdown's premise that
-    /// the engine is winding down. Read-only verbs (`Status`, `List`, `Show`) and `Subscribe`
-    /// (bin-local mutation only — flips `conn.role` without touching engine state) stay accessible
-    /// so operators can `tail` the wind-down.
+    /// Once a stop has begun (`first_termination` holds an instant), `Disable`, `Enable` and `Absorb`
+    /// are refused here with [`WireErrorCode::ShuttingDown`], and `Reload` by the reload itself,
+    /// whatever asked for it ([`Self::reload`]). The actuator is in the middle of its grace pipeline;
+    /// admitting a fresh `engine.step` from `Disable` / `Enable` (which mutate engine state) or
+    /// `Absorb` (which arms a window and may retro-latch an in-flight burst) would invalidate the
+    /// shutdown's premise that the engine is winding down. Read-only verbs (`Status`, `List`, `Show`)
+    /// and `Subscribe` (bin-local mutation only — flips `conn.role` without touching engine state)
+    /// stay accessible so operators can `tail` the wind-down.
     fn on_ipc_line(&mut self, token: Token, line: &[u8], now: Instant) {
         let trimmed =
             line.strip_suffix(b"\n").expect("framing invariant: line carries trailing LF");
@@ -176,25 +187,17 @@ impl<W: FsWatcher> EngineDriver<W> {
             }
         };
         // Mutating-verb shutdown gate — see the rustdoc above. Lives at this seam (not on each
-        // handler) so the four mutating-verb arms below stay focused on their happy path; the refusal
-        // carries the structured `ShuttingDown` code so operator scripts can branch
-        // deterministically.
+        // handler) so the three arms it gates stay focused on their happy path; the refusal carries
+        // the structured `ShuttingDown` code so operator scripts can branch deterministically.
         if self.first_termination.is_some()
             && matches!(
                 request,
-                WireRequest::Reload
-                    | WireRequest::Disable { .. }
+                WireRequest::Disable { .. }
                     | WireRequest::Enable { .. }
                     | WireRequest::Absorb { .. }
             )
         {
-            self.respond(
-                token,
-                &ResponsePayload::Err {
-                    code: WireErrorCode::ShuttingDown,
-                    error: "daemon shutting down; mutating verbs refused".into(),
-                },
-            );
+            self.respond_shutting_down(token);
             return;
         }
         match request {
@@ -296,11 +299,13 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// Operator-requested reload, attributed to `ipc` ([`Self::reload`]): `Ok` once the loader took
     /// the file, acked after the work as [`Self::on_disable`] is; a file it refused answers
-    /// [`WireErrorCode::ReloadRefused`] with the loader's message, the running config kept.
+    /// [`WireErrorCode::ReloadRefused`] with the loader's message, the running config kept; a stop
+    /// begun, [`WireErrorCode::ShuttingDown`], as every mutating verb is answered then.
     fn on_reload(&mut self, token: Token, now: Instant) {
         match self.reload(ReloadTrigger::Ipc, now) {
             Ok(()) => self.respond(token, &ResponsePayload::Ok),
-            Err(refusal) => self.respond(
+            Err(ReloadRefusal::ShuttingDown) => self.respond_shutting_down(token),
+            Err(ReloadRefusal::Config(refusal)) => self.respond(
                 token,
                 &ResponsePayload::Err {
                     code: WireErrorCode::ReloadRefused,

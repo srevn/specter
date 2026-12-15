@@ -407,9 +407,10 @@ Three triggers, same apply path:
 Auto-reload is on by default; turn it off where the file's own changes
 are not seen — on a network file system, through a symlink retargeted
 after the daemon starts, or in a directory replaced after it starts.
-SIGHUP and `specter reload` always reload. `specter reload` answers what
-came of it ([control.md](control.md#reload)); a file the daemon refuses
-otherwise leaves the running config in place and says why in the log.
+SIGHUP and `specter reload` always reload, and nothing reloads once the
+daemon has begun to stop. `specter reload` answers what came of it
+([control.md](control.md#reload)); a file the daemon refuses otherwise
+leaves the running config in place and says why in the log.
 
 A reload leaves each watch the file did not change as it was. An edit of
 `actions`, `settle` or `scope` applies in place, the watch's history

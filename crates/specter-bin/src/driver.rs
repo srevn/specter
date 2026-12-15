@@ -67,14 +67,14 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 /// thread exited — clean or crashed — and its [`wake::WakingSink`] dropped, closing the channel
 /// before it pulsed the wake), or where the reactor fails. A second SIGINT/SIGTERM within
 /// [`crate::signals::HARD_EXIT_WINDOW`] exits the process ([`resolve_signal`]). The first
-/// SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_termination` (the IPC-mutating-verb
-/// gate); the driver keeps ticking — mutating IPC verbs refuse with
-/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]; effect completions and probe responses
-/// arriving during the actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline continue to flow
-/// through [`EngineDriver::forward`]. [`crate::signals::SignalPipe`] lives inside
-/// [`reactor::Reactor`] lives inside this driver — all three stay alive until the actuator-gone
-/// signal lands — so the second-tap hard-exit handshake stays installed across the entire
-/// actuator-grace window, leaving no handshake orphaned mid-grace.
+/// SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_termination`, and the driver keeps
+/// ticking: a mutating verb is refused with [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]
+/// and a reload takes nothing, while effect completions and probe responses arriving during the
+/// actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline continue to flow through
+/// [`EngineDriver::forward`]. [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives
+/// inside this driver — all three stay alive until the actuator-gone signal lands — so the second-tap
+/// hard-exit handshake stays installed across the entire actuator-grace window, leaving no handshake
+/// orphaned mid-grace.
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
@@ -103,13 +103,8 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
     /// the hard-exit path. Outside the window, the field re-arms with the new timestamp.
     ///
-    /// **Dual role: shutdown-in-flight gate.** `first_termination.is_some()` is the IPC-mutating-verb
-    /// gate read by [`Self::on_ipc_line`] — `Reload` / `Disable` / `Enable` / `Absorb` requests
-    /// arriving after the first termination signal refuse with
-    /// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]. Read-only verbs and `Subscribe`
-    /// (bin-local mutation) stay accessible so operators can `specter tail` the wind-down. One source
-    /// of truth — adding a parallel `shutdown_in_flight: bool` would shadow this field's semantics;
-    /// the time-window math and the gate share the same `Some(_)` discriminant by construction.
+    /// **Dual role.** `Some` from the first termination on, never `None` again: it is the one record
+    /// that a stop has begun, and no flag beside it repeats it.
     first_termination: Option<Instant>,
     /// The operator-IPC kernel surface — bound listener + per-conn map + per-conn Token allocator +
     /// a [`mio::Registry::try_clone()`] handle pointing at the [`reactor::Reactor`]'s Poll selector.
@@ -203,7 +198,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     fn dispatch_signal(&mut self, signal: i32, now: Instant) {
         match resolve_signal(signal, now, &mut self.first_termination, &self.actuator_io) {
             SignalAction::None | SignalAction::Shutdown => {}
-            // A refused file is said by the log alone: a signal has no one to answer.
+            // A refusal is said by the log alone: a signal has no one to answer.
             SignalAction::Reload => {
                 let _ = self.reload(ReloadTrigger::Sighup, now);
             }
@@ -641,13 +636,10 @@ settle    = "50ms"
         );
     }
 
-    /// After the driver observes a SIGINT, mutating IPC verbs (`Reload`, `Disable`, `Enable`) refuse
-    /// with [`WireErrorCode::ShuttingDown`]. Read-only verbs and `Subscribe` continue working —
-    /// verifies the gate is precisely scoped to mutating verbs.
-    ///
-    /// The gate lives at the top of `on_ipc_line` on `first_termination.is_some()`; the test arms
-    /// `first_termination` via `dispatch_signal` then issues a `Reload` request and asserts the
-    /// structured `ShuttingDown` reply.
+    /// After the driver observes a SIGINT, the `Reload` verb is refused with
+    /// [`WireErrorCode::ShuttingDown`], as every mutating verb is. The reload refuses itself
+    /// ([`EngineDriver::reload`]); the rig holds no config file, so a reload let through would answer
+    /// `reload_refused`.
     #[test]
     fn ipc_reload_refused_mid_shutdown_with_shutting_down_code() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -672,13 +664,9 @@ settle    = "50ms"
         }
     }
 
-    /// `Disable` and `Enable` mid-shutdown both refuse with [`WireErrorCode::ShuttingDown`]. Pinned
-    /// together with `Reload` because the gate matches on the same `WireRequest` variant tuple; a
-    /// regression splitting that tuple would surface here.
-    ///
-    /// Setup attaches a real `build` watch so `Disable` has a concrete target (the gate runs before
-    /// any name resolution, but pinning against an attached Sub keeps the test honest against future
-    /// refactors that might invert the order).
+    /// `Disable` and `Enable` mid-shutdown both refuse with [`WireErrorCode::ShuttingDown`], at the
+    /// gate ahead of the dispatch: a real `build` watch is attached, and a `Disable` let through
+    /// would detach it.
     #[test]
     fn ipc_disable_and_enable_refused_mid_shutdown_with_shutting_down_code() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -991,6 +979,7 @@ settle    = "50ms"
 
     mod reload {
         use super::*;
+        use crate::driver::reload::ReloadRefusal;
 
         /// A `[[watch]]` named `name` on `path` running `true`, and `knobs`, a line each.
         fn block(name: &str, path: &str, knobs: &[&str]) -> String {
@@ -1333,6 +1322,32 @@ actions = [{{ exec = ["{exec}"] }}]
             assert!(refused.is_err(), "the reload is refused: {refused:?}");
             assert_eq!(rig.driver.loader.current_config(), &config, "the config stands");
             assert_eq!(watch(&rig, "w").id(), held, "and so does its watch");
+        }
+
+        /// Once a stop has begun a reload takes nothing, whatever asked for it, and says so: the
+        /// file adds a watch, and none is added or counted.
+        #[test]
+        fn a_reload_once_a_stop_has_begun_is_refused_and_takes_nothing() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let config_path = temp_dir.path().join("specter.toml");
+            let taken = block("w", "/srv/w", &[]);
+            let mut rig = rig_over(["/srv/w/"], &taken, config_path);
+            let added = taken + &block("v", "/srv/w", &[]);
+            std::fs::write(rig.driver.loader.path(), added).expect("write the config");
+            rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+
+            let log = MockLog::default();
+            let refused = tracing::subscriber::with_default(log.clone(), || {
+                rig.driver.reload(ReloadTrigger::Sighup, Instant::now())
+            });
+
+            assert!(matches!(refused, Err(ReloadRefusal::ShuttingDown)), "got {refused:?}");
+            assert_eq!(
+                log.take_lines(),
+                [(tracing::Level::INFO, "config reload refused; shutting down".to_owned())],
+            );
+            assert!(rig.driver.engine.watch("v").is_none(), "no watch is added");
+            assert_eq!(rig.driver.driver_state.reload_count, 0, "and none is counted");
         }
 
         /// A watch renamed at rest is another watch: the old name leaves, its tree with it, and the
@@ -2770,8 +2785,8 @@ actions = [{ exec = ["true"] }]
     }
 
     /// `absorb` is shutdown-gated: after a SIGINT arms `first_termination`, the verb refuses with
-    /// [`WireErrorCode::ShuttingDown`] and leaves engine state untouched — the same mutating-verb
-    /// gate `Reload` / `Disable` / `Enable` sit behind.
+    /// [`WireErrorCode::ShuttingDown`] and leaves engine state untouched — the gate `Disable` and
+    /// `Enable` sit behind.
     #[test]
     fn ipc_absorb_refused_mid_shutdown_with_shutting_down_code() {
         let temp_dir = tempfile::TempDir::new().unwrap();

@@ -255,7 +255,10 @@ specter reload: reload_refused: /etc/specter.toml: 1 validation error(s):
   watch[0].max_settle: max_settle (1s) must be ≥ 4 × settle (500ms) (max-settle-too-small)
 ```
 
-A `SIGHUP` or an edit the daemon refuses is said in its log alone.
+A `SIGHUP` or an edit the daemon refuses is said in its log alone. Like
+the other mutating verbs, `reload` is refused with `shutting_down` once
+the daemon has begun a graceful exit, and a `SIGHUP` or an edit then
+reloads nothing.
 
 ### `tail`
 

@@ -1,6 +1,6 @@
-//! The reload pipeline — the config file read again, and refused whole or taken, the engine then
-//! stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter reload` or the
-//! auto-reload's settled edit.
+//! The reload pipeline — until a stop has begun, the config file read again, and refused whole or
+//! taken, the engine then stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter
+//! reload` or the auto-reload's settled edit.
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
@@ -9,12 +9,21 @@ use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_sensor::FsWatcher;
 use std::time::Instant;
 
+/// Why a reload took no file.
+#[derive(Debug)]
+pub(super) enum ReloadRefusal {
+    /// A stop has begun: the file is not read.
+    ShuttingDown,
+    /// The loader refused the file: unreadable, not TOML, or invalid.
+    Config(ConfigError),
+}
+
 impl<W: FsWatcher> EngineDriver<W> {
     /// The auto-reload's settled edit: once the config's pulses have been quiet past
     /// `config_settle_until`, reload where the file's lstat moved
     /// ([`Self::config_metadata_differs`]). A sibling's write pulses the watcher on the config's
-    /// directory and moves nothing, so the filter skips its parse. A refused file is said by the
-    /// log alone: nothing asked that could be answered.
+    /// directory and moves nothing, so the filter skips its parse. A refusal is said by the log
+    /// alone: nothing asked that could be answered.
     ///
     /// `pub(super)` so the driver's tests pass a synthetic `now` across the window; `tick` passes
     /// `Instant::now()`.
@@ -37,18 +46,25 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// Read the config file again, and step the engine to the watches it wants: `Err` where the
-    /// loader refuses it — unreadable, not TOML, or invalid — logged here, the running config kept;
-    /// `Ok` once the loader took it, an unchanged file too, counted under `trigger`.
+    /// Read the config file again, and step the engine to the watches it wants: `Ok` once the loader
+    /// took the file, an unchanged one too, counted under `trigger`; `Err` where the reload takes
+    /// nothing, said here, the running config kept.
     pub(super) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
-    ) -> Result<(), ConfigError> {
+    ) -> Result<(), ReloadRefusal> {
         // A SIGHUP or `specter reload` takes the edit the auto-reload's window would have taken; a
         // deadline left armed would apply it again, or race an edit made inside the window.
         self.config_settle_until = None;
 
-        // First, whatever the file holds: a logrotate's reopen does not wait on a config that parses.
+        // First, whatever the file holds and whether or not a stop has begun: a logrotate's reopen
+        // waits on neither.
         self.log_handle.reopen_file();
+
+        // A watch attached from here could hand the actuator a run it drops unsaid.
+        if self.first_termination.is_some() {
+            tracing::info!("config reload refused; shutting down");
+            return Err(ReloadRefusal::ShuttingDown);
+        }
 
         let (new_config, new_metadata) = match Loader::read(self.loader.path()) {
             Ok(read) => read,
@@ -64,7 +80,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 if let Ok(post_fail_metadata) = FileMetadata::from_path(self.loader.path()) {
                     self.loader.rotate_metadata_only(post_fail_metadata);
                 }
-                return Err(refusal);
+                return Err(ReloadRefusal::Config(refusal));
             }
         };
 
