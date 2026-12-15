@@ -437,6 +437,190 @@ fn a_directory_on_a_watched_path_replaced_by_a_file() {
     );
 }
 
+/// A watch on `d/e/a`. Its parent `d/e` is renamed away at 1000, and a file is made in the moved
+/// anchor at 2000. The path is made again at 4000, and a file in it at 6000.
+#[test]
+fn a_watched_paths_parent_renamed_away() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/e"))
+        .with(Op::mkdir("d/e/a"))
+        .watch(Watch::at("d/e/a"))
+        .at(1000, Op::rename("d/e", "d/gone"))
+        .at(2000, Op::write("d/gone/a/f", 1))
+        .at(4000, Op::mkdir("d/e"))
+        .at(4000, Op::mkdir("d/e/a"))
+        .at(6000, Op::write("d/e/a/g", 1))
+        .until(10_000)
+        .run()
+        .pins(
+            "
+            2 idle
+            2002 pending
+            5002 #1 held {} diff ∅
+            5302 idle
+            7004 #2 held {g=1} diff c:[g]
+            7304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `one` on `d/p/a`. After the drain at 1000 `d/p` is renamed away and made again holding `b`, and
+/// `two` attaches on `d/p/b` in that instant: it stands on the new `d/p` by `one`'s watch of the
+/// old one, whose departure is stepped an instant later. A file is made in `b` at 3000.
+#[test]
+fn a_parent_swapped_as_a_second_watch_attaches_under_it() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/p"))
+        .with(Op::mkdir("d/p/a"))
+        .watch(Watch::at("d/p/a").named("one"))
+        .watch(Watch::at("d/p/b").named("two").attached(1000))
+        .after_drain(1000, Op::rename("d/p", "d/q"))
+        .after_drain(1000, Op::mkdir("d/p"))
+        .after_drain(1000, Op::mkdir("d/p/b"))
+        .at(3000, Op::write("d/p/b/f", 1))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            2 one idle
+            1002 two idle
+            4004 two #1 held {f=1} diff c:[f]
+            4304 two idle
+            end one: idle; view {}; reference {}
+            end two: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A watch on `d/p/src`. `d/p` is moved to `d/q` at 1000 and a link to it left at its name, as `mv
+/// d/p d/q && ln -s q d/p`; a file is made in the moved `src` at 2000, and another at 4000.
+#[test]
+fn a_watched_paths_parent_moved_and_a_link_left_at_its_name() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/p"))
+        .with(Op::mkdir("d/p/src"))
+        .watch(Watch::at("d/p/src"))
+        .at(1000, Op::rename("d/p", "d/q"))
+        .at(1000, Op::symlink("q", "d/p"))
+        .at(2000, Op::write("d/q/src/f", 1))
+        .at(4000, Op::write("d/q/src/g", 1))
+        .until(8000)
+        .run()
+        .pins(
+            "
+            2 idle
+            3004 #1 held {f=1} diff c:[f]
+            3304 idle
+            5004 #2 held {f=1 g=1} diff c:[g]
+            5304 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A watch on `d/p/src`, which holds `x`. At 1000 `d/p` is renamed away and made again holding a
+/// `src` that holds `y`.
+#[test]
+fn a_watched_paths_parent_swapped_for_one_holding_its_name() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/p"))
+        .with(Op::mkdir("d/p/src"))
+        .with(Op::write("d/p/src/x", 1))
+        .watch(Watch::at("d/p/src"))
+        .at(1000, Op::rename("d/p", "d/old"))
+        .at(1000, Op::mkdir("d/p"))
+        .at(1000, Op::mkdir("d/p/src"))
+        .at(1000, Op::write("d/p/src/y", 1))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            2 idle
+            end: idle; disk {y=1}; view {x=1}; reference {x=1}
+            ",
+        );
+}
+
+/// A watch on the file `d/p/f`, of one byte. At 2, before its first read is answered, `d/p` is
+/// renamed away and made again holding an `f` of two bytes.
+#[test]
+fn a_file_anchors_parent_swapped_before_its_first_read_is_answered() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/p"))
+        .with(Op::write("d/p/f", 1))
+        .watch(Watch::at("d/p/f"))
+        .at(2, Op::rename("d/p", "d/old"))
+        .at(2, Op::mkdir("d/p"))
+        .at(2, Op::write("d/p/f", 2))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            2 idle
+            end: idle; disk file=2; view file=1; reference file=1
+            ",
+        );
+}
+
+/// A watch on `g/p/w`, `g/p` of mode `0311` from before it attaches: the daemon may search it and
+/// not watch it, so the watch stands on `g`. `g/other` is made at 500, `g/p` renamed away at 1000,
+/// and the path made again at 2000.
+#[test]
+fn an_unwatchable_parent_of_a_watched_path_renamed_away() {
+    Scenario::new()
+        .with(Op::mkdir("g"))
+        .with(Op::mkdir("g/p"))
+        .with(Op::mkdir("g/p/w"))
+        .with(Op::chmod("g/p", 0o311))
+        .watch(Watch::at("g/p/w"))
+        .at(500, Op::mkdir("g/other"))
+        .at(1000, Op::rename("g/p", "g/q"))
+        .at(2000, Op::mkdir("g/p"))
+        .at(2000, Op::mkdir("g/p/w"))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            2 idle
+            end: idle; disk {}; view ~ disk; reference ~ disk
+            ",
+        );
+}
+
+/// `inner` on `d/p/a`. After the drain at 1000 `d/p` is renamed away and made again, and `outer`
+/// attaches at `d/p` in that instant: its ask binds the new `d/p`, and the kernel drops the old one's
+/// departure with the watch it was queued on. A file is made in the moved `a` at 3000.
+#[test]
+fn a_parent_swapped_as_a_watch_attaches_at_it() {
+    Scenario::new()
+        .with(Op::mkdir("d"))
+        .with(Op::mkdir("d/p"))
+        .with(Op::mkdir("d/p/a"))
+        .watch(Watch::at("d/p/a").named("inner"))
+        .watch(Watch::at("d/p").named("outer").attached(1000))
+        .after_drain(1000, Op::rename("d/p", "d/q"))
+        .after_drain(1000, Op::mkdir("d/p"))
+        .at(3000, Op::write("d/q/a/f", 1))
+        .until(6000)
+        .run()
+        .pins(
+            "
+            2 inner idle
+            1002 outer idle
+            3002 inner pending
+            4002 outer idle
+            end inner: pending; view unset; reference {}
+            end outer: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// A watch on `d/w`, `d` of mode `0311` from before it attaches: the daemon may search `d` and not
 /// read it. The mode is put back at 2000, and a file made in `w` at 3000.
 #[test]

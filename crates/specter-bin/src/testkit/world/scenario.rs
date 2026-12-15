@@ -10,7 +10,7 @@ use specter_sensor::testkit::kernel;
 use std::fmt;
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -342,6 +342,12 @@ pub enum Op {
         from: CompactString,
         to: CompactString,
     },
+    /// Make `path` a symbolic link whose text is `target`, as written: a relative one resolves from
+    /// `path`'s directory, never from the root.
+    Symlink {
+        target: CompactString,
+        path: CompactString,
+    },
     Fifo {
         path: CompactString,
     },
@@ -413,6 +419,11 @@ impl Op {
     }
 
     #[must_use]
+    pub fn symlink(target: impl Into<CompactString>, path: impl Into<CompactString>) -> Self {
+        Self::Symlink { target: target.into(), path: path.into() }
+    }
+
+    #[must_use]
     pub fn fifo(path: impl Into<CompactString>) -> Self {
         Self::Fifo { path: path.into() }
     }
@@ -457,6 +468,7 @@ impl Op {
                 file.set_times(FileTimes::new().set_accessed(now).set_modified(now))
             }),
             Self::Link { from, to } => fs::hard_link(rooted(from), rooted(to)),
+            Self::Symlink { target, path } => symlink(target.as_str(), rooted(path)),
             Self::Fifo { path } => kernel::make_fifo(&rooted(path)),
             Self::Traffic { fifo, bytes } => {
                 OpenOptions::new().read(true).write(true).open(rooted(fifo)).and_then(|mut file| {
