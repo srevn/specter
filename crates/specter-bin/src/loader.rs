@@ -6,7 +6,7 @@ use compact_str::CompactString;
 use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_core::WatchSet;
 use std::collections::BTreeSet;
-use std::fs::File;
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -33,8 +33,9 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    /// Read the config file at `path`, as the start and each reload do: refused whole — unreadable,
-    /// not TOML, or invalid — or its config, and the stat of the handle its bytes came through.
+    /// Read the config file at `path`, as the start and each reload do: refused whole — unreadable
+    /// or no regular file, not TOML, or invalid — or its config, and the stat of the handle its bytes
+    /// came through.
     pub(crate) fn read(path: &Path) -> Result<(Config, FileMetadata), ConfigError> {
         let (text, metadata) =
             read_file(path).map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
@@ -126,15 +127,29 @@ impl Loader {
     }
 }
 
-/// The file's text, and the stat of the handle it came through, taken before it: a write that lands
-/// during the read leaves the stat older than the file, so the path's next stat differs from it and
-/// the file is read again.
+/// The text of the regular file at `path`, and the stat of the handle it came through, taken before
+/// it: a write that lands during the read leaves the stat older than the file, so the path's next
+/// stat differs from it and the file is read again.
 fn read_file(path: &Path) -> io::Result<(String, FileMetadata)> {
+    // An open of a FIFO waits for a writer, on the thread that answers everything: what is no regular
+    // file is refused before it is opened.
+    regular(fs::metadata(path)?)?;
     let mut file = File::open(path)?;
-    let metadata = FileMetadata::from_metadata(&file.metadata()?);
+    // The handle's own stat: the name may have come to hold another file since the stat above, and
+    // what is read and kept is a regular file's.
+    let metadata = regular(file.metadata()?)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
-    Ok((text, metadata))
+    Ok((text, FileMetadata::from_metadata(&metadata)))
+}
+
+/// `metadata`, where it is a regular file's.
+fn regular(metadata: Metadata) -> io::Result<Metadata> {
+    if metadata.is_file() {
+        Ok(metadata)
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"))
+    }
 }
 
 #[cfg(test)]
@@ -231,5 +246,18 @@ mod tests {
             panic!("text that is not TOML is refused at its parse");
         };
         assert_eq!(path, Some(config_path));
+    }
+
+    /// What is no regular file is refused, under its name: here a directory, which an open takes
+    /// and only a read refuses.
+    #[test]
+    fn a_directory_at_the_path_is_refused_as_no_regular_file() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let Err(ConfigError::Io { path, source }) = Loader::read(temp_dir.path()) else {
+            panic!("a directory is refused unreadable");
+        };
+        assert_eq!(path, temp_dir.path());
+        assert_eq!(source.to_string(), "not a regular file");
     }
 }

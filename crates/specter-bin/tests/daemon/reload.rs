@@ -4,7 +4,7 @@
 //! - **Stimulus** — what is done to the config and beside it: an edit in place via `fs::write`, a
 //!   save by rename, a rename away, its directory removed and made again, entries made and removed
 //!   beside it, a link retargeted, a mode changed via `fs::set_permissions`, one that locks the file
-//!   out among them; SIGHUP via `nix::sys::signal::kill`.
+//!   out among them, a FIFO made at its name; SIGHUP via `nix::sys::signal::kill`.
 //! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
 //!   took and says what asked for the last, and `sub_total` and `list` what it holds. A reload the
 //!   daemon refuses is said by its log alone, where a test waits for it or counts it, and so is the
@@ -19,6 +19,7 @@ use super::{
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use specter_bin::testkit::per_watcher;
+use specter_sensor::testkit::kernel::make_fifo;
 use std::env;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -654,6 +655,30 @@ fn a_config_handed_by_a_relative_path_through_a_dot_dot_is_watched() {
 
     fs::write(&sb.config, watches_config(&sb, 2)).expect("edit the config in place");
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
+
+    let exit = terminate(daemon);
+    assert!(exit.success(), "clean exit; got {exit:?}");
+}
+
+/// A FIFO made at the config's name, then a SIGHUP: the read refuses it, and the daemon answers.
+/// The FIFO removed and a config of two written at the name, then a SIGHUP: the reload is taken.
+#[test]
+fn a_fifo_at_the_configs_name_is_refused_and_the_daemon_answers() {
+    let sb = Sandbox::new();
+    fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
+    let mut daemon = spawn_specter(&sb, ["--no-config-watch"]);
+    wait_for_start(&sb.socket);
+    assert_settles(&sb, Tally(0, None, 1, 0));
+
+    fs::remove_file(&sb.config).expect("remove the config");
+    make_fifo(&sb.config).expect("make a FIFO at the config's name");
+    send_sighup(daemon.child_mut());
+    assert_settles(&sb, Tally(0, None, 1, 1));
+
+    fs::remove_file(&sb.config).expect("remove the FIFO");
+    fs::write(&sb.config, watches_config(&sb, 2)).expect("write a config of two at its name");
+    send_sighup(daemon.child_mut());
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 2, 1));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
