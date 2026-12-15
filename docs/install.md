@@ -67,9 +67,10 @@ they share a common reload contract:
   On launchd, `launchctl kill HUP gui/$(id -u)/io.specter` does the same
   (`system/io.specter` for a system install). `specter reload` does too,
   and answers a config the daemon refuses with why.
-- **Restart on failure** — systemd: `Restart=on-failure` with 5s backoff.
-  launchd: `KeepAlive=true`. FreeBSD: not restarted — the rc script runs
-  the daemon under `daemon(8)` without its restart flag.
+- **Restart on failure** — a daemon that stops on its own exits non-zero,
+  as one that fails to start does. systemd: `Restart=on-failure` with 5s
+  backoff. launchd: `KeepAlive=true`. FreeBSD: not restarted — the rc
+  script runs the daemon under `daemon(8)` without its restart flag.
 - **A daemon killed outright** — a crash or `kill -9` skips the daemon's
   own stop of its commands: systemd stops them with the service; under
   launchd each runs on to its own end.

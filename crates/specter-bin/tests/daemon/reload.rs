@@ -515,7 +515,7 @@ fn the_configs_directory_removed_and_made_again() {
 }
 
 /// The config's directory removed. On inotify the config's watch ends with the directory, and the
-/// daemon with it, unasked.
+/// daemon with it, unasked: its status says it failed, and its log says why and no closing line.
 #[cfg(target_os = "linux")]
 #[test]
 fn removing_the_configs_directory_ends_the_daemon() {
@@ -528,7 +528,12 @@ fn removing_the_configs_directory_ends_the_daemon() {
     let dir = sb.config.parent().expect("the config's directory");
     fs::remove_dir_all(dir).expect("remove the config's directory");
     let exit = super::await_exit(daemon.child_mut()).expect("the daemon ends");
-    assert!(exit.success(), "its exit status says it succeeded; got {exit:?}");
+    assert_eq!(exit.code(), Some(1), "its exit status says it failed; got {exit:?}");
+    let log = sb.log_contents();
+    assert!(
+        log.contains("the reactor failed") && !log.contains("specter exited cleanly"),
+        "the log says why it stopped, and no closing line:\n{log}"
+    );
 }
 
 /// An entry made and removed beside the config every 10 ms for 3 s, the config edited in place half

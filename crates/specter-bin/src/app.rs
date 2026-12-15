@@ -53,7 +53,7 @@
 //! driver's `tick` body is one drain pass over the partitioned ready set.
 
 use crate::actuator::ActuatorIO;
-use crate::driver::{EngineDriver, Hub, Reactor, WakingSink};
+use crate::driver::{EngineDriver, Hub, Reactor, Stop, WakingSink};
 use crate::ipc::{resolve, socket};
 use crate::loader::Loader;
 use crate::log;
@@ -81,8 +81,9 @@ const DESCRIPTORS_AT_REST: usize = 16;
 ///
 /// Loads + validates the config, starts the log, builds the reactor + the one surviving worker thread
 /// (the actuator), drives the engine to completion, and runs the shutdown sequence. Returns
-/// `ExitCode::SUCCESS` on graceful exit; `ExitCode::from(1)` on startup failure (config / watcher /
-/// prober / thread spawn / reactor / IPC server / listener bind).
+/// `ExitCode::SUCCESS` where the daemon stopped as asked ([`Stop::Asked`]); `ExitCode::from(1)` on
+/// startup failure (config / watcher / prober / thread spawn / reactor / IPC server / listener bind)
+/// or a stop nobody asked for.
 pub(crate) fn run(args: DaemonArgs) -> ExitCode {
     match try_run(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -90,8 +91,8 @@ pub(crate) fn run(args: DaemonArgs) -> ExitCode {
     }
 }
 
-/// [`run`], `Err` where a step refused the start, having said why: on stderr before the log stands,
-/// through it after.
+/// [`run`], `Err` where a step refused the start or the daemon stopped unasked, having said why: on
+/// stderr before the log stands, through it after.
 fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let DaemonArgs {
         config,
@@ -299,9 +300,9 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         reactor,
     );
 
-    // Run, until a tick stops ([`EngineDriver::run`]). A hard exit leaves from inside it, and nothing
-    // below runs.
-    driver.run();
+    // Run, until a tick stops, and how ([`EngineDriver::run`]). A hard exit leaves from inside it,
+    // and nothing below runs.
+    let stop = driver.run();
     tracing::info!("engine driver exited");
 
     // Shutdown sequence. `drop(driver)` cancels the reads in flight, telling the prober of each,
@@ -363,8 +364,14 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         }
     }
 
-    tracing::info!("specter exited cleanly");
-    Ok(())
+    match stop {
+        Stop::Asked => {
+            tracing::info!("specter exited cleanly");
+            Ok(())
+        }
+        // No closing line: why it stopped was said where it was met.
+        Stop::Unasked => Err(()),
+    }
 }
 
 /// CLI overrides for `[log]`. Captured at startup so SIGHUP-driven reloads can re-apply them on top

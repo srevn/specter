@@ -39,6 +39,7 @@ use crate::loader::Loader;
 use crate::log::LogHandle;
 use specter_engine::{Engine, Input};
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,19 +63,19 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 /// reactor fds (watcher, signal pipe, waker) outlive every channel-sender clone the driver holds —
 /// a stray send-to-disconnected from a midway drop can't fire on a partially-torn-down reactor.
 ///
-/// **Shutdown is co-owned with the actuator.** [`Self::run`] returns once a tick stops: where
-/// `effect_complete_rx` observes [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator
-/// thread exited — clean or crashed — and its [`wake::WakingSink`] dropped, closing the channel
-/// before it pulsed the wake), or where the reactor fails. A second SIGINT/SIGTERM within
-/// [`crate::signals::HARD_EXIT_WINDOW`] exits the process ([`resolve_signal`]). The first
-/// SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms `first_termination`, and the driver keeps
-/// ticking: a mutating verb is refused with [`crate::ipc::protocol::WireErrorCode::ShuttingDown`]
-/// and a reload takes nothing, while effect completions and probe responses arriving during the
-/// actuator's SIGTERM → grace → SIGKILL → reap-drain pipeline continue to flow through
-/// [`EngineDriver::forward`]. [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives
-/// inside this driver — all three stay alive until the actuator-gone signal lands — so the second-tap
-/// hard-exit handshake stays installed across the entire actuator-grace window, leaving no handshake
-/// orphaned mid-grace.
+/// **Shutdown is co-owned with the actuator.** [`Self::run`] returns once a tick stops, with whether
+/// the stop was asked ([`Stop`]): where `effect_complete_rx` observes
+/// [`crossbeam::channel::TryRecvError::Disconnected`] (the actuator thread exited — clean or crashed
+/// — and its [`wake::WakingSink`] dropped, closing the channel before it pulsed the wake), or where
+/// the reactor fails. A second SIGINT/SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] exits the
+/// process ([`resolve_signal`]). The first SIGINT/SIGTERM pulses `shutdown_actuator_tx` and arms
+/// `first_termination`, and the driver keeps ticking: a mutating verb is refused with
+/// [`crate::ipc::protocol::WireErrorCode::ShuttingDown`] and a reload takes nothing, while effect
+/// completions and probe responses arriving during the actuator's SIGTERM → grace → SIGKILL →
+/// reap-drain pipeline continue to flow through [`EngineDriver::forward`].
+/// [`crate::signals::SignalPipe`] lives inside [`reactor::Reactor`] lives inside this driver — all
+/// three stay alive until the actuator-gone signal lands — so the second-tap hard-exit handshake
+/// stays installed across the entire actuator-grace window, leaving no handshake orphaned mid-grace.
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
@@ -182,14 +183,18 @@ impl<W: FsWatcher> EngineDriver<W> {
     }
 
     /// The driver's life: the engine stepped to the watches the loader wants, then a tick at a time
-    /// until one stops.
+    /// until one stops, and how.
     ///
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching it here
     /// would let the daemon carry on with a probe-bearing state torn down mid-flight.
-    pub(crate) fn run(&mut self) {
+    pub(crate) fn run(&mut self) -> Stop {
         self.step_watches(Instant::now());
-        while self.tick().is_continue() {}
+        loop {
+            if let ControlFlow::Break(stop) = self.tick() {
+                break stop;
+            }
+        }
     }
 
     /// One signal the reactor read off its pipe: a SIGHUP reloads the config, a first SIGINT or
@@ -217,6 +222,16 @@ impl<W: FsWatcher> Drop for EngineDriver<W> {
             self.forward(out);
         }
     }
+}
+
+/// How the driver's loop ended ([`EngineDriver::run`]).
+#[must_use]
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Stop {
+    /// The actuator ended after a SIGINT or a SIGTERM told it to.
+    Asked,
+    /// The reactor failed, or the actuator ended with no stop asked: said where it was met.
+    Unasked,
 }
 
 /// What [`resolve_signal`] made of a signal, once it has done what needs no driver: what the driver
@@ -301,7 +316,7 @@ mod tests {
     use super::WakingSink;
     use super::ipc::conns::{ACCEPT_CAP, ConnRole, MissedWindow};
     use super::ipc::hub::{EnqueueOutcome, MAX_IPC_CONNS, TOKEN_CONN_BASE};
-    use super::{EngineDriver, Hub, Reactor};
+    use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
     use crate::app::CliLogOverrides;
     use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
@@ -617,7 +632,7 @@ settle    = "50ms"
     /// `first_termination` and pulses `shutdown_actuator_tx`, a subsequent [`EngineDriver::tick`]
     /// goes on — the driver stays alive through the actuator's grace pipeline. The shutdown only
     /// closes the loop via the actuator-gone signal ([`super::reactor::DrainedTick::actuator_gone`]),
-    /// exercised by [`the_actuators_end_stops_the_tick`].
+    /// exercised by [`the_actuators_end_after_a_termination_stops_the_tick_asked`].
     #[test]
     fn first_sigint_does_not_close_tick_loop() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -721,13 +736,31 @@ settle    = "50ms"
         }
     }
 
+    /// The actuator's end once a termination has begun the stop is the stop asked for: the tick
+    /// stops, and says nothing of it.
+    #[test]
+    fn the_actuators_end_after_a_termination_stops_the_tick_asked() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = Config::from_str("").expect("empty config parses");
+        let mut rig = rig_for(config, config_path);
+        rig.driver.dispatch_signal(signal_hook::consts::SIGTERM, Instant::now());
+
+        rig.drop_effect_sink();
+
+        wake_reactor(&rig);
+        let log = MockLog::default();
+        let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
+        assert_eq!(flow, ControlFlow::Break(Stop::Asked));
+        assert!(log.take_lines().is_empty(), "the tick says nothing of a stop asked for");
+    }
+
     /// The actuator-gone signal: dropping the actuator's sink, which closes its channel and then
     /// pulses the wake as the actuator thread's exit does, surfaces as
-    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which stops. This
-    /// is the load-bearing close edge that makes [`EngineDriver::run`] exit when the actuator thread
-    /// terminates.
+    /// [`super::reactor::DrainedTick::actuator_gone`] `== true` on the next tick, which stops. With
+    /// no termination signalled the stop is unasked, and the log says so.
     #[test]
-    fn the_actuators_end_stops_the_tick() {
+    fn the_actuators_end_with_no_termination_stops_the_tick_unasked() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
@@ -736,14 +769,16 @@ settle    = "50ms"
         rig.drop_effect_sink();
 
         wake_reactor(&rig);
+        let log = MockLog::default();
+        let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
+        assert_eq!(flow, ControlFlow::Break(Stop::Unasked));
         assert_eq!(
-            rig.driver.tick(),
-            ControlFlow::Break(()),
-            "actuator-gone via channel-disconnect stops the tick",
+            log.take_lines(),
+            [(tracing::Level::ERROR, "the actuator ended unasked; shutting down".to_owned())],
         );
     }
 
-    /// A watcher whose drain fails stops the tick, and the log says the reactor failed.
+    /// A watcher whose drain fails stops the tick, unasked, and the log says the reactor failed.
     #[test]
     fn a_watcher_whose_drain_fails_stops_the_tick() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -756,7 +791,7 @@ settle    = "50ms"
         wake_reactor(&rig);
         let log = MockLog::default();
         let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
-        assert_eq!(flow, ControlFlow::Break(()));
+        assert_eq!(flow, ControlFlow::Break(Stop::Unasked));
         assert_eq!(
             log.take_lines(),
             [(tracing::Level::ERROR, "the reactor failed; shutting down".to_owned())],

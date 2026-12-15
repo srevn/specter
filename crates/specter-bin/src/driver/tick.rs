@@ -59,9 +59,10 @@
 //! - **`effect_complete_rx` Disconnected** is the load-bearing actuator-gone signal. The actuator
 //!   thread owns a [`super::WakingSink`], whose drop closes the channel BEFORE pulsing the wake edge
 //!   (the close-then-wake symmetry of the send-then-wake protocol). The Reactor's drain surfaces
-//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`], and the tick stops there.
-//!   This is how a clean actuator exit (its `run` returned) AND a crash (panic unwound the closure)
-//!   converge on one shutdown path.
+//!   the Disconnected as [`super::reactor::DrainedTick::actuator_gone`], and the tick stops there:
+//!   [`super::Stop::Asked`] where a termination began the stop, [`super::Stop::Unasked`] where none
+//!   did. A clean actuator exit (its `run` returned) and a crash (a panic unwound the closure)
+//!   converge on this one path.
 //! - **`prober_response_rx` Disconnected** is benign — the prober pool's workers disconnect only at
 //!   pool shutdown, which happens during App teardown *after* the driver is gone. The drain absorbs
 //!   the variant silently.
@@ -69,8 +70,8 @@
 //!   send, once the actuator's run is over and before its sink drops: the step's later Effects go
 //!   unsent, its lines are said, and the tick goes on to the gate above, this one or the next.
 
-use super::EngineDriver;
 use super::ipc::hub;
+use super::{EngineDriver, Stop};
 use specter_engine::{Input, TimerEntry};
 use specter_sensor::{FsWatcher, WatcherEvent};
 use std::ops::ControlFlow;
@@ -88,12 +89,13 @@ const CONFIG_SETTLE: Duration = Duration::from_millis(100);
 
 impl<W: FsWatcher> EngineDriver<W> {
     /// One pass through the drain order. `Break` where the reactor fails, or where step 5b reads
-    /// the actuator's end: the daemon ends, and the driver's drop cancels what is in flight.
+    /// the actuator's end, with whether the stop was asked: the daemon ends, and the driver's drop
+    /// cancels what is in flight.
     ///
     /// MUST NOT be wrapped in `catch_unwind`: `ProbeSlot`'s in-unwind silence
     /// (`specter_engine::model::probe`) depends on a mid-`step` panic being fatal — catching one
     /// would resume on torn-down probe state.
-    pub(super) fn tick(&mut self) -> ControlFlow<()> {
+    pub(super) fn tick(&mut self) -> ControlFlow<Stop> {
         let now = Instant::now();
 
         // Compute the block-until timeout. `None` blocks forever (mio honors `None` directly);
@@ -109,7 +111,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             Ok(d) => d,
             Err(error) => {
                 tracing::error!(?error, "the reactor failed; shutting down");
-                return ControlFlow::Break(());
+                return ControlFlow::Break(Stop::Unasked);
             }
         };
         // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and
@@ -160,13 +162,16 @@ impl<W: FsWatcher> EngineDriver<W> {
         // `effect_complete_rx` observed Disconnected (the actuator thread's sink dropped, closing
         // its channel). The check sits AFTER the completion drain so any in-flight completions queued
         // ahead of the disconnect still flow through `engine.step` — losing those would orphan
-        // post-fire transitions on the way out. The same stop covers both the clean exit (actuator
-        // finished shutdown phases naturally) and the crash exit (actuator panic). The hard-exit
-        // handshake stays installed up to and through this point because the SignalPipe lives on
-        // the Reactor lives on this driver — the second-SIGINT escalation reaches `resolve_signal`'s
-        // HardExit arm naturally.
+        // post-fire transitions on the way out. The stop is the one asked for where a termination
+        // began it; an end with none is said here. The hard-exit handshake stays installed up to
+        // and through this point because the SignalPipe lives on the Reactor lives on this driver —
+        // the second-SIGINT escalation reaches `resolve_signal`'s HardExit arm naturally.
         if drained.actuator_gone {
-            return ControlFlow::Break(());
+            if self.first_termination.is_some() {
+                return ControlFlow::Break(Stop::Asked);
+            }
+            tracing::error!("the actuator ended unasked; shutting down");
+            return ControlFlow::Break(Stop::Unasked);
         }
 
         // 6. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
