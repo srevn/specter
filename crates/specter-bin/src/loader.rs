@@ -7,7 +7,7 @@ use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_core::WatchSet;
 use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -127,9 +127,9 @@ impl Loader {
     }
 }
 
-/// The text of the regular file at `path`, and the stat of the handle it came through, taken before
-/// it: a write that lands during the read leaves the stat older than the file, so the path's next
-/// stat differs from it and the file is read again.
+/// The text of the regular file at `path`, from its first byte, and the stat of the handle it came
+/// through, taken before it: a write that lands during the read leaves the stat older than the file,
+/// so the path's next stat differs from it and the file is read again.
 fn read_file(path: &Path) -> io::Result<(String, FileMetadata)> {
     // An open of a FIFO waits for a writer, on the thread that answers everything: what is no regular
     // file is refused before it is opened.
@@ -138,6 +138,9 @@ fn read_file(path: &Path) -> io::Result<(String, FileMetadata)> {
     // The handle's own stat: the name may have come to hold another file since the stat above, and
     // what is read and kept is a regular file's.
     let metadata = regular(file.metadata()?)?;
+    // A handle can share its offset with a descriptor an earlier read left at the end — an open of
+    // a name under /dev/fd duplicates its descriptor on macOS — so the read starts at the first byte.
+    file.rewind()?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     Ok((text, FileMetadata::from_metadata(&metadata)))
@@ -157,10 +160,16 @@ mod tests {
     use super::Loader;
     use crate::testkit::{config_from_watches, dummy_metadata, fresh_loader};
     use specter_config::{ConfigError, FileMetadata, LogConfig};
-    use std::fs;
-    use std::io;
+    use std::fs::{self, File};
+    use std::io::{self, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
     use std::sync::Arc;
     use tempfile::TempDir;
+
+    /// A config of one watch, `x`.
+    const ONE_WATCH: &str =
+        "[[watch]]\nname = \"x\"\npath = \"/\"\nactions = [{ exec = [\"echo\"] }]\n";
 
     #[test]
     fn wanted_is_each_block_the_file_enables_less_those_disable_holds_off() {
@@ -214,8 +223,7 @@ mod tests {
     fn a_read_takes_the_files_config_and_a_stat_the_paths_equals() {
         let temp_dir = TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
-        let text = "[[watch]]\nname = \"x\"\npath = \"/\"\nactions = [{ exec = [\"echo\"] }]\n";
-        fs::write(&config_path, text).unwrap();
+        fs::write(&config_path, ONE_WATCH).unwrap();
 
         let (config, metadata) = Loader::read(&config_path).expect("the file is read");
 
@@ -259,5 +267,22 @@ mod tests {
         };
         assert_eq!(path, temp_dir.path());
         assert_eq!(source.to_string(), "not a regular file");
+    }
+
+    /// A read reads the file from its first byte, wherever its handle stands: a name under /dev/fd
+    /// opens the file its descriptor holds, on macOS a duplicate that shares its offset, here at
+    /// the end.
+    #[test]
+    fn a_read_through_a_descriptor_left_at_the_end_reads_the_file_whole() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        fs::write(&config_path, ONE_WATCH).unwrap();
+        let mut held = File::open(&config_path).unwrap();
+        held.seek(SeekFrom::End(0)).unwrap();
+
+        let (config, _) = Loader::read(Path::new(&format!("/dev/fd/{}", held.as_raw_fd())))
+            .expect("the file is read");
+
+        assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));
     }
 }
