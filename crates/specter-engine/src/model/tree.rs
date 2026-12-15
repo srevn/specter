@@ -123,10 +123,10 @@ impl Tree {
 
     /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns
     /// whether the sensor is owed a word of the slot — it held no claim or is unbound, the union
-    /// moved, or `key` is a descendant's, whose entry a walk read before its watch, and has just
-    /// arrived — and the slot is then bound, until its object leaves its name, the sensor refuses
-    /// its watch, or an overflow loses word of it ([`Self::depart`], [`Self::refuse`],
-    /// [`Self::reask`]). A stale `id` owes nothing.
+    /// moved, or `key` has just arrived and its holder reads the slot's entry ([`ContribKey::reads`])
+    /// — and the slot is then bound, until its object leaves its name, the sensor refuses its watch,
+    /// or an overflow loses word of it ([`Self::depart`], [`Self::refuse`], [`Self::reask`]). A stale
+    /// `id` owes nothing.
     #[must_use]
     pub(crate) fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> bool {
         let Some(resource) = self.resources.get_mut(id) else {
@@ -137,7 +137,10 @@ impl Tree {
         let held = (self.unbound.remove(&id).is_none() && resource.is_claimed())
             .then(|| resource.events_union());
         let arrived = resource.contributions.insert(key, mask).is_none();
-        held != Some(resource.events_union()) || arrived && key.reads_first()
+        // Another claim's watch may be on an object the name no longer holds, its departure still
+        // to be told, and only a bind compares the two: a claim whose holder reads the entry asks
+        // for itself, so the read follows a watch on the object the name holds.
+        held != Some(resource.events_union()) || arrived && key.reads()
     }
 
     /// `key` lets go of `id`'s watch. Returns whether the sensor is owed a word of the slot: no claim
@@ -423,17 +426,18 @@ mod tests {
         assert_eq!(union(&tree), Some(ClassSet::CONTENT));
     }
 
-    /// A claim whose entry is read before its watch asks when it arrives, whatever stands; the same
-    /// claim again does not.
+    /// A claim whose holder reads the slot's entry asks when it arrives, whatever stands: an anchor's
+    /// and a descendant's, beside a bound watch whose union stands. The same claim again does not.
     #[test]
-    fn a_claim_that_reads_first_asks_when_it_arrives() {
+    fn a_claim_that_reads_its_entry_asks_when_it_arrives() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
         let profile = ProfileId::default();
-        let _ = tree.claim(resource, ContribKey::Anchor(profile), ClassSet::CONTENT);
-        let descendant = ContribKey::Descendant(profile);
-        assert!(tree.claim(resource, descendant, ClassSet::CONTENT));
-        assert!(!tree.claim(resource, descendant, ClassSet::CONTENT));
+        let _ = tree.claim(resource, ContribKey::Prefix(profile), ClassSet::CONTENT);
+        for key in [ContribKey::Anchor(profile), ContribKey::Descendant(profile)] {
+            assert!(tree.claim(resource, key, ClassSet::CONTENT), "{key:?} arrives");
+            assert!(!tree.claim(resource, key, ClassSet::CONTENT), "{key:?} again");
+        }
     }
 
     /// A release narrows the union only on a bound slot, and owes nothing where the union stands or

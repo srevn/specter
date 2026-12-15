@@ -15,10 +15,11 @@
 //! its entry first and has just asked, and — where the registration is new — every view on the slot,
 //! and every read in flight there, which may have read the object the registration left.
 //!
-//! A claim a watch without its anchor makes stands by its answer: the one above its anchor, and the
-//! anchor's own ([`Engine::stand`], [`Engine::claim_anchor`]). Between its claim and that answer it
-//! awaits, inside one round: a `Prefix` claim on a slot that is not its holder's prefix, an `Anchor`
-//! claim whose holder holds no anchor.
+//! A claim a watch without its anchor makes stands by an answer: the anchor's by its own, which it
+//! asks whoever else's watch stands there ([`Engine::claim_anchor`]), and the one above the anchor
+//! by whichever claim's answer bound that directory ([`Engine::stand`]). Between its claim and that
+//! answer it awaits, inside one round: a `Prefix` claim on a slot that is not its holder's prefix,
+//! an `Anchor` claim whose holder holds no anchor.
 //!
 //! A watch that holds its anchor stands by whichever claim bound the directory it stands on, on an
 //! object that name may no longer hold, and a note there says one object left one name. So news of
@@ -284,7 +285,7 @@ impl Engine {
                 asked = 0;
                 let descents = std::mem::take(&mut out.descents);
                 let doubts = std::mem::take(&mut out.doubts);
-                self.descend(descents, doubts, watcher, now, out);
+                self.descend(descents, doubts, watcher, out);
             }
         }
         out.sort_for_emission();

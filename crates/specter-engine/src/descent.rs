@@ -5,7 +5,7 @@
 //! A watch looks down its path from `/`, a name at a time, by the watcher the step's round is lent
 //! ([`Engine::descend`]): nothing is bound on the way, so no directory it passes is refused, spends
 //! a descriptor or raises a note. One that holds no anchor claims it where it is there, and holds
-//! it once that watch stands ([`Engine::claim_anchor`], [`Engine::hold_anchor`]); where its path
+//! it at that claim's answer ([`Engine::claim_anchor`], [`Engine::hold_anchor`]); where its path
 //! stops it stands on the directory it stopped in and waits there ([`Engine::stop`]). One that holds
 //! its anchor looks where news of the directory it stands on put the hold in doubt: where its path
 //! reaches the anchor, the anchor's watch is asked again ([`Engine::reask_anchor`]); where it stops,
@@ -49,15 +49,14 @@ impl Engine {
     /// A send outlives the state it was made in, so each set is read for the one its watches were
     /// sent in, and a watch an answer has moved since looks at nothing there: one held since it was
     /// sent down for its anchor, and one lost since its hold was put in doubt, which its loss sent
-    /// down for it. So a watch is in both sets where it was put in doubt and lost in one drain: the
-    /// doubts go first, and it is looked for once, where the descents run first would hold it and
-    /// have its anchor asked again for nothing.
+    /// down for it. No look holds an anchor, its claim's answer does, so a watch put in doubt and
+    /// lost in one drain, in both sets, is looked for once, by the descents.
     ///
     /// The round runs a batch only where no ask is left ([`Self::answer_watches`]): every look
     /// follows every bind asked before it, and what a batch claims is asked after it.
     pub(crate) fn descend(
         &mut self, descents: BTreeSet<ProfileId>, doubts: BTreeSet<ProfileId>,
-        watcher: &mut impl Watcher, now: Instant, out: &mut StepOutput,
+        watcher: &mut impl Watcher, out: &mut StepOutput,
     ) {
         let mut seen = BTreeMap::new();
         for profile in doubts {
@@ -70,13 +69,13 @@ impl Engine {
                 continue;
             };
             match self.look_down(anchor, watcher, &mut seen) {
-                Ok(_) => self.reask_anchor(profile, out),
-                Err(finding) if finding.is_refusal() => self.refuse_anchor(profile, finding, out),
+                None => self.reask_anchor(profile, out),
+                Some(finding) if finding.is_refusal() => self.refuse_anchor(profile, finding, out),
                 // Unbound and told before the anchor goes, as the anchor's own note does: the read
                 // after a run that takes the departure asks for its watch again, and a watch that
                 // stands on the anchor hears it now. Standing first, the watch keeps a stand where
                 // that run leaves its hold.
-                Err(finding) => {
+                Some(finding) => {
                     self.depart(anchor, out);
                     self.stop(profile, finding, out);
                     self.depart_anchor(profile, out);
@@ -93,16 +92,16 @@ impl Engine {
                 continue;
             };
             match self.look_down(anchor, watcher, &mut seen) {
-                Ok(kind) => self.claim_anchor(profile, kind, now, out),
-                Err(finding) => self.stop(profile, finding, out),
+                None => self.claim_anchor(profile, out),
+                Some(finding) => self.stop(profile, finding, out),
             }
         }
     }
 
-    /// What `anchor`'s path holds, looked at a name at a time from the one under `/`: the anchor's
-    /// kind, where each name above it holds a directory and its own a file or a directory; else what
-    /// stopped the path, at the name it stopped at. `seen` is what each name its batch has looked
-    /// at holds. It reads the Tree and the watcher, and writes neither.
+    /// What stopped `anchor`'s path, looked at a name at a time from the one under `/`, at the name
+    /// it stopped at; nothing where each name above the anchor holds a directory and its own a file
+    /// or a directory. `seen` is what each name its batch has looked at holds. It reads the Tree
+    /// and the watcher, and writes neither.
     ///
     /// It starts at `/` whatever the watch stands on: a directory renamed away above a prefix raises
     /// nothing on the prefix, whose object lives on, and only a look at the path finds it. Each name
@@ -111,7 +110,7 @@ impl Engine {
     fn look_down(
         &self, anchor: ResourceId, watcher: &mut impl Watcher,
         seen: &mut BTreeMap<ResourceId, LookOutcome>,
-    ) -> Result<ResourceKind, DescentFinding> {
+    ) -> Option<DescentFinding> {
         let mut look = |name: ResourceId| {
             // A slot of a live anchor's path is live; one the Tree lost holds nothing.
             *seen.entry(name).or_insert_with(|| {
@@ -119,43 +118,37 @@ impl Engine {
             })
         };
         let dirs: SmallVec<[ResourceId; 8]> = self.tree.ancestors(anchor).collect();
-        // The path's directories below `/`, top down; none where `anchor` is `/` itself.
-        let Some((_root, dirs)) = dirs.split_last() else {
-            return Ok(ResourceKind::Dir);
-        };
+        // The path's directories below `/`, top down; none where `anchor` is `/` itself, whose path
+        // nothing stops.
+        let (_root, dirs) = dirs.split_last()?;
         for &name in dirs.iter().rev() {
             match look(name) {
                 LookOutcome::Found(EntryKind::Dir) => {}
                 LookOutcome::Found(_) | LookOutcome::Vanished => {
-                    return Err(DescentFinding::Absent(name));
+                    return Some(DescentFinding::Absent(name));
                 }
-                LookOutcome::Failed(failure) => return Err(DescentFinding::Failed(name, failure)),
+                LookOutcome::Failed(failure) => return Some(DescentFinding::Failed(name, failure)),
             }
         }
         match look(anchor) {
             LookOutcome::Found(kind) => ResourceKind::try_from(kind)
-                .map_err(|unwatchable| DescentFinding::Unwatchable(anchor, unwatchable)),
-            LookOutcome::Vanished => Err(DescentFinding::Absent(anchor)),
-            LookOutcome::Failed(failure) => Err(DescentFinding::Failed(anchor, failure)),
+                .err()
+                .map(|unwatchable| DescentFinding::Unwatchable(anchor, unwatchable)),
+            LookOutcome::Vanished => Some(DescentFinding::Absent(anchor)),
+            LookOutcome::Failed(failure) => Some(DescentFinding::Failed(anchor, failure)),
         }
     }
 
-    /// `profile`'s anchor is there, as `kind`: a look found it, or a listing says so of a match.
-    /// The watch claims it, and holds it once its watch stands ([`Self::hold_anchor`]): at the
-    /// answer, where an ask of the slot is out ([`Self::on_watch_outcome`]), which holds it, or tells
-    /// it the anchor is gone or refuses; at once where none is, the slot's watch having stood before
-    /// the anchor was found. So no Seed is born for an answer to cancel.
-    pub(crate) fn claim_anchor(
-        &mut self, profile: ProfileId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
-    ) {
+    /// `profile`'s anchor is there: a look found it, or a listing says so of a match. The watch
+    /// claims it, which asks whoever else's watch stands there ([`crate::model::Tree::claim`]), and
+    /// is held at the answer, as the kind its stat says, or told the anchor is gone or refused
+    /// ([`Self::on_watch_outcome`]).
+    pub(crate) fn claim_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
         let Some((anchor, events)) = self.profiles.get(profile).map(|p| (p.resource(), p.events()))
         else {
             return;
         };
         claim_watch(&mut self.tree, anchor, ContribKey::Anchor(profile), events, out);
-        if !out.asks.contains_key(&anchor) {
-            self.hold_anchor(profile, kind, now, out);
-        }
     }
 
     /// `profile` holds its anchor, and a look found its path reaching it after news of the directory
@@ -182,11 +175,12 @@ impl Engine {
         }
     }
 
-    /// `id` holds its anchor, whose watch stands — the one tail of every anchor found, whether a
-    /// look or a listing found it. `Pending → Idle`, classified by `kind`; where the watch had come
-    /// to rest, [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read;
-    /// it stands on its anchor's directory, where it has one ([`Self::stand`]); and its Seed starts,
-    /// reading the anchor whole at its birth ([`Self::start_seed_burst`]).
+    /// `id` holds its anchor, at the answer to its claim's ask ([`Self::on_watch_outcome`]) — the
+    /// one tail of every anchor found, whether a look or a listing found it. `Pending → Idle`,
+    /// classified by `kind`, the answer's; where the watch had come to rest,
+    /// [`Diagnostic::PendingPathMaterialized`] says its wait lifted, with the word it read; it stands
+    /// on its anchor's directory, where it has one ([`Self::stand`]); and its Seed starts, reading
+    /// the anchor whole at its birth ([`Self::start_seed_burst`]).
     ///
     /// Where its path was seen incomplete the anchor appeared, and the Seed is told so by its two
     /// readers: every template on the Profile closes its enumeration ([`Self::close_enumerations`]),

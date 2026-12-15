@@ -35,9 +35,8 @@ pub(crate) enum ContribKey {
     Anchor(ProfileId),
     /// A directory of the Profile's path above its anchor: the one it stands on
     /// ([`crate::model::Profile::prefix`]), where it waits for the path below or hears its anchor's
-    /// name come and go, and whose own going, or a watch placed anew there, puts a held anchor in
-    /// doubt; or one it would stand on, awaiting the answer that says so — inside a step's round
-    /// alone. Mask is `STRUCTURE`.
+    /// name come and go; or one it would stand on, awaiting the answer that says so — inside a step's
+    /// round alone. Mask is `STRUCTURE`.
     Prefix(ProfileId),
     /// Profile's view lists the entry at this Resource, below its anchor, and the commit that showed
     /// it asked for its watch. Mask is `Profile.events`, or no class for a mount point, which is
@@ -47,8 +46,14 @@ pub(crate) enum ContribKey {
 }
 
 impl ContribKey {
-    /// Whether this claim's entry is read before its watch is asked for: a descendant's is, by the
-    /// walk whose commit claims it. An anchor's read and a prefix's look follow their watch.
+    /// Whether its holder reads the slot's own entry: an anchor's does, by its Profile's reads, and
+    /// a descendant's, by the walk that lists it. A prefix's holder looks at the names below it.
+    pub(super) const fn reads(self) -> bool {
+        matches!(self, Self::Anchor(_) | Self::Descendant(_))
+    }
+
+    /// Whether its holder reads the slot's entry before its watch is asked for: a descendant's does,
+    /// by the walk whose commit claims it. An anchor's read follows its watch.
     pub(super) const fn reads_first(self) -> bool {
         matches!(self, Self::Descendant(_))
     }

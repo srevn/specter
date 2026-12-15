@@ -755,11 +755,11 @@ impl Profile {
         }
     }
 
-    /// Hold the anchor a look, a listing or its watch's answer found as `kind`: `Pending → Idle`,
-    /// classified, with no view yet; the baseline stands. Hands back the state it ends, what the
-    /// watch had come to rest on and seen of its path, or `None` where the Profile holds its anchor
-    /// already, which it leaves as it is: every caller reaches a `Pending` Profile, so that is a
-    /// breach, loud in a debug build. Inverse of [`Self::discard_anchor`].
+    /// Hold the anchor its watch's answer found as `kind`: `Pending → Idle`, classified, with no
+    /// view yet; the baseline stands. Hands back the state it ends, what the watch had come to rest
+    /// on and seen of its path, or `None` where the Profile holds its anchor already, which it leaves
+    /// as it is: every caller reaches a `Pending` Profile, so that is a breach, loud in a debug
+    /// build. Inverse of [`Self::discard_anchor`].
     pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) -> Option<DescentState> {
         let Some(descent) = self.map_state(|prior| match prior {
             ProfileState::Pending(descent) => (ProfileState::Idle, Some(descent)),

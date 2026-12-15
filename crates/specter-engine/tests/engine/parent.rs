@@ -109,10 +109,11 @@ fn a_departure_of_a_directory_another_watch_bound_leaves_a_held_anchor_held() {
     assert!(read.effects().is_empty(), "the tree it attached over runs nothing: {read:?}");
 }
 
-/// `inner` on `/p/a`; `/p` swapped for an empty directory, and `outer` attached at `/p` under a wider
-/// mask than `inner`'s claim there, whose ask places the slot's watch on the new directory: the
-/// kernel drops the old one's departure with the watch it was queued on, so the answer is the one
-/// news `inner` has, and it looks down its path, to wait for `a`.
+/// `inner` on `/p/a`; `/p` swapped for an empty directory, and `outer` attached at `/p` under a mask
+/// that adds nothing to the one watched there: its claim asks all the same, and the ask places the
+/// slot's watch on the new directory. The kernel drops the old one's departure with the watch it
+/// was queued on, so the answer is the one news `inner` has, and it looks down its path, to wait
+/// for `a`.
 #[test]
 fn a_directory_placed_anew_under_a_held_watch_has_it_look_down_its_path() {
     let mut harness = Harness::new(["/p/a/"]);
@@ -121,7 +122,7 @@ fn a_directory_placed_anew_under_a_held_watch_has_it_look_down_its_path() {
     harness.disk_mut().rename("/p", "/q");
     harness.disk_mut().create("/p/");
 
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") });
+    harness.attach(anchor_request("outer", "/p"));
 
     let waiting = WatchState::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
     assert_eq!(harness.watch("inner").state(harness.now()), waiting);
@@ -167,9 +168,9 @@ fn a_held_watch_whose_stand_taken_anew_finds_nothing_stands_above() {
 }
 
 /// A held watch whose stand's watch, asked again, finds nothing looks down its path: `outer`,
-/// attached at `/p` under a wider mask than the listing the watch stands on it for, asks for `/p`'s
-/// watch, and the bind finds nothing there, as a bind can where a look found the name. The watch
-/// finds its path whole, asks for its anchor's watch again and holds on.
+/// attached at `/p`, asks for `/p`'s watch, and the bind finds nothing there, as a bind can where a
+/// look found the name. The watch finds its path whole, asks for its anchor's watch again and holds
+/// on.
 #[test]
 fn a_held_watch_whose_stand_asked_again_finds_nothing_looks_down_its_path() {
     let mut harness = Harness::new(["/p/src/"]);
@@ -178,7 +179,7 @@ fn a_held_watch_whose_stand_asked_again_finds_nothing_looks_down_its_path() {
     let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
     harness.watcher_mut().answer_next("/p", WatchOutcome::Vanished);
 
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") });
+    harness.attach(anchor_request("outer", "/p"));
 
     let src = Path::new("/p/src");
     assert!(harness.watcher().looks()[looked..].contains(&src), "{:?}", harness.watcher().looks());
@@ -226,8 +227,7 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
     let denied = LookOutcome::Failed(ProbeFailure::Denied { errno: 13 });
     harness.watcher_mut().find_next("/p/src", denied);
 
-    let wider = SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") };
-    let refused = harness.attach(wider);
+    let refused = harness.attach(anchor_request("outer", "/p"));
 
     assert_eq!(said(&refused), ["pending_path_look_failed", "profile_parked"]);
     harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));

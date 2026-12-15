@@ -463,9 +463,9 @@ fn a_stand_on_a_directory_watched_for_other_classes_awaits_its_widening() {
 }
 
 /// A directory placed anew puts an absence in doubt, and no refusal: `/q`, swapped with no note of
-/// it, is bound anew by a watch attached there under a wider mask than the listing two watches rest
-/// on it for. The one that waits there for a name looks down its path again and finds it; the one a
-/// refusal of `/q/r` stopped is told nothing, and `/q/r` is not asked again.
+/// it, is bound anew by the ask of a watch attached there. The one that waits there for a name looks
+/// down its path again and finds it; the one a refusal of `/q/r` stopped is told nothing, and `/q/r`
+/// is not asked again.
 #[test]
 fn a_directory_placed_anew_sends_down_a_watch_waiting_there_and_no_refused_one() {
     let mut harness = Harness::new(["/q/r/"]);
@@ -480,7 +480,7 @@ fn a_directory_placed_anew_sends_down_a_watch_waiting_there_and_no_refused_one()
     }
     let asked = harness.watcher().asks().len();
 
-    let placed = harness.attach(request("outer", "/q", DEFAULT_EVENTS));
+    let placed = harness.attach(request("outer", "/q", NO_EVENTS));
 
     assert_eq!(harness.watcher().asks()[asked..], ["/q", "/", "/q/x"]);
     assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
@@ -506,13 +506,13 @@ fn a_name_placed_anew_sends_down_a_watch_waiting_for_it() {
     assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
 }
 
-/// An anchor whose watch another Profile's claim holds bound is held as it is found, with no ask:
-/// that watch stood before the look.
+/// An anchor whose watch another Profile's claim holds bound is held at its own claim's answer: the
+/// ask, kept, tells the watch that holds it nothing, its first read still the one in flight.
 #[test]
-fn an_anchor_whose_watch_stands_is_held_with_no_ask() {
+fn an_anchor_whose_watch_stands_is_held_at_its_own_answer() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("first", "/src", ClassSet::CONTENT));
-    harness.read("first");
+    let first = harness.request("first").correlation();
     let asked = harness.watcher().asks().len();
 
     // Its bound gives it a Profile of its own on the same anchor, under the same mask.
@@ -521,8 +521,13 @@ fn an_anchor_whose_watch_stands_is_held_with_no_ask() {
     harness.attach(second);
 
     assert_ne!(harness.watch("second").profile(), harness.watch("first").profile());
-    assert_eq!(harness.watcher().asks().len(), asked, "the step asks no watch at all");
+    assert_eq!(harness.watcher().asks()[asked..], ["/src"]);
     assert_eq!(harness.watch("second").label(), StateLabel::Verifying, "held, its Seed reading");
+    assert_eq!(
+        harness.request("first").correlation(),
+        first,
+        "its first read is the one in flight"
+    );
 }
 
 /// A watch that waited says its wait lifted wherever it stood since, and the departure of the

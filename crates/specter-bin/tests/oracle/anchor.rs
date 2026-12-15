@@ -625,7 +625,8 @@ fn a_parent_swapped_as_a_watch_attaches_at_it() {
 }
 
 /// `q` on `d`, at rest over `d/f`. After the drain at 1000 `d/f` is saved by rename, and `p` attaches
-/// at `d/f` in that instant, under `q`'s mask.
+/// at `d/f` in that instant, under `q`'s mask: its claim asks for `d/f`'s watch, which binds the
+/// saved file, and the kernel drops the old one's departure with the watch it was queued on.
 #[test]
 fn a_file_saved_by_rename_as_a_watch_attaches_at_it() {
     Scenario::new()
@@ -640,10 +641,9 @@ fn a_file_saved_by_rename_as_a_watch_attaches_at_it() {
         .pins(
             "
             2 q idle
-            2005 p #1 held file=2 diff c:[.]
-            2305 p idle
-            2308 q #1 held {f=2} diff c:[f] d:[f]
-            2608 q idle
+            1002 p idle
+            2005 q #1 held {f=2} diff c:[f] d:[f]
+            2305 q idle
             end q: idle; view = disk; reference = disk
             end p: idle; view = disk; reference = disk
             ",

@@ -181,7 +181,7 @@ impl Engine {
     ///
     /// The Profile is found or founded at `terminus` under the spec's minted identity. One founded
     /// here takes its listing's word for its anchor and no look: it claims the terminus
-    /// ([`Self::claim_anchor`]) and is held at that watch's answer, having seen of its path what
+    /// ([`Self::claim_anchor`]) and is held at that claim's answer, having seen of its path what
     /// the entry says — an enumeration pins cold, an appearance is measured against absence and runs.
     /// One that already stood takes the join, and an appearance is noted into whatever burst it runs
     /// as what it is at the anchor — a directory's listing moved, a file changed — which concludes
@@ -226,7 +226,7 @@ impl Engine {
         );
         self.register_sub(Sub::minted(profile, name, template, spec), out);
         match origin {
-            ProfileOrigin::Fresh => self.claim_anchor(profile, kind, now, out),
+            ProfileOrigin::Fresh => self.claim_anchor(profile, out),
             ProfileOrigin::Existing => {
                 self.join_profile(profile, now, out);
                 if entry == MintEntry::Appeared {
