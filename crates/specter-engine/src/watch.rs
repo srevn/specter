@@ -12,7 +12,8 @@
 //! taken once its registration stood, which the engine compares with the views the registration
 //! cannot vouch for. A watch that stood vouches for every change after it was registered, so what
 //! it cannot vouch for is a read taken before: the view of a claim that read its entry first and
-//! has just asked, and — where the registration is new — every view on the slot.
+//! has just asked, and — where the registration is new — every view on the slot, and every read in
+//! flight there, which may have read the object the registration left.
 //!
 //! A claim a watch without its anchor makes stands by its answer: the one above its anchor, and the
 //! anchor's own ([`Engine::stand`], [`Engine::claim_anchor`]). Between its claim and that answer it
@@ -86,7 +87,8 @@ pub(crate) struct EventCarriers {
 /// A claim on a slot that holds a view of its entry — what a walk read of it.
 #[derive(Copy, Clone)]
 enum Viewer {
-    /// The Profile's anchor: the root of its view, once its Seed has read.
+    /// The Profile's anchor, which it holds: the root of its view, or of the read its Seed has in
+    /// flight.
     Anchor(ProfileId),
     /// An entry the Profile's listing holds below its anchor.
     Entry(ProfileId),
@@ -323,9 +325,12 @@ impl Engine {
             // awaited it, told as a kept watch tells them, each watch that rests there on an absence
             // looks again, as each anchored there with no claim does, and every view on the slot is
             // compared. A watch that rests there on a refusal is told nothing: a registration puts
-            // no absence in doubt.
+            // no absence in doubt. The views are taken before the answer's holds: a hold this answer
+            // makes follows its registration, and one made before it was made over the object the
+            // registration left, read or not.
             WatchOutcome::Placed(bound) => {
                 let carriers = self.classify_event_carriers(resource);
+                let viewers = self.viewers(resource);
                 for &id in &carriers.prefixes {
                     let Some(profile) = self.profiles.get(id) else {
                         continue;
@@ -343,7 +348,7 @@ impl Engine {
                     self.hold_anchor(profile, bound.kind(), now, out);
                 }
                 out.descents.extend(&carriers.anchored);
-                for viewer in self.viewers(resource) {
+                for viewer in viewers {
                     self.check_view(viewer, viewer.origin(askers), resource, &bound, now, out);
                 }
             }
@@ -381,15 +386,16 @@ impl Engine {
             .collect()
     }
 
-    /// Compare what was bound at `resource` with `viewer`'s read of it, and tell the Profile, from
-    /// `origin`, where it is not as read: an entry moved since is noted as what was compared, a
-    /// directory's listing or a file; another object under its name is the read object's departure.
+    /// Compare what was bound at `resource` with `viewer`'s read of it, taken before the registration
+    /// that bound it, and tell the Profile, from `origin`, where it is not as read: an entry moved
+    /// since is noted as what was compared, a directory's listing or a file; another object under
+    /// its name is the read object's departure.
     fn check_view(
         &mut self, viewer: Viewer, origin: NoteOrigin, resource: ResourceId, bound: &EntryStat,
         now: Instant, out: &mut StepOutput,
     ) {
         match self.view_verdict(viewer, resource, bound) {
-            // Read as bound, or not read yet: its read follows the watch.
+            // Read as bound, or an entry the view holds no read of.
             Some(ViewVerdict::AsRead) | None => {}
             Some(ViewVerdict::Moved) => {
                 let note = match bound {
@@ -403,15 +409,18 @@ impl Engine {
     }
 
     /// How `bound` stands against `viewer`'s read of the entry at `resource` — an anchor's own, or
-    /// the entry in the listing that holds it — `None` where the view holds no read of it.
+    /// the entry in the listing that holds it — `None` where the view holds no read of the entry.
+    /// An anchor whose read is in flight stands as another object: that read, sent before the
+    /// registration, may read the object the registration left.
     fn view_verdict(
         &self, viewer: Viewer, resource: ResourceId, bound: &EntryStat,
     ) -> Option<ViewVerdict> {
         let profile = self.profiles.get(viewer.profile())?;
         match viewer {
-            Viewer::Anchor(_) => Some(match profile.view()? {
-                TreeSnapshot::File(leaf) => ViewVerdict::leaf(&leaf, bound),
-                TreeSnapshot::Dir(root) => ViewVerdict::dir(root.root_metadata(), bound),
+            Viewer::Anchor(_) => Some(match profile.view() {
+                Some(TreeSnapshot::File(leaf)) => ViewVerdict::leaf(&leaf, bound),
+                Some(TreeSnapshot::Dir(root)) => ViewVerdict::dir(root.root_metadata(), bound),
+                None => ViewVerdict::Other,
             }),
             Viewer::Entry(_) => {
                 let names = self.tree.names_between(profile.resource(), resource)?;

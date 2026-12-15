@@ -217,6 +217,25 @@ fn repeated_departure_mid_verifying_cancels_and_recovers() {
     assert_eq!(fired.effects().len(), 1, "the last save runs once");
 }
 
+/// A file anchor replaced before its first read answers, then asked for again by a second watch under
+/// a wider mask, as a kernel binds the slot anew and drops the departure queued on the old
+/// registration: the watch placed anew is the first anchor's departure, so its read in flight, which
+/// may have read the file that left, is sent again, and the file the name holds runs once, as one
+/// that appeared.
+#[test]
+fn a_watch_placed_anew_under_an_unread_file_anchor_is_its_departure() {
+    let mut harness = Harness::new(["/w/f"]);
+    harness.attach(request("first", "/w/f", ClassSet::CONTENT));
+    let unread = harness.request("first").correlation();
+    harness.disk_mut().replace("/w/f");
+
+    harness.attach(request("second", "/w/f", ClassSet::CONTENT | ClassSet::METADATA));
+
+    assert_ne!(harness.request("first").correlation(), unread, "its read is sent again");
+    let fired = harness.conclude("first");
+    assert_eq!(fired.effects().len(), 1, "it runs once: {:?}", fired.diagnostics);
+}
+
 /// A save that deletes the anchor and writes it anew: the look its departure sends finds no anchor
 /// and the watch waits, said so; the write's note at the parent looks again, and that look, which
 /// finds the anchor, says the wait lifted and nothing of waiting; the return runs.
