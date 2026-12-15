@@ -5,7 +5,6 @@
 use crate::action::{Action, lower_to_program};
 use crate::duration::DisplayDuration;
 use crate::error::{ConfigError, IssueKind, ValidationIssue};
-use crate::metadata::FileMetadata;
 use crate::path::{PathError, canonicalize_lenient};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use crate::template;
@@ -189,30 +188,9 @@ impl Config {
             .count()
     }
 
-    /// Atomic content + filesystem-identity capture: opens `path`, captures [`FileMetadata`] from
-    /// the bound inode, then reads the content from the same handle. The inode is pinned by `file`,
-    /// so a concurrent `rename(2)` over `path` (atomic-save) cannot rotate the metadata out from
-    /// under the bytes — the next `FileMetadata::from_path` observes the path-level rotation as a
-    /// metadata delta.
-    ///
-    /// `file.metadata()` is called **before** the `read_to_string` so that any in-place mutation of
-    /// the still-bound inode during the read surfaces on the next path-level lstat as `stored !=
-    /// current`. Reversing the order would absorb the mutation into the stored metadata and silently
-    /// pin the loader to stale content.
-    pub fn from_path_with_metadata(path: &Path) -> Result<(Self, FileMetadata), ConfigError> {
-        use std::io::Read as _;
-        let mut file = std::fs::File::open(path)
-            .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        let metadata = FileMetadata::from_metadata(
-            &file.metadata().map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?,
-        );
-        let mut text = String::new();
-        file.read_to_string(&mut text)
-            .map_err(|e| ConfigError::Io { path: path.to_owned(), source: e })?;
-        Self::from_toml(&text, Some(path)).map(|config| (config, metadata))
-    }
-
-    fn from_toml(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
+    /// The config `text` says, refused whole where it is not TOML or is invalid; `path` is the file
+    /// that held it, which a refusal names.
+    pub fn from_toml(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
         let raw: RawConfig = toml::from_str(text).map_err(|e| ConfigError::parse(path, &e))?;
         validate(&raw, path)
     }
@@ -2028,86 +2006,5 @@ mod tests {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(pattern.prefix.as_str(), "/");
-    }
-
-    mod from_path_with_metadata {
-        use super::super::Config;
-        use crate::FileMetadata;
-        use std::path::Path;
-        use tempfile::TempDir;
-
-        const MINIMAL: &str =
-            "[[watch]]\nname = \"x\"\npath = \"/\"\nactions = [{ exec = [\"echo\"] }]\n";
-
-        fn write(path: &Path, bytes: &[u8]) {
-            std::fs::write(path, bytes).expect("write tempfile");
-        }
-
-        #[test]
-        fn returns_consistent_config_and_metadata() {
-            let dir = TempDir::new().unwrap();
-            let path = dir.path().join("specter.toml");
-            write(&path, MINIMAL.as_bytes());
-
-            let (config, metadata) = Config::from_path_with_metadata(&path).unwrap();
-
-            assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));
-
-            // Without intervening mutation, the lstat-equivalent re-capture compares bit-equal to
-            // the atomically-captured meta — this is the steady-state invariant the driver's
-            // settle-expiry filter relies on for "no change ⇒ no reload".
-            let lstat_metadata = FileMetadata::from_path(&path).unwrap();
-            assert_eq!(metadata, lstat_metadata);
-
-            assert_eq!(metadata.size, MINIMAL.len() as u64);
-        }
-
-        #[test]
-        fn propagates_io_errors() {
-            let dir = TempDir::new().unwrap();
-            let missing = dir.path().join("never-existed.toml");
-
-            let error = Config::from_path_with_metadata(&missing).unwrap_err();
-            assert!(matches!(error, super::super::ConfigError::Io { .. }));
-        }
-
-        #[test]
-        fn propagates_parse_errors() {
-            let dir = TempDir::new().unwrap();
-            let path = dir.path().join("broken.toml");
-            write(&path, b"this-is-not = = valid toml\n");
-
-            let error = Config::from_path_with_metadata(&path).unwrap_err();
-            assert!(matches!(error, super::super::ConfigError::Parse { .. }));
-        }
-
-        #[test]
-        fn captured_metadata_inode_pinned_against_atomic_save_during_read() {
-            // The full atomic-capture invariant: `from_path_with_metadata`'s returned meta belongs
-            // to the inode opened, even when the path is renamed out from under us between
-            // `File::open` and any subsequent path-level stat. Simulates the atomic-save race by
-            // performing the rename after the call returns and confirming `metadata` still reflects
-            // the original (now orphan) inode while a fresh path-level `from_path` reflects the
-            // replacement.
-            let dir = TempDir::new().unwrap();
-            let path = dir.path().join("specter.toml");
-            write(&path, MINIMAL.as_bytes());
-
-            let (config, metadata) = Config::from_path_with_metadata(&path).unwrap();
-            assert_eq!(config.watches().len(), 1);
-
-            // Atomic-save shape: replace path with a new inode.
-            let staging = dir.path().join("specter.toml.new");
-            write(&staging, MINIMAL.as_bytes());
-            std::fs::rename(&staging, &path).unwrap();
-
-            let lstat_after_save = FileMetadata::from_path(&path).unwrap();
-            assert_ne!(
-                metadata.inode, lstat_after_save.inode,
-                "rename must produce a fresh inode at the path",
-            );
-            // The driver's lstat filter would detect this as `stored != current` and fire a reload;
-            // this test asserts the precondition (meta deltas are observable across atomic-save).
-        }
     }
 }

@@ -205,7 +205,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                     &self.driver_state,
                     self.loader.disabled_runtime(),
                     self.loader.current_config(),
-                    &self.config_path,
+                    self.loader.path(),
                     self.reactor.watcher().count(),
                     now,
                 );

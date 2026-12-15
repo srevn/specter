@@ -59,7 +59,7 @@ use crate::loader::Loader;
 use crate::log;
 use crate::signals;
 use specter_actuator::{RunWiring, SubprocessActuator};
-use specter_config::{Config, DaemonArgs};
+use specter_config::DaemonArgs;
 use specter_core::EffectCompletion;
 use specter_engine::Engine;
 use specter_sensor::{Descriptors, WorkerProber, default_config_watcher, default_watcher};
@@ -117,12 +117,8 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // first poll. What came of it is said once the log stands.
     let config_watcher = (!no_config_watch).then(|| default_config_watcher(&config));
 
-    // Load config (fail-fast, before the log). `from_path_with_metadata` captures `FileMetadata`
-    // atomically with the bytes via a single `File` handle — closing the startup TOCTOU between the
-    // content read and a separate path-level lstat. The captured value seeds `loader.config_metadata`
-    // and is consulted by the auto-reload settle filter to decide whether a watcher pulse reflects
-    // substantive change.
-    let (initial_config, initial_metadata) = Config::from_path_with_metadata(&config)
+    // The config, read before the log stands: its refusal is said on stderr.
+    let (initial_config, initial_metadata) = Loader::read(&config)
         .map_err(|error| eprintln!("specter: config load failed:\n{error}"))?;
 
     // The log — CLI overrides applied on top of `[log]` (cli wins). `merge_cli` returns a bare
@@ -149,9 +145,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         config = %config.display(),
         "specter starting"
     );
-    // What the operator asked, as the daemon takes it at the start: the file's config, its log as
-    // applied, and the lstat taken with its bytes.
-    let loader = Loader::new(initial_config, log_config, initial_metadata);
+    let loader = Loader::new(config, initial_config, log_config, initial_metadata);
 
     // Kqueue on macOS / FreeBSD, inotify on Linux. The watcher moves into the Reactor below, which
     // registers its fd against [`mio::Poll`]. Where a watch holds a descriptor, the watcher keeps
@@ -296,7 +290,6 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let mut driver = EngineDriver::new(
         Engine::new(),
         loader,
-        config,
         socket_path,
         cli_log_overrides,
         log_handle,

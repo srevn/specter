@@ -43,7 +43,7 @@
 //!
 //! The config-event drain arms `config_settle_until` to `now + CONFIG_SETTLE` per pulse — sustained
 //! editor bursts (atomic-save sequences, in-place writes) defer the reload until quiet. Apply-side:
-//! on settle expiry, a single `lstat` of `config_path` filters phantom pulses (kqueue parent-dir
+//! on settle expiry, a single stat of the loader's path filters phantom pulses (kqueue parent-dir
 //! spillover from sibling writes); on confirmed [`FileMetadata`](specter_config::FileMetadata) drift
 //! the driver runs the same [`super::EngineDriver::reload`] SIGHUP uses, so metadata-rotation
 //! discipline converges across the two pulse sources.

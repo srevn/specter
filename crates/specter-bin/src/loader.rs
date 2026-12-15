@@ -1,24 +1,30 @@
-//! `Loader` — what the operator asked, as the daemon last took it: the file's config, the log it
-//! applied from it and the file's lstat, and the names `specter disable` holds off.
+//! `Loader` — the config file the operator named, read here, and what the daemon last took of it:
+//! the file's config, the log applied from it and the stat its read took, with the names `specter
+//! disable` holds off.
 
 use compact_str::CompactString;
-use specter_config::{Config, FileMetadata, LogConfig};
+use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_core::WatchSet;
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub(crate) struct Loader {
+    /// The config file's path as the operator gave it: every read follows it as written.
+    path: PathBuf,
     current_config: Config,
     /// `[log]` block as resolved at startup or after the last successful reload — *with* CLI
     /// overrides folded in: what the next reload's resolved value is compared against
     /// ([`EngineDriver::apply_log_reload`](crate::driver::EngineDriver::apply_log_reload)).
     current_log: LogConfig,
-    /// The lstat of the file the daemon last read, which the auto-reload compares the path's lstat
-    /// against, reloading where they differ. A file taken gives the lstat of the handle its bytes
-    /// were read through ([`Config::from_path_with_metadata`]), so a `rename(2)` over the path
-    /// between the two cannot pair them with another file's; an unchanged file's reload takes it
-    /// too, or the filter would read that file as moved at every settle. A refused file gives its
-    /// own ([`Self::rotate_metadata_only`]).
+    /// The stat of the file the daemon last read, which the auto-reload compares the path's stat
+    /// against, reloading where they differ. A file taken gives the stat of the handle its bytes
+    /// were read through ([`Self::read`]), so a `rename(2)` over the path between the two cannot
+    /// pair them with another file's; an unchanged file's reload takes it too, or the filter would
+    /// read that file as moved at every settle. A refused file gives its own
+    /// ([`Self::rotate_metadata_only`]).
     config_metadata: FileMetadata,
     /// The names `specter disable` holds off, each a `[[watch]]` of `current_config`:
     /// [`Self::disable`] is handed a watch the engine holds, and [`Self::rotate_apply`] lets go of
@@ -27,13 +33,33 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    /// The loader of the file the daemon starts on: its config, its log as the start applied it (CLI
-    /// overrides folded in), and the lstat taken with its bytes; no name held off.
+    /// Read the config file at `path`, as the start and each reload do: refused whole — unreadable,
+    /// not TOML, or invalid — or its config, and the stat of the handle its bytes came through.
+    pub(crate) fn read(path: &Path) -> Result<(Config, FileMetadata), ConfigError> {
+        let (text, metadata) =
+            read_file(path).map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
+        Config::from_toml(&text, Some(path)).map(|config| (config, metadata))
+    }
+
+    /// The loader of the file the daemon starts on, at `path`: its config, its log as the start
+    /// applied it (CLI overrides folded in), and the stat its read took; no name held off.
     #[must_use]
     pub(crate) const fn new(
-        current_config: Config, current_log: LogConfig, config_metadata: FileMetadata,
+        path: PathBuf, current_config: Config, current_log: LogConfig,
+        config_metadata: FileMetadata,
     ) -> Self {
-        Self { current_config, current_log, config_metadata, disabled_runtime: BTreeSet::new() }
+        Self {
+            path,
+            current_config,
+            current_log,
+            config_metadata,
+            disabled_runtime: BTreeSet::new(),
+        }
+    }
+
+    /// The config file's path, as the operator gave it.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Borrow the currently-applied [`Config`].
@@ -69,10 +95,10 @@ impl Loader {
             .collect()
     }
 
-    /// Take the file a reload read: its config, the log applied from it, and the lstat taken with
-    /// its bytes. An override whose block the file lacks is let go: a block of the name the file
-    /// declares later is declared anew, not revived. One whose block the file holds off (`enabled =
-    /// false`) stays, held off twice.
+    /// Take the file a reload read: its config, the log applied from it, and the stat its read took.
+    /// An override whose block the file lacks is let go: a block of the name the file declares later
+    /// is declared anew, not revived. One whose block the file holds off (`enabled = false`) stays,
+    /// held off twice.
     pub(crate) fn rotate_apply(&mut self, config: Config, log: LogConfig, metadata: FileMetadata) {
         self.disabled_runtime.retain(|name| config.holds(name));
         self.current_config = config;
@@ -80,12 +106,10 @@ impl Loader {
         self.config_metadata = metadata;
     }
 
-    /// Meta-only rotation on parse-failure with a successful post-fail lstat. Closes the chmod-EACCES
-    /// recovery loop: without this rotation, stored metadata would freeze at the pre-tighten state,
-    /// and the post-loosen lstat would compare equal — silently breaking auto-recovery (see
-    /// [`FileMetadata`]'s rustdoc on mode/uid/gid as the access-side fingerprint). The post-fail
-    /// lstat captures the locked-out state instead, so the recovery chmod's lstat differs and
-    /// re-fires `reload`.
+    /// Keep the stat of a file a reload refused, taken of the path once the read failed. A mode moves
+    /// no mtime: a file a `chmod` locked out and then let back in would compare equal to the stat
+    /// of the file last taken, and its fix would never be read; against the locked-out stat kept
+    /// here, it is a change.
     pub(crate) const fn rotate_metadata_only(&mut self, metadata: FileMetadata) {
         self.config_metadata = metadata;
     }
@@ -102,25 +126,35 @@ impl Loader {
     }
 }
 
+/// The file's text, and the stat of the handle it came through, taken before it: a write that lands
+/// during the read leaves the stat older than the file, so the path's next stat differs from it and
+/// the file is read again.
+fn read_file(path: &Path) -> io::Result<(String, FileMetadata)> {
+    let mut file = File::open(path)?;
+    let metadata = FileMetadata::from_metadata(&file.metadata()?);
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok((text, metadata))
+}
+
 #[cfg(test)]
 mod tests {
     use super::Loader;
-    use crate::testkit::{config_from_watches, dummy_metadata};
-    use specter_config::LogConfig;
+    use crate::testkit::{config_from_watches, dummy_metadata, fresh_loader};
+    use specter_config::{ConfigError, FileMetadata, LogConfig};
+    use std::fs;
+    use std::io;
     use std::sync::Arc;
+    use tempfile::TempDir;
 
     #[test]
     fn wanted_is_each_block_the_file_enables_less_those_disable_holds_off() {
-        let mut loader = Loader::new(
-            config_from_watches(&[
-                ("a", "/w", true),
-                ("held", "/w", true),
-                ("off", "/w", false),
-                ("logs", "/srv/*", true),
-            ]),
-            LogConfig::default(),
-            dummy_metadata(),
-        );
+        let mut loader = fresh_loader(config_from_watches(&[
+            ("a", "/w", true),
+            ("held", "/w", true),
+            ("off", "/w", false),
+            ("logs", "/srv/*", true),
+        ]));
         loader.disable("held".into());
 
         let wanted = loader.wanted();
@@ -137,15 +171,11 @@ mod tests {
 
     #[test]
     fn rotate_apply_lets_go_of_each_override_whose_block_left_the_file() {
-        let mut loader = Loader::new(
-            config_from_watches(&[
-                ("kept", "/w", true),
-                ("held", "/w", true),
-                ("gone", "/w", true),
-            ]),
-            LogConfig::default(),
-            dummy_metadata(),
-        );
+        let mut loader = fresh_loader(config_from_watches(&[
+            ("kept", "/w", true),
+            ("held", "/w", true),
+            ("gone", "/w", true),
+        ]));
         for name in ["kept", "held", "gone"] {
             loader.disable(name.into());
         }
@@ -161,5 +191,45 @@ mod tests {
             "the file holds off `held` and keeps `kept`, and has no block of `gone`: {:?}",
             loader.disabled_runtime(),
         );
+    }
+
+    /// A read takes the config the file says, and a stat the path's then equals: a file left as it
+    /// was reads as unchanged to the auto-reload.
+    #[test]
+    fn a_read_takes_the_files_config_and_a_stat_the_paths_equals() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let text = "[[watch]]\nname = \"x\"\npath = \"/\"\nactions = [{ exec = [\"echo\"] }]\n";
+        fs::write(&config_path, text).unwrap();
+
+        let (config, metadata) = Loader::read(&config_path).expect("the file is read");
+
+        assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));
+        assert_eq!(metadata, FileMetadata::from_path(&config_path).unwrap());
+    }
+
+    /// A file that is not there is refused, unreadable, under its name.
+    #[test]
+    fn a_file_that_is_not_there_is_refused_under_its_name() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+
+        let Err(ConfigError::Io { path, source }) = Loader::read(&config_path) else {
+            panic!("a file that is not there is refused unreadable");
+        };
+        assert_eq!((path, source.kind()), (config_path, io::ErrorKind::NotFound));
+    }
+
+    /// Text that is not TOML is refused, under the file's name.
+    #[test]
+    fn text_that_is_not_toml_is_refused_under_the_files_name() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        fs::write(&config_path, "this-is-not = = valid toml\n").unwrap();
+
+        let Err(ConfigError::Parse { path, .. }) = Loader::read(&config_path) else {
+            panic!("text that is not TOML is refused at its parse");
+        };
+        assert_eq!(path, Some(config_path));
     }
 }

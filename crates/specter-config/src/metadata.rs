@@ -1,14 +1,7 @@
-//! Inode-level identity capture for atomic config reads + change detection. Unix-only; folds the
-//! std `MetadataExt` projection into a single value type without dropping out of `std` (no libc).
-//!
-//! Two production callsites:
-//!
-//! - [`Config::from_path_with_metadata`](crate::Config::from_path_with_metadata) captures metadata
-//!   atomically with the content read, via `f.metadata()` on the same `File` handle that produced
-//!   the bytes. The handle pins the inode, so subsequent path-level renames (atomic-save) cannot
-//!   mutate the captured value.
-//! - [`FileMetadata::from_path`] re-reads metadata path-resolved, used by the driver's settle-expiry
-//!   filter to ask "did anything substantive change?" without a full TOML parse.
+//! A config file's identity and what a change to it moves, as one stat answers them: a read's,
+//! through its handle, and the path's, which [`FileMetadata::from_path`] takes to ask whether the
+//! file changed without a parse. Folds std's `MetadataExt` projection into one value type without
+//! dropping out of `std` (no libc).
 //!
 //! `from_path` follows symlinks (`std::fs::metadata`, not `symlink_metadata`) so its inode space is
 //! the same as `File::open + f.metadata()`. Lstat-only would compare the symlink's own metadata
@@ -166,9 +159,9 @@ mod tests {
 
     #[test]
     fn fstat_on_open_handle_is_inode_pinned_across_rename() {
-        // The atomicity claim of `Config::from_path_with_metadata`: once `File::open` binds f to
-        // inode-X, `file.metadata()` keeps returning inode-X's meta regardless of subsequent
-        // path-level renames. Verifies the building block independently of the Config wrapper.
+        // The claim a read's stat rests on: once `File::open` binds the handle to inode-X,
+        // `file.metadata()` keeps returning inode-X's meta regardless of subsequent path-level
+        // renames.
         //
         // Every fingerprinted field is rename-stable: rename moves the path, not the inode's bytes
         // / mtime / mode / ownership. The full struct equality below pins the property end-to-end.

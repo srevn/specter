@@ -4,6 +4,7 @@
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
+use crate::loader::Loader;
 use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
 use specter_sensor::FsWatcher;
 use std::time::Instant;
@@ -25,22 +26,12 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
     }
 
-    /// Cheap (one syscall) lstat-vs-stored-metadata compare. Returns `true` if the on-disk file's
-    /// [`FileMetadata`] differs from `loader.config_metadata`, **or** if the lstat itself fails.
-    ///
-    /// Treating an lstat error as "changed" is a defensive choice with two desirable properties:
-    ///
-    /// 1. **Recovery semantics.** An ENOENT / EACCES that recovers (operator un-deletes / chmods 644)
-    ///    flips the lstat from `Err` to `Ok`, which is structurally a transition — `reload` runs on
-    ///    the next pulse and either succeeds (rotation) or fails again (parse-fail; metadata NOT
-    ///    rotated; retry on next pulse).
-    /// 2. **Fail-stable.** If the file is permanently unreachable, the next pulse fires a parse
-    ///    attempt that logs and returns early. `loader.config_metadata` is preserved across
-    ///    parse-fails, so the next pulse repeats — but we do not loop on our own
-    ///    (`config_settle_until` is consumed regardless), so the error is paced by external pulse
-    ///    rate, not internal spinning.
+    /// Whether the stat of the loader's path differs from the one the loader keeps, or fails. A stat
+    /// that fails reads as a change, so a file that comes back is read again, and one that stays
+    /// away is refused at each settle: at the pace of its pulses, since each expiry takes the
+    /// deadline.
     fn config_metadata_differs(&self) -> bool {
-        match FileMetadata::from_path(&self.config_path) {
+        match FileMetadata::from_path(self.loader.path()) {
             Ok(m) => m != self.loader.config_metadata(),
             Err(_) => true,
         }
@@ -59,18 +50,18 @@ impl<W: FsWatcher> EngineDriver<W> {
         // First, whatever the file holds: a logrotate's reopen does not wait on a config that parses.
         self.log_handle.reopen_file();
 
-        let (new_config, new_metadata) = match Config::from_path_with_metadata(&self.config_path) {
+        let (new_config, new_metadata) = match Loader::read(self.loader.path()) {
             Ok(read) => read,
             Err(refusal) => {
                 tracing::error!(
                     error = %refusal,
-                    path = %self.config_path.display(),
+                    path = %self.loader.path().display(),
                     "config reload failed; keeping running config",
                 );
-                // The refused file's lstat, where it has one, so a fix of it reads as a change to
+                // The refused file's stat, where it has one, so a fix of it reads as a change to
                 // the auto-reload (`Loader::rotate_metadata_only`); where it has none, the filter
-                // takes the failed lstat itself as a change.
-                if let Ok(post_fail_metadata) = FileMetadata::from_path(&self.config_path) {
+                // takes the failed stat itself as a change.
+                if let Ok(post_fail_metadata) = FileMetadata::from_path(self.loader.path()) {
                     self.loader.rotate_metadata_only(post_fail_metadata);
                 }
                 return Err(refusal);

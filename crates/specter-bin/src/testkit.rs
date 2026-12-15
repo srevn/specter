@@ -35,6 +35,18 @@ pub(crate) fn fresh_state() -> crate::driver::DriverState {
     crate::driver::DriverState::new("/tmp/specter-test.sock".into())
 }
 
+/// A fresh daemon's loader of `config`, read from no file: its path `/etc/specter.toml`, its log
+/// the default and its stat [`dummy_metadata`].
+#[cfg(test)]
+pub(crate) fn fresh_loader(config: Config) -> crate::loader::Loader {
+    crate::loader::Loader::new(
+        "/etc/specter.toml".into(),
+        config,
+        specter_config::LogConfig::default(),
+        dummy_metadata(),
+    )
+}
+
 /// The lstat of no file: inode 0, which every supported kernel reserves, and mode 0, which no lstat
 /// returns, since a file's type bits are always set. It never equals a
 /// [`FileMetadata::from_path`](specter_config::FileMetadata::from_path) capture, so a test that

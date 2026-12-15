@@ -78,7 +78,6 @@ pub(crate) use wake::{WakeHandle, WakingSink};
 pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     engine: Engine,
     loader: Loader,
-    config_path: PathBuf,
     /// CLI overrides applied to `[log]` at startup. Re-applied on every reload so CLI precedence
     /// stays consistent across the process lifetime (`CLI > config > default`).
     cli_log_overrides: CliLogOverrides,
@@ -139,7 +138,6 @@ impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineDriver")
             .field("loader", &self.loader)
-            .field("config_path", &self.config_path)
             .field("cli_log_overrides", &self.cli_log_overrides)
             .field("log_handle", &self.log_handle)
             .field("driver_state", &self.driver_state)
@@ -152,7 +150,7 @@ impl<W: FsWatcher> std::fmt::Debug for EngineDriver<W> {
 impl<W: FsWatcher> EngineDriver<W> {
     /// Build the driver from preconstructed pieces.
     ///
-    /// The [`Reactor`] is constructed in `App::run` first because it anchors the canonical
+    /// The [`Reactor`] is constructed first, in `app::try_run`, because it anchors the canonical
     /// [`mio::Waker`] (via its `waker` field, reached through [`Reactor::wake_handle`]) that the
     /// prober + actuator wrappers clone before the driver gets built. The [`Hub`]'s
     /// [`mio::Registry::try_clone()`] handle is minted by a follow-up [`Reactor::registry_clone`]
@@ -164,14 +162,13 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// new driver would write the constructor call in the same syntactic shape as the struct.
     #[must_use]
     pub(crate) fn new(
-        engine: Engine, loader: Loader, config_path: PathBuf, socket_path: PathBuf,
-        cli_log_overrides: CliLogOverrides, log_handle: LogHandle, prober: Arc<dyn Prober>,
-        actuator_io: ActuatorIO, ipc: Hub, reactor: Reactor<W>,
+        engine: Engine, loader: Loader, socket_path: PathBuf, cli_log_overrides: CliLogOverrides,
+        log_handle: LogHandle, prober: Arc<dyn Prober>, actuator_io: ActuatorIO, ipc: Hub,
+        reactor: Reactor<W>,
     ) -> Self {
         Self {
             engine,
             loader,
-            config_path,
             cli_log_overrides,
             log_handle,
             driver_state: DriverState::new(socket_path),
@@ -392,8 +389,7 @@ mod tests {
     /// a reload at rest asks — is answered as the harness's watcher answers it.
     fn rig_over<const N: usize>(paths: [&str; N], text: &str, config_path: PathBuf) -> TestRig {
         std::fs::write(&config_path, text).expect("write the config");
-        let (config, metadata) =
-            Config::from_path_with_metadata(&config_path).expect("the config is taken");
+        let (config, metadata) = Loader::read(&config_path).expect("the config is taken");
         let engine = idle(&config, paths).into_engine();
         let mut rig = rig_for(config, config_path);
         rig.driver.loader.rotate_metadata_only(metadata);
@@ -431,12 +427,11 @@ mod tests {
         // another for the global subscriber, and a reload's level is stored where nothing loads it.
         let (_, log_handle, _) =
             crate::log::build(&LogConfig::default()).expect("stderr's log builds");
-        let loader = Loader::new(config, log_config, dummy_metadata());
+        let loader = Loader::new(config_path, config, log_config, dummy_metadata());
 
         let driver = EngineDriver::new(
             Engine::new(),
             loader,
-            config_path,
             socket_path.clone(),
             CliLogOverrides::default(),
             log_handle,
@@ -1013,7 +1008,7 @@ actions = [{{ exec = ["true"] }}]
 
         /// `text` written over the rig's config file and reloaded, as a SIGHUP reloads it.
         fn reload_to(rig: &mut TestRig, text: &str) {
-            std::fs::write(&rig.driver.config_path, text).expect("write the config");
+            std::fs::write(rig.driver.loader.path(), text).expect("write the config");
             rig.driver.reload(ReloadTrigger::Sighup, Instant::now()).expect("the reload is taken");
         }
 
@@ -1332,7 +1327,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let config = rig.driver.loader.current_config().clone();
             let held = watch(&rig, "w").id();
 
-            std::fs::remove_file(&rig.driver.config_path).expect("remove the config");
+            std::fs::remove_file(rig.driver.loader.path()).expect("remove the config");
             let refused = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
             assert!(refused.is_err(), "the reload is refused: {refused:?}");
@@ -2478,8 +2473,7 @@ actions = [{ exec = ["true"] }]
         let held = rig.driver.engine.watch("w").expect("the start holds the watch").id();
         std::fs::write(&config_path, format!("{w}settle = \"500ms\"\nmax_settle = \"1s\"\n"))
             .expect("write a config under the max_settle floor");
-        let refusal =
-            Config::from_path_with_metadata(&config_path).expect_err("the floor refuses it");
+        let refusal = Loader::read(&config_path).expect_err("the floor refuses it");
         let mut client = ipc_connect(&rig);
 
         let reply = ipc_round_trip(&mut rig, &mut client, &WireRequest::Reload);
