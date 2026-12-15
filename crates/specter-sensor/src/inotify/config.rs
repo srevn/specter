@@ -39,13 +39,15 @@
 //!
 //! # Opportunistic re-open
 //!
-//! After the drain-to-empty loop completes, [`InotifyConfigWatcher::drain_ready`] runs
-//! [`InotifyConfigWatcher::try_reopen`] iff a basename-matched parent record was observed *and* the
-//! final `file_wd` state is `None`. The decision is post-loop-of-loops, so the intra-batch ordering
-//! of the parent's `IN_MOVED_TO` / `IN_CREATE` and the file's `IN_IGNORED` (the kernel reap of the
-//! old wd) is irrelevant, and so is the kernel splitting one logical atomic-save burst across two
-//! `read_inotify` calls within a single `drain_ready` invocation — every ordering converges on the
-//! same post-loop state.
+//! A drain that leaves `file_wd` `None` asks for the file again by its path
+//! ([`InotifyConfigWatcher::try_reopen`]) once its loop completes, whatever it read. A rename over
+//! the name queues the parent's `IN_MOVED_TO` before the old file's `IN_DELETE_SELF` and
+//! `IN_IGNORED`, which wait until the old dentry's last reference goes, an open of the old file
+//! holding one (`lib/linux` `fs/namei.c` `vfs_rename`, `end_renaming`; `fs/dcache.c`
+//! `dentry_unlink_inode`): the two can reach two drains, and a reopen asked only where one drain
+//! reads both leaves the file the save made unwatched. Within a drain the decision reads `file_wd`
+//! as the loop leaves it, so neither the order of the records nor the kernel splitting them across
+//! `read_inotify` calls moves it.
 //!
 //! Post-loop is also a borrow-checker concession: [`record::parse`] borrows
 //! [`InotifyConfigWatcher::read_buf`] for the iterator's lifetime; a `&mut self` method invocation
@@ -53,13 +55,8 @@
 //! mutation on `file_wd` (Copy `Option<i32>`) inline; the post-loop `try_reopen` call runs after
 //! the borrow ends.
 //!
-//! `saw_basename_parent` (not bare `real_seen`) gates the recovery because file-side records nulling
-//! `file_wd` mid-drain are not a recovery signal *unless* a parent event also confirms "the basename
-//! is back." A lone `IN_DELETE_SELF`/`IN_IGNORED` without a parent record means the file is gone
-//! and the recreate has not yet happened; reopening on that signal alone is premature.
-//!
-//! A name that holds nothing yet waits for the next basename-matched parent event; any other failure
-//! logs at `warn!`, and that event retries.
+//! A name that holds nothing yet costs the next drain one failed open; any other failure logs at
+//! `warn!`, and the next drain retries.
 //!
 //! # `IN_IGNORED` disposition
 //!
@@ -68,11 +65,8 @@
 //!
 //! - **`file_wd`** — kernel-side reap of the file watch (the watched inode lost its last hardlink,
 //!   was unmounted, was renamed across filesystems, or `IN_EXCL_UNLINK` triggered). We nullify
-//!   `file_wd` and continue iterating the same batch — a coalesced delete-recreate burst (atomic
-//!   save) often packs the parent `IN_MOVED_TO` ahead of the file `IN_IGNORED`, so the recovery
-//!   window may already have passed by the time we drop `file_wd`. In that case the next batch's
-//!   first parent event re-arms `try_reopen` (one settle-window of latency, no correctness impact —
-//!   the engine's lstat filter covers the gap).
+//!   `file_wd` and continue iterating the same batch; the drain's end asks for the file again
+//!   (*Opportunistic re-open*).
 //!
 //! - **`parent_wd`** — kernel-side reap of the parent directory watch (rmdir, unmount,
 //!   cross-filesystem rename of the parent itself). We propagate `Err`; the bin exits the watcher
@@ -174,7 +168,7 @@ pub struct InotifyConfigWatcher {
 
     /// File-side watch descriptor. Set on successful initial install (or `None` if the file vanished
     /// between `canonicalize` and `inotify_add_watch`). Dropped to `None` on `IN_IGNORED` for this
-    /// wd; restored by [`Self::try_reopen`] on the next parent event with basename match.
+    /// wd; restored by [`Self::try_reopen`] at the end of a drain that finds the name holding a file.
     file_wd: Option<c_int>,
 
     /// Parent-dir watch descriptor. Held for the watcher's lifetime; kernel-side reap (`IN_IGNORED`
@@ -247,7 +241,7 @@ impl InotifyConfigWatcher {
     }
 
     /// Attempt to watch the file again, by its path. Idempotent: if `file_wd` is already `Some`,
-    /// no-ops. Any failure is logged at `warn!`; the next parent event retries.
+    /// no-ops. Any failure is logged at `warn!`; the next drain retries.
     fn try_reopen(&mut self) {
         if self.file_wd.is_some() {
             return;
@@ -261,7 +255,7 @@ impl InotifyConfigWatcher {
                 );
                 self.file_wd = Some(wd);
             }
-            // Recreate hasn't materialised yet; the next parent event triggers another attempt.
+            // Recreate hasn't materialised yet; the next drain asks again.
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(
@@ -280,29 +274,22 @@ impl ConfigWatcher for InotifyConfigWatcher {
     /// dispatching each record:
     ///
     /// - **`IN_IGNORED` on `file_wd`** — kernel reaped the file watch. Nullify `self.file_wd`; the
-    ///   post-loop recovery (below) restores it iff a basename-matched parent record also fired in
-    ///   this drain.
+    ///   post-loop recovery (below) asks for the file again.
     /// - **`IN_IGNORED` on `parent_wd`** — kernel reaped the parent watch. Return `Err` immediately;
     ///   the bin exits the watcher thread.
     /// - **`IN_IGNORED` on a stale wd** — silently dropped. This watcher never explicitly reuses a
     ///   wd, so a stale value means kernel-side reap of a wd we already nullified.
     /// - **Parent record** (`record.wd == parent_wd`) — basename filter: `record.name ==
-    ///   config_basename` ⇒ `real_seen = true` and `saw_basename_parent = true`. Mismatched basename
-    ///   drops at the watcher edge.
+    ///   config_basename` ⇒ `real_seen = true`. Mismatched basename drops at the watcher edge.
     /// - **File record** (`record.wd == file_wd`) — `real_seen = true`. The driver's
     ///   lstat-vs-`FileMetadata` filter at the convergence point decides whether the change was
     ///   substantive.
     /// - **Other wd** — drop silently. Structurally unreachable (only two registrations), but
     ///   defensive against a future kernel surprise.
     ///
-    /// After the drain-to-empty loop completes, `try_reopen` runs iff a basename-matched parent
-    /// record was observed *and* the final `file_wd` state is `None`. The recovery decision lives
-    /// outside the loop on purpose: the kernel may split one logical atomic-save burst across two
-    /// `read_inotify` batches (basename-matched parent record in batch *k*, file-wd `IN_IGNORED` in
-    /// batch *k+1*), and an inside-the-loop `try_reopen` would race the in-progress inode swap. The
-    /// post-loop placement makes the decision against the invocation's final state, independent of
-    /// both the intra-batch record order and the kernel's across-batch fragmentation. See the
-    /// module's "Opportunistic re-open" section.
+    /// After the drain-to-empty loop completes, `try_reopen` runs wherever the loop leaves `file_wd`
+    /// `None`, whatever the drain read: an inside-the-loop `try_reopen` would race the in-progress
+    /// inode swap. The module's "Opportunistic re-open" section says why every drain asks.
     ///
     /// The parent-`IN_IGNORED` arm intentionally returns mid-loop: parent-dir loss is terminal, and
     /// continuing the drain on a torn-down watch would only consume `IN_IGNORED`-tail stragglers
@@ -313,7 +300,6 @@ impl ConfigWatcher for InotifyConfigWatcher {
     /// continues.
     fn drain_ready(&mut self) -> io::Result<bool> {
         let mut real_seen = false;
-        let mut saw_basename_parent = false;
 
         // The inner iterator borrows `self.read_buf` for its scope. Disjoint-field NLL allows
         // mutations on `self.file_wd` (Copy `Option<i32>`) inline; `self.try_reopen()` is a `&mut
@@ -349,8 +335,8 @@ impl ConfigWatcher for InotifyConfigWatcher {
                         self.file_wd = None;
                     } else if record.wd == self.parent_wd {
                         // Terminal: parent watch is gone, no recovery. Drop the in-flight partial
-                        // state (real_seen, saw_basename_parent) and propagate Err so the bin tears
-                        // the watcher thread down.
+                        // state (real_seen) and propagate Err so the bin tears the watcher thread
+                        // down.
                         return Err(io::Error::other("config parent dir watch lost"));
                     }
                     // Stale wd (already-nullified file_wd or unknown): drop silently. No
@@ -362,7 +348,6 @@ impl ConfigWatcher for InotifyConfigWatcher {
                 if record.wd == self.parent_wd {
                     if record.name == self.config_basename.as_bytes() {
                         real_seen = true;
-                        saw_basename_parent = true;
                     }
                     // Unmatched basename: dropped at the watcher edge.
                 } else if Some(record.wd) == self.file_wd {
@@ -374,13 +359,9 @@ impl ConfigWatcher for InotifyConfigWatcher {
             }
         }
 
-        // Order-independent recovery: decide against the *final* state of `file_wd` after the entire
-        // drain-to-empty loop. A basename-matched parent record is the proof "the watched basename
-        // is back"; a bare file-side `IN_IGNORED` without a parent event is not a recovery signal
-        // (the file is gone, recreate hasn't happened yet), so we gate on `saw_basename_parent`
-        // rather than the weaker `real_seen`. `try_reopen` is idempotent and `ENOENT`-fast; a call
-        // on a not-yet-recreated file is cheap and the next basename-matched parent event retries.
-        if saw_basename_parent && self.file_wd.is_none() {
+        // Asked against the loop's final `file_wd`, and of every drain that leaves it `None`: a
+        // save's release can reach the drain after its name's record, which reads no `IN_IGNORED`.
+        if self.file_wd.is_none() {
             self.try_reopen();
         }
         Ok(real_seen)
@@ -492,8 +473,8 @@ mod tests {
         drain_quiet(&mut watcher);
 
         // Atomic save: write staging, rename over. The kernel emits `IN_MOVED_FROM`(staging) +
-        // `IN_MOVED_TO`(basename) on the parent and `IN_MOVE_SELF` + `IN_IGNORED` on the file's wd,
-        // possibly across multiple batches.
+        // `IN_MOVED_TO`(basename) on the parent and `IN_ATTRIB`, `IN_DELETE_SELF` + `IN_IGNORED` on
+        // the file's wd, possibly across multiple batches.
         let staging = dir.path().join("specter.toml.tmp");
         fs::write(&staging, b"b").expect("write staging");
         fs::rename(&staging, &config).expect("atomic rename");
@@ -515,6 +496,42 @@ mod tests {
         fs::write(&config, b"c").expect("in-place edit on recreated file");
         let pulsed = fire_drain(&mut watcher, PATIENCE).expect("drain ok");
         assert!(pulsed, "in-place edit on recreated file must wake the watcher (Ok(true))");
+    }
+
+    /// An atomic save over a file held open: the old file's `IN_DELETE_SELF` + `IN_IGNORED` wait
+    /// for its close, so they reach a drain that holds no record of the basename, after the one that
+    /// read the parent's `IN_MOVED_TO` with the old wd still live. That later drain installs a file
+    /// wd on the new inode, and the in-place edit after it pulses.
+    #[test]
+    fn atomic_save_over_a_held_file_then_in_place_edit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("specter.toml");
+        fs::write(&config, b"a").expect("write seed");
+
+        let mut watcher = InotifyConfigWatcher::new(&config).expect("watcher init");
+        drain_quiet(&mut watcher);
+
+        let held = fs::File::open(&config).expect("hold the old file open");
+        let staging = dir.path().join("specter.toml.tmp");
+        fs::write(&staging, b"b").expect("write staging");
+        fs::rename(&staging, &config).expect("atomic rename");
+        assert!(
+            fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
+            "atomic save must wake the watcher (Ok(true))"
+        );
+        drain_quiet(&mut watcher);
+
+        drop(held);
+        assert!(
+            fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
+            "the old file's release must wake the watcher (Ok(true))"
+        );
+        drain_quiet(&mut watcher);
+        assert!(watcher.file_wd.is_some(), "the release's drain must restore the file wd");
+
+        fs::write(&config, b"c").expect("in-place edit on the saved file");
+        let pulsed = fire_drain(&mut watcher, PATIENCE).expect("drain ok");
+        assert!(pulsed, "in-place edit on the saved file must wake the watcher (Ok(true))");
     }
 
     #[test]
@@ -539,8 +556,8 @@ mod tests {
         drain_quiet(&mut watcher);
         assert!(watcher.file_wd.is_none(), "file_wd dropped after kernel IN_IGNORED");
 
-        // Phase 2: recreate. Parent IN_CREATE(specter.toml) pulses; basename match → try_reopen runs
-        // after the drain loop.
+        // Phase 2: recreate. Parent IN_CREATE(specter.toml) pulses; try_reopen runs after the drain
+        // loop.
         fs::write(&config, b"c").expect("recreate");
         assert!(
             fire_drain(&mut watcher, PATIENCE).expect("drain ok"),
