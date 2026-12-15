@@ -315,7 +315,7 @@ mod tests {
     use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
     use crate::ipc::wire::{WireLine, WireTime};
     use crate::loader::Loader;
-    use crate::testkit::{dummy_metadata, idle, minted};
+    use crate::testkit::{MockLog, dummy_metadata, idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
@@ -757,6 +757,26 @@ settle    = "50ms"
             rig.driver.tick(),
             ControlFlow::Break(()),
             "actuator-gone via channel-disconnect stops the tick",
+        );
+    }
+
+    /// A watcher whose drain fails stops the tick, and the log says the reactor failed.
+    #[test]
+    fn a_watcher_whose_drain_fails_stops_the_tick() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let config = Config::from_str("").expect("empty config parses");
+        let mut rig = rig_for(config, config_path);
+
+        rig.driver.reactor.watcher_mut().fail_next_drain(std::io::Error::other("unreadable"));
+
+        wake_reactor(&rig);
+        let log = MockLog::default();
+        let flow = tracing::subscriber::with_default(log.clone(), || rig.driver.tick());
+        assert_eq!(flow, ControlFlow::Break(()));
+        assert_eq!(
+            log.take_lines(),
+            [(tracing::Level::ERROR, "the reactor failed; shutting down".to_owned())],
         );
     }
 

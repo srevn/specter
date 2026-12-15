@@ -187,67 +187,28 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
 
 #[cfg(test)]
 mod tests {
-    use super::{diagnostic_sub, log};
+    use super::diagnostic_sub;
     use crate::driver::ipc::conns::DiagnosticSub;
-    use crate::testkit::diagnostic_lines;
+    use crate::testkit::{MockLog, diagnostic_lines};
     use compact_str::CompactString;
     use specter_core::testkit::key;
     use specter_core::{
         CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, LossyPath,
         ProbeCorrelation, SubRef, Termination,
     };
-    use std::fmt::Debug;
     use std::num::NonZeroU32;
     use std::path::Path;
-    use std::sync::{Arc, Mutex};
-    use tracing::field::{Field, Visit};
-    use tracing::{Event, Level, Metadata, Subscriber, span};
-
-    /// Every event the log takes: its level and its message.
-    #[derive(Clone, Default)]
-    struct Logged(Arc<Mutex<Vec<(Level, String)>>>);
-
-    /// An event's message, as the log's formatter writes it.
-    struct Message(String);
-
-    impl Visit for Message {
-        fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
-            if field.name() == "message" {
-                self.0 = format!("{value:?}");
-            }
-        }
-    }
-
-    impl Subscriber for Logged {
-        fn enabled(&self, _: &Metadata<'_>) -> bool {
-            true
-        }
-
-        fn event(&self, event: &Event<'_>) {
-            let mut message = Message(String::new());
-            event.record(&mut message);
-            self.0.lock().expect("one test thread").push((*event.metadata().level(), message.0));
-        }
-
-        // No span is kept: each is the one id, and nothing reads it.
-        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-            span::Id::from_u64(1)
-        }
-        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-        fn enter(&self, _: &span::Id) {}
-        fn exit(&self, _: &span::Id) {}
-    }
+    use tracing::Level;
 
     /// The log takes each line at its level, its message the line's tag and fields as `tail` prints
     /// them after its time and level.
     #[test]
     fn the_log_takes_each_line_at_its_level() {
-        let logged = Logged::default();
+        let log = MockLog::default();
         let lines = diagnostic_lines();
-        tracing::subscriber::with_default(logged.clone(), || {
+        tracing::subscriber::with_default(log.clone(), || {
             for (diagnostic, _, _) in &lines {
-                log(diagnostic);
+                super::log(diagnostic);
             }
         });
         let expected: Vec<(Level, String)> = lines
@@ -259,7 +220,7 @@ mod tests {
                 (level.expect("a line's level is tracing's"), format!("{tag}{separator}{fields}"))
             })
             .collect();
-        assert_eq!(*logged.0.lock().expect("one test thread"), expected);
+        assert_eq!(log.take_lines(), expected);
     }
 
     /// Every per-Sub [`Diagnostic`] variant projects to its Sub, a line about a Sub the engine holds

@@ -66,7 +66,9 @@ pub struct MockFsWatcher {
     owed: Vec<(ResourceId, FsEvent)>,
     /// Set by [`Self::answer_next_watch`]: what the next `watch()` calls answer, in turn, each
     /// consumed by the call it answers.
-    pub answers: VecDeque<WatchOutcome>,
+    answers: VecDeque<WatchOutcome>,
+    /// Set by [`Self::fail_next_drain`]: what the next `drain_ready` fails with, consumed by it.
+    drain_failure: Option<io::Error>,
     /// What a bind stats at a path, as a test serves it ([`Self::serve`]); [`UNSERVED_STAT`]
     /// elsewhere.
     stats: BTreeMap<PathBuf, EntryStat>,
@@ -97,6 +99,7 @@ impl MockFsWatcher {
             overflowed: false,
             owed: Vec::new(),
             answers: VecDeque::new(),
+            drain_failure: None,
             stats: BTreeMap::new(),
             read_fd,
             write_fd,
@@ -135,6 +138,12 @@ impl MockFsWatcher {
     /// what it held.
     pub fn fail_next_watch(&mut self, failure: WatchFailure) {
         self.answer_next_watch(WatchOutcome::Failed(failure));
+    }
+
+    /// Have the next `drain_ready` fail with `error` and read nothing: the substrate's bytes, what
+    /// is owed and what is queued are left to the drain after.
+    pub fn fail_next_drain(&mut self, error: io::Error) {
+        self.drain_failure = Some(error);
     }
 
     /// Serve `stat` as what a bind at `path` finds there.
@@ -203,6 +212,9 @@ impl FsWatcher for MockFsWatcher {
     }
 
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize> {
+        if let Some(error) = self.drain_failure.take() {
+            return Err(error);
+        }
         // 1. Drain the readiness substrate to empty, so it stays bounded and `bump_fd` finds room.
         //    A byte left unread holds back no wake: a socket wakes its reader's reactor at each send,
         //    whatever it holds unread (xnu `bsd/kern/uipc_socket2.c` and FreeBSD

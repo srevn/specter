@@ -1,7 +1,12 @@
 //! Fixtures the bin's tests share, behind the `testkit` Cargo feature; the oracle's stepped world
 //! is [`world`].
 
+#[cfg(test)]
+mod log;
 pub mod world;
+
+#[cfg(test)]
+pub(crate) use log::MockLog;
 
 use serde_json::{Value, json};
 use specter_config::Config;
