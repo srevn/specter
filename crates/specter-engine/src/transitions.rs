@@ -776,7 +776,9 @@ impl Engine {
     /// directory it would wait in is ([`Self::stop`]): it rests on the refusal, standing on the
     /// directory above the slot it was met at, whose next change has it look again. It does not look
     /// now: a look would meet the refusal again, the anchor's watch inside this step, its read a
-    /// walk's round trip on, and a lookup at once.
+    /// walk's round trip on, and a lookup at once. `refusal` is a refusal, never an absence
+    /// ([`DescentFinding::is_refusal`]): an anchor found absent is lost, and looks at once
+    /// ([`Self::lose_anchor`]).
     ///
     /// A read denied at each hold says its lines again at each: the watch held its anchor in between,
     /// so nothing it rests on says the denial is the same.

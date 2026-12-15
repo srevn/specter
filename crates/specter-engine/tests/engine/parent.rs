@@ -235,6 +235,27 @@ fn a_look_refused_under_a_held_watch_says_nothing_of_its_path() {
     assert!(read.effects().is_empty(), "the tree it finds runs nothing: {read:?}");
 }
 
+/// `a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path`, its look at `/g/p`
+/// wanting memory: the lookup says nothing of the path, so the anchor's watch is asked again and
+/// kept, and nothing is said.
+#[test]
+fn a_look_wanting_memory_under_a_held_watch_asks_its_anchors_watch_again() {
+    let mut harness = Harness::new(["/g/p/w/"]);
+    harness.watcher_mut().refuse("/g/p", PRESSURE);
+    harness.attach(anchor_request("watch", "/g/p/w"));
+    harness.read("watch");
+    let asked = harness.watcher().asks().len();
+    let wanting = LookOutcome::Failed(ProbeFailure::Pressure { errno: 12 });
+    harness.watcher_mut().find_next("/g/p", wanting);
+
+    harness.disk_mut().create("/g/other/");
+    let beside = harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(harness.watcher().asks()[asked..], ["/g/p/w"].map(Path::new));
+    assert_eq!(said(&beside), [""; 0], "{:?}", beside.diagnostics);
+    assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
+}
+
 /// `b` waits in `/w` for `s`. `/w/s` is made with no note of it, and one set of watches attaches
 /// `a` at `/w/s` and joins a second watch to `b`, so one answer at `/w/s` holds `a`'s anchor and
 /// moves `b`'s stand off `/w`, the directory `a` stands on: the anchor is held first, and its claim
