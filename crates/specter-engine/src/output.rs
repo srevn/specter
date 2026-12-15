@@ -36,10 +36,17 @@ use smallvec::SmallVec;
 use specter_core::{Diagnostic, Effect, ProfileId, ResourceId};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The three streams a step hands on, owned: probe ops by owner, effects in emission order,
-/// diagnostics.
-pub(crate) type StepOutputParts =
-    (BTreeMap<ProfileId, ProbeOp>, SmallVec<[Effect; 2]>, SmallVec<[Diagnostic; 2]>);
+/// The streams a step hands on, owned ([`StepOutput::into_parts`]): its consumers name every field,
+/// so a stream added is a compile error at each.
+#[derive(Debug)]
+pub struct StepOutputParts {
+    /// The reads the step sends and cancels, by their owner.
+    pub probe_ops: BTreeMap<ProfileId, ProbeOp>,
+    /// The Effects the step runs, in emission order ([`Effect::sort_key`]).
+    pub effects: SmallVec<[Effect; 2]>,
+    /// The lines the step says, in the order said.
+    pub diagnostics: SmallVec<[Diagnostic; 2]>,
+}
 
 /// What a step hands on: the reads it sends and cancels, the Effects it runs and the lines it says.
 #[derive(Debug, Default)]
@@ -89,10 +96,14 @@ impl StepOutput {
         &self.probe_ops
     }
 
-    /// Consume into the three streams a step hands on.
+    /// Consume into the streams a step hands on.
     #[must_use]
     pub fn into_parts(self) -> StepOutputParts {
-        (self.probe_ops, self.effects, self.diagnostics)
+        StepOutputParts {
+            probe_ops: self.probe_ops,
+            effects: self.effects,
+            diagnostics: self.diagnostics,
+        }
     }
 
     /// Seal the order-determined stream: `effects` by [`Effect::sort_key`]. `asks`, `descents`,

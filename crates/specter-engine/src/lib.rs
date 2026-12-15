@@ -26,7 +26,7 @@ pub use account::{Watch, WatchReaction};
 pub use engine::Engine;
 pub use input::Input;
 pub use model::{AbsorbWindow, Baseline, FireHistory, RunEnd, TimerKind, TreeSnapshot};
-pub use output::StepOutput;
+pub use output::{StepOutput, StepOutputParts};
 pub use probe::ProbeOp;
 pub use timer::TimerEntry;
 

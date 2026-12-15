@@ -12,7 +12,7 @@ use super::ipc::conns::DiagnosticSub;
 use crate::ipc::render::diagnostic::message;
 use crate::ipc::wire::{self, WireLevel, WireLine, WireTime};
 use specter_core::Diagnostic;
-use specter_engine::{Input, ProbeOp, StepOutput};
+use specter_engine::{Input, ProbeOp, StepOutput, StepOutputParts};
 use specter_sensor::FsWatcher;
 use std::time::{Instant, SystemTime};
 
@@ -44,7 +44,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         // Terminal-consumer drain: `out` is already resealed (every `StepOutput`-returning entry
         // point sorts before returning), so a single by-value destructure preserves the sort and
         // the dispatch order below without one clone per Effect.
-        let (probe_ops, effects, diagnostics) = out.into_parts();
+        let StepOutputParts { probe_ops, effects, diagnostics } = out.into_parts();
 
         for op in probe_ops.into_values() {
             match op {
