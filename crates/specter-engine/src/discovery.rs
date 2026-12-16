@@ -205,9 +205,8 @@ impl Engine {
     /// — nothing a mint runs closes an enumeration: the Profile a mint seeds holds no template for
     /// [`Self::close_enumerations`] to close.
     ///
-    /// A pass with no Dir view (a file, or absent) or no template (a zombie burst, whose templates'
-    /// detach already took what they minted) reads nothing, makes no slot and closes no enumeration,
-    /// so a template's first real walk still enumerates.
+    /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
+    /// enumeration, so a template's first real walk still enumerates.
     ///
     /// No unchanged hash skips a pass: a template that joins over an unchanged tree owes mints there,
     /// and nothing it holds says a pass ran for it; and a matched file's size and mtime move the
@@ -230,9 +229,6 @@ impl Engine {
             return;
         };
         let templates = self.templates_at(discovery);
-        if templates.is_empty() {
-            return;
-        }
         let matches = MatchSet::resolve(
             &mut self.tree,
             profile.resource(),

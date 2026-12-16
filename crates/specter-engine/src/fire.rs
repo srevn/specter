@@ -3,7 +3,7 @@
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
-use crate::model::{BurstFinish, Run, RunEnd, StableReason, SubRun, Tree};
+use crate::model::{Run, RunEnd, StableReason, SubRun, Tree};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
@@ -19,8 +19,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
-    /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to, and
-    /// its scan's shape decides what it does. A chain Profile reconciles its match set
+    /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to. A
+    /// burst no watch is left on concludes on nothing, whatever its shape: it pins. Otherwise its
+    /// scan's shape decides what it does. A chain Profile reconciles its match set
     /// ([`Self::reconcile_matches`]), and pins. Over a subtree, its baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
@@ -45,6 +46,9 @@ impl Engine {
             return;
         };
         let run = match profile.config() {
+            // Asked of the registry, whose list is what every arm below hands its conclusion to:
+            // with none left, a burst would run, fold, hold or reconcile for no one.
+            _ if self.subs.at(id).is_empty() => None,
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             ScanConfig::MatchChain(_) => {
                 self.reconcile_matches(id, now, out);
@@ -88,8 +92,7 @@ impl Engine {
     /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
     /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
     /// through one `Arc`. Where the deadline forced the conclusion (`reason`), every Effect is told
-    /// so, and each Sub's line says what the deadline cut short ([`ForcedWindow`]). A burst on its
-    /// way out ([`BurstFinish::Reap`]) runs nothing: its Subs are gone.
+    /// so, and each Sub's line says what the deadline cut short ([`ForcedWindow`]).
     ///
     /// Returns the [`Run`] of the Effects it appended to `out`, a share for each Sub that ran, or
     /// `None` where it appended none. Each Sub that ran is counted
@@ -101,9 +104,6 @@ impl Engine {
         &mut self, id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
         let profile = self.profiles.get(id)?;
-        if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) {
-            return None;
-        }
         // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
         // fire transition drops only after this: its entry is read off the same window.
         let forced = match reason {

@@ -58,6 +58,55 @@ fn a_removal_mid_burst_defers_the_reap() {
     assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
 }
 
+/// A watch removed while a burst born under its `absorb` window reads leaves that window nothing to
+/// take in: the read's answer, over a changed tree, says the reap alone.
+#[test]
+fn a_removal_mid_burst_folds_nothing_under_an_absorb_window() {
+    let mut harness = Harness::new(["/src/a"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let profile = harness.watch("A").profile();
+    harness.step(Input::ArmAbsorb { sub: harness.watch("A").id(), duration: None });
+    harness.disk_mut().write("/src/a", 1);
+    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.advance_to_read("A");
+    let read = harness.request("A").clone();
+    harness.detach("A");
+
+    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
+
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
+    assert_eq!(end.diagnostics[..], [reaped]);
+}
+
+/// A watch removed while its burst reads, over a watch nested in its tree whose burst is open, is
+/// not held for it: the read's answer reaps its tree, the nested watch's alone left at work.
+#[test]
+fn a_removal_mid_burst_drains_for_no_nested_watch() {
+    let mut harness = Harness::new(["/src/mid/foo/"]);
+    for (name, anchor) in [("parent", "/src"), ("child", "/src/mid/foo")] {
+        harness.attach(request(name, anchor));
+        harness.read(name);
+    }
+    let profile = harness.watch("parent").profile();
+    harness.disk_mut().create("/src/mid/foo/x");
+    harness.inject("/src/mid/foo", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance(Duration::ZERO);
+    for name in ["parent", "child"] {
+        harness.read(name);
+    }
+    harness.advance_to_read("parent");
+    assert!(harness.watch("child").is_probing(), "premise: the child's burst is open");
+    let read = harness.request("parent").clone();
+    harness.detach("parent");
+
+    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
+
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
+    assert_eq!(end.diagnostics[..], [reaped]);
+    assert_eq!(harness.engine().active_profile_count(), 1);
+}
+
 /// An edit of a watch's parameters while its burst rests rebinds it in place: one line, its number
 /// and its burst standing — nothing detached, revived or reaped — no watch asked for again or let
 /// go, and no read sent.
