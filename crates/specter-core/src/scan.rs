@@ -203,14 +203,13 @@ pub enum ScanConfig {
 }
 
 impl ScanConfig {
-    /// True iff an entry of `kind` at `relative` is in scope.
+    /// True iff an entry of `kind` at `relative`, below the anchor, is in scope.
     ///
     /// The single source of the scope predicate, composed of its two halves
     /// ([`Self::accepts_structural`] ∧ [`Self::accepts_kinded`]), which a caller that learns an
     /// entry's kind only from its `lstat` calls one on each side of it.
     ///
-    /// **The anchor bypasses every filter**: it is part of the Profile's scope by construction. Below
-    /// it, `Subtree` folds `max_depth`, `hidden` (the entry's own name), `exclude` (its whole path),
+    /// `Subtree` folds `max_depth`, `hidden` (the entry's own name), `exclude` (its whole path),
     /// and `pattern` (a file's whole path — directories are always covered; we descend through them);
     /// `MatchChain` tests the entry's name against its positional component and applies the chain
     /// kind rule (mid-chain must be Dir; the terminus admits any kind).
@@ -243,11 +242,6 @@ impl ScanConfig {
     /// compile error across every predicate and the scan's bytes at once.
     #[must_use]
     pub fn accepts_structural(&self, relative: &ScanPath) -> bool {
-        // Anchor depth bypasses every filter for every shape — the anchor is in scope by
-        // construction.
-        if relative.depth() == 0 {
-            return true;
-        }
         match self {
             // `pattern` lives here only to discharge the destructure; its gate is the kinded half.
             Self::Subtree(SubtreeScan { hidden, exclude, pattern: _, max_depth }) => {
@@ -281,11 +275,6 @@ impl ScanConfig {
     /// `!is_dir` for every kind `accepts` can receive.
     #[must_use]
     pub fn accepts_kinded(&self, relative: &ScanPath, is_dir: bool) -> bool {
-        // Anchor depth bypasses the kinded gate too — same "in scope by construction" contract as
-        // the structural half.
-        if relative.depth() == 0 {
-            return true;
-        }
         match self {
             Self::Subtree(SubtreeScan { pattern, .. }) => {
                 is_dir || pattern.as_ref().is_none_or(|g| g.matches_path(relative.as_path()))
@@ -560,7 +549,7 @@ mod tests {
         ScanConfig::MatchChain(PatternSpec::parse(pattern).expect("test pattern parses").chain)
     }
 
-    /// Where the entry at `path` lies, each of its names pushed in turn; the anchor is `""`.
+    /// Where the entry at `path` lies, each of its names pushed in turn.
     fn relative(path: &str) -> ScanPath {
         let mut relative = ScanPath::default();
         path.split_terminator('/').for_each(|name| relative.push(name));
@@ -744,8 +733,7 @@ mod tests {
 
     /// Predicate grid for the positional shape over `/srv/*/data/*/log` (terminus depth 4): a
     /// matching chain is admitted at every position, a non-matching segment rejects, scope ends at
-    /// the terminus, the kind rule drops mid-chain non-dirs while the terminus admits any kind, and
-    /// depth 0 bypasses both predicate halves.
+    /// the terminus, and the kind rule drops mid-chain non-dirs while the terminus admits any kind.
     #[test]
     fn match_chain_accepts_positional_grid() {
         let match_chain = chain("/srv/*/data/*/log");
@@ -770,11 +758,6 @@ mod tests {
         // a file there leads nowhere.
         assert!(!match_chain.accepts(&relative("app1"), ResourceKind::File));
         assert!(!match_chain.accepts(&relative("app1/data"), ResourceKind::File));
-
-        // Depth 0 bypasses both halves — the anchor is in scope by construction, even File-kinded
-        // (the kinded bypass; the structural bypass alone would still reject this).
-        assert!(match_chain.accepts(&relative(""), ResourceKind::Dir));
-        assert!(match_chain.accepts(&relative(""), ResourceKind::File));
     }
 
     /// The recursion edge is shape policy over the walker's device observation: `MatchChain` is
@@ -854,14 +837,6 @@ mod tests {
         assert!(shifted(|scan| scan.exclude.clear()), "exclude must discriminate");
         assert!(shifted(|scan| scan.pattern = None), "pattern must discriminate");
         assert!(shifted(|scan| scan.max_depth = NonZeroU32::new(6)), "max_depth must discriminate");
-
-        // Anchor-depth (`depth == 0`) bypasses every filter unconditionally. Pinning the load-bearing
-        // "anchor is in scope by construction" property at the predicate's first line, so a future
-        // structural rewrite that drops the short-circuit surfaces as a localised failure here.
-        assert!(
-            ScanConfig::from(populated()).accepts(&relative(""), ResourceKind::Dir),
-            "depth 0 must accept regardless of filters"
-        );
     }
 
     /// A path steps down and back up a name at a time, its path, the name it ends in and its depth
