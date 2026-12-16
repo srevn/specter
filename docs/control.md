@@ -433,7 +433,7 @@ daemon stopped can be placed by it. Numbers hold until the daemon stops.
 | `probe_vanished` | warn | A watch's path is gone; it looks for it at once, and waits where it is not back. |
 | `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), or at the directory above it where it hears its path come and go (`prefix`). |
 | `profile_parked` | warn | A watch stopped at a refusal: its path's read was denied, a kernel watch on its path refused, or a lookup on its way failed. It starts again at a change in `recovery`, at an overflow, or when attached again. |
-| `profile_reaped` | info | A watched tree was let go, its last watch gone (`via`: at once, or once its run ended). |
+| `profile_reaped` | info | A watched tree was let go, its last watch gone (`via`: at once, or once the read or the run it was in ended). |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
