@@ -40,7 +40,9 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// **Every Effect reaches `effects_tx`, in the step's order, until a send fails**, but the config
     /// file's own watch's ([`CONFIG_WATCH`]): the driver performs that run itself, a reload at `now`,
-    /// and steps its completion before the next Effect is met. The channel has no bound
+    /// and steps its completion before the next Effect is met. The watch's baseline moves at its
+    /// own runs alone, so an edit a SIGHUP or `specter reload` took inside its settle is reloaded
+    /// once more by the run, which moves no watch. The channel has no bound
     /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops: it fails
     /// only once the actuator's run is over.
     pub(super) fn forward(&mut self, out: StepOutput, now: Instant) {
