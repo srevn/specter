@@ -6,7 +6,6 @@
 //!   `pending.len() <= u32::MAX` after every successful emit by refusing to push when
 //!   `pending.len() == u32::MAX`. This is a precondition failure (panic, not Result) — a program
 //!   with `u32::MAX + 1` ops is physically impossible to load (~128 GiB of in-memory builder state).
-//!   Downstream casts of `pending.len()` to `u32` rely on this invariant.
 //! - **Forward-only.** A `Continue(target)` may only point past the origin op (`target > origin`).
 //! - **In-bounds.** A `Continue(target)` must land on an emitted op (`target < final_ops_len`). The
 //!   patch-time check is the loose bound `target <= pending.len()` — the `==` case is the "future
@@ -82,20 +81,18 @@ impl ProgramBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if the builder already holds `u32::MAX` pending ops — the next index would not fit in
-    /// `u32`, and the post-condition `pending.len() <= u32::MAX` would break. In practice this is
-    /// unreachable (such a program would need 100+ GiB of memory to even hold); treating it as a
-    /// precondition failure keeps the downstream casts of `pending.len()` to `u32` infallible.
+    /// Panics if the builder already holds `u32::MAX` ops: one more would leave a count no `u32`
+    /// holds. Unreachable in practice (such a program would need 100+ GiB of memory to even hold).
     pub fn emit(&mut self, body: SpawnBody) -> OpHandle {
-        // Two-step bound: the new index must fit in `u32`, AND the resulting `pending.len()` after
-        // push must also fit (so the post-condition `pending.len() <= u32::MAX` holds — downstream
-        // casts of `pending.len()` rely on it). `checked_add(1)` over the converted index covers
-        // both in one path.
-        let index =
-            u32::try_from(self.pending.len()).expect("program length cannot exceed u32::MAX");
+        let index = self.len();
         index.checked_add(1).expect("emit would grow pending past u32::MAX");
         self.pending.push(PendingOp { body, on_ok: None, on_failed: None });
         OpHandle(index)
+    }
+
+    /// The count of ops emitted: within `u32`, as [`Self::emit`] refuses to grow it past.
+    fn len(&self) -> u32 {
+        u32::try_from(self.pending.len()).expect("emit keeps the count within u32::MAX")
     }
 
     /// Patch the `on_ok` edge of `handle`. The internal `patch_target_check` helper enforces the
@@ -134,8 +131,7 @@ impl ProgramBuilder {
     pub fn patch(
         &mut self, handle: OpHandle, edge: Edge, target: BranchTarget,
     ) -> Result<(), ProgramError> {
-        let len = u32::try_from(self.pending.len())
-            .expect("program length cannot exceed u32::MAX; emit() enforces this");
+        let len = self.len();
         if handle.0 >= len {
             return Err(ProgramError::StaleHandle { handle: handle.0, len });
         }
@@ -154,9 +150,7 @@ impl ProgramBuilder {
     /// lands, [`Self::build`] reports it as [`ProgramError::OutOfBoundsEdge`].
     #[must_use]
     pub fn continue_to_next(&self) -> BranchTarget {
-        let next = u32::try_from(self.pending.len())
-            .expect("program length cannot exceed u32::MAX; emit() enforces this");
-        BranchTarget::Continue(BranchIndex::new(next))
+        BranchTarget::Continue(BranchIndex::new(self.len()))
     }
 
     /// Convert the pending sequence into a finalised [`ActionProgram`].
@@ -168,13 +162,10 @@ impl ProgramBuilder {
         if self.pending.is_empty() {
             return Err(ProgramError::EmptyProgram);
         }
-        let final_len = u32::try_from(self.pending.len())
-            .expect("program length cannot exceed u32::MAX; emit() enforces this");
+        let final_len = self.len();
 
         let mut ops: Vec<ProgramOp> = Vec::with_capacity(self.pending.len());
-        for (index, pending_op) in self.pending.into_iter().enumerate() {
-            // `index < pending.len()`, which fit `u32` above.
-            let origin = u32::try_from(index).expect("index < pending.len() <= u32::MAX");
+        for (origin, pending_op) in (0..final_len).zip(self.pending) {
             let on_ok = pending_op
                 .on_ok
                 .ok_or(ProgramError::UnpatchedEdge { op_index: origin, edge: Edge::OnOk })?;
@@ -204,8 +195,7 @@ impl ProgramBuilder {
         }
         // `pending.len()` is the loose bound — equal-to is the deferred future slot; greater-than
         // is unambiguously out of range.
-        let len = u32::try_from(self.pending.len())
-            .expect("program length cannot exceed u32::MAX; emit() enforces this");
+        let len = self.len();
         if target_index > len {
             return Err(ProgramError::OutOfBoundsEdge { origin, target: target_index, len });
         }
