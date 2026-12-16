@@ -2,7 +2,7 @@
 //! watch that leaves before any that arrives.
 
 use crate::Engine;
-use crate::model::{Reaction, Sub};
+use crate::model::Sub;
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
@@ -55,7 +55,9 @@ impl Engine {
     }
 
     /// Whether `sub`, a Sub a request made, sits where `request` asks: at its path, as its kind of
-    /// watch, on the identity its knobs seal to. What an attach of `request` builds, read back.
+    /// watch, on the identity its knobs seal to. What an attach of `request` builds, read back: the
+    /// kind of watch is its Profile's scan to state, a subtree's where a path founded it and a
+    /// chain's where a pattern did.
     ///
     /// Where two knob sets share one key, the attach joins the other's Profile, which seals them
     /// not: the watch is replaced at each set stepped, a limit at a 64-bit collision's reach.
@@ -77,17 +79,18 @@ impl Engine {
         // A slot's path is spelled as the request's is, so the bytes compare; a pattern's prefix is
         // its template's anchor.
         anchor.path().as_os_str() == target.path().as_str()
-            && match (sub.reaction(), target) {
-                (Reaction::Spawn { .. }, SubAttachTarget::Path(_)) => {
-                    profile.identity().seals(scan, *max_settle, *events)
-                }
-                (Reaction::Mint { spec, .. }, SubAttachTarget::Pattern(pattern)) => {
+            && match target {
+                // A Sub that runs is found under the identity its knobs seal to, which no chain's
+                // Profile holds: a template under the name sits on none.
+                SubAttachTarget::Path(_) => profile.identity().seals(scan, *max_settle, *events),
+                // A template is found under its chain, and stamps the identity the knobs seal to; a
+                // Sub that runs under the name sits on no chain.
+                SubAttachTarget::Pattern(pattern) => {
                     profile.config().match_chain() == Some(&pattern.chain)
-                        && spec.identity().seals(scan, *max_settle, *events)
+                        && sub
+                            .mint_spec()
+                            .is_some_and(|spec| spec.identity().seals(scan, *max_settle, *events))
                 }
-                // A path edited across the pattern's boundary: another kind of watch under the name.
-                (Reaction::Spawn { .. }, SubAttachTarget::Pattern(_))
-                | (Reaction::Mint { .. }, SubAttachTarget::Path(_)) => false,
             }
     }
 }
