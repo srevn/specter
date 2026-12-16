@@ -38,15 +38,15 @@ pub use op::{BranchIndex, BranchTarget, MultiStage, ProgramOp, SpawnBody};
 /// targets, so dispatch after a process reaps is a single lookup on the outcome.
 ///
 /// The op slice is `Box<[ProgramOp]>` — the program shape is fixed at construction time, and the
-/// field is private so [`ProgramBuilder`] is the sole construction path. [`ProgramOp`]'s own
-/// constructor is `pub(super)` and [`BranchIndex`] is sealed, so the guarantee holds at every level:
-/// every value of this type provably came from a builder that validated forward-only edges and
-/// in-bounds Continue targets; the dispatcher does not need to handle backward jumps or out-of-bounds
-/// cursors.
+/// field is private, so every value is a builder's: [`ProgramBuilder`] validates forward-only edges
+/// and in-bounds `Continue` targets, [`ProgramOp`]'s own constructor is `pub(super)` and
+/// [`BranchIndex`] is sealed. A dispatcher meets no backward jump and no cursor an edge leaves out
+/// of bounds. The one cursor no edge names is the entry, 0, where the program of no command — the
+/// `Default`, a builder's of no op — holds no op: a walk of it ends where it starts.
 ///
 /// Structural `Eq` propagates from [`ProgramOp`]: two programs with byte-equal ops compare equal
 /// even when their Arc allocations differ.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ActionProgram {
     pub(super) ops: Box<[ProgramOp]>,
 }

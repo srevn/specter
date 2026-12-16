@@ -153,15 +153,12 @@ impl ProgramBuilder {
         BranchTarget::Continue(BranchIndex::new(self.len()))
     }
 
-    /// Convert the pending sequence into a finalised [`ActionProgram`].
+    /// Convert the pending sequence into a finalised [`ActionProgram`]: of no op, the program of no
+    /// command.
     ///
-    /// Validates: at least one op ([`ProgramError::EmptyProgram`]); every op's edges are patched
-    /// ([`ProgramError::UnpatchedEdge`]); every `Continue(target)` lands within the final op count
-    /// ([`ProgramError::OutOfBoundsEdge`]).
+    /// Validates: every op's edges are patched ([`ProgramError::UnpatchedEdge`]); every
+    /// `Continue(target)` lands within the final op count ([`ProgramError::OutOfBoundsEdge`]).
     pub fn build(self) -> Result<ActionProgram, ProgramError> {
-        if self.pending.is_empty() {
-            return Err(ProgramError::EmptyProgram);
-        }
         let final_len = self.len();
 
         let mut ops: Vec<ProgramOp> = Vec::with_capacity(self.pending.len());
@@ -218,7 +215,7 @@ const fn check_final_in_bounds(
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, OpHandle, ProgramBuilder, ProgramError};
+    use super::{ActionProgram, Edge, OpHandle, ProgramBuilder, ProgramError};
     use crate::program::exec::{ArgPart, ArgTemplate, ExecAction};
     use crate::program::op::{BranchIndex, BranchTarget, SpawnBody};
     use std::time::Duration;
@@ -230,11 +227,13 @@ mod tests {
         ))
     }
 
-    /// Empty builder → `EmptyProgram` on build.
+    /// A builder of no op builds the program of no command, the program's `Default`, which names no
+    /// diff.
     #[test]
-    fn build_empty_returns_empty_program() {
-        let builder = ProgramBuilder::new();
-        assert!(matches!(builder.build(), Err(ProgramError::EmptyProgram)));
+    fn a_builder_of_no_op_builds_the_program_of_no_command() {
+        let program = ProgramBuilder::new().build().expect("a builder of no op builds");
+        assert_eq!(program, ActionProgram::default());
+        assert!(!program.references_diff_derived(), "no op names a diff");
     }
 
     /// `continue_to_next` returns `Continue(pending.len())` — the slot the next `emit` will fill.

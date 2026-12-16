@@ -3,8 +3,8 @@
 //! [`ProgramError`] is the failure surface for **program construction**, raised by the two sealed
 //! constructors that shape an [`super::ActionProgram`]:
 //!
-//! - [`super::ProgramBuilder`] — op-graph hygiene (empty program; unpatched, backward, or
-//!   out-of-bounds edges; a stale op handle).
+//! - [`super::ProgramBuilder`] — op-graph hygiene (unpatched, backward, or out-of-bounds edges; a
+//!   stale op handle).
 //! - [`super::MultiStage::new`] — spawn-body shape (a `Pipe` reified with fewer than two stages).
 //!
 //! It lives in its own module — not in `builder` — because it is owned by neither sibling
@@ -24,13 +24,9 @@ use std::fmt;
 /// Failure modes for [`super::ActionProgram`] construction.
 ///
 /// Raised by [`super::ProgramBuilder`] (op-graph edges and handles) and [`super::MultiStage::new`]
-/// (pipe arity). [`Self::EmptyProgram`] is the only variant a non-lowering caller can trigger
-/// (calling [`super::ProgramBuilder::build`] on a fresh builder); every other variant signals a
-/// lowering-hygiene bug. See the module docs for why the "program too large" case is absent.
+/// (pipe arity). See the module docs for why the "program too large" case is absent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProgramError {
-    /// [`super::ProgramBuilder::build`] called on a builder with no emits.
-    EmptyProgram,
     /// An op was emitted but `edge` was never patched. The `op_index` is the position of the
     /// offending op in emission order.
     UnpatchedEdge { op_index: u32, edge: Edge },
@@ -58,7 +54,6 @@ pub enum ProgramError {
 impl fmt::Display for ProgramError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyProgram => f.write_str("program has no ops"),
             Self::UnpatchedEdge { op_index, edge } => {
                 write!(f, "op {op_index} has unpatched `{edge}` edge")
             }

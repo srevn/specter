@@ -86,6 +86,8 @@ struct Plan {
 }
 
 impl Plan {
+    /// The op its cursor stands at. A plan whose program holds no op never asks: it ends where it
+    /// starts ([`ActuatorState::start_plan`]).
     fn op(&self) -> &ProgramOp {
         &self.effect.program.ops()[self.cursor as usize]
     }
@@ -318,8 +320,23 @@ impl<'a> ActuatorState<'a> {
 
     /// Starts `effect`'s plan on `permit`, which it holds to its end: its diff file is written before
     /// the first step spawns, since a step that cannot start may still hand the plan on to a later
-    /// step.
+    /// step. A program of no command has no first step: its plan ends there, well, and the permit
+    /// goes back.
     fn start_plan(&mut self, effect: Effect, permit: Permit) {
+        // Before the diff file is written: such a plan has no step to read it.
+        if effect.program.ops().is_empty() {
+            let plan = Plan {
+                unanswered: UnansweredEffect(effect.correlation),
+                effect,
+                cursor: 0,
+                diff: None,
+                permit,
+            };
+            let sub = plan.effect.sub;
+            self.finish(plan, EffectOutcome::Ok);
+            self.reopen(sub);
+            return;
+        }
         // Best-effort: on write failure the steps run without `SPECTER_DIFF_PATH`.
         let diff = effect.diff().and_then(|diff| {
             DiffTempFile::create(
@@ -535,7 +552,7 @@ mod tests {
     use specter_core::testkit::{key, non_zero, true_program};
     use specter_core::{EffectCompletion, EffectOutcome, SubId, Termination};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     /// What a test's state runs against, built once: an actuator with an empty env snapshot, the
@@ -740,6 +757,25 @@ mod tests {
         state.on_reap(reaped.recv_timeout(Duration::from_secs(5)).expect("the step reports"));
 
         assert_eq!(*probe.held_a_file.lock().unwrap(), [false]);
+    }
+
+    /// A program of no command ends its plan well where it starts: nothing spawns, its slot goes,
+    /// and the Effect after it starts on the one permit it gave back.
+    #[test]
+    fn a_program_of_no_command_ends_its_plan_as_it_starts() {
+        let rig = Rig::new(1);
+        let (mut state, _reaped) = rig.state();
+        let effect = per_file_effect(40, 40, 40, 1, Arc::default(), Path::new("/"));
+        let (key, sub) = (effect.key(), effect.sub);
+
+        state.on_submit(effect);
+        state.on_submit(per_file_effect(41, 41, 41, 2, true_program(), Path::new("/")));
+
+        let completion = rig.completion();
+        assert_eq!(completion.key, key);
+        assert!(matches!(completion.outcome, EffectOutcome::Ok));
+        assert_eq!(rig.started(), [2], "it spawns nothing, and the next starts");
+        assert!(!state.slots.contains_key(&sub), "its slot goes with it");
     }
 
     // ---------- the queue ----------

@@ -222,7 +222,7 @@ where
         builder.patch_on_ok(step, on_ok).expect("the next slot and an escape are both accepted");
         builder.patch_on_failed(step, BranchTarget::Terminate).expect("a terminate is accepted");
     }
-    Arc::new(builder.build().expect("a plan of one step or more"))
+    Arc::new(builder.build().expect("each step's edges patched, its next step emitted"))
 }
 
 /// One op piping `stages`, each an `Exec` of its literal argv that no deadline stops: its success

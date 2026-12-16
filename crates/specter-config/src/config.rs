@@ -336,9 +336,9 @@ fn validate_name(watch_index: usize, raw_name: &str) -> Result<(), ValidationIss
 /// [`Result`] shape ties the validated program to the absence of errors at the type level — callers
 /// cannot reach for the `Arc` without first resolving the failure case.
 ///
-/// The empty-input case (`actions = []`) is rejected as [`IssueKind::EmptyActions`]; partial programs
-/// are never handed back (a half-built program in the engine would be observably worse than none at
-/// all).
+/// The empty-input case (`actions = []`) is rejected as [`IssueKind::EmptyActions`]: a program may
+/// hold no command, and a `[[watch]]` names what it runs. Partial programs are never handed back (a
+/// half-built program in the engine would be observably worse than none at all).
 ///
 /// The returned Arc is the same allocation the request's [`SpawnSpec`] and every emitted
 /// `Effect.program` reference — one bytecode IR a block. A cosmetic edit of the TOML — whitespace,
@@ -1604,6 +1604,12 @@ mod tests {
     fn duplicate_event_class_rejected() {
         let toml = minimal_toml("events = [\"structure\", \"structure\"]\n");
         assert_only_kind(&toml, IssueKind::DuplicateEventClass);
+    }
+
+    #[test]
+    fn empty_actions_array_rejected() {
+        let toml = format!("[[watch]]\nname = \"a\"\npath = \"{ROOT}\"\nactions = []");
+        assert_only_kind(&toml, IssueKind::EmptyActions);
     }
 
     #[test]

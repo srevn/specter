@@ -463,13 +463,4 @@ mod tests {
         assert_eq!(ops(&program)[2].on_ok(), BranchTarget::Escape);
         assert_eq!(ops(&program)[2].on_failed(), BranchTarget::Terminate);
     }
-
-    /// Empty surface trees lower to a [`ProgramError::EmptyProgram`]. The `validate_actions` entry
-    /// point rejects the empty case before calling `lower_to_program`, so this is purely a defensive
-    /// contract test for the lowering primitive.
-    #[test]
-    fn empty_tree_returns_empty_program_error() {
-        let error = lower_to_program(&[]).expect_err("empty tree must error");
-        assert!(matches!(error, specter_core::program::ProgramError::EmptyProgram));
-    }
 }
