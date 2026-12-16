@@ -182,11 +182,13 @@ impl From<SubtreeScan> for ScanConfig {
 
 /// What a walk reads and the engine's coverage tests: a subtree scan, or a pattern's chain.
 ///
-/// Every consumer goes through the named predicates ([`Self::accepts`], [`Self::accepts_structural`],
-/// [`Self::accepts_kinded`], [`Self::descends_into`], [`Self::exclude_globs`],
-/// [`Self::proof_classes`], [`Self::denial`], [`Self::subtree`], [`Self::match_chain`]) or the scan's
-/// bytes ([`Self::encode_into`]); no consumer destructures the variants — shape dispatch lives
-/// entirely in this module, so a new shape is a compile error here and nowhere else.
+/// A consumer reads a shape's fields through the named predicates ([`Self::accepts`],
+/// [`Self::accepts_structural`], [`Self::accepts_kinded`], [`Self::descends_into`],
+/// [`Self::exclude_globs`], [`Self::proof_classes`], [`Self::denial`], [`Self::subtree`],
+/// [`Self::match_chain`]) or the scan's bytes ([`Self::encode_into`]), never a destructure, so a
+/// field a shape gains is a compile error here and nowhere else. It may match the variants to decide
+/// by the shape what it does, binding no field: a new shape is then a compile error at that match
+/// too.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
@@ -328,9 +330,7 @@ impl ScanConfig {
         }
     }
 
-    /// The chain iff this is the `MatchChain` shape: the discovery discriminant. Every consumer that
-    /// dispatches on the discovery shape, or reads its chain, asks this projection, so no variant
-    /// destructure leaves this module.
+    /// The chain iff this is the `MatchChain` shape: the discovery discriminant.
     #[must_use]
     pub const fn match_chain(&self) -> Option<&Arc<MatchChain>> {
         match self {

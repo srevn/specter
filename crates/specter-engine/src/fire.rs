@@ -10,7 +10,7 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
-    ProfileId, ResourceId, ResourceKind, SubId, SubRef,
+    ProfileId, ResourceId, ResourceKind, ScanConfig, SubId, SubRef,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -20,9 +20,9 @@ use std::time::Instant;
 
 impl Engine {
     /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to, and
-    /// its baseline decides what it does:
+    /// its scan's shape decides what it does. A chain Profile reconciles its match set
+    /// ([`Self::reconcile_matches`]), and pins. Over a subtree, its baseline decides:
     ///
-    /// - a chain Profile reconciles its match set ([`Self::reconcile_matches`]), and pins;
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
     ///   ([`crate::model::Profile::note_suppressed`]);
     /// - a burst born under an `absorb` window ([`crate::model::ProfileState::is_fold_latched`])
@@ -44,29 +44,34 @@ impl Engine {
         let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        let run = if profile.config().match_chain().is_some() {
+        let run = match profile.config() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
-            self.reconcile_matches(id, now, out);
-            None
-        } else if !profile.differs() {
-            profile.note_suppressed();
-            None
-        } else if profile.state().is_fold_latched() {
-            out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: id });
-            profile.note_absorb_fold();
-            None
-        } else if !self.is_deadline_reached(id)
-            && crate::coverage::has_holding_descendant(
-                &self.tree,
-                &self.profiles,
-                id,
-                &mut self.coverage_scratch,
-            )
-        {
-            self.transition_to_draining(id, out);
-            return;
-        } else {
-            self.emit(id, reason, now, out)
+            ScanConfig::MatchChain(_) => {
+                self.reconcile_matches(id, now, out);
+                None
+            }
+            ScanConfig::Subtree(_) => {
+                if !profile.differs() {
+                    profile.note_suppressed();
+                    None
+                } else if profile.state().is_fold_latched() {
+                    out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: id });
+                    profile.note_absorb_fold();
+                    None
+                } else if !self.is_deadline_reached(id)
+                    && crate::coverage::has_holding_descendant(
+                        &self.tree,
+                        &self.profiles,
+                        id,
+                        &mut self.coverage_scratch,
+                    )
+                {
+                    self.transition_to_draining(id, out);
+                    return;
+                } else {
+                    self.emit(id, reason, now, out)
+                }
+            }
         };
         self.discharge(id, reason);
         match run {

@@ -221,8 +221,8 @@ impl Engine {
         let Some(chain) = profile.config().match_chain() else {
             debug_assert!(
                 false,
-                "reconcile_matches: the classify pre-check admits only MatchChain-shaped \
-                 Profiles (profile = {discovery:?})",
+                "reconcile_matches: a conclusion hands over a chain Profile alone \
+                 (profile = {discovery:?})",
             );
             return;
         };
