@@ -481,6 +481,41 @@ fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
+/// A config that is a link, retargeted, then its old target edited, with no SIGHUP: the old target's
+/// run reloads through the link, and its reload moves the config file's own watch to the new target
+/// from inside that run. The new target's edit reloads, and the old one's does nothing.
+#[test]
+fn a_config_that_is_a_link_retargeted_then_its_old_target_edited() {
+    let sb = Sandbox::new();
+    let targets = sb.dir.join("targets");
+    fs::create_dir(&targets).expect("mkdir the targets' directory");
+    let (one, two) = (targets.join("one.toml"), targets.join("two.toml"));
+    fs::write(&one, watches_config(&sb, 1)).expect("write the first target");
+    fs::write(&two, watches_config(&sb, 2)).expect("write the second target");
+    fs::remove_file(&sb.config).expect("remove the sandbox's config");
+    symlink(&one, &sb.config).expect("link the config to the first target");
+    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    wait_for_start(&sb.socket);
+    assert_settles(&sb, Tally(0, None, 1, 0));
+
+    // As `ln -sf` does.
+    fs::remove_file(&sb.config).expect("remove the link");
+    symlink(&two, &sb.config).expect("link the config to the second target");
+    assert_settles(&sb, Tally(0, None, 1, 0));
+
+    fs::write(&one, watches_config(&sb, 3)).expect("edit the first target");
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
+
+    fs::write(&two, watches_config(&sb, 4)).expect("edit the second target");
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 4, 0));
+
+    fs::write(&one, watches_config(&sb, 5)).expect("edit the first target");
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 4, 0));
+
+    let exit = terminate(daemon);
+    assert!(exit.success(), "clean exit; got {exit:?}");
+}
+
 /// A config locked out where it stands, mode 200, which its owner may write and no one may read;
 /// edited in place, then let back in: the lock reloads nothing, the edit is refused, and the `chmod`
 /// that lets the file back in takes it.
