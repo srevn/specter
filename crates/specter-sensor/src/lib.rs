@@ -122,11 +122,8 @@ pub enum WatcherEvent {
 /// Its calls are the whole of its protocol: no call silences a standing watch, and whether an event
 /// counts is the engine's to decide.
 ///
-/// `Send + AsFd`. One thread at a time owns the watcher and makes every call, the engine's and the
-/// reactor's. The `Send` bound is load-bearing for the bin's boot-time ownership transfer: the
-/// watcher is constructed on the main thread and *moved* into the driver's reactor for the lifetime
-/// of the process. Once inside that owner, every call is on the same thread by construction — there
-/// is no internal synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`,
+/// One thread owns the watcher and makes every call, the engine's and the reactor's: the watcher
+/// keeps no synchronization. Blocking is the caller's responsibility: a reactor (`mio::Poll`,
 /// `libc::poll`, etc.) registers [`AsFd::as_fd`] in edge-triggered mode to wake for it; `drain_ready`
 /// on a watcher with nothing queued returns nothing, so a reactor may drain at every wake. The trait
 /// itself is non-blocking — there is no wake mechanism, no deadline, no internal block; cross-thread
@@ -178,7 +175,7 @@ pub enum WatcherEvent {
 ///     // Between drains, the engine's round asks the same watcher for watches — same thread.
 /// }
 /// ```
-pub trait FsWatcher: Watcher + Send + AsFd {
+pub trait FsWatcher: Watcher + AsFd {
     /// How long a reader may leave this watcher's queue unread while records keep arriving, and lose
     /// none: a busy watcher is read once a pace, not at every record it raises. Zero: at every
     /// record.
@@ -345,10 +342,6 @@ impl Descriptors {
 /// process hold, and the watcher keeps to the limit less `reserve`, the descriptors the rest of the
 /// daemon may hold at once. An inotify watch holds none: nothing is raised or kept back, and nothing
 /// is said.
-///
-/// Returns the same concrete type as [`DefaultWatcher`] — no trait-object overhead. See module docs
-/// on [`FsWatcher`] for the invariants the returned watcher must uphold (`Send + AsFd`,
-/// single-threaded `drain_ready` consumer driven by a reactor blocking on [`AsFd::as_fd`]).
 pub fn default_watcher(reserve: usize) -> io::Result<(DefaultWatcher, Option<Descriptors>)> {
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     {
