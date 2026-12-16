@@ -4,7 +4,7 @@
 //! watch runs as any watch does; it outlives its match's loss, and finds its anchor again itself.
 
 use super::{detached, path, request, said, undischarged};
-use specter_core::testkit::{empty_program, target_path};
+use specter_core::testkit::{target_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
@@ -875,7 +875,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let mut harness = Harness::new(["/data/x/"]);
     let mut per_file =
         SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
-    per_file.parameters.spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
+    per_file.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
     harness.attach(per_file);
     harness.read("disc");
     harness.read("disc@/data/x");

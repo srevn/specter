@@ -1,6 +1,6 @@
 //! An Effect at a default a test writes the fields it reads over.
 
-use crate::testkit::empty_program;
+use crate::testkit::true_program;
 use crate::{CorrelationId, Effect, EffectTarget, ProfileId, ResourceId, ResourceKind, SubId};
 use compact_str::CompactString;
 use std::path::Path;
@@ -17,7 +17,7 @@ pub fn effect() -> Effect {
         correlation: CorrelationId::default(),
         forced: false,
         sub_name: CompactString::default(),
-        program: empty_program(),
+        program: true_program(),
         anchor_path: Arc::from(Path::new("/")),
         anchor_kind: ResourceKind::Dir,
         exclude: Arc::default(),

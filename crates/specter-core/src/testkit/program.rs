@@ -7,7 +7,7 @@
 //! whose deadline is `timeout`.
 
 use crate::program::{
-    ActionProgram, ArgTemplate, BranchTarget, ExecAction, ProgramBuilder, SpawnBody,
+    ActionProgram, ArgPart, ArgTemplate, BranchTarget, ExecAction, ProgramBuilder, SpawnBody,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +35,13 @@ pub fn single_exec_program(
         .patch_on_failed(handle, BranchTarget::Terminate)
         .expect("Terminate target is unconditionally accepted");
     Arc::new(builder.build().expect("one-op program with both edges patched"))
+}
+
+/// A single exec of `/bin/true` that no deadline stops: the program every engine and actuator test
+/// that reads no argv runs.
+#[must_use]
+pub fn true_program() -> Arc<ActionProgram> {
+    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
 }
 
 /// Two-op `[pred (on_ok=Continue(1), on_failed=Escape), then-exec (on_ok=Escape,

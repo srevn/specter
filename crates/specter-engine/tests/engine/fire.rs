@@ -3,7 +3,7 @@
 //! it left; one that concludes on its baseline runs nothing.
 
 use super::{chains, path, reads_whole, undischarged, unreadable};
-use specter_core::testkit::{empty_program, single_exec_program};
+use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure, ProbeOutcome,
@@ -27,7 +27,7 @@ fn request(name: &str, anchor: &str) -> SubAttachRequest {
 /// The fixtures' watch `name` on `anchor`, running its program once for each file a change holds.
 fn per_file_request(name: &str, anchor: &str) -> SubAttachRequest {
     let request = request(name, anchor);
-    let spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
+    let spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
     SubAttachRequest { parameters: SubParameters { spawn, ..request.parameters }, ..request }
 }
 

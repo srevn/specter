@@ -3,17 +3,16 @@
 //! These build `core` values only — no `Engine`, no I/O. They are the single canonical shape for
 //! fixtures across the test suites, so a fixture's layout cannot silently drift between files.
 
-use crate::testkit::single_exec_program;
 use crate::{
-    ActionProgram, ArgPart, ArgTemplate, ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind,
-    FsIdentity, LeafEntry, ProbeOutcome, ProofAuthority,
+    ChildEntry, DirChild, DirMetadata, DirSnapshot, EntryKind, FsIdentity, LeafEntry, ProbeOutcome,
+    ProofAuthority,
 };
 use compact_str::CompactString;
 use slotmap::KeyData;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 /// Build a flat single-level directory snapshot from `(name, kind, inode)` triples.
 ///
@@ -148,15 +147,6 @@ pub const fn proven(snapshot: Arc<DirSnapshot>) -> ProbeOutcome {
 #[must_use]
 pub const fn anchor_ok(leaf: LeafEntry) -> ProbeOutcome {
     ProbeOutcome::AnchorOk(leaf)
-}
-
-/// The canonical no-op action program (`/bin/true`, single exec).
-///
-/// The shape every engine/actuator test that does not assert on argv wants; operationally identical
-/// to config-lowering one `exec = ["/bin/true"]`.
-#[must_use]
-pub fn empty_program() -> Arc<ActionProgram> {
-    single_exec_program([ArgTemplate::new([ArgPart::literal("/bin/true")])], Duration::MAX)
 }
 
 /// Slot `number`'s first key, of the family its field asks for.

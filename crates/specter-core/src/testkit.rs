@@ -10,8 +10,8 @@ pub mod program;
 
 pub use builders::{
     anchor_ok, covered, covered_at, denied, dir_snapshot, dir_snapshot_nested,
-    dir_snapshot_nested_at, empty_program, file_leaf, key, leaf, non_zero, proven, uncovered,
+    dir_snapshot_nested_at, file_leaf, key, leaf, non_zero, proven, uncovered,
 };
 pub use effect::effect;
 pub use prober::target_path;
-pub use program::{predicate_then_program, single_exec_program};
+pub use program::{predicate_then_program, single_exec_program, true_program};

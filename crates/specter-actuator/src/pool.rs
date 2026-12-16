@@ -269,7 +269,7 @@ mod tests {
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
     use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
     use specter_core::testkit::{
-        empty_program, non_zero, predicate_then_program, single_exec_program,
+        non_zero, predicate_then_program, single_exec_program, true_program,
     };
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn submit_to_empty_slot_spawns_immediately() {
         let mut harness = Harness::new(non_zero(4));
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         assert_eq!(spawns.len(), 1);
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).expect("complete");
@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn reap_with_no_pending_emits_completion_and_clears_slot() {
         let mut harness = Harness::new(non_zero(4));
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -427,9 +427,9 @@ mod tests {
     #[test]
     fn concurrency_cap_blocks_excess() {
         let mut harness = Harness::new(non_zero(2));
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
-        harness.submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
-        harness.submit(per_file_effect(3, 3, 3, 3, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
+        harness.submit(per_file_effect(2, 2, 2, 2, true_program(), Path::new("/")));
+        harness.submit(per_file_effect(3, 3, 3, 3, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(spawns.len(), 2, "only 2 spawns under cap=2");
         thread::sleep(Duration::from_millis(50));
@@ -447,8 +447,8 @@ mod tests {
     fn per_sub_serializes_two_per_file_keys() {
         let mut harness = Harness::new(non_zero(4));
         // Same Sub, different Resources → both PerFile keys, one Sub.
-        harness.submit(per_file_effect(7, 7, 1, 1, empty_program(), Path::new("/")));
-        harness.submit(per_file_effect(7, 7, 2, 2, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(7, 7, 1, 1, true_program(), Path::new("/")));
+        harness.submit(per_file_effect(7, 7, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(harness.spawner.spawns().len(), 1, "a Sub's Effects run one at a time");
@@ -464,8 +464,8 @@ mod tests {
     fn per_sub_does_not_serialize_distinct_subs() {
         let mut harness = Harness::new(non_zero(4));
         // Distinct Subs run beside each other.
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
-        harness.submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
+        harness.submit(per_file_effect(2, 2, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(2, Duration::from_secs(1));
         assert_eq!(spawns.len(), 2, "distinct Subs run concurrently");
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
@@ -477,8 +477,8 @@ mod tests {
     #[test]
     fn subtree_and_per_file_for_same_sub_serialize() {
         let mut harness = Harness::new(non_zero(4));
-        harness.submit(subtree_effect(5, 1, 1, empty_program(), Path::new("/")));
-        harness.submit(per_file_effect(5, 5, 2, 2, empty_program(), Path::new("/")));
+        harness.submit(subtree_effect(5, 1, 1, true_program(), Path::new("/")));
+        harness.submit(per_file_effect(5, 5, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn shutdown_sigterms_running_then_drains_reap() {
         let mut harness = Harness::new(non_zero(4));
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let pid = spawns[0].pid;
         // Trigger shutdown; it'll send SIGTERM then wait up to grace.
@@ -556,7 +556,7 @@ mod tests {
             stop_grace: Duration::from_millis(150),
             ..actuator(non_zero(4))
         });
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let pid = spawns[0].pid;
 
@@ -598,7 +598,7 @@ mod tests {
             stop_grace: Duration::from_secs(5),
             ..actuator(non_zero(4))
         });
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let pid = spawns[0].pid;
 
@@ -644,10 +644,10 @@ mod tests {
     #[test]
     fn shutdown_drops_pending_effects() {
         let mut harness = Harness::new(non_zero(1));
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         // Submit a second effect on the same key — it becomes pending.
-        harness.submit(per_file_effect(1, 1, 1, 2, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 2, true_program(), Path::new("/")));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(harness.spawner.spawns().len(), 1, "pending stays pending while running");
 
@@ -676,7 +676,7 @@ mod tests {
     fn spawn_failure_synthesizes_failed_outcome() {
         let mut harness = Harness::new(non_zero(4));
         harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         let completions = harness.wait_for_effect_completes(1, Duration::from_secs(1));
         assert!(matches!(completions[0].outcome, EffectOutcome::Failed(Termination::Internal)));
         // No actual spawn was recorded (inject_spawn_error short-circuits).
@@ -690,11 +690,11 @@ mod tests {
         // never spawn.
         let mut harness = Harness::new(non_zero(1));
         harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        harness.submit(per_file_effect(1, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(1, 1, 1, 1, true_program(), Path::new("/")));
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
         // Clear the injection; submit again — should spawn.
         harness.spawner.clear_spawn_error();
-        harness.submit(per_file_effect(2, 2, 2, 2, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(2, 2, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         // Engine receives one more EffectComplete (the prior call drained the first); waiting for
@@ -710,10 +710,10 @@ mod tests {
         // slot for the next Effect.
         let mut harness = Harness::new(non_zero(4));
         harness.spawner.inject_spawn_error(std::io::ErrorKind::NotFound);
-        harness.submit(per_file_effect(7, 1, 1, 1, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(7, 1, 1, 1, true_program(), Path::new("/")));
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
         harness.spawner.clear_spawn_error();
-        harness.submit(per_file_effect(7, 2, 2, 2, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(7, 2, 2, 2, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         harness.spawner.complete(spawns[0].pid, EffectOutcome::Ok).unwrap();
         harness.wait_for_effect_completes(1, Duration::from_secs(1));
@@ -737,7 +737,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let mut effect = per_file_effect(1, 1, 1, 7, empty_program(), Path::new("/"));
+        let mut effect = per_file_effect(1, 1, 1, 7, true_program(), Path::new("/"));
         let resource = effect.sort_key().1;
         let relative = CompactString::from(effect.relative());
         effect.target = EffectTarget::PerFile { resource, relative, diff: Arc::clone(&diff) };
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn effect_without_diff_does_not_set_specter_diff_path() {
         let mut harness = Harness::new(non_zero(4));
-        let effect = subtree_effect(1, 1, 1, empty_program(), Path::new("/"));
+        let effect = subtree_effect(1, 1, 1, true_program(), Path::new("/"));
         harness.submit(effect);
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         assert!(spawns[0].env.iter().all(|(k, _)| k != "SPECTER_DIFF_PATH"));
@@ -802,7 +802,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let mut effect = per_file_effect(1, 1, 1, 7, empty_program(), Path::new("/"));
+        let mut effect = per_file_effect(1, 1, 1, 7, true_program(), Path::new("/"));
         let resource = effect.sort_key().1;
         let relative = CompactString::from(effect.relative());
         effect.target = EffectTarget::PerFile { resource, relative, diff: Arc::clone(&diff) };
@@ -954,7 +954,7 @@ mod tests {
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
 
         // Sub B: 1-step plan submitted concurrently. Has to wait for the permit.
-        harness.submit(per_file_effect(6, 6, 6, 2, empty_program(), Path::new("/")));
+        harness.submit(per_file_effect(6, 6, 6, 2, true_program(), Path::new("/")));
         thread::sleep(Duration::from_millis(50));
         assert_eq!(harness.spawner.spawns().len(), 1, "B is blocked on the only permit");
 

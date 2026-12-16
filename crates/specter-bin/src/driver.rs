@@ -327,7 +327,7 @@ mod tests {
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
     use specter_config::{Config, FileMetadata, LogConfig};
-    use specter_core::testkit::{empty_program, key};
+    use specter_core::testkit::{key, true_program};
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryStat, FsEvent,
         LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
@@ -1904,7 +1904,7 @@ actions   = [{{ exec = ["true"] }}]
         // A bounded channel would block the forward below rather than fail it.
         assert_eq!(rig.driver.actuator_io.effects_tx.capacity(), None, "the channel has no bound");
         let request = request("w", "/w");
-        let spawn = SpawnSpec::new(empty_program(), EffectScope::PerStableFile);
+        let spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
         // Under a mask that hears listings alone no file holds a watch: the checkout's files ask
         // the watcher nothing.
         let per_file = SubAttachRequest {

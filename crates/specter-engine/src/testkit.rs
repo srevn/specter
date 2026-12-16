@@ -50,8 +50,8 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 /// The fixtures' watch at `anchor`.
 ///
 /// Its Profile scans the default (unbounded) subtree under [`NO_EVENTS`] and [`MAX_SETTLE`],
-/// debounced at [`SETTLE`], and launches `/bin/true` (`empty_program`) for the subtree. A request
-/// is plain fields: a pin that needs another value writes it over this one.
+/// debounced at [`SETTLE`], and launches `/bin/true` for the subtree. A request is plain fields: a
+/// pin that needs another value writes it over this one.
 #[must_use]
 pub fn anchor_request(name: &str, anchor: &str) -> SubAttachRequest {
     SubAttachRequest {
@@ -62,7 +62,7 @@ pub fn anchor_request(name: &str, anchor: &str) -> SubAttachRequest {
         events: NO_EVENTS,
         parameters: SubParameters {
             settle: SETTLE,
-            spawn: SpawnSpec::new(specter_core::testkit::empty_program(), EffectScope::SubtreeRoot),
+            spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
     }
 }
@@ -70,9 +70,9 @@ pub fn anchor_request(name: &str, anchor: &str) -> SubAttachRequest {
 /// The fixtures' dynamic watch over `pattern`.
 ///
 /// Each Sub it mints fires on the default (unbounded) subtree scan under [`NO_EVENTS`] and
-/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true` (`empty_program`); the template's
-/// own Profile takes the pattern's identity. A request is plain fields: a pin that needs another
-/// scope, mask, scan or program writes it over this one.
+/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true`; the template's own Profile takes
+/// the pattern's identity. A request is plain fields: a pin that needs another scope, mask, scan or
+/// program writes it over this one.
 #[must_use]
 pub fn discovery_request(name: &str, pattern: &str) -> SubAttachRequest {
     SubAttachRequest {
@@ -83,7 +83,7 @@ pub fn discovery_request(name: &str, pattern: &str) -> SubAttachRequest {
         events: NO_EVENTS,
         parameters: SubParameters {
             settle: SETTLE,
-            spawn: SpawnSpec::new(specter_core::testkit::empty_program(), EffectScope::SubtreeRoot),
+            spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
     }
 }
