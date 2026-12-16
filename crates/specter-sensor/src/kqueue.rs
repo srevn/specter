@@ -1,28 +1,16 @@
-//! kqueue-backed `FsWatcher` + `ConfigWatcher` — macOS / FreeBSD only.
-//!
-//! The two watchers share the FFI surface but own *separate* kqueue fds — independent kernel queues,
-//! no cross-talk. They are deliberately decoupled so the engine watcher's per-resource bookkeeping
-//! (slotmap, kind cache) stays out of the config watcher's drain path and vice versa. Each kqueue
-//! fd is exposed through the watcher's [`std::os::fd::AsFd`] supertrait so the reactor can multiplex
-//! both with a single `mio::Poll` (or equivalent).
-//!
-//! 32-bit BSD support is gated out at compile time — the engine watcher's `udata` round-trip from
-//! `ResourceId.as_ffi() : u64` to `void *` loses bits on 32-bit systems. (The config watcher's
-//! `udata` constants `1` / `2` would survive a 32-bit truncation, but keeping the gate uniform avoids
-//! a per-module exception.)
+//! kqueue-backed `FsWatcher` — macOS / FreeBSD only.
+
 #[cfg(target_pointer_width = "32")]
 compile_error!(
     "specter-sensor: 32-bit targets are unsupported — `kqueue::udata` \
      would lose 32 bits of `ResourceId.as_ffi()`."
 );
 
-mod config;
 mod ffi;
 mod limit;
 mod normalize;
 mod translate;
 mod watcher;
 
-pub use config::KqueueConfigWatcher;
 pub(crate) use limit::raise_open_file_limit;
 pub use watcher::KqueueWatcher;

@@ -11,7 +11,6 @@ compile_error!("specter-sensor requires a watcher: kqueue (macOS / freebsd) or i
 use specter_core::{FsEvent, ProbeRequest, ProfileId, ResourceId};
 use std::io;
 use std::os::fd::AsFd;
-use std::path::Path;
 use std::time::Duration;
 
 // Re-exported alongside the traits so a caller names what a watch and a read meet (`WatchFailure`,
@@ -221,53 +220,6 @@ pub trait FsWatcher: Watcher + Send + AsFd {
     fn drain_ready(&mut self, out: &mut Vec<WatcherEvent>) -> io::Result<usize>;
 }
 
-/// Single-threaded watcher for the daemon's own config file.
-///
-/// Distinct from [`FsWatcher`], whose watches the engine puts and lets go a slot at a time
-/// ([`Watcher`]) and whose drain makes a vector of events. The config watcher has exactly one watch
-/// target (the running process's config path) and no engine vocabulary at the boundary — just "kernel
-/// said something happened (substantively)" or "nothing yet."
-///
-/// `Send + AsFd`: same discipline as [`FsWatcher`]. One thread at a time owns the watcher and drives
-/// [`drain_ready`](Self::drain_ready); the `Send` bound supports the bin's boot-time hand-off into
-/// the driver thread the same way it does for `FsWatcher`. A reactor blocks on [`AsFd::as_fd`] and
-/// invokes `drain_ready` only when the reactor reports the fd readable. The trait itself is
-/// non-blocking and owns no wake mechanism.
-///
-/// The `AsFd` contract is the same as [`FsWatcher`]'s: a long-lived kernel-resource-backed
-/// [`std::os::fd::BorrowedFd`], kernel marks readable iff at least one record is queued for
-/// [`drain_ready`](Self::drain_ready), edge-triggered transitions on every fresh event, borrow
-/// lifetime is the call expression's scope.
-///
-/// **Why no engine vocabulary?** The kqueue parent-dir filter cannot see basename, so every
-/// dir-contents change in the config's parent becomes a pulse — the watcher cannot pre-classify "this
-/// was about the config file" without a syscall. The driver's lstat-vs-`FileMetadata` filter is the
-/// natural place to suppress noise *and* the place that owns the prior-metadata-known state, so the
-/// watcher stays a minimal kernel-event pump.
-pub trait ConfigWatcher: Send + AsFd {
-    /// Drain every record currently queued on the underlying inotify / kqueue fd. Returns `true`
-    /// iff at least one substantive event was observed (file-side record, or a basename-matched
-    /// parent record on inotify; any parent pulse on kqueue since the watcher cannot pre-classify
-    /// by basename without an extra syscall).
-    ///
-    /// Same non-blocking + drain-to-empty discipline as [`FsWatcher::drain_ready`]. `Ok(true)` is a
-    /// *raw* pulse — the watcher does not decide whether the change is substantive at any deeper
-    /// level than the basename match. Drivers debounce and lstat-filter.
-    ///
-    /// # Lifecycle invariants the implementor must honour
-    ///
-    /// - **Intra-batch order independence.** File-loss recovery decisions (the reopen after an
-    ///   atomic-save's coalesced parent + file-terminal records) must be made *after* every batch
-    ///   drained in this invocation, against the invocation's final state. The kernel's record order
-    ///   within one drain is unspecified across both backends, and inotify's drain may span several
-    ///   reads; per-arm decisions reading intermediate state would strand the watcher under one
-    ///   ordering and recover under the other.
-    ///
-    /// `EINTR` is retried internally. Other syscall errors propagate; the caller logs at `error!`
-    /// and exits the watcher loop. SIGHUP-only operation continues to work.
-    fn drain_ready(&mut self) -> io::Result<bool>;
-}
-
 /// Multi-threaded probe worker pool.
 ///
 /// `submit` is fire-and-forget; the response goes to the prober's [`ProberResponseSender`]. `cancel`
@@ -329,13 +281,13 @@ mod held;
 mod kqueue;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-pub use kqueue::{KqueueConfigWatcher, KqueueWatcher};
+pub use kqueue::KqueueWatcher;
 
 #[cfg(target_os = "linux")]
 mod inotify;
 
 #[cfg(target_os = "linux")]
-pub use inotify::{InotifyConfigWatcher, InotifyWatcher};
+pub use inotify::InotifyWatcher;
 
 mod prober;
 
@@ -408,27 +360,6 @@ pub fn default_watcher(reserve: usize) -> io::Result<(DefaultWatcher, Option<Des
         let _ = reserve;
         Ok((InotifyWatcher::new()?, None))
     }
-}
-
-/// Concrete platform config-watcher type — chosen at compile time so the bin holds a typed value
-/// (no `Box<dyn>` in the auto-reload loop).
-///
-/// One alias per backend, each `cfg`-gated to its target. Adding a backend is one block (alias +
-/// module + `ConfigWatcher` impl) and its target in the crate's gate; the factory below already
-/// routes through this alias.
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
-pub type DefaultConfigWatcher = KqueueConfigWatcher;
-
-#[cfg(target_os = "linux")]
-pub type DefaultConfigWatcher = InotifyConfigWatcher;
-
-/// Construct the platform's default config-watcher for the supplied path.
-///
-/// Returns the same concrete type as [`DefaultConfigWatcher`] — no trait-object overhead. The watcher
-/// canonicalises `path` once at construction; symlink retarget at the leaf (or any path-component
-/// move) is a documented restart-required limitation.
-pub fn default_config_watcher(path: &Path) -> io::Result<DefaultConfigWatcher> {
-    DefaultConfigWatcher::new(path)
 }
 
 #[cfg(test)]

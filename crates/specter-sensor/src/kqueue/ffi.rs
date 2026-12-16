@@ -9,9 +9,9 @@
 //!   libc::kevent`. Accessors return raw `fflags` / `udata`; the `udata` token is opaque at this
 //!   layer — consumers encode/decode at their own boundary.
 //!
-//! - **The opens** ([`open_for_watch`], [`open_for_watch_at`]): a path, or a name in a directory a
-//!   descriptor holds, opened with the platform's "event-only" flag. The inotify backend's twin is
-//!   `crate::inotify::ffi::open_o_path`; each keeps its backend's `unsafe` surface in one file.
+//! - **The open** ([`open_for_watch`]): a path, opened with the platform's "event-only" flag. The
+//!   inotify backend's twin is `crate::inotify::ffi::open_o_path`; each keeps its backend's `unsafe`
+//!   surface in one file.
 //!
 //! - **The open-file limit** ([`open_file_limit`], [`set_open_file_limit`],
 //!   [`max_files_per_process`]): what the process may hold, which a watch spends one of.
@@ -27,7 +27,7 @@
 
 use crate::uninterrupted;
 use libc::{c_int, kevent, kqueue, timespec};
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::io::{self, Error};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -166,21 +166,6 @@ pub(super) fn open_for_watch(path: &Path) -> io::Result<OwnedFd> {
             return Err(Error::last_os_error());
         }
         // SAFETY: `raw >= 0` ⇒ `open` handed us a fresh fd we now own.
-        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-    })
-}
-
-/// Open `name` in the directory `dir` holds, as [`open_for_watch`] opens a path: the entry the name
-/// holds now, wherever the directory has moved since `dir` was opened.
-pub(super) fn open_for_watch_at(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
-    uninterrupted(|| {
-        // SAFETY: `name` is a valid NUL-terminated C string for the duration of the call, and `dir`
-        // an open descriptor. `openat` returns a non-negative fd or -1 on error.
-        let raw = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), OPEN_FLAGS) };
-        if raw < 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: `raw >= 0` ⇒ `openat` handed us a fresh fd we now own.
         Ok(unsafe { OwnedFd::from_raw_fd(raw) })
     })
 }

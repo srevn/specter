@@ -53,41 +53,23 @@ pub(super) fn inotify_init() -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-/// Add or replace a watch on `path` with the supplied `mask`.
-///
-/// Per `inotify(7)`:
-/// - "If the pathname referred to by pathname is already being watched, then the existing watch is
-///   updated (and `IN_MASK_CREATE` is not used)."
-/// - The returned `wd` is non-negative on success; on update of an existing path the kernel returns
-///   the same `wd`, on a path resolving to a different inode it returns a fresh `wd`.
-pub(super) fn inotify_add_watch(inotify_fd: &OwnedFd, path: &Path, mask: u32) -> io::Result<c_int> {
-    let cstr = path_to_cstring(path)?;
-    uninterrupted(|| {
-        // SAFETY: `cstr` is a valid NUL-terminated C string for the duration of the call (lifetime
-        // extends to the `?`-returning paths above); `mask` is a valid `IN_*` bit set; `inotify_fd`
-        // is a valid open inotify_fd.
-        let wd = unsafe { libc::inotify_add_watch(inotify_fd.as_raw_fd(), cstr.as_ptr(), mask) };
-        if wd < 0 { Err(Error::last_os_error()) } else { Ok(wd) }
-    })
-}
-
 /// Add or replace a watch on the inode referred to by `fd`, via the kernel's `/proc/self/fd/N`
 /// magic-symlink resolution.
 ///
-/// Fused variant of [`inotify_add_watch`] that closes the TOCTOU window between [`open_o_path`] and
-/// the watch install: the caller's `O_PATH` fd binds to a specific inode at open time, and
-/// `inotify_add_watch` on the procfs path resolves to that exact inode regardless of intervening
-/// renames at the original pathname.
+/// It closes the TOCTOU window between [`open_o_path`] and the watch install: the caller's `O_PATH`
+/// fd binds to a specific inode at open time, and `inotify_add_watch` on the procfs path resolves
+/// to that exact inode regardless of intervening renames at the original pathname.
 ///
 /// Stack-formats the procfs path into a fixed-size buffer — no heap allocation on the hot path. The
 /// magic-symlink resolution is an FFI concern (mirror of `crate::kqueue::ffi::register_vnode`'s
 /// fd-bound registration), not a watcher concern; callers hand over the `O_PATH` fd plus mask and
 /// read back the watch descriptor.
 ///
-/// Returns the watch descriptor on success, matching [`inotify_add_watch`]'s contract, the call made
-/// again where interrupted. The realistic error set is `EACCES` (no `inotify(7)` permission on the
-/// inode), `ENOSPC` (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`; and `ENOENT` where
-/// `/proc` is not mounted, which says nothing of the watched name.
+/// Returns the inode's watch descriptor, the call made again where interrupted: a fresh one where
+/// the inode has no watch, or the one it has, whose mask `mask` replaces (`inotify(7)`). The
+/// realistic error set is `EACCES` (no `inotify(7)` permission on the inode), `ENOSPC`
+/// (`/proc/sys/fs/inotify/max_user_watches` exceeded), `ENOMEM`; and `ENOENT` where `/proc` is not
+/// mounted, which says nothing of the watched name.
 pub(super) fn inotify_add_watch_fd(
     inotify_fd: &OwnedFd, fd: BorrowedFd<'_>, mask: u32,
 ) -> io::Result<c_int> {
