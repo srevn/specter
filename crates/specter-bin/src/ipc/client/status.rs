@@ -16,17 +16,6 @@ use crate::ipc::protocol::{ResponsePayload, WireRequest};
 use crate::ipc::render::status;
 
 /// Run the `specter status` round-trip.
-///
-/// Operator behaviour:
-///
-/// - Connect failure prints `cannot connect to <path>: <error>` on stderr and exits `1`. Common
-///   causes are surfaced verbatim by the underlying `io::Error` (file not found, permission denied,
-///   connection refused).
-/// - Send / receive failure prints `send failed: <error>` or `receive failed: <error>` and exits `1`.
-/// - A daemon-side error response (`ResponsePayload::Err`) prints `<code>: <error>` and exits `1` —
-///   the structured code is surfaced for scripting.
-/// - An unexpected response shape (anything other than Status / Err) exits `1` with a diagnostic;
-///   this is a daemon-bug signal that an operator wants to see immediately, not silently coerce.
 pub(crate) fn run(args: &StatusArgs) -> ExitCode {
     let verb = Verb::new(&args.client, "status");
     let status = match verb.round_trip(&WireRequest::Status) {
@@ -34,7 +23,5 @@ pub(crate) fn run(args: &StatusArgs) -> ExitCode {
         Ok(payload) => return verb.fail_response(payload),
         Err(code) => return code,
     };
-    verb.render_response(args.output, &status, |buf, response, styler| {
-        status::render(buf, response, args.wide, styler);
-    })
+    verb.render_response(args.output, &status, status::render)
 }

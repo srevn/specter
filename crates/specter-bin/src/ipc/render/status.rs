@@ -16,12 +16,8 @@
 //! socket              /run/user/1000/specter.sock
 //! ```
 //!
-//! `--wide` is accepted but currently ignored — `status` carries no extra fields today. The renderer
-//! keeps the flag in its signature so the client need not branch on per-verb argument shapes.
-//!
-//! Pure writer: `(&mut String, &StatusResponse, bool, Styler)`. No I/O. The title and labels paint
-//! [`style::LABEL`], the rule and the `·` separators [`style::DELIMITER`]; values stay unstyled.
-//! Under `Styler::Plain` the output is byte-identical to the pre-color view.
+//! The title and labels paint [`style::LABEL`], the rule and the `·` separators [`style::DELIMITER`];
+//! values stay unstyled.
 
 use crate::ipc::protocol::{StatusResponse, WireLastReload};
 use crate::ipc::render::style::{self, Rule, Styler};
@@ -29,11 +25,7 @@ use crate::ipc::render::{counted, label_cell};
 use std::fmt::Write as _;
 
 /// Render the status response as one operator-readable block.
-///
-/// `_wide` is reserved for future extensions (currently unused; the `status` view fits on one screen
-/// of the default columns) — keeps the signature aligned with the other renderers. `styler` gates
-/// ANSI styling on the resolved stdout stream.
-pub(crate) fn render(out: &mut String, response: &StatusResponse, _wide: bool, styler: Styler) {
+pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler) {
     out.reserve(512);
     let _ = writeln!(out, "{}", styler.paint(style::LABEL, "specter status"));
     let _ = writeln!(out, "{}", styler.paint(style::DELIMITER, Rule(61)));
@@ -138,7 +130,7 @@ mod tests {
     #[test]
     fn render_minimal_status_includes_every_label() {
         let mut out = String::new();
-        render(&mut out, &fresh_status(), false, Styler::Plain);
+        render(&mut out, &fresh_status(), Styler::Plain);
         assert!(out.starts_with("specter status\n"), "header present");
         for label in
             ["uptime", "started", "reloads", "subs", "profiles", "discovery", "config", "socket"]
@@ -150,7 +142,7 @@ mod tests {
 
         let one = StatusResponse { discovery_active: 1, ..fresh_status() };
         let mut out = String::new();
-        render(&mut out, &one, false, Styler::Plain);
+        render(&mut out, &one, Styler::Plain);
         assert!(
             out.lines().any(|l| l == "discovery           1 template"),
             "one template is counted as one:\n{out}",
@@ -168,7 +160,7 @@ mod tests {
                 ..fresh_status()
             };
             let mut out = String::new();
-            render(&mut out, &response, false, Styler::Plain);
+            render(&mut out, &response, Styler::Plain);
             out.lines().find(|l| l.starts_with("kernel")).map(str::to_owned)
         };
         assert_eq!(
@@ -213,9 +205,9 @@ mod tests {
 
         let response = fresh_status();
         let mut active = String::new();
-        render(&mut active, &response, false, Styler::Active);
+        render(&mut active, &response, Styler::Active);
         let mut plain = String::new();
-        render(&mut plain, &response, false, Styler::Plain);
+        render(&mut plain, &response, Styler::Plain);
         assert!(active.contains('\x1b'), "Active emits SGR escapes: {active:?}");
         assert_eq!(strip_ansi(&active), plain, "stripping Active yields Plain");
     }
