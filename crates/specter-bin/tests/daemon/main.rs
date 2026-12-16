@@ -219,6 +219,22 @@ fn status(socket: &Path) -> StatusResponseSnapshot {
     }
 }
 
+/// Poll `status` until its answer holds `predicate`, or `deadline` elapses. Returns the answer that
+/// held, `None` on timeout.
+fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(
+    socket: &Path, predicate: F, deadline: Duration,
+) -> Option<StatusResponseSnapshot> {
+    let stop = Instant::now() + deadline;
+    while Instant::now() < stop {
+        let answer = status(socket);
+        if predicate(&answer) {
+            return Some(answer);
+        }
+        thread::sleep(POLL);
+    }
+    None
+}
+
 /// Mirror of the bin's `StatusResponse` shape — defined here as a minimal `Deserialize` so the test
 /// does not depend on the bin's `pub(crate)` types. Field order mirrors the projection's
 /// `protocol::StatusResponse`; a rename or removal on the daemon side surfaces as a deserialization
@@ -277,8 +293,6 @@ struct ListRowSnapshot {
     name: String,
     state: Option<String>,
     disabled: Option<DisabledSourceSnapshot>,
-    /// The watch's number: a watch the daemon holds keeps it until it detaches.
-    sub: Option<u64>,
 }
 
 /// Mirror of `DisabledSource`. Names + `snake_case` rename match the wire serialization.

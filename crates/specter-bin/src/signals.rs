@@ -1,18 +1,18 @@
 //! Signal-handler installation + signal-pipeline surface.
 //!
-//! [`register_signal_handlers`] runs at `App::run`'s prologue, *before* any other production action.
-//! [`SignalPipe::new`] installs `sa_sigaction` for each of [`HANDLED_SIGNALS`] on construction —
-//! any signal arriving during the rest of init is captured by the signal-pipeline's internal pipe
-//! (owned by the returned [`SignalPipe`]) and surfaces on the first reactor tick's `TOKEN_SIGNAL`
-//! drain. Without this lift, SIGTERM during config load would fall through to the kernel default
-//! (immediate process death) and bypass orderly shutdown.
+//! [`register_signal_handlers`] runs at `app::try_run`'s prologue, *before* any other production
+//! action. [`SignalPipe::new`] installs `sa_sigaction` for each of [`HANDLED_SIGNALS`] on
+//! construction — any signal arriving during the rest of init is captured by the signal-pipeline's
+//! internal pipe (owned by the returned [`SignalPipe`]) and surfaces on the first reactor tick's
+//! `TOKEN_SIGNAL` drain. Without this lift, SIGTERM during config load would fall through to the
+//! kernel default (immediate process death) and bypass orderly shutdown.
 //!
 //! [`SignalPipe`] exists for one reason: expose the signal pipe's read end via [`AsFd`] so
-//! [`crate::driver::Reactor`] registers it through [`mio::unix::SourceFd`] uniformly with the other
-//! kernel-fd Sources (watcher, `config_watcher`). Holding one [`SignalPipe`] live for the daemon's
-//! lifetime closes the registration-tear-down gap an intermediate drop-then-recreate dance during
-//! boot would have opened (signal-hook unregisters our handler chain entries on [`SignalPipe`] drop;
-//! a gap window would leak signals to the kernel default).
+//! [`crate::driver::Reactor`] registers it through [`mio::unix::SourceFd`] as it does the watcher.
+//! Holding one [`SignalPipe`] live for the daemon's lifetime closes the registration-tear-down gap
+//! an intermediate drop-then-recreate dance during boot would have opened (signal-hook unregisters
+//! our handler chain entries on [`SignalPipe`] drop; a gap window would leak signals to the kernel
+//! default).
 //!
 //! The double-tap shutdown vocabulary ([`HARD_EXIT_WINDOW`], [`HARD_EXIT_CODE`],
 //! [`HARD_SHUTDOWN_CONFIRM_TIMEOUT`]) lives here so the registration site and the dispatch consumer
@@ -61,8 +61,7 @@ pub(crate) const HARD_SHUTDOWN_CONFIRM_TIMEOUT: Duration = Duration::from_millis
 /// plain-read code path blocks visibly rather than silently `EAGAIN`-ing.
 ///
 /// Exists for one reason: expose the signal pipe's read end via [`AsFd`] so the Reactor registers
-/// it through [`SourceFd`](mio::unix::SourceFd) uniformly with the other kernel-fd Sources (watcher,
-/// `config_watcher`).
+/// it through [`SourceFd`](mio::unix::SourceFd) as it does the watcher.
 #[derive(Debug)]
 pub(crate) struct SignalPipe {
     delivery: SignalDelivery<UnixStream, SignalOnly>,

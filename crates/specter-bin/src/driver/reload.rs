@@ -1,11 +1,11 @@
 //! The reload pipeline — until a stop has begun, the config file read again, and refused whole or
 //! taken, the engine then stepped to the watches it wants, whatever asked for it: a SIGHUP, `specter
-//! reload` or the auto-reload's settled edit.
+//! reload` or a run of the config file's own watch.
 
 use super::EngineDriver;
 use crate::ipc::protocol::ReloadTrigger;
 use crate::loader::Loader;
-use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
+use specter_config::{Config, ConfigError, LogConfig};
 use specter_sensor::FsWatcher;
 use std::time::Instant;
 
@@ -19,43 +19,12 @@ pub(super) enum ReloadRefusal {
 }
 
 impl<W: FsWatcher> EngineDriver<W> {
-    /// The auto-reload's settled edit: once the config's pulses have been quiet past
-    /// `config_settle_until`, reload where the file's lstat moved
-    /// ([`Self::config_metadata_differs`]). A sibling's write pulses the watcher on the config's
-    /// directory and moves nothing, so the filter skips its parse. A refusal is said by the log
-    /// alone: nothing asked that could be answered.
-    ///
-    /// `pub(super)` so the driver's tests pass a synthetic `now` across the window; `tick` passes
-    /// `Instant::now()`.
-    pub(super) fn apply_config_settle_expiry(&mut self, now: Instant) {
-        if self.config_settle_until.take_if(|deadline| *deadline <= now).is_some()
-            && self.config_metadata_differs()
-        {
-            let _ = self.reload(ReloadTrigger::Auto, now);
-        }
-    }
-
-    /// Whether the stat of the loader's path differs from the one the loader keeps, or fails. A stat
-    /// that fails reads as a change, so a file that comes back is read again, and one that stays
-    /// away is refused at each settle: at the pace of its pulses, since each expiry takes the
-    /// deadline.
-    fn config_metadata_differs(&self) -> bool {
-        match FileMetadata::from_path(self.loader.path()) {
-            Ok(m) => m != self.loader.config_metadata(),
-            Err(_) => true,
-        }
-    }
-
     /// Read the config file again, and step the engine to the watches it wants: `Ok` once the loader
     /// took the file, an unchanged one too, counted under `trigger`; `Err` where the reload takes
     /// nothing, said here, the running config kept.
     pub(super) fn reload(
         &mut self, trigger: ReloadTrigger, now: Instant,
     ) -> Result<(), ReloadRefusal> {
-        // A SIGHUP or `specter reload` takes the edit the auto-reload's window would have taken; a
-        // deadline left armed would apply it again, or race an edit made inside the window.
-        self.config_settle_until = None;
-
         // First, whatever the file holds and whether or not a stop has begun: a logrotate's reopen
         // waits on neither.
         self.log_handle.reopen_file();
@@ -66,27 +35,18 @@ impl<W: FsWatcher> EngineDriver<W> {
             return Err(ReloadRefusal::ShuttingDown);
         }
 
-        let (new_config, new_metadata) = match Loader::read(self.loader.path()) {
-            Ok(read) => read,
-            Err(refusal) => {
-                tracing::error!(
-                    error = %refusal,
-                    path = %self.loader.path().display(),
-                    "config reload failed; keeping running config",
-                );
-                // The refused file's stat, where it has one, so a fix of it reads as a change to
-                // the auto-reload (`Loader::rotate_metadata_only`); where it has none, the filter
-                // takes the failed stat itself as a change.
-                if let Ok(post_fail_metadata) = FileMetadata::from_path(self.loader.path()) {
-                    self.loader.rotate_metadata_only(post_fail_metadata);
-                }
-                return Err(ReloadRefusal::Config(refusal));
-            }
-        };
+        let new_config = Loader::read(self.loader.path()).map_err(|refusal| {
+            tracing::error!(
+                error = %refusal,
+                path = %self.loader.path().display(),
+                "config reload failed; keeping running config",
+            );
+            ReloadRefusal::Config(refusal)
+        })?;
 
         self.driver_state.record_reload(trigger);
         let applied_log = self.apply_log_reload(&new_config);
-        self.loader.rotate_apply(new_config, applied_log, new_metadata);
+        self.loader.take(new_config, applied_log);
         let config = self.loader.current_config();
         tracing::info!(
             watches = config.watches().len() + config.disabled().len(),

@@ -1,19 +1,33 @@
 //! `Loader` — the config file the operator named, read here, and what the daemon last took of it:
-//! the file's config, the log applied from it and the stat its read took, with the names `specter
+//! the file's config, the log applied from it and the file's own watch, with the names `specter
 //! disable` holds off.
 
 use compact_str::CompactString;
-use specter_config::{Config, ConfigError, FileMetadata, LogConfig};
-use specter_core::WatchSet;
+use specter_config::{Config, ConfigError, LogConfig, PathError, canonicalize_lenient};
+use specter_core::{
+    ClassSet, EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters,
+    SubtreeScan, WatchSet,
+};
 use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _, Seek as _};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-/// The name kept for the daemon's own watch on its config file. No operator's watch can take it:
-/// the config's validator refuses `@` in a `[[watch]]`'s name, and a match is `<name>@<path>` under
-/// a name that is never empty.
+/// The name the config file's own watch answers to. No `[[watch]]` takes it, the config's validator
+/// refusing `@`, and no match does: a match is `<name>@<path>` under a name that is never empty.
 pub(crate) const CONFIG_WATCH: &str = "@config";
+
+/// The config file's own watch's settle. An editor's save is over well inside it: a write, a rename
+/// and its flush within some 30 ms, a write in place within a few. Fixed, and not the operator's to
+/// tune.
+const CONFIG_SETTLE: Duration = Duration::from_millis(100);
+
+/// The config file's own watch's ceiling, a `[[watch]]`'s default: a file written without a pause
+/// for an hour is read once, part-way, and any shorter writer is waited out.
+const CONFIG_MAX_SETTLE: Duration = Duration::from_hours(1);
 
 #[derive(Debug)]
 pub(crate) struct Loader {
@@ -24,43 +38,41 @@ pub(crate) struct Loader {
     /// overrides folded in: what the next reload's resolved value is compared against
     /// ([`EngineDriver::apply_log_reload`](crate::driver::EngineDriver::apply_log_reload)).
     current_log: LogConfig,
-    /// The stat of the file the daemon last read, which the auto-reload compares the path's stat
-    /// against, reloading where they differ. A file taken gives the stat of the handle its bytes
-    /// were read through ([`Self::read`]), so a `rename(2)` over the path between the two cannot
-    /// pair them with another file's; an unchanged file's reload takes it too, or the filter would
-    /// read that file as moved at every settle. A refused file gives its own
-    /// ([`Self::rotate_metadata_only`]).
-    config_metadata: FileMetadata,
+    /// The file's own watch, as the start or the last take resolved its path.
+    config_watch: ConfigWatch,
     /// The names `specter disable` holds off, each a `[[watch]]` of `current_config`:
-    /// [`Self::disable`] is handed a watch the engine holds, and [`Self::rotate_apply`] lets go of
-    /// each name the file it takes lacks.
+    /// [`Self::disable`] is handed a watch the engine holds, and [`Self::take`] lets go of each name
+    /// the file it takes lacks.
     disabled_runtime: BTreeSet<CompactString>,
+}
+
+/// The config file's own watch, as the start or the last take left it.
+#[derive(Debug)]
+pub(crate) enum ConfigWatch {
+    /// `--no-config-watch`: no take asks for one.
+    Off,
+    /// One of the set's own, at the path the file last resolved to.
+    Wanted(Arc<SubAttachRequest>),
+    /// The file's path has no resolution a watch can stand at; the next take resolves it again.
+    Unresolved,
 }
 
 impl Loader {
     /// Read the config file at `path`, as the start and each reload do: refused whole — unreadable
-    /// or no regular file, not TOML, or invalid — or its config, and the stat of the handle its bytes
-    /// came through.
-    pub(crate) fn read(path: &Path) -> Result<(Config, FileMetadata), ConfigError> {
-        let (text, metadata) =
+    /// or no regular file, not TOML, or invalid — or its config.
+    pub(crate) fn read(path: &Path) -> Result<Config, ConfigError> {
+        let text =
             read_file(path).map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
-        Config::from_toml(&text, Some(path)).map(|config| (config, metadata))
+        Config::from_toml(&text, Some(path))
     }
 
     /// The loader of the file the daemon starts on, at `path`: its config, its log as the start
-    /// applied it (CLI overrides folded in), and the stat its read took; no name held off.
+    /// applied it (CLI overrides folded in), and the file's own watch; no name held off.
     #[must_use]
     pub(crate) const fn new(
-        path: PathBuf, current_config: Config, current_log: LogConfig,
-        config_metadata: FileMetadata,
+        path: PathBuf, current_config: Config, current_log: LogConfig, config_watch: ConfigWatch,
     ) -> Self {
-        Self {
-            path,
-            current_config,
-            current_log,
-            config_metadata,
-            disabled_runtime: BTreeSet::new(),
-        }
+        Self { path, current_config, current_log, config_watch, disabled_runtime: BTreeSet::new() }
     }
 
     /// The config file's path, as the operator gave it.
@@ -78,46 +90,44 @@ impl Loader {
         &self.current_log
     }
 
-    /// Read the stored [`FileMetadata`]. `FileMetadata` is [`Copy`] (a flat inode-level fingerprint),
-    /// so the by-value return matches the comparison-then-discard usage on the auto-reload
-    /// settle-expiry path without forcing callers to deref.
-    pub(crate) const fn config_metadata(&self) -> FileMetadata {
-        self.config_metadata
-    }
-
     /// The names `specter disable` holds off.
     pub(crate) const fn disabled_runtime(&self) -> &BTreeSet<CompactString> {
         &self.disabled_runtime
     }
 
-    /// The watches the operator wants: each block the file enables, less those `disable` holds off.
+    /// The watches the daemon wants: each block the file enables, less those `disable` holds off,
+    /// and the file's own watch where one is wanted.
     #[must_use]
     pub(crate) fn wanted(&self) -> WatchSet {
+        let config_watch = match &self.config_watch {
+            ConfigWatch::Wanted(request) => Some(request),
+            ConfigWatch::Off | ConfigWatch::Unresolved => None,
+        };
         self.current_config
             .watches()
             .iter()
             .filter(|request| !self.disabled_runtime.contains(request.name.as_str()))
+            .chain(config_watch)
             .cloned()
             .collect()
     }
 
-    /// Take the file a reload read: its config, the log applied from it, and the stat its read took.
-    /// An override whose block the file lacks is let go: a block of the name the file declares later
-    /// is declared anew, not revived. One whose block the file holds off (`enabled = false`) stays,
-    /// held off twice.
-    pub(crate) fn rotate_apply(&mut self, config: Config, log: LogConfig, metadata: FileMetadata) {
+    /// Take the file a reload read: its config, and the log applied from it. An override whose block
+    /// the file lacks is let go: a block of the name the file declares later is declared anew, not
+    /// revived. One whose block the file holds off (`enabled = false`) stays, held off twice.
+    ///
+    /// The file's own path is resolved again, as a `[[watch]]`'s is at each load: a link retargeted
+    /// on the way is followed here, and nowhere else.
+    pub(crate) fn take(&mut self, config: Config, log: LogConfig) {
         self.disabled_runtime.retain(|name| config.holds(name));
         self.current_config = config;
         self.current_log = log;
-        self.config_metadata = metadata;
-    }
-
-    /// Keep the stat of a file a reload refused, taken of the path once the read failed. A mode moves
-    /// no mtime: a file a `chmod` locked out and then let back in would compare equal to the stat
-    /// of the file last taken, and its fix would never be read; against the locked-out stat kept
-    /// here, it is a change.
-    pub(crate) const fn rotate_metadata_only(&mut self, metadata: FileMetadata) {
-        self.config_metadata = metadata;
+        match self.config_watch {
+            ConfigWatch::Off => {}
+            ConfigWatch::Wanted(_) | ConfigWatch::Unresolved => {
+                self.config_watch = ConfigWatch::resolve(&self.path);
+            }
+        }
     }
 
     /// Hold off `name`, a watch the engine holds and so a `[[watch]]` the config holds enabled.
@@ -132,23 +142,66 @@ impl Loader {
     }
 }
 
-/// The text of the regular file at `path`, from its first byte, and the stat of the handle it came
-/// through, taken before it: a write that lands during the read leaves the stat older than the file,
-/// so the path's next stat differs from it and the file is read again.
-fn read_file(path: &Path) -> io::Result<(String, FileMetadata)> {
+impl ConfigWatch {
+    /// The watch on the config file at `path`, resolved now as a `[[watch]]`'s path is
+    /// ([`canonicalize_lenient`]). Where the path has no resolution a watch can stand at, why is
+    /// said at `warn`.
+    ///
+    /// A watch starts from the file it finds, which the daemon read a moment before: an edit made
+    /// between the two waits for the file's next change, a SIGHUP or `specter reload`.
+    pub(crate) fn resolve(path: &Path) -> Self {
+        match canonicalize_lenient(path) {
+            Ok(resolved) => Self::Wanted(Arc::new(SubAttachRequest {
+                name: CompactString::const_new(CONFIG_WATCH),
+                target: SubAttachTarget::Path(resolved),
+                // One level deep: a directory put at the file's name is listed, and not walked.
+                scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),
+                max_settle: CONFIG_MAX_SETTLE,
+                // Its metadata too: a `chmod` that lets a locked-out file back in is heard, and reads
+                // it again, the refused run having kept its edit out of the baseline. A mode is no
+                // part of a read, so a `chmod` alone runs nothing.
+                events: ClassSet::CONTENT | ClassSet::METADATA,
+                parameters: SubParameters {
+                    settle: CONFIG_SETTLE,
+                    // No command: the driver performs the run, a reload (`EngineDriver::forward`).
+                    spawn: SpawnSpec::new(Arc::default(), EffectScope::SubtreeRoot),
+                },
+            })),
+            Err(refusal) => {
+                let why = match refusal {
+                    PathError::Inaccessible { at, source } => {
+                        format!("inaccessible at {}: {source}", at.display())
+                    }
+                    PathError::NonUtf8 { resolved } => {
+                        format!("resolves to {}, which is not UTF-8", resolved.display())
+                    }
+                };
+                tracing::warn!(
+                    path = %path.display(),
+                    %why,
+                    "config file not watched; reload it with SIGHUP or specter reload",
+                );
+                Self::Unresolved
+            }
+        }
+    }
+}
+
+/// The text of the regular file at `path`, from its first byte.
+fn read_file(path: &Path) -> io::Result<String> {
     // An open of a FIFO waits for a writer, on the thread that answers everything: what is no regular
     // file is refused before it is opened.
     regular(fs::metadata(path)?)?;
     let mut file = File::open(path)?;
     // The handle's own stat: the name may have come to hold another file since the stat above, and
-    // what is read and kept is a regular file's.
-    let metadata = regular(file.metadata()?)?;
+    // what is read is a regular file's.
+    regular(file.metadata()?)?;
     // A handle can share its offset with a descriptor an earlier read left at the end — an open of
     // a name under /dev/fd duplicates its descriptor on macOS — so the read starts at the first byte.
     file.rewind()?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
-    Ok((text, FileMetadata::from_metadata(&metadata)))
+    Ok(text)
 }
 
 /// `metadata`, where it is a regular file's.
@@ -162,12 +215,13 @@ fn regular(metadata: Metadata) -> io::Result<Metadata> {
 
 #[cfg(test)]
 mod tests {
-    use super::Loader;
-    use crate::testkit::{config_from_watches, dummy_metadata, fresh_loader};
-    use specter_config::{ConfigError, FileMetadata, LogConfig};
+    use super::{CONFIG_WATCH, ConfigWatch, Loader};
+    use crate::testkit::{config_from_watches, fresh_loader};
+    use specter_config::{ConfigError, LogConfig, canonicalize_lenient};
     use std::fs::{self, File};
     use std::io::{self, Seek, SeekFrom};
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -198,8 +252,43 @@ mod tests {
         );
     }
 
+    /// A loader that wants its file's own watch hands it beside the file's blocks, at the path the
+    /// last take resolved: here a link, retargeted between the start and a take.
     #[test]
-    fn rotate_apply_lets_go_of_each_override_whose_block_left_the_file() {
+    fn the_files_own_watch_is_wanted_at_the_path_each_take_resolves() {
+        let temp_dir = TempDir::new().unwrap();
+        let (one, two) = (temp_dir.path().join("one.toml"), temp_dir.path().join("two.toml"));
+        for target in [&one, &two] {
+            fs::write(target, ONE_WATCH).unwrap();
+        }
+        let config_path = temp_dir.path().join("specter.toml");
+        symlink(&one, &config_path).unwrap();
+        let config = Loader::read(&config_path).expect("the file is read");
+        let mut loader = Loader::new(
+            config_path.clone(),
+            config.clone(),
+            LogConfig::default(),
+            ConfigWatch::resolve(&config_path),
+        );
+        let watched = |loader: &Loader| {
+            let wanted = loader.wanted();
+            assert!(
+                wanted.iter().map(|request| request.name.as_str()).eq([CONFIG_WATCH, "x"]),
+                "{wanted:?}"
+            );
+            wanted.get(CONFIG_WATCH).expect("the file's own watch").target.path().clone()
+        };
+        assert_eq!(watched(&loader), canonicalize_lenient(&one).unwrap(), "at the start's target");
+
+        fs::remove_file(&config_path).unwrap();
+        symlink(&two, &config_path).unwrap();
+        loader.take(config, LogConfig::default());
+
+        assert_eq!(watched(&loader), canonicalize_lenient(&two).unwrap(), "at the take's");
+    }
+
+    #[test]
+    fn a_take_lets_go_of_each_override_whose_block_left_the_file() {
         let mut loader = fresh_loader(config_from_watches(&[
             ("kept", "/w", true),
             ("held", "/w", true),
@@ -209,10 +298,9 @@ mod tests {
             loader.disable(name.into());
         }
 
-        loader.rotate_apply(
+        loader.take(
             config_from_watches(&[("kept", "/w", true), ("held", "/w", false)]),
             LogConfig::default(),
-            dummy_metadata(),
         );
 
         assert!(
@@ -222,18 +310,16 @@ mod tests {
         );
     }
 
-    /// A read takes the config the file says, and a stat the path's then equals: a file left as it
-    /// was reads as unchanged to the auto-reload.
+    /// A read takes the config the file says.
     #[test]
-    fn a_read_takes_the_files_config_and_a_stat_the_paths_equals() {
+    fn a_read_takes_the_files_config() {
         let temp_dir = TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         fs::write(&config_path, ONE_WATCH).unwrap();
 
-        let (config, metadata) = Loader::read(&config_path).expect("the file is read");
+        let config = Loader::read(&config_path).expect("the file is read");
 
         assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));
-        assert_eq!(metadata, FileMetadata::from_path(&config_path).unwrap());
     }
 
     /// A file that is not there is refused, unreadable, under its name.
@@ -285,7 +371,7 @@ mod tests {
         let mut held = File::open(&config_path).unwrap();
         held.seek(SeekFrom::End(0)).unwrap();
 
-        let (config, _) = Loader::read(Path::new(&format!("/dev/fd/{}", held.as_raw_fd())))
+        let config = Loader::read(Path::new(&format!("/dev/fd/{}", held.as_raw_fd())))
             .expect("the file is read");
 
         assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));

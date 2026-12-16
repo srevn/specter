@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// What the filesystem refuses of a path.
 #[derive(Debug)]
-pub(crate) enum PathError {
+pub enum PathError {
     /// The path cannot be resolved at `at`, the path itself or the deepest ancestor asked:
     /// `canonicalize` failed there other than `NotFound` (`EACCES`, `ELOOP`, `ENOTDIR`, `EIO`, …),
     /// or failed `NotFound` at a `..`, which below a name not there resolves nowhere. A path that
@@ -19,10 +19,11 @@ pub(crate) enum PathError {
     NonUtf8 { resolved: PathBuf },
 }
 
-/// `path` resolved through the filesystem: made absolute from the directory the process runs in,
-/// its deepest ancestor there made canonical (`realpath(3)`), and each name below it, not there yet,
-/// put back as written.
-pub(crate) fn canonicalize_lenient(path: &Path) -> Result<AttachPath, PathError> {
+/// `path` resolved through the filesystem, as a watch's path is.
+///
+/// It is made absolute from the directory the process runs in, its deepest ancestor there made
+/// canonical (`realpath(3)`), and each name below it, not there yet, put back as written.
+pub fn canonicalize_lenient(path: &Path) -> Result<AttachPath, PathError> {
     let path = std::path::absolute(path)
         .map_err(|source| PathError::Inaccessible { at: path.to_owned(), source })?;
     let mut head = path.as_path();

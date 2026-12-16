@@ -4,7 +4,7 @@
 use super::{
     DisabledSourceSnapshot, ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot,
     ResponseSnapshot, Sandbox, ShowResponseSnapshot, await_exit, one_shot, one_watch_config,
-    spawn_specter, status, terminate, wait_for_socket, watched_anchor,
+    poll_status_until, spawn_specter, status, terminate, wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -23,17 +23,18 @@ use std::time::{Duration, Instant};
 /// Headline test: spawn the daemon, send `{"op":"status"}` over the socket, parse a `StatusResponse`.
 /// Proves the whole path a request takes end to end: read off its connection, dispatched in the
 /// driver's tick (`drain_ipc_lines`), projected (`project::status`) and answered on the connection.
+/// Read once the config file's own watch has read the file, the one tree at work at a start.
 #[test]
 fn status_round_trip() {
     let sb = Sandbox::new();
     let child = spawn_specter(&sb, std::iter::empty::<&str>());
     assert!(wait_for_socket(&sb.socket, PATIENCE), "daemon never bound its socket");
 
-    let status = status(&sb.socket);
+    let status = poll_status_until(&sb.socket, |answer| answer.profile_active == 0, PATIENCE)
+        .expect("the config file's own watch reads the file");
     assert_eq!(status.sub_total, 0, "empty config ⇒ zero attached");
     assert_eq!(status.sub_disabled_toml, 0);
     assert_eq!(status.sub_disabled_runtime, 0);
-    assert_eq!(status.profile_active, 0);
     assert_eq!(status.discovery_active, 0);
     assert_eq!(status.reload_count, 0, "no reload triggered yet");
     assert_eq!(

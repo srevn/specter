@@ -8,17 +8,15 @@
 //! - **Observation** — what a reload took, read through IPC: `status` counts the reloads the daemon
 //!   took and says what asked for the last, and `sub_total` and `list` what it holds. A reload the
 //!   daemon refuses is said by its log alone, where a test waits for it or counts it, and so is the
-//!   config the start and a reload each took, read once the daemon has exited. A daemon that ends
-//!   unasked is read off its exit status.
+//!   config the start and a reload each took, read once the daemon has exited.
 
 use super::{
-    ListRowSnapshot, PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox,
-    StatusResponseSnapshot, one_shot, one_watch_config, spawn_specter, status, terminate,
+    PATIENCE, POLL, ReloadTriggerSnapshot, ResponseSnapshot, Sandbox, StatusResponseSnapshot,
+    one_shot, one_watch_config, poll_status_until, spawn_specter, status, terminate,
     wait_for_socket, watched_anchor,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use specter_bin::testkit::per_watcher;
 use specter_sensor::testkit::kernel::make_fifo;
 use std::env;
 use std::fs;
@@ -28,9 +26,8 @@ use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Settle-window absorption deadline. The bin's `CONFIG_SETTLE` is 100ms; tests that need to assert
-/// "no reload occurred despite an edit" wait at least 4× the settle window so kernel + userspace
-/// jitter cannot mask a real pulse. 600ms is comfortably above the settle * 4 floor.
+/// How long a test gives a reload it does not owe to come: six times the settle of the config file's
+/// own watch, 100 ms, so kernel and scheduler jitter cannot hide one.
 const NO_RELOAD_WINDOW: Duration = Duration::from_millis(600);
 
 /// What the daemon logs at each reload it refuses.
@@ -49,11 +46,15 @@ fn watches_config(sb: &Sandbox, count: usize) -> String {
     ('a'..).take(count).map(|name| one_watch_config(&name.to_string(), &anchor, 50)).collect()
 }
 
-/// The daemon's first `status`, read once its socket is bound: it answers once its start is done,
-/// so a change made after it is no part of the start, and is the auto-reload's or a SIGHUP's to take.
+/// The daemon's first `status` that reads no tree at work, once its socket is bound: its watches,
+/// the config file's own among them, have read their trees, so a change made after it is no part of
+/// the start, and is the auto-reload's or a SIGHUP's to take. A change made while the config's own
+/// watch reads the file is that watch's first view of it. Every watch's path is there: one that waits
+/// for its path is a tree at work.
 fn wait_for_start(socket: &Path) -> StatusResponseSnapshot {
     assert!(wait_for_socket(socket, PATIENCE), "the daemon binds its socket");
-    status(socket)
+    poll_status_until(socket, |answer| answer.profile_active == 0, PATIENCE)
+        .expect("the daemon's watches read their trees")
 }
 
 /// Read the log with no pause until the daemon says it has read its config (`specter starting`). A
@@ -81,31 +82,6 @@ fn wait_for_log<F: Fn(&str) -> bool>(
         thread::sleep(POLL);
     }
     None
-}
-
-/// Poll `status` until its answer holds `predicate`, or `deadline` elapses. Returns the answer that
-/// held, `None` on timeout.
-fn poll_status_until<F: Fn(&StatusResponseSnapshot) -> bool>(
-    socket: &Path, predicate: F, deadline: Duration,
-) -> Option<StatusResponseSnapshot> {
-    let stop = Instant::now() + deadline;
-    while Instant::now() < stop {
-        let answer = status(socket);
-        if predicate(&answer) {
-            return Some(answer);
-        }
-        thread::sleep(POLL);
-    }
-    None
-}
-
-/// The daemon's `list`.
-fn list(socket: &Path) -> Vec<ListRowSnapshot> {
-    let line = one_shot(socket, r#"{"op":"list"}"#).expect("list request");
-    match serde_json::from_str(line.trim_end()).expect("parse list") {
-        ResponseSnapshot::List(list) => list.rows,
-        other => panic!("expected List, got {other:?}"),
-    }
 }
 
 /// What the daemon holds of its config: the reloads it took, what asked for the last and the watches
@@ -136,9 +112,8 @@ fn assert_settles(sb: &Sandbox, owed: Tally) {
     assert_eq!(tally(sb), owed, "--- log ---\n{}", sb.log_contents());
 }
 
-/// Editor-lifecycle smoke: a regular in-place edit of the live config is taken by the auto-reload:
-/// the config's watch pulses, the pulses settle, and the file's lstat differs from the one the daemon
-/// holds.
+/// An edit in place of the live config is taken by the auto-reload: the config file's own watch
+/// settles on it and runs, and its run is the reload.
 #[test]
 fn edit_triggers_reload() {
     let sb = Sandbox::new();
@@ -157,14 +132,12 @@ fn edit_triggers_reload() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// Two-pulse-source coexistence: with auto-reload enabled (default), SIGHUP retains its
-/// immediate-handle semantics.
-///
-/// Procedure: edit the config, then send SIGHUP *before* the auto-reload settle window expires.
-/// Either may reload first (race-driven), but a SIGHUP always reloads, and the auto-reload only where
-/// the file's lstat moved since the last reload: the last reload is the SIGHUP's.
+/// An edit and a SIGHUP inside its settle: the SIGHUP takes the edit at once, and the run the edit
+/// owes the config file's own watch reloads the file again once it settles, moving no watch. Neither
+/// the order of the two nor their count is held, a stated limit: the edit is taken, by one reload
+/// or two.
 #[test]
-fn sighup_still_works_with_auto_reload_on() {
+fn an_edit_with_a_sighup_inside_its_settle_reloads_once_or_twice() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
     let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
@@ -173,21 +146,24 @@ fn sighup_still_works_with_auto_reload_on() {
     fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
     send_sighup(daemon.child_mut());
 
-    let taken = poll_status_until(
-        &sb.socket,
-        |s| s.last_reload_via == Some(ReloadTriggerSnapshot::Sighup),
-        PATIENCE,
-    )
-    .expect("SIGHUP+edit produced a reload");
-    assert_eq!(taken.sub_total, 2, "the reload attached b");
+    // The edit taken, then the window for a reload still owed.
+    poll_status_until(&sb.socket, |answer| answer.sub_total == 2, PATIENCE)
+        .expect("the edit is taken");
+    thread::sleep(NO_RELOAD_WINDOW);
+    let reloads = status(&sb.socket).reload_count;
+    assert!(
+        (1..=2).contains(&reloads),
+        "expected one reload or two; got {reloads}\n--- log ---\n{}",
+        sb.log_contents()
+    );
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// `--no-config-watch` opt-out: a config edit does NOT trigger the auto-reload pipeline, one made
-/// while the daemon comes up among them: the daemon holds the config it read until a SIGHUP, which
-/// still reloads (proves the SIGHUP path is independent of the watcher backend).
+/// `--no-config-watch` opt-out: no edit of the config reloads it, one made while the daemon comes
+/// up among them: the daemon holds the config it read until a SIGHUP, which still reloads (proves
+/// the SIGHUP path needs no watch of the file).
 #[test]
 fn disabled_via_flag_doesnt_pulse_on_edit() {
     let sb = Sandbox::new();
@@ -209,8 +185,7 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
         "auto-reload fired despite --no-config-watch"
     );
 
-    // SIGHUP still triggers reload — proves the disable applies only to the auto-reload watcher,
-    // not the SIGHUP pipeline.
+    // SIGHUP still triggers reload — proves the flag turns off the auto-reload alone.
     send_sighup(daemon.child_mut());
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("SIGHUP-driven reload still works");
@@ -221,9 +196,9 @@ fn disabled_via_flag_doesnt_pulse_on_edit() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// Garbage TOML pulse logs the parse error and keeps the running config; a subsequent valid edit
-/// still reloads: the refusal holds the garbage file's lstat as the daemon's, and the next edit's
-/// lstat differs from it.
+/// Garbage TOML is refused at the auto-reload, which logs the parse error and keeps the running
+/// config; a valid edit after it still reloads: the refused run keeps the watch's baseline, which
+/// the next edit differs from.
 #[test]
 fn parse_failure_keeps_config_after_auto_pulse() {
     let sb = Sandbox::new();
@@ -243,64 +218,6 @@ fn parse_failure_keeps_config_after_auto_pulse() {
     let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
         .expect("subsequent valid edit still reloads");
     assert_eq!(taken.sub_total, 2, "the reload attached b");
-
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
-}
-
-/// Two pulse sources hitting the bin in quick succession — the auto-reload's edit and a SIGHUP —
-/// must produce at least one reload (correctness) and at most two: a SIGHUP always reloads, and the
-/// auto-reload only where the file's lstat moved since the last reload, which it has only where it
-/// reloads before the SIGHUP does. No panic.
-#[test]
-fn concurrent_sighup_and_edit_coalesces() {
-    let sb = Sandbox::new();
-    fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
-
-    // Tight edit + SIGHUP. Race-driven; either source may win.
-    fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
-    send_sighup(daemon.child_mut());
-
-    // Wait for the SIGHUP's reload, which comes whoever wins, and comes last.
-    poll_status_until(
-        &sb.socket,
-        |s| s.last_reload_via == Some(ReloadTriggerSnapshot::Sighup),
-        PATIENCE,
-    )
-    .expect("at least one reload");
-
-    // Sleep through the settle window so any second-pulse path has time to either fire or get
-    // coalesced. Then bound the count.
-    thread::sleep(NO_RELOAD_WINDOW);
-    let reloads = status(&sb.socket).reload_count;
-    assert!(
-        (1..=2).contains(&reloads),
-        "expected 1..=2 reloads under coalescing; got {reloads}\n--- log ---\n{}",
-        sb.log_contents()
-    );
-
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean exit; got {exit:?}");
-}
-
-/// An edit made while the daemon comes up, once it has read its config, is a note its config's watch
-/// holds: the auto-reload takes it once the daemon is up, as it takes any edit. The edit is waited
-/// on whole: a reload taken while the write is under way holds what the file held part-way, and the
-/// reload of the whole file follows it.
-#[test]
-fn an_edit_during_the_start_is_taken_by_the_auto_reload() {
-    let sb = Sandbox::new();
-    fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    wait_for_read(&sb.log);
-    fs::write(&sb.config, watches_config(&sb, 2)).expect("write config");
-
-    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon binds its socket");
-    let taken =
-        poll_status_until(&sb.socket, |s| s.sub_total == 2, PATIENCE).expect("the edit is taken");
-    assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Auto));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -347,34 +264,18 @@ fn enabled_toggle_round_trips_via_auto_reload() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// `chmod` doesn't move mtime — only mode (and ctime, which we don't fingerprint). The bin's
-/// `FileMetadata` includes `mode` precisely so this case is observable. Behaviour: pulse → settle →
-/// lstat (mode differs from stored meta) → a reload of the unchanged file, which leaves each watch
-/// with its number, and rotates the stored meta.
-///
-/// This is the "wasted parse" the design accepts as the price of recovering from
-/// `chmod`-after-EACCES; the test's whole purpose is to confirm the mode-bit path is wired. A
-/// regression to a fingerprint without `mode` would silently break `chmod`-driven recoveries; a
-/// regression that re-introduced `ctime` would reload-storm under macOS `LaunchServices`'
-/// `lastuseddate` xattr writes (see `xattr_write_does_not_trigger_reload`).
+/// A `chmod` alone reloads nothing: the config file's own watch hears it, and its read, which takes
+/// no mode, finds the file as the daemon took it.
 #[test]
-fn chmod_triggers_empty_reload() {
+fn a_chmod_alone_reloads_nothing() {
     let sb = Sandbox::new();
     fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
     let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert_eq!(wait_for_start(&sb.socket).reload_count, 0, "the start reloads nothing");
-    let number =
-        || list(&sb.socket).into_iter().find(|row| row.name == "a").and_then(|row| row.sub);
-    let held = number();
-    assert!(held.is_some(), "a is held, by its number");
+    wait_for_start(&sb.socket);
+    assert_settles(&sb, Tally(0, None, 1, 0));
 
-    // chmod: 0o644 → 0o600. Same content; mode moves; mtime unchanged.
-    fs::set_permissions(&sb.config, fs::Permissions::from_mode(0o600)).expect("chmod test config");
-
-    let taken = poll_status_until(&sb.socket, |s| s.reload_count == 1, PATIENCE)
-        .expect("empty reload via mode delta");
-    assert_eq!(taken.last_reload_via, Some(ReloadTriggerSnapshot::Auto));
-    assert_eq!(number(), held, "the reload changed no watch");
+    fs::set_permissions(&sb.config, fs::Permissions::from_mode(0o600)).expect("chmod the config");
+    assert_settles(&sb, Tally(0, None, 1, 0));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
@@ -397,7 +298,7 @@ fn the_start_and_a_reload_each_count_the_config_they_take() {
         [block("site", "site", true), block("logs", "*/log", false), block("docs", "docs", false)];
     fs::write(&sb.config, started.concat()).expect("write config");
     let daemon = spawn_specter(&sb, ["--no-config-watch"]);
-    wait_for_start(&sb.socket);
+    assert!(wait_for_socket(&sb.socket, PATIENCE), "the daemon binds its socket");
 
     let reloaded = [
         block("site", "site", true),
@@ -452,8 +353,8 @@ fn a_config_of_no_watch_saved_by_rename_then_edited_in_place() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// A config renamed away, a config made at its name, and each edited in place. On inotify the
-/// config's watch follows the file renamed away.
+/// A config renamed away, a config made at its name, and each edited in place: the config file's
+/// own watch is the name's, so the rename reloads nothing, and the file renamed away is not heard.
 #[test]
 fn a_config_renamed_away_and_made_again_then_each_edited() {
     let sb = Sandbox::new();
@@ -464,30 +365,24 @@ fn a_config_renamed_away_and_made_again_then_each_edited() {
 
     let renamed = sb.config.with_extension("bak");
     fs::rename(&sb.config, &renamed).expect("rename the config away");
-    assert_settles(&sb, Tally(0, None, 1, 1));
+    assert_settles(&sb, Tally(0, None, 1, 0));
 
     fs::write(&sb.config, watches_config(&sb, 2)).expect("make a config at its name");
-    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 1));
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
     fs::write(&sb.config, watches_config(&sb, 3)).expect("edit the config made in place");
-    assert_settles(
-        &sb,
-        per_watcher(
-            Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 1),
-            Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 1),
-        ),
-    );
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 0));
 
     fs::write(&renamed, watches_config(&sb, 4)).expect("edit the renamed config in place");
-    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 1));
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 0));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
 /// The config's directory removed, made again with a config, and that config edited in place, then
-/// a SIGHUP. On kqueue the config's watch stays on the directory removed.
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+/// a SIGHUP: the removal reloads nothing and the daemon lives, and the config made again, its edit
+/// and the SIGHUP each reload.
 #[test]
 fn the_configs_directory_removed_and_made_again() {
     let sb = Sandbox::new();
@@ -498,47 +393,25 @@ fn the_configs_directory_removed_and_made_again() {
 
     let dir = sb.config.parent().expect("the config's directory");
     fs::remove_dir_all(dir).expect("remove the config's directory");
-    assert_settles(&sb, Tally(0, None, 1, 1));
+    assert_settles(&sb, Tally(0, None, 1, 0));
 
     fs::create_dir(dir).expect("make the config's directory again");
     fs::write(&sb.config, watches_config(&sb, 2)).expect("make a config in it");
-    assert_settles(&sb, Tally(0, None, 1, 1));
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
     fs::write(&sb.config, watches_config(&sb, 3)).expect("edit the config in place");
-    assert_settles(&sb, Tally(0, None, 1, 1));
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 3, 0));
 
     send_sighup(daemon.child_mut());
-    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Sighup), 3, 1));
+    assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
-/// The config's directory removed. On inotify the config's watch ends with the directory, and the
-/// daemon with it, unasked: its status says it failed, and its log says why and no closing line.
-#[cfg(target_os = "linux")]
-#[test]
-fn removing_the_configs_directory_ends_the_daemon() {
-    let sb = Sandbox::new();
-    fs::write(&sb.config, watches_config(&sb, 1)).expect("write config");
-    let mut daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    wait_for_start(&sb.socket);
-    assert_settles(&sb, Tally(0, None, 1, 0));
-
-    let dir = sb.config.parent().expect("the config's directory");
-    fs::remove_dir_all(dir).expect("remove the config's directory");
-    let exit = super::await_exit(daemon.child_mut()).expect("the daemon ends");
-    assert_eq!(exit.code(), Some(1), "its exit status says it failed; got {exit:?}");
-    let log = sb.log_contents();
-    assert!(
-        log.contains("the reactor failed") && !log.contains("specter exited cleanly"),
-        "the log says why it stopped, and no closing line:\n{log}"
-    );
-}
-
 /// An entry made and removed beside the config every 10 ms for 3 s, the config edited in place half
-/// a second in. On kqueue the config's quiet window, 100 ms, starts again at each entry; inotify
-/// hears the config's own name alone.
+/// a second in: the config file's own watch settles on the file alone, so the edit is taken amid
+/// the entries.
 #[test]
 fn entries_made_beside_the_config_while_it_is_edited() {
     let sb = Sandbox::new();
@@ -547,34 +420,23 @@ fn entries_made_beside_the_config_while_it_is_edited() {
     wait_for_start(&sb.socket);
     assert_settles(&sb, Tally(0, None, 1, 0));
 
-    // A thread of its own, so no read of the test's holds the entries back. It answers the widest
-    // gap between two entries: on kqueue a gap wider than the window lets the edit through.
+    // A thread of its own, so no read of the test's holds the entries back.
     let entry = sb.config.with_file_name("entry");
     let churn = thread::spawn(move || {
         let start = Instant::now();
-        let mut last = start;
-        let mut widest = Duration::ZERO;
         while start.elapsed() < Duration::from_secs(3) {
             fs::write(&entry, "").expect("make an entry beside the config");
             fs::remove_file(&entry).expect("remove the entry");
-            widest = widest.max(last.elapsed());
-            last = Instant::now();
             thread::sleep(Duration::from_millis(10));
         }
-        widest
     });
     thread::sleep(Duration::from_millis(500));
     fs::write(&sb.config, watches_config(&sb, 2)).expect("edit the config in place");
-    // Read amid the entries: a read once they stop races the window's last 100 ms.
+    // Read amid the entries, which go on for a second and a half more.
     thread::sleep(Duration::from_secs(1));
     let reload_count = status(&sb.socket).reload_count;
-    let widest = churn.join().expect("the entries' thread ends");
-    assert_eq!(
-        reload_count,
-        per_watcher(0, 1),
-        "the reloads amid the entries, whose widest gap was {widest:?}\n--- log ---\n{}",
-        sb.log_contents()
-    );
+    churn.join().expect("the entries' thread ends");
+    assert_eq!(reload_count, 1, "the reloads amid the entries\n--- log ---\n{}", sb.log_contents());
     assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
     let exit = terminate(daemon);
@@ -582,7 +444,8 @@ fn entries_made_beside_the_config_while_it_is_edited() {
 }
 
 /// A config that is a link: its target edited, the link retargeted, a SIGHUP, then each target
-/// edited. The config's watch stays on the target the start found, wherever a reload reads.
+/// edited. The retargeted link is no edit, and the SIGHUP's reload moves the config file's own watch
+/// to the new target: its edit reloads, and the old target's does nothing.
 #[test]
 fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
     let sb = Sandbox::new();
@@ -609,7 +472,7 @@ fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
     assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
 
     fs::write(&two, watches_config(&sb, 4)).expect("edit the second target");
-    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Sighup), 3, 0));
+    assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Auto), 4, 0));
 
     fs::write(&one, watches_config(&sb, 5)).expect("edit the first target");
     assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Auto), 4, 0));
@@ -619,7 +482,8 @@ fn a_config_that_is_a_link_retargeted_then_each_target_edited() {
 }
 
 /// A config locked out where it stands, mode 200, which its owner may write and no one may read;
-/// edited in place, then let back in.
+/// edited in place, then let back in: the lock reloads nothing, the edit is refused, and the `chmod`
+/// that lets the file back in takes it.
 #[test]
 fn a_config_locked_out_edited_and_let_back_in() {
     let sb = Sandbox::new();
@@ -630,14 +494,14 @@ fn a_config_locked_out_edited_and_let_back_in() {
 
     fs::set_permissions(&sb.config, fs::Permissions::from_mode(0o200))
         .expect("lock the config out");
-    assert_settles(&sb, Tally(0, None, 1, 1));
+    assert_settles(&sb, Tally(0, None, 1, 0));
 
     fs::write(&sb.config, watches_config(&sb, 2)).expect("edit the config in place");
-    assert_settles(&sb, Tally(0, None, 1, 2));
+    assert_settles(&sb, Tally(0, None, 1, 1));
 
     fs::set_permissions(&sb.config, fs::Permissions::from_mode(0o644))
         .expect("let the config back in");
-    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 2));
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 2, 1));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");

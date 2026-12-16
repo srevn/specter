@@ -36,33 +36,15 @@ pub(crate) fn fresh_state() -> crate::driver::DriverState {
 }
 
 /// A fresh daemon's loader of `config`, read from no file: its path `/etc/specter.toml`, its log
-/// the default and its stat [`dummy_metadata`].
+/// the default, and no watch on the file, as under `--no-config-watch`.
 #[cfg(test)]
 pub(crate) fn fresh_loader(config: Config) -> crate::loader::Loader {
     crate::loader::Loader::new(
         "/etc/specter.toml".into(),
         config,
         specter_config::LogConfig::default(),
-        dummy_metadata(),
+        crate::loader::ConfigWatch::Off,
     )
-}
-
-/// The lstat of no file: inode 0, which every supported kernel reserves, and mode 0, which no lstat
-/// returns, since a file's type bits are always set. It never equals a
-/// [`FileMetadata::from_path`](specter_config::FileMetadata::from_path) capture, so a test that
-/// reloads can tell the lstat a reload took from it.
-#[cfg(test)]
-pub(crate) const fn dummy_metadata() -> specter_config::FileMetadata {
-    specter_config::FileMetadata {
-        inode: 0,
-        device: 0,
-        mtime_sec: 0,
-        mtime_nsec: 0,
-        size: 0,
-        mode: 0,
-        uid: 0,
-        gid: 0,
-    }
 }
 
 /// One `[[watch]]` per `(name, path, enabled)`, each running `true`. A path holding a glob lowers

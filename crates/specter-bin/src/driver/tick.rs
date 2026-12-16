@@ -3,16 +3,16 @@
 //!
 //! [`EngineDriver::tick`] consults the [`super::Reactor`] for the multi-source mio poll, then drains
 //! the partitioned [`super::reactor::DrainedTick`] in canonical order: listener accept → sensor
-//! inputs → expired timers → signals → config-event + settle expiry → effect completions →
-//! actuator-gone gate → operator-IPC verbs → WRITABLE drain / interest rearm. The settle-expiry
-//! filter and `reload` itself live in [`super::reload`]; downstream dispatch in [`super::forward`];
-//! IPC dispatch in [`super::ipc`]; per-conn state machinery on [`super::Hub`].
+//! inputs → expired timers → signals → effect completions → actuator-gone gate → operator-IPC verbs
+//! → WRITABLE drain / interest rearm. `reload` itself lives in [`super::reload`]; downstream
+//! dispatch, and the config file's own watch's run, in [`super::forward`]; IPC dispatch in
+//! [`super::ipc`]; per-conn state machinery on [`super::Hub`].
 //!
 //! # IPC drain placement
 //!
 //! IPC verb dispatch sits LAST in the engine-input drain order (immediately before the writable
 //! drain). Every read verb projects engine state, so draining IPC after sensor / timers / signals /
-//! reload / effects guarantees each projection observes the freshest engine state for this tick —
+//! effects guarantees each projection observes the freshest engine state for this tick —
 //! `status.profile_active` reflects every in-flight burst, including those that transitioned to/from
 //! Idle in this same tick's drains.
 //!
@@ -31,30 +31,17 @@
 //!   after the burst's timer takes effect — the reload's apply runs on the same tick but *after*
 //!   the timer's emission. Timer drains are bounded (the heap has finitely many expired entries); a
 //!   SIGHUP behind them costs at most "next tick" in operator-visible latency.
-//! - **Config-event pulse AFTER signals.** A SIGHUP that pre-empts the auto-reload settle wakes the
-//!   reload pipeline first; the subsequent settle-expiry filter then compares against the
-//!   freshly-rotated `loader.config_metadata` and silently no-ops.
 //! - **WRITABLE drain LAST.** Every engine-input drain above can push bytes into per-conn write
 //!   queues (via `forward()`'s diagnostic fan-out or the IPC handler's response enqueue). The
 //!   per-tick WRITABLE pass then flushes both pre-existing residue (conns whose WRITABLE fired this
 //!   tick) and any newly-armed interest (conns whose queue just gained bytes).
 //!
-//! # Auto-reload settle pipeline
-//!
-//! The config-event drain arms `config_settle_until` to `now + CONFIG_SETTLE` per pulse — sustained
-//! editor bursts (atomic-save sequences, in-place writes) defer the reload until quiet. Apply-side:
-//! on settle expiry, a single stat of the loader's path filters phantom pulses (kqueue parent-dir
-//! spillover from sibling writes); on confirmed [`FileMetadata`](specter_config::FileMetadata) drift
-//! the driver runs the same [`super::EngineDriver::reload`] SIGHUP uses, so metadata-rotation
-//! discipline converges across the two pulse sources.
-//!
 //! # Disconnect policy
 //!
-//! The kernel-side inputs (watcher, config-watcher, signal pipe, waker, channel receivers) are owned
-//! directly by the Reactor; the listener and per-conn streams are owned by the Hub. Both live on
-//! this thread — there is no upstream sender that can disconnect. The two wake'd channels
-//! (`prober_response_rx`, `effect_complete_rx`) and the outbound `effects_tx` are the only
-//! producer-driven seams.
+//! The kernel-side inputs (watcher, signal pipe, waker, channel receivers) are owned directly by
+//! the Reactor; the listener and per-conn streams are owned by the Hub. Both live on this thread —
+//! there is no upstream sender that can disconnect. The two wake'd channels (`prober_response_rx`,
+//! `effect_complete_rx`) and the outbound `effects_tx` are the only producer-driven seams.
 //!
 //! - **`effect_complete_rx` Disconnected** is the load-bearing actuator-gone signal. The actuator
 //!   thread owns a [`super::WakingSink`], whose drop closes the channel BEFORE pulsing the wake edge
@@ -77,18 +64,8 @@ use specter_sensor::{FsWatcher, WatcherEvent};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-/// Auto-reload settle window. Each config-event pulse arms
-/// [`super::EngineDriver::config_settle_until`] to `now + CONFIG_SETTLE`; quiet for a full window
-/// expires the deadline and the driver runs the lstat-vs-`loader.config_metadata` filter (and on
-/// drift, `reload`).
-///
-/// `100ms` covers common editor patterns — atomic save (vim, Helix: write-tmp → rename → fsync;
-/// ~10–30ms wall) and in-place modify (`echo > file`; ~1–5ms per syscall, sustained bursts well under
-/// 100ms). Fixed, not operator-tunable, under the "minimal config surface" rule.
-const CONFIG_SETTLE: Duration = Duration::from_millis(100);
-
 impl<W: FsWatcher> EngineDriver<W> {
-    /// One pass through the drain order. `Break` where the reactor fails, or where step 5b reads
+    /// One pass through the drain order. `Break` where the reactor fails, or where step 4b reads
     /// the actuator's end, with whether the stop was asked: the daemon ends, and the driver's drop
     /// cancels what is in flight.
     ///
@@ -115,7 +92,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             }
         };
         // Refresh `now` after the block — `poll_and_drain` may have waited up to `timeout`, and
-        // downstream `engine.step` / settle-expiry / timer pops compare against this value.
+        // downstream `engine.step` / timer pops compare against this value.
         let now = Instant::now();
 
         // 0. Listener accept — runs BEFORE every engine-input drain so a freshly accepted conn
@@ -143,22 +120,13 @@ impl<W: FsWatcher> EngineDriver<W> {
             self.dispatch_signal(signal, now);
         }
 
-        // 4. Config-event pulse + settle expiry. Order matters: arm the deadline BEFORE checking
-        //    expiry so a same-tick pulse pushes the deadline forward (sustained editor bursts keep
-        //    deferring the reload until edits actually settle). Inverting (expiry-then-pulse) would
-        //    fire a reload in the middle of an in-flight burst.
-        if drained.config_event_pulse {
-            self.config_settle_until = Some(now + CONFIG_SETTLE);
-        }
-        self.apply_config_settle_expiry(now);
-
-        // 5. Effect completions — already drained off the TOKEN_WAKER arm into
+        // 4. Effect completions — already drained off the TOKEN_WAKER arm into
         //    `drained.effect_completions`.
         for completion in drained.effect_completions.drain(..) {
             self.step(Input::EffectComplete(completion), now);
         }
 
-        // 5b. Actuator-gone signal. The drain above set `drained.actuator_gone` iff
+        // 4b. Actuator-gone signal. The drain above set `drained.actuator_gone` iff
         // `effect_complete_rx` observed Disconnected (the actuator thread's sink dropped, closing
         // its channel). The check sits AFTER the completion drain so any in-flight completions queued
         // ahead of the disconnect still flow through `engine.step` — losing those would orphan
@@ -174,12 +142,12 @@ impl<W: FsWatcher> EngineDriver<W> {
             return ControlFlow::Break(Stop::Unasked);
         }
 
-        // 6. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
+        // 5. Operator-IPC verb dispatch — read every ready conn, parse + handle each LF-delimited
         //    line, enqueue responses. Sits last in the engine-input drain order so every projection
         //    observes the freshest engine state.
         self.drain_ipc_lines(&drained.ready_reads, now);
 
-        // 7. WRITABLE drain — flush write_queue residue for conns whose WRITABLE fired this tick. A
+        // 6. WRITABLE drain — flush write_queue residue for conns whose WRITABLE fired this tick. A
         //    conn whose drain reaches `Terminate` (close-after-flush or peer-gone) is closed
         //    immediately so the next tick's poll has no stale registration. `ConnGone` is the benign
         //    "read drain earlier this tick already terminated this conn" arm.
@@ -190,7 +158,7 @@ impl<W: FsWatcher> EngineDriver<W> {
                 hub::DrainWritableOutcome::ConnGone => {}
             }
         }
-        // 8. Arm WRITABLE interest on any conn whose queue gained bytes this tick (via forward()'s
+        // 7. Arm WRITABLE interest on any conn whose queue gained bytes this tick (via forward()'s
         //    fan-out or the IPC handler's response enqueue). One re-register pass at end-of-tick
         //    amortizes a per-conn syscall across the whole tick. Per-conn rearm failures terminate
         //    the failing conn in place ([`Hub::arm_writable_interests`] defer-terminates); the daemon
@@ -204,21 +172,16 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// Two cases:
     /// - **No deadline armed**: `None` — mio blocks until any Source readies.
-    /// - **Deadline armed (an engine timer a burst holds, the settle expiry, the listener's pause,
-    ///   a drain the watcher is due)**: the `min` of the active deadlines, clamped to a non-negative
-    ///   duration from `now`. `saturating_duration_since` returns `ZERO` if the deadline already
-    ///   elapsed — the next poll is non-blocking, and the body's drain pass acts on it immediately.
+    /// - **Deadline armed (an engine timer a burst holds, the listener's pause, a drain the watcher
+    ///   is due)**: the `min` of the active deadlines, clamped to a non-negative duration from `now`.
+    ///   `saturating_duration_since` returns `ZERO` if the deadline already elapsed — the next poll
+    ///   is non-blocking, and the body's drain pass acts on it immediately.
     pub(super) fn block_timeout(&mut self, now: Instant) -> Option<Duration> {
-        [
-            self.engine.next_deadline(),
-            self.config_settle_until,
-            self.ipc.paused_until(),
-            self.reactor.watcher_due(now),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .map(|d| d.saturating_duration_since(now))
+        [self.engine.next_deadline(), self.ipc.paused_until(), self.reactor.watcher_due(now)]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|d| d.saturating_duration_since(now))
     }
 
     /// Step the sensor's inputs, in the order the tick reads them: the watcher's events as its drain

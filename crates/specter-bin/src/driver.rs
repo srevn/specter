@@ -7,16 +7,15 @@
 //! and its lifecycle ([`EngineDriver::new`], [`EngineDriver::run`], and its drop, which cancels the
 //! reads in flight). The load-bearing work lives next to it:
 //!
-//! - [`tick`] — one pass of the drain order (accept → sensor → timers → reload → config-settle →
-//!   effects → ipc → block). The hot loop; new inbound-path work lands there.
-//! - [`reload`] — the SIGHUP + auto-reload settle pipeline.
+//! - [`tick`] — one pass of the drain order. The hot loop; new inbound-path work lands there.
+//! - [`reload`] — the config read again and taken, whatever asked for it.
 //! - [`forward`] — steps an input, lent the watcher, and ships its `StepOutput` downstream; maps a
-//!   `Diagnostic` to tracing, and fans diagnostics out to live IPC subscribers via
-//!   [`ipc::Hub::dispatch_to_subscribers`].
+//!   `Diagnostic` to tracing, fans diagnostics out to live IPC subscribers via
+//!   [`ipc::Hub::dispatch_to_subscribers`], and performs the config file's own watch's run.
 //! - [`state`] — driver-owned process facts (startup instants, reload counters, socket path) consumed
 //!   by the IPC `status` surface.
 //! - [`reactor`] — owner of the mio reactor surface for kernel-driven non-IPC sources (watcher,
-//!   config-watcher, signal pipe, waker, channel receivers).
+//!   signal pipe, waker, channel receivers).
 //! - [`ipc`] — the daemon-side IPC concern: kernel-fd owner ([`ipc::Hub`]), per-conn state
 //!   ([`ipc::conns`]), verb dispatch ([`ipc::dispatch`]), and engine-state projection
 //!   ([`ipc::project`]) — all registered against the same Poll selector as the Reactor via a
@@ -88,17 +87,6 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// method guarantees the counter fields move together. Consumed by the IPC `status` surface.
     driver_state: DriverState,
     prober: Arc<dyn Prober>,
-    /// Auto-reload settle deadline — armed by the config-event drain, expires after `CONFIG_SETTLE`
-    /// of quiet, at which point the driver runs the lstat-vs-`loader.config_metadata` filter and
-    /// (on drift) calls [`Self::reload`]. Reset to `None` on expiry and re-armed per pulse (settle
-    /// resets, so sustained bursts defer the reload until the edits actually settle).
-    ///
-    /// Two consumers:
-    /// - The [`Self::tick`] block-timeout math feeds the deadline into `mio::Poll::poll`'s timeout
-    ///   so the driver wakes precisely when the window expires.
-    /// - [`Self::apply_config_settle_expiry`] gates the lstat call on `now >= deadline` so the engine
-    ///   thread never lstats before the settle window has elapsed.
-    config_settle_until: Option<Instant>,
     actuator_io: ActuatorIO,
     /// Timestamp of the first SIGINT / SIGTERM the driver observed. `None` until the first signal
     /// lands; the next SIGINT / SIGTERM within [`crate::signals::HARD_EXIT_WINDOW`] escalates to
@@ -109,8 +97,8 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     first_termination: Option<Instant>,
     /// The operator-IPC kernel surface — bound listener + per-conn map + per-conn Token allocator +
     /// a [`mio::Registry::try_clone()`] handle pointing at the [`reactor::Reactor`]'s Poll selector.
-    /// Owned by the driver for the lifetime of the daemon; constructed once in `App::run` from the
-    /// registry clone the Reactor handed back.
+    /// Owned by the driver for the lifetime of the daemon; constructed once in `app::try_run` from
+    /// the registry clone the Reactor handed back.
     ///
     /// Field-order BEFORE `reactor` so the explicit `Drop` impl on [`ipc::Hub`] can deregister the
     /// listener + every live conn stream against the still-live Poll selector; once the Hub is gone,
@@ -118,10 +106,10 @@ pub(crate) struct EngineDriver<W: FsWatcher = DefaultWatcher> {
     /// the underlying selector. See [`ipc::hub`]'s module rustdoc for the Hub-internal field drop
     /// order.
     ipc: Hub,
-    /// The mio reactor surface for kernel-driven non-IPC sources — kqueue/inotify watcher,
-    /// config-watcher, signal pipe, and the `Arc<Waker>` shared with the prober + actuator
-    /// wake-bearing senders. Owned by the driver for the lifetime of the daemon; constructed once
-    /// in `App::run` and threaded through [`Self::new`].
+    /// The mio reactor surface for kernel-driven non-IPC sources — kqueue/inotify watcher, signal
+    /// pipe, and the `Arc<Waker>` shared with the prober + actuator wake-bearing senders. Owned by
+    /// the driver for the lifetime of the daemon; constructed once in `app::try_run` and threaded
+    /// through [`Self::new`].
     ///
     /// Field-order LAST so the static-source fds (watcher, signal pipe, waker) outlive every
     /// channel-sender clone the driver holds — a stray send-to-disconnected from a midway drop can't
@@ -169,7 +157,6 @@ impl<W: FsWatcher> EngineDriver<W> {
             log_handle,
             driver_state: DriverState::new(socket_path),
             prober,
-            config_settle_until: None,
             actuator_io,
             first_termination: None,
             ipc,
@@ -219,7 +206,8 @@ impl<W: FsWatcher> Drop for EngineDriver<W> {
         // In an unwind the slots are silent, and the engine a panic left mid-step is asked nothing.
         if !std::thread::panicking() {
             let out = self.engine.cancel_all_probes();
-            self.forward(out);
+            // It holds no Effect, so nothing is run at the clock it is handed.
+            self.forward(out, Instant::now());
         }
     }
 }
@@ -323,12 +311,12 @@ mod tests {
         ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
     };
     use crate::ipc::wire::{WireLine, WireTime};
-    use crate::loader::{CONFIG_WATCH, Loader};
-    use crate::testkit::{MockLog, attached, config_from_watches, dummy_metadata, idle, minted};
+    use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
+    use crate::testkit::{MockLog, attached, config_from_watches, idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
-    use specter_config::{Config, FileMetadata, LogConfig};
+    use specter_config::{Config, LogConfig};
     use specter_core::testkit::{key, true_program};
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryStat, FsEvent,
@@ -401,18 +389,17 @@ mod tests {
     /// a reload at rest asks — is answered as the harness's watcher answers it.
     fn rig_over<const N: usize>(paths: [&str; N], text: &str, config_path: PathBuf) -> TestRig {
         std::fs::write(&config_path, text).expect("write the config");
-        let (config, metadata) = Loader::read(&config_path).expect("the config is taken");
+        let config = Loader::read(&config_path).expect("the config is taken");
         let engine = idle(&config, paths).into_engine();
         let mut rig = rig_for(config, config_path);
-        rig.driver.loader.rotate_metadata_only(metadata);
         rig.driver.engine = engine;
         rig
     }
 
-    /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`. Every other
-    /// kernel-side resource is freshly allocated per call: a bound `UnixListener`, a fresh
-    /// `mio::Poll` (via [`Reactor::new`]), the Hub's `Registry` clone (via
-    /// [`Reactor::registry_clone`]), a fresh `Signals` iterator, and the two channels the actors
+    /// Build a [`TestRig`] over `watcher` for the supplied config + `config_path`, its loader asking
+    /// for no watch on the file. Every other kernel-side resource is freshly allocated per call: a
+    /// bound `UnixListener`, a fresh `mio::Poll` (via [`Reactor::new`]), the Hub's `Registry` clone
+    /// (via [`Reactor::registry_clone`]), a fresh `Signals` iterator, and the two channels the actors
     /// answer on, each behind a [`WakingSink`] over a [`Reactor::wake_handle`] clone.
     fn rig_with<W: FsWatcher>(watcher: W, config: Config, config_path: PathBuf) -> TestRig<W> {
         let temp_dir = tempfile::TempDir::new().expect("tempdir");
@@ -422,7 +409,7 @@ mod tests {
         let signals = crate::signals::register_signal_handlers().expect("signal pipe init");
         let (prober_response_tx, prober_response_rx) = crossbeam::channel::unbounded();
         let (effect_complete_tx, effect_complete_rx) = crossbeam::channel::unbounded();
-        let reactor = Reactor::new(watcher, None, signals, prober_response_rx, effect_complete_rx)
+        let reactor = Reactor::new(watcher, signals, prober_response_rx, effect_complete_rx)
             .expect("reactor init");
         // Mint the Registry clone + the sinks BEFORE the reactor moves into the driver constructor
         // — once moved, the borrows are no longer reachable.
@@ -439,7 +426,7 @@ mod tests {
         // another for the global subscriber, and a reload's level is stored where nothing loads it.
         let (_, log_handle, _) =
             crate::log::build(&LogConfig::default()).expect("stderr's log builds");
-        let loader = Loader::new(config_path, config, log_config, dummy_metadata());
+        let loader = Loader::new(config_path, config, log_config, ConfigWatch::Off);
 
         let driver = EngineDriver::new(
             Engine::new(),
@@ -911,23 +898,36 @@ settle    = "50ms"
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn an_accept_error_that_stands_is_waited_out_a_pause_at_a_time() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+
         let temp_dir = tempfile::TempDir::new().unwrap();
         let config_path = temp_dir.path().join("specter.toml");
         let config = Config::from_str("").expect("empty config parses");
         let mut rig = rig_for(config, config_path);
 
         let mut queued = ipc_connect(&rig);
+        // A bound of its own, so a tick returns though nothing else is due: a wake 300 ms on, until
+        // the ticks are done.
+        let waker = rig.driver.reactor.wake_handle();
+        let (done, until_done) = mpsc::channel::<()>();
+        let bound = std::thread::spawn(move || {
+            while until_done.recv_timeout(Duration::from_millis(300))
+                == Err(RecvTimeoutError::Timeout)
+            {
+                waker.wake().expect("the reactor wakes");
+            }
+        });
         let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).expect("getrlimit");
         // Below what the rig holds, so no open succeeds, the spare's given up or not.
         set_open_file_limit(8);
         let start = Instant::now();
         let mut ticks = 0;
         while start.elapsed() < Duration::from_millis(600) {
-            // A bound of its own, so a tick returns though nothing else is due.
-            rig.driver.config_settle_until = Some(Instant::now() + Duration::from_millis(300));
             assert_eq!(rig.driver.tick(), ControlFlow::Continue(()), "the daemon lives");
             ticks += 1;
         }
+        drop(done);
+        bound.join().expect("the bound's thread ends");
         assert!(ticks <= 12, "{ticks} ticks in 600 ms: the driver spins on the listener");
 
         set_open_file_limit(soft);
@@ -1489,79 +1489,11 @@ actions = [{{ exec = ["{exec}"] }}]
     }
 
     // ============================================================
-    // Reload: meta rotation discipline
+    // Reload: the log it applies
     // ============================================================
 
-    /// A reload of an unchanged file takes its lstat: the auto-reload's filter would read the file
-    /// as moved at every settle otherwise.
-    #[test]
-    fn reload_of_an_unchanged_file_takes_its_lstat() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config_text = format!(
-            r#"
-[[watch]]
-name      = "build"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &config_text).unwrap();
-        let initial = Config::from_str(&config_text).expect("v1 parses");
-
-        let mut rig = rig_started(initial.clone(), config_path.clone());
-        let sub_before = rig.driver.engine.watch("build").expect("attached").id();
-
-        std::fs::write(&config_path, &config_text).unwrap();
-        let expected_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
-        assert_ne!(expected_metadata, dummy_metadata());
-
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert_eq!(rig.driver.loader.config_metadata(), expected_metadata);
-        assert_eq!(rig.driver.loader.current_config(), &initial);
-        let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
-        assert_eq!(sub_before, sub_after);
-    }
-
-    /// Parse-fail with a successful post-fail lstat rotates `loader.config_metadata` (closes the
-    /// chmod-EACCES recovery loop).
-    #[test]
-    fn reload_parse_failure_rotates_metadata_when_post_fail_lstat_succeeds() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let text_v1 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &text_v1).unwrap();
-        let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
-        let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
-
-        let mut rig = rig_for(config_v1.clone(), config_path.clone());
-        rig.driver.loader.rotate_metadata_only(metadata_v1);
-
-        // Sleep so mtime advances at least one nanosecond past `metadata_v1` on coarse-resolution
-        // filesystems.
-        std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&config_path, "not valid toml [[[").unwrap();
-        let lstat_v2 = FileMetadata::from_path(&config_path).expect("v2 lstat ok");
-        assert_ne!(metadata_v1, lstat_v2);
-
-        let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
-
-        assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
-        assert_eq!(rig.driver.loader.current_config(), &config_v1);
-    }
-
     /// Destination mismatch on reload preserves the running log shape in `loader.current_log` — the
-    /// log does not move, so the rotation must reflect what is applied.
+    /// log does not move, so what the loader takes is what is applied.
     #[test]
     fn reload_with_destination_mismatch_preserves_running_log() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1588,16 +1520,12 @@ level       = "info"
         let initial_log = initial.log.clone();
 
         let mut rig = rig_for(initial, config_path.clone());
-        rig.driver
-            .loader
-            .rotate_metadata_only(FileMetadata::from_path(&config_path).expect("v1 lstat ok"));
 
         assert_eq!(
             rig.driver.loader.current_log().destination,
             specter_config::LogDestination::File
         );
 
-        std::thread::sleep(Duration::from_millis(10));
         std::fs::write(&config_path, stderr_text).unwrap();
         let _ = rig.driver.reload(ReloadTrigger::Sighup, Instant::now());
 
@@ -1606,169 +1534,6 @@ level       = "info"
             specter_config::LogDestination::File
         );
         assert_eq!(rig.driver.loader.current_log().path, initial_log.path);
-    }
-
-    // ============================================================
-    // Auto-reload settle pipeline
-    // ============================================================
-
-    /// Helper short-circuits when no pulse has armed the deadline.
-    #[test]
-    fn apply_config_settle_expiry_no_op_when_unarmed() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), config_path);
-
-        let snapshot_metadata = rig.driver.loader.config_metadata();
-        rig.driver.apply_config_settle_expiry(Instant::now());
-        assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), snapshot_metadata);
-        assert_eq!(rig.driver.loader.current_config(), &config);
-    }
-
-    /// Helper short-circuits when `now < deadline`. Deadline stays armed.
-    #[test]
-    fn apply_config_settle_expiry_no_op_within_window() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config, config_path);
-
-        let now = Instant::now();
-        let deadline = now + Duration::from_millis(50);
-        rig.driver.config_settle_until = Some(deadline);
-
-        rig.driver.apply_config_settle_expiry(now);
-
-        assert_eq!(rig.driver.config_settle_until, Some(deadline));
-    }
-
-    /// `now == deadline` is the boundary case. The deadline is consumed and the lstat filter then
-    /// runs.
-    #[test]
-    fn apply_config_settle_expiry_fires_at_exact_deadline() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        std::fs::write(&config_path, "").unwrap();
-        let config = Config::from_str("").expect("empty config parses");
-        let real_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
-
-        let mut rig = rig_for(config, config_path);
-        rig.driver.loader.rotate_metadata_only(real_metadata);
-
-        let deadline = Instant::now();
-        rig.driver.config_settle_until = Some(deadline);
-
-        rig.driver.apply_config_settle_expiry(deadline);
-
-        assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
-    }
-
-    /// Settle expiry whose lstat agrees with `loader.config_metadata` silently drops the pulse —
-    /// the kqueue-parent-spillover case.
-    #[test]
-    fn apply_config_settle_expiry_skips_reload_on_unchanged_metadata() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let config_text = format!(
-            r#"
-[[watch]]
-name      = "build"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &config_text).unwrap();
-        let real_metadata = FileMetadata::from_path(&config_path).expect("lstat ok");
-        let initial = Config::from_str(&config_text).expect("v1 parses");
-
-        let mut rig = rig_started(initial.clone(), config_path);
-        rig.driver.loader.rotate_metadata_only(real_metadata);
-        let sub_snapshot = rig.driver.engine.watch("build").expect("attached").id();
-
-        let deadline = Instant::now();
-        rig.driver.config_settle_until = Some(deadline);
-        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
-
-        assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), real_metadata);
-        assert_eq!(rig.driver.loader.current_config(), &initial);
-        let sub_after = rig.driver.engine.watch("build").expect("still attached").id();
-        assert_eq!(sub_snapshot, sub_after);
-    }
-
-    /// Settle expiry whose lstat detects drift triggers `reload`, rotating config and meta.
-    #[test]
-    fn apply_config_settle_expiry_triggers_reload_on_metadata_drift() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let text_v1 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &text_v1).unwrap();
-        let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
-        let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
-
-        let mut rig = rig_started(config_v1, config_path.clone());
-        rig.driver.loader.rotate_metadata_only(metadata_v1);
-        assert!(rig.driver.engine.watch("a").is_some());
-        assert!(rig.driver.engine.watch("b").is_none());
-
-        let text_v2 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "b"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&config_path, &text_v2).unwrap();
-        let lstat_v2 = FileMetadata::from_path(&config_path).expect("v2 lstat ok");
-        assert_ne!(metadata_v1, lstat_v2);
-
-        let deadline = Instant::now();
-        rig.driver.config_settle_until = Some(deadline);
-        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
-
-        assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), lstat_v2);
-        assert!(rig.driver.engine.watch("a").is_some());
-        assert!(rig.driver.engine.watch("b").is_some());
-        assert_eq!(rig.driver.loader.current_config().watches().len(), 2);
-    }
-
-    /// Lstat error routes through the "treat-as-changed" branch: `reload` runs but fails to read;
-    /// loader state preserved. Settle slot consumed regardless.
-    #[test]
-    fn apply_config_settle_expiry_treats_missing_path_as_changed() {
-        let config_path = PathBuf::from("/dev/null/no/such/file.toml");
-        let config = Config::from_str("").expect("empty config parses");
-        let mut rig = rig_for(config.clone(), config_path);
-        let pre_metadata = rig.driver.loader.config_metadata();
-
-        let deadline = Instant::now();
-        rig.driver.config_settle_until = Some(deadline);
-        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
-
-        assert_eq!(rig.driver.config_settle_until, None);
-        assert_eq!(rig.driver.loader.config_metadata(), pre_metadata);
-        assert_eq!(rig.driver.loader.current_config(), &config);
     }
 
     // ============================================================
@@ -1818,57 +1583,6 @@ actions   = [{{ exec = ["true"] }}]
         let last_reload =
             rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
         assert_eq!(last_reload.via, ReloadTrigger::Sighup);
-    }
-
-    /// Auto-reload settle expiry threads `ReloadTrigger::Auto` into `reload`.
-    #[test]
-    fn reload_via_auto_reload_bumps_counters_with_auto_trigger() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("specter.toml");
-        let text_v1 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::fs::write(&config_path, &text_v1).unwrap();
-        let metadata_v1 = FileMetadata::from_path(&config_path).expect("v1 lstat ok");
-        let config_v1 = Config::from_str(&text_v1).expect("v1 parses");
-
-        let mut rig = rig_started(config_v1, config_path.clone());
-        rig.driver.loader.rotate_metadata_only(metadata_v1);
-
-        assert_eq!(rig.driver.driver_state.reload_count, 0);
-        assert!(rig.driver.driver_state.last_reload.is_none());
-
-        let text_v2 = format!(
-            r#"
-[[watch]]
-name      = "a"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-
-[[watch]]
-name      = "b"
-path      = "{0}"
-actions   = [{{ exec = ["true"] }}]
-"#,
-            temp_dir.path().display(),
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        std::fs::write(&config_path, &text_v2).unwrap();
-
-        let deadline = Instant::now();
-        rig.driver.config_settle_until = Some(deadline);
-        rig.driver.apply_config_settle_expiry(deadline + Duration::from_millis(1));
-
-        assert_eq!(rig.driver.driver_state.reload_count, 1);
-        let last_reload =
-            rig.driver.driver_state.last_reload.expect("record_reload populated the pair");
-        assert_eq!(last_reload.via, ReloadTrigger::Auto);
     }
 
     /// Parse-fail reload does NOT bump the counters — the early return short-circuits before
@@ -1926,7 +1640,7 @@ actions   = [{{ exec = ["true"] }}]
             out.effects().iter().map(|effect| effect.correlation.as_u64()).collect();
         assert_eq!(emitted.len(), 3000, "the fire runs each file of the checkout");
 
-        rig.driver.forward(out);
+        rig.driver.forward(out, Instant::now());
 
         let sent: Vec<u64> =
             take_effects(&rig).iter().map(|effect| effect.correlation.as_u64()).collect();
@@ -1951,11 +1665,100 @@ actions   = [{{ exec = ["true"] }}]
         // The actuator's run is over: its side of each channel goes, its sink not yet dropped.
         rig.actuator_side = ActuatorIO::pair().1;
 
-        rig.driver.forward(fired);
+        rig.driver.forward(fired, Instant::now());
 
         assert_eq!(
             watch_lines(&mut rig, &mut stream, &["sub_fired"], 1),
             [("sub_fired".to_owned(), "w".to_owned())],
+        );
+    }
+
+    // ============================================================
+    // forward: the config file's own watch's run
+    // ============================================================
+
+    /// A rig whose loader took the config file at `config_path`, written `text`, and wants the file's
+    /// own watch; its engine a harness's over a disk holding the file, where that watch, on the
+    /// loader's own request, read the file, heard an edit and concluded over it. Hands back the rig,
+    /// the step that concluded, whose Effect is the watch's run, and the instant it was taken at.
+    fn rig_at_the_configs_run(config_path: PathBuf, text: &str) -> (TestRig, StepOutput, Instant) {
+        std::fs::write(&config_path, text).expect("write the config");
+        let config = Loader::read(&config_path).expect("the config is taken");
+        let (log, config_watch) = (config.log.clone(), ConfigWatch::resolve(&config_path));
+        let mut rig = rig_for(config.clone(), config_path.clone());
+        rig.driver.loader = Loader::new(config_path, config, log, config_watch);
+        let wanted = rig.driver.loader.wanted();
+        let file = wanted.get(CONFIG_WATCH).expect("the file's own watch is wanted");
+        let file = file.target.path().as_str().to_owned();
+        let mut harness = Harness::new([file.as_str()]);
+        harness.step(Input::Watches(wanted));
+        harness.read(CONFIG_WATCH);
+        harness.disk_mut().write(&file, 1);
+        harness.inject(&file, FsEvent::Changed(ClassSet::CONTENT));
+        let concluded = harness.conclude(CONFIG_WATCH);
+        assert_eq!(concluded.effects().len(), 1, "the watch runs");
+        let now = harness.now();
+        rig.driver.engine = harness.into_engine();
+        (rig, concluded, now)
+    }
+
+    /// A run of the config file's own watch is the driver's: the file is reloaded, `via auto`, the
+    /// actuator is handed nothing, and the run is completed in the forward that met it. The run's
+    /// line is said before what its reload attaches, and the reload sits on the watch it ran for.
+    #[test]
+    fn a_run_of_the_configs_own_watch_is_the_drivers_reload() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let (mut rig, concluded, now) =
+            rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
+        let held = rig.driver.engine.watch(CONFIG_WATCH).expect("the file's own watch").id();
+        let mut stream = subscribe(&mut rig);
+        let added =
+            "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
+        std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
+
+        rig.driver.forward(concluded, now);
+
+        let last_reload = rig.driver.driver_state.last_reload.expect("the run reloads");
+        assert_eq!(
+            (rig.driver.driver_state.reload_count, last_reload.via),
+            (1, ReloadTrigger::Auto)
+        );
+        assert!(take_effects(&rig).is_empty(), "the actuator is handed nothing");
+        let config_watch = rig.driver.engine.watch(CONFIG_WATCH).expect("the file's own watch");
+        assert_eq!(
+            (config_watch.id(), config_watch.label()),
+            (held, StateLabel::Rebasing),
+            "the run is completed, on the watch the reload sat on"
+        );
+        assert_eq!(
+            watch_lines(&mut rig, &mut stream, &["sub_fired", "sub_attached"], 2),
+            [("sub_fired", CONFIG_WATCH), ("sub_attached", "w")]
+                .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
+        );
+    }
+
+    /// A refused run of the config file's own watch is completed failed: the stream says the run
+    /// failed after it fired, nothing is taken, and the watch is not left awaiting its run.
+    #[test]
+    fn a_refused_run_of_the_configs_own_watch_is_completed_failed() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let (mut rig, concluded, now) =
+            rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
+        let mut stream = subscribe(&mut rig);
+        std::fs::write(rig.driver.loader.path(), "not valid toml [[[").expect("edit the config");
+
+        rig.driver.forward(concluded, now);
+
+        assert_eq!(rig.driver.driver_state.reload_count, 0, "nothing is taken");
+        assert_eq!(
+            rig.driver.engine.watch(CONFIG_WATCH).map(Watch::label),
+            Some(StateLabel::Rebasing),
+            "the run is completed"
+        );
+        assert_eq!(
+            watch_lines(&mut rig, &mut stream, &["sub_fired", "run_failed"], 2),
+            [("sub_fired", CONFIG_WATCH), ("run_failed", CONFIG_WATCH)]
+                .map(|(kind, name)| (kind.to_owned(), name.to_owned())),
         );
     }
 
@@ -2971,7 +2774,7 @@ actions = [{ exec = ["true"] }]
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
             profile: ProfileId::default(),
         });
-        rig.driver.forward(out);
+        rig.driver.forward(out, Instant::now());
 
         // Drive ticks to flush the diagnostic.
         let deadline_diagnostic = Instant::now() + Duration::from_secs(2);
@@ -3179,7 +2982,7 @@ actions = [{ exec = ["true"] }]
         assert_eq!(fired.effects().len(), 1, "the watch fires");
         let fired_at = harness.now();
         rig.driver.engine = harness.into_engine();
-        rig.driver.forward(fired);
+        rig.driver.forward(fired, Instant::now());
         assert_eq!(rig.driver.block_timeout(fired_at), None, "nothing is due");
     }
 

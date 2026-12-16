@@ -46,9 +46,9 @@ pub(crate) struct DriverState {
     /// Wall-clock startup time — `SystemTime::now()` at [`Self::new`]. Operator-meaningful boot
     /// display reads off this; sampled at the same physical moment as `start_instant`.
     pub(crate) start_wall: SystemTime,
-    /// Successful-reload counter. Bumped by [`Self::record_reload`] — covers SIGHUP, auto-reload
-    /// settle-expiry, and IPC reload. Parse-fail does NOT bump (the helper short-circuits before
-    /// the record call).
+    /// Successful-reload counter. Bumped by [`Self::record_reload`] — covers SIGHUP, a run of the
+    /// config file's own watch, and IPC reload. Parse-fail does NOT bump (the helper short-circuits
+    /// before the record call).
     pub(crate) reload_count: u64,
     /// Most recent successful reload — wall-clock + trigger as one observable. `None` before the
     /// first reload fires. Packing both into one struct makes the impossible product `(Some, None)`

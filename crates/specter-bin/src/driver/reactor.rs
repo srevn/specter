@@ -1,12 +1,12 @@
 //! [`Reactor`] — owner of the mio [`Poll`] surface and every kernel-driven
 //! [`Source`](mio::event::Source) the driver reacts to that is not an IPC connection.
 //!
-//! Constructed once by `App::run`; owned by [`super::EngineDriver`] for the rest of the daemon's
-//! lifetime. Holds the Poll, every static fd source (watcher, config-watcher, signal pipe), the
-//! cross-thread channel receivers, and the canonical `Arc<mio::Waker>` (held as the `waker` field)
-//! the prober + actuator wake-bearing senders clone via [`Reactor::wake_handle`]. The IPC listener
-//! and per-conn map live on [`super::Hub`], which registers against a [`Registry::try_clone()`]
-//! handle minted through [`Reactor::registry_clone`]; both halves share the same underlying selector.
+//! Constructed once by `app::try_run`; owned by [`super::EngineDriver`] for the rest of the daemon's
+//! lifetime. Holds the Poll, every static fd source (watcher, signal pipe), the cross-thread channel
+//! receivers, and the canonical `Arc<mio::Waker>` (held as the `waker` field) the prober + actuator
+//! wake-bearing senders clone via [`Reactor::wake_handle`]. The IPC listener and per-conn map live
+//! on [`super::Hub`], which registers against a [`Registry::try_clone()`] handle minted through
+//! [`Reactor::registry_clone`]; both halves share the same underlying selector.
 //!
 //! # Drop order
 //!
@@ -15,27 +15,25 @@
 //! drop reaches their owning fields. The discipline:
 //!
 //! 1. **`Drop::drop` runs first** — explicit `deregister` for the watcher fd (where its pace has
-//!    not taken it out of the poll), the config-watcher fd (when present), and the signal pipe fd.
-//!    Errors are best-effort (`NotFound` is benign on an already-closed fd). The deregisters use
-//!    the Poll's own registry, which is still live at this point.
+//!    not taken it out of the poll) and the signal pipe fd. Errors are best-effort (`NotFound` is
+//!    benign on an already-closed fd). The deregisters use the Poll's own registry, which is still
+//!    live at this point.
 //! 2. **`signals`** drops — closes the [`SignalPipe`]'s read end and unregisters our handler chain
 //!    entries from `signal_hook_registry`. The registry's static handler table itself is
 //!    process-global and is not torn down by the unregister — other deliveries (e.g. test rigs
 //!    holding their own [`SignalPipe`]) are unaffected.
-//! 3. **`config_watcher`** drops (if present) — closes the kqueue / inotify fd that the config-side
-//!    watcher held.
-//! 4. **`watcher`** drops — closes the kqueue / inotify fd.
-//! 5. **`events`** and **`watcher_wake`** drop — plain values; no resource implications.
-//! 6. **`waker`** drops — releases the Reactor's `Arc<mio::Waker>` reference. Any external clones
+//! 3. **`watcher`** drops — closes the kqueue / inotify fd.
+//! 4. **`events`** and **`watcher_wake`** drop — plain values; no resource implications.
+//! 5. **`waker`** drops — releases the Reactor's `Arc<mio::Waker>` reference. Any external clones
 //!    still held in [`WakingSink`](crate::driver::WakingSink)s contribute the remaining refcount;
 //!    the underlying [`mio::Waker`] closes when the last clone drops. Placed BEFORE `poll` in field
 //!    order so the refcount decrement happens while the selector is still alive — matching mio's
 //!    "Source dies before Selector" lifecycle convention.
-//! 7. **`poll`** drops — the underlying selector loses one Arc-reference. The [`super::Hub`] has
+//! 6. **`poll`** drops — the underlying selector loses one Arc-reference. The [`super::Hub`] has
 //!    already dropped (field order on [`super::EngineDriver`] puts `ipc` before `reactor`), so its
 //!    [`Registry::try_clone()`] handle has released its Arc-reference too. The selector closes here
 //!    as the last reference dies.
-//! 8. **`prober_response_rx` / `effect_complete_rx`** drop together with the surrounding struct —
+//! 7. **`prober_response_rx` / `effect_complete_rx`** drop together with the surrounding struct —
 //!    pure crossbeam `Receiver` drops, which signal `Disconnected` to the paired senders (the prober
 //!    pool's worker threads, the actuator's controller thread). Those threads exit their loops on
 //!    the next observed `Disconnected`, so Reactor drop is the structural shutdown signal for both.
@@ -47,8 +45,8 @@
 //! # Lifetime anchoring
 //!
 //! Every kernel-fd source registered against this Poll has its Rust-side ownership structurally
-//! bounded below by this Reactor's lifetime. The watcher, config-watcher, signal pipe, and the Waker
-//! are direct fields; the Hub's listener and per-conn streams are downstream via the
+//! bounded below by this Reactor's lifetime. The watcher, signal pipe, and the Waker are direct
+//! fields; the Hub's listener and per-conn streams are downstream via the
 //! [`EngineDriver`](super::EngineDriver) field order. No external consumer needs to track an fd's
 //! lifetime to reason about whether the kernel state is still observable — if the Reactor exists,
 //! the kernel state is intact.
@@ -68,9 +66,7 @@ use crossbeam::channel::Receiver;
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Registry, Token};
 use specter_core::{EffectCompletion, ProbeResponse};
-use specter_sensor::{
-    ConfigWatcher, DefaultConfigWatcher, DefaultWatcher, FsWatcher, WatcherEvent,
-};
+use specter_sensor::{DefaultWatcher, FsWatcher, WatcherEvent};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::{Duration, Instant};
@@ -78,16 +74,15 @@ use std::time::{Duration, Instant};
 use crate::signals::SignalPipe;
 
 /// Static token assignments for the always-present Sources. Per-conn tokens (allocated on
-/// [`super::Hub`]) start at [`super::ipc::hub::TOKEN_CONN_BASE`]; the gap between `0..=4` (static)
+/// [`super::Hub`]) start at [`super::ipc::hub::TOKEN_CONN_BASE`]; the gap between `0..=3` (static)
 /// and `0x100..` (per-conn) makes the dispatch arm `token if token.0 >= TOKEN_CONN_BASE` an
 /// unambiguous catch-all without colliding with the static set.
 pub(super) const TOKEN_WATCHER: Token = Token(0);
-pub(super) const TOKEN_CONFIG_WATCHER: Token = Token(1);
-pub(super) const TOKEN_SIGNAL: Token = Token(2);
-pub(super) const TOKEN_WAKER: Token = Token(3);
+pub(super) const TOKEN_SIGNAL: Token = Token(1);
+pub(super) const TOKEN_WAKER: Token = Token(2);
 /// Listener token. Defined here alongside the other static tokens so the dispatch loop's arm set is
 /// grep-able to one file; consumed by [`super::Hub::new`] for the listener registration.
-pub(super) const TOKEN_LISTENER: Token = Token(4);
+pub(super) const TOKEN_LISTENER: Token = Token(3);
 
 /// Owner of the mio reactor surface for kernel-driven, non-IPC sources. See module rustdoc for the
 /// drop-order discipline the field order + explicit [`Drop`] impl encode.
@@ -106,15 +101,11 @@ pub(crate) struct Reactor<W: FsWatcher = DefaultWatcher> {
     /// the `sa_sigaction` handlers write to. The handlers stay installed for the life of this value;
     /// drop unregisters our chain entries from `signal_hook_registry`.
     signals: SignalPipe,
-    /// Optional config watcher — absent under `--no-config-watch` (then `None`) or on watcher-init
-    /// failure (then logged + `None`). When present, registered against the Poll registry at
-    /// construction; [`Self::poll_and_drain`] dispatches via [`Self::drain_config_watcher`].
-    config_watcher: Option<DefaultConfigWatcher>,
     /// The kqueue / inotify watcher (or a `MockFsWatcher` in tests). Always present (its init failure
     /// is a startup-fatal `ExitCode::from(1)` upstream of Reactor construction).
     watcher: W,
     /// Pre-allocated event buffer. Owned on Reactor so the per-tick `poll` call reuses the
-    /// allocation. `Events::with_capacity(64)` covers the steady-state burst (≤5 static sources +
+    /// allocation. `Events::with_capacity(64)` covers the steady-state burst (≤4 static sources +
     /// ≤8 IPC conns × 2 directions); the kernel coalesces ready edges so the worst case is bounded.
     events: Events,
     /// Whether the watcher's descriptor is in the poll, or out of it while the watcher is busy.
@@ -160,15 +151,13 @@ enum WatcherWake {
 ///
 /// The mio reactor's `iter()` yields events in unspecified Token order. `poll_and_drain` dispatches
 /// each ready event to its `drain_*` helper, then drains the watcher, ready or not; each helper
-/// appends to the matching `DrainedTick` field. The caller ([`super::EngineDriver::tick`]) then
-/// consumes each field in the canonical order — listener accept → sensor inputs → signals → effects
-/// → IPC — to preserve the per-tick drain discipline the engine's lossy-hint contract depends on.
-/// The watcher's events, the prober's answers and the actuator's completions each keep their source's
-/// type; the tick lifts each into the engine's input where it steps it.
+/// appends to the matching `DrainedTick` field, and [`super::EngineDriver::tick`] consumes the fields
+/// in its drain order. The watcher's events, the prober's answers and the actuator's completions
+/// each keep their source's type; the tick lifts each into the engine's input where it steps it.
 ///
 /// Consumption discipline: every field is drained with `std::mem::take` (or by-value `drain`) so a
 /// second read returns an empty Vec, making "drain each source at most once per tick" structurally
-/// enforced rather than caller-disciplined. The `listener_ready` and `config_event_pulse` bools are
+/// enforced rather than caller-disciplined. The `listener_ready` and `actuator_gone` bools are
 /// non-draining (the consumer reads them as gates rather than walking them).
 #[derive(Default)]
 pub(super) struct DrainedTick {
@@ -181,9 +170,6 @@ pub(super) struct DrainedTick {
     /// Signals queued on the signal-hook pipe since the last `poll_and_drain` call. The tick walks
     /// them in arrival order; dispatch on each is one `EngineDriver::dispatch_signal` call.
     pub(super) signals: Vec<i32>,
-    /// `true` iff the config watcher drained at least one substantive event this tick. The tick
-    /// re-arms its `config_settle_until` deadline on `true`; `false` carries no information.
-    pub(super) config_event_pulse: bool,
     /// `true` iff `TOKEN_LISTENER` fired this tick. The tick delegates accept to
     /// [`super::Hub::drain_accept`] gated on this bool — making the accept step explicit in `tick.rs`
     /// rather than implicit inside the dispatch loop here.
@@ -213,11 +199,10 @@ impl<W: FsWatcher> Reactor<W> {
     /// Construct the Reactor, allocating its [`mio::Poll`] and anchoring its [`WakeHandle`].
     ///
     /// `watcher` is any [`FsWatcher`] (production passes [`DefaultWatcher`]; tests pass
-    /// `MockFsWatcher`). `config_watcher` is the platform default type — the bin does not currently
-    /// mock it. `signals` is the bin's [`SignalPipe`] returned from
+    /// `MockFsWatcher`). `signals` is the bin's [`SignalPipe`] returned from
     /// [`crate::signals::register_signal_handlers`]. `prober_response_rx` / `effect_complete_rx`
-    /// are the consumer halves of the wake'd channels whose [`super::WakingSink`]s `App::run` builds
-    /// over [`Self::wake_handle`] clones.
+    /// are the consumer halves of the wake'd channels whose [`super::WakingSink`]s `app::try_run`
+    /// builds over [`Self::wake_handle`] clones.
     ///
     /// The constructor mints the [`WakeHandle`] (the sole call site of [`WakeHandle::new`] in the
     /// bin, which is itself the sole call site of [`mio::Waker::new`] — making mio's "one Waker per
@@ -227,26 +212,21 @@ impl<W: FsWatcher> Reactor<W> {
     ///
     /// # Errors
     ///
-    /// Propagates [`io::Error`] from `Poll::new`, [`WakeHandle::new`], or any of the three static
-    /// `Source` registrations. All paths are programmer-error or kernel-pressure failures (`EMFILE`
-    /// on the Waker fd) — the caller treats any error as startup-fatal.
+    /// Propagates [`io::Error`] from `Poll::new`, [`WakeHandle::new`], or either static `Source`
+    /// registration. All paths are programmer-error or kernel-pressure failures (`EMFILE` on the
+    /// Waker fd) — the caller treats any error as startup-fatal.
     pub(crate) fn new(
-        watcher: W, config_watcher: Option<DefaultConfigWatcher>, signals: SignalPipe,
-        prober_response_rx: Receiver<ProbeResponse>,
+        watcher: W, signals: SignalPipe, prober_response_rx: Receiver<ProbeResponse>,
         effect_complete_rx: Receiver<EffectCompletion>,
     ) -> io::Result<Self> {
         let poll = Poll::new()?;
         let waker = WakeHandle::new(poll.registry(), TOKEN_WAKER)?;
 
         register(poll.registry(), &watcher, TOKEN_WATCHER)?;
-        if let Some(config_watcher) = &config_watcher {
-            register(poll.registry(), config_watcher, TOKEN_CONFIG_WATCHER)?;
-        }
         register(poll.registry(), &signals, TOKEN_SIGNAL)?;
 
         Ok(Self {
             signals,
-            config_watcher,
             watcher,
             events: Events::with_capacity(64),
             watcher_wake: WatcherWake::Edge { until: None },
@@ -341,7 +321,6 @@ impl<W: FsWatcher> Reactor<W> {
             match token {
                 // Drained after the loop, ready or not.
                 TOKEN_WATCHER => {}
-                TOKEN_CONFIG_WATCHER => self.drain_config_watcher(&mut out)?,
                 TOKEN_SIGNAL => self.drain_signals(&mut out),
                 TOKEN_WAKER => {
                     self.drain_prober_responses(&mut out);
@@ -430,24 +409,6 @@ impl<W: FsWatcher> Reactor<W> {
         }
     }
 
-    /// Drain the config watcher ([`ConfigWatcher::drain_ready`]). Sets `out.config_event_pulse =
-    /// true` if any substantive event was observed; a `false` from `drain_ready` is a spurious wake
-    /// or a non-basename-matched parent event the watcher already filtered out.
-    ///
-    /// # Errors
-    ///
-    /// The config watcher's own error, its kind kept and the drain named in its message.
-    fn drain_config_watcher(&mut self, out: &mut DrainedTick) -> io::Result<()> {
-        if let Some(config_watcher) = self.config_watcher.as_mut()
-            && config_watcher.drain_ready().map_err(|error| {
-                io::Error::new(error.kind(), format!("config watcher drain failed: {error}"))
-            })?
-        {
-            out.config_event_pulse = true;
-        }
-        Ok(())
-    }
-
     /// Drain queued signals from the signal-hook pipe. Each signal is pushed into `out.signals` in
     /// arrival order; the tick walks them and dispatches via `EngineDriver::dispatch_signal`.
     fn drain_signals(&mut self, out: &mut DrainedTick) {
@@ -527,23 +488,18 @@ impl<W: FsWatcher> Drop for Reactor<W> {
         if let WatcherWake::Edge { .. } = self.watcher_wake {
             let _ = deregister(registry, &self.watcher);
         }
-        if let Some(config_watcher) = &self.config_watcher {
-            let _ = deregister(registry, config_watcher);
-        }
         let _ = deregister(registry, &self.signals);
-        // Field-order drop (signals → config_watcher → watcher → events → watcher_wake → waker →
-        // poll → receivers) runs after this method returns. The `waker` field's drop releases the
-        // Reactor's [`Arc<mio::Waker>`] reference while the Poll is still alive — matching mio's
-        // "Source dies before Selector" convention (see the module rustdoc's "Lifetime anchoring"
-        // section for the load-bearing cross-platform rationale).
+        // Field-order drop (signals → watcher → events → watcher_wake → waker → poll → receivers)
+        // runs after this method returns. The `waker` field's drop releases the Reactor's
+        // [`Arc<mio::Waker>`] reference while the Poll is still alive — matching mio's "Source dies
+        // before Selector" convention (see the module rustdoc's "Lifetime anchoring" section for
+        // the load-bearing cross-platform rationale).
     }
 }
 
 impl<W: FsWatcher> std::fmt::Debug for Reactor<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Reactor")
-            .field("config_watcher", &self.config_watcher.is_some())
-            .finish_non_exhaustive()
+        f.debug_struct("Reactor").finish_non_exhaustive()
     }
 }
 
@@ -586,14 +542,13 @@ mod tests {
         let (_effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
+            Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
         let drained =
             reactor.poll_and_drain(Some(Duration::ZERO)).expect("non-blocking poll succeeds");
         assert!(drained.watcher_events.is_empty());
         assert!(drained.probe_responses.is_empty());
         assert!(drained.effect_completions.is_empty());
         assert_eq!(drained.signals, [] as [i32; 0]);
-        assert!(!drained.config_event_pulse);
         assert!(!drained.listener_ready);
         assert!(!drained.actuator_gone);
         assert_eq!(drained.ready_reads, [] as [Token; 0]);
@@ -612,7 +567,7 @@ mod tests {
         let (effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
+            Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
         let waker = reactor.wake_handle();
 
         // Drop the only effect-completion sender. The Reactor-side receiver has no other senders
@@ -644,7 +599,7 @@ mod tests {
         let (effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
+            Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
         let waker = reactor.wake_handle();
 
         effect_tx
@@ -681,7 +636,7 @@ mod tests {
         let (_effect_tx, effect_rx) = unbounded();
 
         let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
+            Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
         let waker = reactor.wake_handle();
 
         // Push an answer onto the prober channel — without a wake, the poll wouldn't see it (it polls
@@ -772,7 +727,7 @@ mod tests {
         };
         let signals = register_signal_handlers().expect("signal pipe init");
         let mut reactor =
-            Reactor::new(watcher, None, signals, prober_rx, effect_rx).expect("reactor init");
+            Reactor::new(watcher, signals, prober_rx, effect_rx).expect("reactor init");
 
         prober_tx
             .send(ProbeResponse {
@@ -806,37 +761,12 @@ mod tests {
         assert_eq!(reactor.watcher_mut().reads, [(true, true)]);
     }
 
-    /// A note the config's watch holds before the reactor registers its descriptor is read by the
-    /// first poll, which waits for nothing, and read once: a descriptor registered ready is queued
-    /// ready (`lib/linux` `fs/eventpoll.c` `ep_insert`, `lib/freebsd` `sys/kern/kern_event.c`
-    /// `kqueue_register`, `lib/xnu` `bsd/kern/kern_event.c` `kevent_register`).
-    #[test]
-    fn the_first_poll_reads_a_note_the_config_watch_held_before_its_registration() {
-        let temp_dir = tempfile::TempDir::new().expect("tempdir");
-        let config = temp_dir.path().join("specter.toml");
-        std::fs::write(&config, "").expect("write the config");
-        let config_watcher =
-            specter_sensor::default_config_watcher(&config).expect("the config's watch");
-        std::fs::write(&config, "[log]\n").expect("edit the config");
-        let signals = register_signal_handlers().expect("signal pipe init");
-        let (_prober_tx, prober_rx) = unbounded();
-        let (_effect_tx, effect_rx) = unbounded();
-        let mut reactor =
-            Reactor::new(MockFsWatcher::new(), Some(config_watcher), signals, prober_rx, effect_rx)
-                .expect("reactor init");
-
-        let first = reactor.poll_and_drain(Some(Duration::ZERO)).expect("the first poll");
-        assert!(first.config_event_pulse, "the first poll reads the edit");
-        let second = reactor.poll_and_drain(Some(Duration::ZERO)).expect("the second poll");
-        assert!(!second.config_event_pulse, "the edit is read once");
-    }
-
     /// A reactor over a [`PacedMockFsWatcher`], its descriptor on its edge.
     fn paced() -> Reactor<PacedMockFsWatcher> {
         let signals = register_signal_handlers().expect("signal pipe init");
         let (_prober_tx, prober_rx) = unbounded();
         let (_effect_tx, effect_rx) = unbounded();
-        Reactor::new(PacedMockFsWatcher::default(), None, signals, prober_rx, effect_rx)
+        Reactor::new(PacedMockFsWatcher::default(), signals, prober_rx, effect_rx)
             .expect("reactor init")
     }
 
