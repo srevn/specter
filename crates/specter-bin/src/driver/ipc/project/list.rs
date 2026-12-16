@@ -1,5 +1,5 @@
-//! `specter list` projection — union three populations (engine-attached, runtime-disabled,
-//! TOML-disabled) into one alphabetically-sorted row set.
+//! `specter list` projection — union three populations (the operator's watches the engine holds,
+//! runtime-disabled, TOML-disabled) into one alphabetically-sorted row set.
 //!
 //! [`BTreeMap`]-keyed by name: the first population to name a row keeps it, and the rows come out
 //! in the names' order. The map allocates once a request, at an operator's pace, and drops on send.
@@ -13,18 +13,18 @@ use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKind};
 use crate::loader::Loader;
 
-use super::{project_last_run, project_wall};
+use super::{project_last_run, project_wall, watches};
 
-/// Project the three populations into a [`ListResponse`], read in turn: the engine's watches —
-/// declared, dynamic and minted — then the names `disable` holds off, then the blocks the file holds
-/// off. A name held off by both is the override's row: `enable` clears that one, and the file's is
-/// said once it has.
+/// Project the three populations into a [`ListResponse`], read in turn: the operator's watches the
+/// engine holds ([`watches`]) — declared, dynamic and minted — then the names `disable` holds off,
+/// then the blocks the file holds off. A name held off by both is the override's row: `enable` clears
+/// that one, and the file's is said once it has.
 ///
 /// A key borrows its name from its source, each of which outlives the map; a row owns its own.
 pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader) -> ListResponse {
     let mut rows: BTreeMap<&str, ListRow> = BTreeMap::new();
 
-    for watch in engine.watches() {
+    for watch in watches(engine) {
         rows.insert(watch.name(), attached_row(watch, driver_state));
     }
 

@@ -242,8 +242,8 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///    filter and drops the accumulated `missed` window. The handler refuses with
     ///    [`WireErrorCode::AlreadySubscribed`] so the operator sees a deterministic failure rather
     ///    than an invisible state mutation.
-    /// 2. **Unknown-name gate.** A `Some(name)` that does not resolve through the engine's
-    ///    `find_by_name` index returns [`WireErrorCode::UnknownSub`]. The conn stays in `Requests`
+    /// 2. **Unknown-name gate.** A `Some(name)` that names none of the operator's watches
+    ///    ([`project::watch`]) returns [`WireErrorCode::UnknownSub`]. The conn stays in `Requests`
     ///    (no role flip), so a retry with a valid name still goes through the unfiltered path.
     /// 3. **Ack-then-flip.** With `conn.role` still in `Requests`, any concurrent
     ///    `dispatch_to_subscribers` call skips this conn — no diagnostic can interleave between the
@@ -267,7 +267,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             return;
         }
         // Gate 2: refuse Some(name) that doesn't resolve. None (unfiltered tail) always resolves.
-        let resolved = name.and_then(|n| self.engine.watch(n)).map(Watch::id);
+        let resolved = name.and_then(|n| project::watch(&self.engine, n)).map(Watch::id);
         if let Some(requested) = name
             && resolved.is_none()
         {
@@ -317,10 +317,10 @@ impl<W: FsWatcher> EngineDriver<W> {
 
     /// The watch a mutating verb addresses by `name`, by its number — a declared watch or a dynamic
     /// one — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownSub`] for a
-    /// name no watch holds, [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for one of
-    /// its matches.
+    /// name none of the operator's watches holds ([`project::watch`]),
+    /// [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for one of its matches.
     fn admit_watch(&mut self, token: Token, name: &str) -> Option<SubId> {
-        let (code, error) = match self.engine.watch(name) {
+        let (code, error) = match project::watch(&self.engine, name) {
             None => (WireErrorCode::UnknownSub, format!("no watch named {name}")),
             Some(watch) => {
                 let Some(template) = watch.template() else {

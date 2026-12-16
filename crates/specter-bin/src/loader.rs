@@ -10,6 +10,11 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
+/// The name kept for the daemon's own watch on its config file. No operator's watch can take it:
+/// the config's validator refuses `@` in a `[[watch]]`'s name, and a match is `<name>@<path>` under
+/// a name that is never empty.
+pub(crate) const CONFIG_WATCH: &str = "@config";
+
 #[derive(Debug)]
 pub(crate) struct Loader {
     /// The config file's path as the operator gave it: every read follows it as written.

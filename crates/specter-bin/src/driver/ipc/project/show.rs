@@ -1,7 +1,7 @@
-//! `specter show <name>` projection — the block of a watch the engine holds, with what its state
-//! waits for, or why the name holds none: runtime-disabled, TOML-disabled, or Unknown.
+//! `specter show <name>` projection — the block of an operator's watch the engine holds, with what
+//! its state waits for, or why the name holds none: runtime-disabled, TOML-disabled, or Unknown.
 //!
-//! An `Active` answer names any watch the engine holds by the name `list` gives it, a match of a
+//! An `Active` answer names any of the operator's watches by the name `list` gives it, a match of a
 //! dynamic watch among them; `disable` and `absorb` take a watch's own name alone
 //! ([`crate::driver::ipc`]).
 
@@ -16,16 +16,15 @@ use crate::ipc::protocol::{
 };
 use crate::loader::Loader;
 
-use super::{program, project_last_run, project_wall};
+use super::{program, project_last_run, project_wall, watch};
 
-/// Resolve `name` into the matching [`ShowResponse`] arm: the watch the engine holds by it
-/// ([`Engine::watch`]: a declared watch, a dynamic one, or a match one minted), or why it holds none
-/// — held off by `disable`, then by the file, so a name both hold off answers the override's — or
-/// `Unknown`.
+/// Resolve `name` into the matching [`ShowResponse`] arm: the operator's watch by it ([`watch`]: a
+/// declared watch, a dynamic one, or a match one minted), or why it holds none — held off by
+/// `disable`, then by the file, so a name both hold off answers the override's — or `Unknown`.
 pub(crate) fn show(
     engine: &Engine, driver_state: &DriverState, loader: &Loader, name: &str, now: Instant,
 ) -> ShowResponse {
-    if let Some(watch) = engine.watch(name) {
+    if let Some(watch) = watch(engine, name) {
         return ShowResponse::Active(Box::new(details(watch, driver_state, now)));
     }
 

@@ -235,7 +235,7 @@ pub(crate) struct StatusResponse {
     /// `None`. Mirrors the source-side `Option<crate::driver::state::LastReload>`.
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_reload: Option<WireLastReload>,
-    /// Every watch the engine holds, each match of a dynamic watch among them.
+    /// The operator's watches the engine holds, each match of a dynamic watch among them.
     pub(crate) sub_total: usize,
     /// The watches the config declares with `enabled = false`.
     pub(crate) sub_disabled_toml: usize,

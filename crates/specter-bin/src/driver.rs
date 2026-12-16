@@ -319,10 +319,12 @@ mod tests {
     use super::{EngineDriver, Hub, Reactor, Stop};
     use crate::actuator::ActuatorIO;
     use crate::app::CliLogOverrides;
-    use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
+    use crate::ipc::protocol::{
+        ReloadTrigger, ResponsePayload, ShowResponse, WireErrorCode, WireRequest,
+    };
     use crate::ipc::wire::{WireLine, WireTime};
-    use crate::loader::Loader;
-    use crate::testkit::{MockLog, dummy_metadata, idle, minted};
+    use crate::loader::{CONFIG_WATCH, Loader};
+    use crate::testkit::{MockLog, attached, config_from_watches, dummy_metadata, idle, minted};
     use compact_str::CompactString;
     use nix::sys::resource::{Resource, getrlimit, rlim_t, setrlimit};
     use specter_actuator::RunWiring;
@@ -2849,6 +2851,52 @@ actions = [{ exec = ["true"] }]
             build.absorb_windows(Instant::now()).next().is_none(),
             "absorb refused without arming a window",
         );
+    }
+
+    /// The verbs read the operator's watches, and the daemon's own is none of them: `list` holds no
+    /// row of it and `status` counts it in no `subs`, and `show`, `disable`, `absorb` and `wait`
+    /// answer its name as one no `[[watch]]` declares, though the engine holds it.
+    #[test]
+    fn ipc_verbs_answer_the_daemons_own_watch_as_unknown() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = config_from_watches(&[("w", "/w", true)]);
+        let mut harness = attached(&config);
+        harness.attach(anchor_request(CONFIG_WATCH, "/etc/specter.toml"));
+        let mut rig = rig_for(config, temp_dir.path().join("specter.toml"));
+        rig.driver.engine = harness.into_engine();
+        assert!(rig.driver.engine.watch(CONFIG_WATCH).is_some(), "the engine holds it");
+        let mut client = ipc_connect(&rig);
+
+        match ipc_round_trip(&mut rig, &mut client, &WireRequest::List) {
+            ResponsePayload::List(list) => {
+                let names: Vec<&str> = list.rows.iter().map(|row| row.name.as_str()).collect();
+                assert_eq!(names, ["w"]);
+            }
+            other => panic!("expected List, got {other:?}"),
+        }
+        match ipc_round_trip(&mut rig, &mut client, &WireRequest::Status) {
+            ResponsePayload::Status(status) => assert_eq!(status.sub_total, 1),
+            other => panic!("expected Status, got {other:?}"),
+        }
+        let name = CompactString::const_new(CONFIG_WATCH);
+        match ipc_round_trip(&mut rig, &mut client, &WireRequest::Show { name: name.clone() }) {
+            ResponsePayload::Show(ShowResponse::Unknown { name }) => assert_eq!(name, CONFIG_WATCH),
+            other => panic!("expected Show(Unknown), got {other:?}"),
+        }
+        // A subscribe acked would turn the connection to a stream: it is asked last.
+        for request in [
+            WireRequest::Disable { name: name.clone() },
+            WireRequest::Absorb { name: name.clone(), duration_ms: None },
+            WireRequest::Subscribe { name: Some(name) },
+        ] {
+            match ipc_round_trip(&mut rig, &mut client, &request) {
+                ResponsePayload::Err { code, error } => assert_eq!(
+                    (code, error.as_str()),
+                    (WireErrorCode::UnknownSub, "no watch named @config")
+                ),
+                other => panic!("expected Err(UnknownSub) for {request:?}, got {other:?}"),
+            }
+        }
     }
 
     // ============================================================

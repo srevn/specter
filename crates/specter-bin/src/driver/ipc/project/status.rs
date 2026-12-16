@@ -1,6 +1,7 @@
 //! `specter status` projection — the daemon's uptime and reloads, how many watches, Profiles and
 //! kernel watches it holds, and the paths it is bound to.
 
+use super::watches;
 use crate::driver::DriverState;
 use crate::ipc::protocol::{StatusResponse, WireLastReload};
 use crate::ipc::wire::WireTime;
@@ -21,12 +22,11 @@ pub(crate) fn status(
         start_wall: WireTime::from(driver_state.start_wall),
         reload_count: driver_state.reload_count,
         last_reload: driver_state.last_reload.map(WireLastReload::from),
-        sub_total: engine.watches().count(),
+        sub_total: watches(engine).count(),
         sub_disabled_toml: loader.current_config().disabled().len(),
         sub_disabled_runtime: loader.disabled_runtime().len(),
         profile_active: engine.active_profile_count(),
-        discovery_active: engine
-            .watches()
+        discovery_active: watches(engine)
             .filter(|watch| matches!(watch.reaction(), WatchReaction::Mint { .. }))
             .count(),
         kernel_watch_held: kernel_watches.held,
