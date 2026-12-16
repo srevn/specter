@@ -221,12 +221,12 @@ mod tests {
         ExecAction::new([ArgTemplate::new([ArgPart::literal(literal)])], Duration::MAX)
     }
 
-    /// Build a `Continue(index)` for assertion ergonomics. The `BranchIndex::new` constructor is
-    /// sealed to `program::*`, so test assertions reach for the [`ProgramOp`]'s actual edge enum.
     fn ops(program: &Arc<ActionProgram>) -> &[ProgramOp] {
         program.ops()
     }
 
+    /// Asserts `target` continues to op `expected`, matching the edge it is: no test can build a
+    /// `Continue` to compare against, `BranchIndex::new` being sealed to `program::*`.
     fn assert_continue(target: BranchTarget, expected: u32) {
         match target {
             BranchTarget::Continue(index) => assert_eq!(
