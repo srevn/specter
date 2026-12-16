@@ -72,7 +72,7 @@ subs                12 attached · 2 disabled (toml) · 1 disabled (runtime)
 profiles            3 active
 discovery           1 template
 kernel              205 watches of a share of 16349
-config              /etc/specter.toml
+config              /etc/specter.toml (watched)
 socket              /run/user/1000/specter.sock
 ```
 
@@ -87,6 +87,13 @@ On macOS and FreeBSD each holds a file descriptor, and the share is what
 the open-file limit leaves them: past it a watch is refused, and `show`'s
 `unwatched` says which watch went without. On Linux the line says the
 count alone: the kernel's `max_user_watches` is the limit there.
+
+`config` is the file the daemon loaded, and whether a change of it
+reloads: `(watched)`; `(waiting for <name> under <directory>)` while the
+file, or a directory on its way, is not there;
+`(parked: resumes at a change in <directory>)` where the daemon may not
+read its way to it; `(not watched: …)` under `--no-config-watch`, or where
+its path cannot be watched. SIGHUP and `specter reload` reload in each.
 
 `-o json` emits the lossless wire shape. `--wide` is accepted and changes
 nothing: `status` has no wider view.

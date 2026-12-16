@@ -13,7 +13,7 @@
 
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectScope, Holder, LossyPath, Sample, ScopeAccount,
-    UnwatchableKind, UnwatchedAccount, WatchState, WindowTrigger,
+    UnwatchedAccount, WatchState, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
@@ -23,7 +23,7 @@ use specter_core::{Failures, Termination};
 
 use crate::ipc::protocol::{ShowResponse, SubDetails, WireAbsorbWindow, WireLastRun, WireReaction};
 use crate::ipc::render::style::{self, Rule, Styler};
-use crate::ipc::render::{LABEL_WIDTH, counted, label_cell};
+use crate::ipc::render::{LABEL_WIDTH, counted, label_cell, unwatchable_kind};
 
 /// Render the response as one operator-readable block into the caller's buffer. `styler` gates ANSI
 /// styling on the resolved stdout stream.
@@ -375,14 +375,6 @@ fn holders(held_by: &Sample<Holder>) -> impl Display + '_ {
             unnamed => write!(formatter, " and {unnamed} more"),
         }
     })
-}
-
-/// What holds a pending watch's name that no watch is put on.
-const fn unwatchable_kind(kind: UnwatchableKind) -> &'static str {
-    match kind {
-        UnwatchableKind::Symlink => "a symlink",
-        UnwatchableKind::Special => "a special file",
-    }
 }
 
 /// `millis`, a duration a `[[watch]]` set, in the grammar it is set in, exactly.

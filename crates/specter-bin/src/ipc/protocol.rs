@@ -29,7 +29,7 @@ use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
     AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, ProfileId, StateLabel, SubId,
-    UnwatchedAccount, WatchState,
+    UnwatchableKind, UnwatchedAccount, WatchState,
 };
 
 use super::framing::InfallibleSerialize;
@@ -218,8 +218,8 @@ pub(crate) enum DisabledSource {
 
 specter_core::words!(DisabledSource { Runtime: "runtime", Toml: "toml" });
 
-/// Daemon-wide status snapshot. Surfaced by `specter status` — uptime, reload bookkeeping, Sub /
-/// Profile / discovery counts, and the canonical paths the daemon is currently bound to.
+/// `specter status` response — the daemon's uptime and reloads, what it holds, and the config file
+/// and socket it runs on.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct StatusResponse {
     /// Seconds since the daemon started, at the instant the request is answered.
@@ -251,6 +251,8 @@ pub(crate) struct StatusResponse {
     pub(crate) kernel_watch_share: Option<usize>,
     /// Currently-loaded config's source path.
     pub(crate) config_path: LossyPath,
+    /// Whether a change of that file reloads it.
+    pub(crate) config_watch: WireConfigWatch,
     /// UNIX-socket path the IPC server is bound to.
     pub(crate) socket_path: LossyPath,
 }
@@ -289,6 +291,23 @@ pub(crate) enum ReloadTrigger {
 }
 
 specter_core::words!(ReloadTrigger { Sighup: "sighup", Auto: "auto", Ipc: "ipc" });
+
+/// How the daemon's own watch on its config file stands, or why it holds none: whether a change of
+/// the file reloads it, as `status`'s `config` line says it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum WireConfigWatch {
+    /// It stands, at rest or in a burst, its first read among them.
+    Watched,
+    /// Its path is not there yet, as [`WatchState::Pending`] says it.
+    Pending { awaits: CompactString, under: LossyPath, unwatchable: Option<UnwatchableKind> },
+    /// A refusal stopped it, as [`WatchState::Parked`] says it.
+    Parked { resumes_at: Option<LossyPath> },
+    /// `--no-config-watch`.
+    Off,
+    /// The file's path has no resolution a watch can stand at, and why.
+    Unresolved { why: String },
+}
 
 /// `specter list` response — every attached Sub, each match of a dynamic watch under its
 /// `<template_name>@<matched_path>` among them, and every runtime- and TOML-disabled watch: one row
@@ -543,8 +562,9 @@ pub(crate) struct WireMintedAbsorbing {
 mod tests {
     use super::{
         DisabledSource, ListResponse, ListRow, ReloadTrigger, ResponsePayload, ShowResponse,
-        StatusResponse, SubDetails, WireAbsorbWindow, WireErrorCode, WireLastReload, WireLastRun,
-        WireMintedAbsorbing, WireReaction, WireReactionKind, WireRequest,
+        StatusResponse, SubDetails, WireAbsorbWindow, WireConfigWatch, WireErrorCode,
+        WireLastReload, WireLastRun, WireMintedAbsorbing, WireReaction, WireReactionKind,
+        WireRequest,
     };
     use crate::ipc::framing::{encode_line, parse_strict};
     use crate::ipc::wire::WireTime;
@@ -777,10 +797,12 @@ mod tests {
     /// A row holds a shape no other row holds: a key, a tag's word, an item of a list, or a `null`
     /// where a value can stand; a word a field holds is its enum's row in the words' table
     /// (`wire::tests::a_variant_crosses_the_wire_as_its_word`). An answer's rows sit together, in
-    /// the order its type declares its variants in. A block's rows are one watch's, which runs a
-    /// program and never fired, but for what each row sets, in the order the block declares its
-    /// fields: each state; what holds no kernel watch; a match; a run; a dynamic watch. Every path
-    /// ends in a byte that is not UTF-8, which the answer says as U+FFFD.
+    /// the order its type declares its variants in. A `status` row is a daemon's that never reloaded
+    /// and watches its config file, but for what the row sets: a reload; each other state of that
+    /// watch. A block's rows are one watch's, which runs a program and never fired, but for what
+    /// each row sets, in the order the block declares its fields: each state; what holds no kernel
+    /// watch; a match; a run; a dynamic watch. Every path ends in a byte that is not UTF-8, which
+    /// the answer says as U+FFFD.
     fn answers() -> Vec<(ResponsePayload, Value)> {
         let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
         let paths = |count, first: &[&[u8]]| Sample {
@@ -817,7 +839,7 @@ mod tests {
             |opened_by, opened_path| Some(WindowAccount { quiet_ms: 37, opened_by, opened_path });
         let burst =
             |opened, unread| BurstAccount { opened, window_ms: 200, deadline_in_ms: 9_000, unread };
-        let status = |reload_count, last_reload, kernel_watch_share| {
+        let status = |reload_count, last_reload, kernel_watch_share, config_watch| {
             ResponsePayload::Status(StatusResponse {
                 uptime_secs: 90_061,
                 start_wall: at(0),
@@ -831,6 +853,7 @@ mod tests {
                 kernel_watch_held: 1_024,
                 kernel_watch_share,
                 config_path: path(b"/etc/specter.toml\xff"),
+                config_watch,
                 socket_path: path(b"/run/specter.sock\xff"),
             })
         };
@@ -851,32 +874,82 @@ mod tests {
         };
         vec![
             (ResponsePayload::Ok, json!({"kind": "ok"})),
-            (
-                status(0, None, None),
-                json!({
-                    "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
-                    "reload_count": 0, "sub_total": 12, "sub_disabled_toml": 1,
-                    "sub_disabled_runtime": 2, "profile_active": 4, "discovery_active": 5,
-                    "kernel_watch_held": 1_024, "kernel_watch_share": null,
-                    "config_path": "/etc/specter.toml\u{fffd}",
-                    "socket_path": "/run/specter.sock\u{fffd}",
-                }),
-            ),
+            (status(0, None, None, WireConfigWatch::Watched), status_answer(json!({}))),
             (
                 status(
                     3,
                     Some(WireLastReload { at: at(120), via: ReloadTrigger::Sighup }),
                     Some(8_192),
+                    WireConfigWatch::Watched,
                 ),
-                json!({
-                    "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
+                status_answer(json!({
                     "reload_count": 3, "last_reload_at": "1970-01-01T00:02:00Z",
-                    "last_reload_via": "sighup", "sub_total": 12, "sub_disabled_toml": 1,
-                    "sub_disabled_runtime": 2, "profile_active": 4, "discovery_active": 5,
-                    "kernel_watch_held": 1_024, "kernel_watch_share": 8_192,
-                    "config_path": "/etc/specter.toml\u{fffd}",
-                    "socket_path": "/run/specter.sock\u{fffd}",
-                }),
+                    "last_reload_via": "sighup", "kernel_watch_share": 8_192,
+                })),
+            ),
+            (
+                status(
+                    0,
+                    None,
+                    None,
+                    WireConfigWatch::Pending {
+                        awaits: "specter.toml".into(),
+                        under: path(b"/etc\xff"),
+                        unwatchable: None,
+                    },
+                ),
+                status_answer(json!({"config_watch": {
+                    "state": "pending", "awaits": "specter.toml", "under": "/etc\u{fffd}",
+                    "unwatchable": null,
+                }})),
+            ),
+            (
+                status(
+                    0,
+                    None,
+                    None,
+                    WireConfigWatch::Pending {
+                        awaits: "specter.toml".into(),
+                        under: path(b"/etc\xff"),
+                        unwatchable: Some(UnwatchableKind::Symlink),
+                    },
+                ),
+                status_answer(json!({"config_watch": {
+                    "state": "pending", "awaits": "specter.toml", "under": "/etc\u{fffd}",
+                    "unwatchable": "symlink",
+                }})),
+            ),
+            (
+                status(0, None, None, WireConfigWatch::Parked { resumes_at: None }),
+                status_answer(json!({"config_watch": {"state": "parked", "resumes_at": null}})),
+            ),
+            (
+                status(
+                    0,
+                    None,
+                    None,
+                    WireConfigWatch::Parked { resumes_at: Some(path(b"/etc\xff")) },
+                ),
+                status_answer(json!({
+                    "config_watch": {"state": "parked", "resumes_at": "/etc\u{fffd}"},
+                })),
+            ),
+            (
+                status(0, None, None, WireConfigWatch::Off),
+                status_answer(json!({"config_watch": {"state": "off"}})),
+            ),
+            (
+                status(
+                    0,
+                    None,
+                    None,
+                    WireConfigWatch::Unresolved {
+                        why: "resolves to /srv/\u{fffd}, which is not UTF-8".to_string(),
+                    },
+                ),
+                status_answer(json!({"config_watch": {
+                    "state": "unresolved", "why": "resolves to /srv/\u{fffd}, which is not UTF-8",
+                }})),
             ),
             (
                 ResponsePayload::List(ListResponse {
@@ -1202,6 +1275,23 @@ mod tests {
                 json!({"kind": "err", "code": "unknown_sub", "error": "no watch named foo"}),
             ),
         ]
+    }
+
+    /// `status`'s answer of a daemon that never reloaded, keeps no share of kernel watches and
+    /// watches its config file, with `keys` set over it.
+    fn status_answer(keys: Value) -> Value {
+        let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
+        let mut answer = json!({
+            "kind": "status", "uptime_secs": 90_061, "start_wall": "1970-01-01T00:00:00Z",
+            "reload_count": 0, "sub_total": 12, "sub_disabled_toml": 1, "sub_disabled_runtime": 2,
+            "profile_active": 4, "discovery_active": 5, "kernel_watch_held": 1_024,
+            "kernel_watch_share": null, "config_path": "/etc/specter.toml\u{fffd}",
+            "config_watch": {"state": "watched"}, "socket_path": "/run/specter.sock\u{fffd}",
+        });
+        for (key, value) in keys {
+            answer[key] = value;
+        }
+        answer
     }
 
     /// `show`'s block of the watch `foo`, which runs a program and never fired, with `keys`, its

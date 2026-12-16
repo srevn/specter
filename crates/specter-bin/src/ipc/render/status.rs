@@ -12,16 +12,16 @@
 //! profiles            4 active
 //! discovery           1 template
 //! kernel              205 watches of a share of 16349
-//! config              /etc/specter.toml
+//! config              /etc/specter.toml (watched)
 //! socket              /run/user/1000/specter.sock
 //! ```
 //!
 //! The title and labels paint [`style::LABEL`], the rule and the `·` separators [`style::DELIMITER`];
 //! values stay unstyled.
 
-use crate::ipc::protocol::{StatusResponse, WireLastReload};
+use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastReload};
 use crate::ipc::render::style::{self, Rule, Styler};
-use crate::ipc::render::{counted, label_cell};
+use crate::ipc::render::{counted, label_cell, unwatchable_kind};
 use std::fmt::Write as _;
 
 /// Render the status response as one operator-readable block.
@@ -69,7 +69,28 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler
         let _ = write!(out, " of a share of {share}");
     }
     out.push('\n');
-    let _ = writeln!(out, "{}{}", label_cell(styler, "config"), response.config_path);
+    // A watch that waits or is parked is said in `show`'s words, on one line.
+    let _ = write!(out, "{}{} (", label_cell(styler, "config"), response.config_path);
+    match &response.config_watch {
+        WireConfigWatch::Watched => out.push_str("watched"),
+        WireConfigWatch::Pending { awaits, under, unwatchable } => {
+            let _ = write!(out, "waiting for {awaits} under {under}");
+            if let Some(kind) = unwatchable {
+                let _ = write!(out, ": {} holds the name", unwatchable_kind(*kind));
+            }
+        }
+        WireConfigWatch::Parked { resumes_at } => {
+            out.push_str("parked");
+            if let Some(parent) = resumes_at {
+                let _ = write!(out, ": resumes at a change in {parent}");
+            }
+        }
+        WireConfigWatch::Off => out.push_str("not watched: --no-config-watch"),
+        WireConfigWatch::Unresolved { why } => {
+            let _ = write!(out, "not watched: {why}");
+        }
+    }
+    out.push_str(")\n");
     let _ = writeln!(out, "{}{}", label_cell(styler, "socket"), response.socket_path);
 }
 
@@ -100,10 +121,10 @@ fn format_reloads(count: u64, last: Option<&WireLastReload>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{format_reloads, format_uptime, render};
-    use crate::ipc::protocol::{ReloadTrigger, StatusResponse, WireLastReload};
+    use crate::ipc::protocol::{ReloadTrigger, StatusResponse, WireConfigWatch, WireLastReload};
     use crate::ipc::render::style::Styler;
     use crate::ipc::wire::WireTime;
-    use specter_core::LossyPath;
+    use specter_core::{LossyPath, UnwatchableKind};
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -121,6 +142,7 @@ mod tests {
             kernel_watch_held: 0,
             kernel_watch_share: None,
             config_path: LossyPath::from(Path::new("/etc/specter.toml")),
+            config_watch: WireConfigWatch::Watched,
             socket_path: LossyPath::from(Path::new("/tmp/specter-test.sock")),
         }
     }
@@ -168,6 +190,49 @@ mod tests {
             Some("kernel              205 watches of a share of 16349"),
         );
         assert_eq!(line(1, None).as_deref(), Some("kernel              1 watch"));
+    }
+
+    /// The `config` line says the file and whether a change of it reloads: its own watch's state,
+    /// in `show`'s words where it waits or is parked, or why there is none.
+    #[test]
+    fn render_says_whether_a_change_of_the_config_file_reloads() {
+        let line = |config_watch| {
+            let response = StatusResponse { config_watch, ..fresh_status() };
+            let mut out = String::new();
+            render(&mut out, &response, Styler::Plain);
+            out.lines().find(|l| l.starts_with("config")).map(str::to_owned)
+        };
+        let etc = || LossyPath::from(Path::new("/etc"));
+        let pending = |unwatchable| WireConfigWatch::Pending {
+            awaits: "specter.toml".into(),
+            under: etc(),
+            unwatchable,
+        };
+        for (config_watch, said) in [
+            (WireConfigWatch::Watched, "watched"),
+            (pending(None), "waiting for specter.toml under /etc"),
+            (
+                pending(Some(UnwatchableKind::Symlink)),
+                "waiting for specter.toml under /etc: a symlink holds the name",
+            ),
+            (WireConfigWatch::Parked { resumes_at: None }, "parked"),
+            (
+                WireConfigWatch::Parked { resumes_at: Some(etc()) },
+                "parked: resumes at a change in /etc",
+            ),
+            (WireConfigWatch::Off, "not watched: --no-config-watch"),
+            (
+                WireConfigWatch::Unresolved {
+                    why: "resolves to /srv/\u{fffd}, which is not UTF-8".to_owned(),
+                },
+                "not watched: resolves to /srv/\u{fffd}, which is not UTF-8",
+            ),
+        ] {
+            assert_eq!(
+                line(config_watch),
+                Some(format!("config              /etc/specter.toml ({said})"))
+            );
+        }
     }
 
     /// Uptime under 24h drops the days segment; ≥1 day shows it. The format is operator-friendly

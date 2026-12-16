@@ -53,8 +53,9 @@ pub(crate) enum ConfigWatch {
     Off,
     /// One of the set's own, at the path the file last resolved to.
     Wanted(Arc<SubAttachRequest>),
-    /// The file's path has no resolution a watch can stand at; the next take resolves it again.
-    Unresolved,
+    /// The file's path has no resolution a watch can stand at, and why, in words; the next take
+    /// resolves it again.
+    Unresolved(String),
 }
 
 impl Loader {
@@ -90,6 +91,11 @@ impl Loader {
         &self.current_log
     }
 
+    /// The config file's own watch.
+    pub(crate) const fn config_watch(&self) -> &ConfigWatch {
+        &self.config_watch
+    }
+
     /// The names `specter disable` holds off.
     pub(crate) const fn disabled_runtime(&self) -> &BTreeSet<CompactString> {
         &self.disabled_runtime
@@ -101,7 +107,7 @@ impl Loader {
     pub(crate) fn wanted(&self) -> WatchSet {
         let config_watch = match &self.config_watch {
             ConfigWatch::Wanted(request) => Some(request),
-            ConfigWatch::Off | ConfigWatch::Unresolved => None,
+            ConfigWatch::Off | ConfigWatch::Unresolved(_) => None,
         };
         self.current_config
             .watches()
@@ -124,7 +130,7 @@ impl Loader {
         self.current_log = log;
         match self.config_watch {
             ConfigWatch::Off => {}
-            ConfigWatch::Wanted(_) | ConfigWatch::Unresolved => {
+            ConfigWatch::Wanted(_) | ConfigWatch::Unresolved(_) => {
                 self.config_watch = ConfigWatch::resolve(&self.path);
             }
         }
@@ -181,7 +187,7 @@ impl ConfigWatch {
                     %why,
                     "config file not watched; reload it with SIGHUP or specter reload",
                 );
-                Self::Unresolved
+                Self::Unresolved(why)
             }
         }
     }
@@ -285,6 +291,38 @@ mod tests {
         loader.take(config, LogConfig::default());
 
         assert_eq!(watched(&loader), canonicalize_lenient(&two).unwrap(), "at the take's");
+    }
+
+    /// A path no watch can stand at is said why and wanted nowhere, and a take resolves it again:
+    /// here a file where the path needs a directory, a directory by the take.
+    #[test]
+    fn an_unresolved_path_is_said_why_and_a_take_resolves_it_again() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path().join("etc");
+        fs::write(&dir, "").unwrap();
+        let config_path = dir.join("specter.toml");
+        let refusal = fs::canonicalize(&config_path).unwrap_err();
+        let config = config_from_watches(&[]);
+        let mut loader = Loader::new(
+            config_path.clone(),
+            config.clone(),
+            LogConfig::default(),
+            ConfigWatch::resolve(&config_path),
+        );
+
+        let ConfigWatch::Unresolved(why) = loader.config_watch() else {
+            panic!("a file stands where the path needs a directory: {:?}", loader.config_watch());
+        };
+        assert_eq!(*why, format!("inaccessible at {}: {refusal}", config_path.display()));
+        assert!(loader.wanted().get(CONFIG_WATCH).is_none(), "no watch is wanted");
+
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        loader.take(config, LogConfig::default());
+
+        let wanted = loader.wanted();
+        let file = wanted.get(CONFIG_WATCH).expect("the take resolves the path");
+        assert_eq!(*file.target.path(), canonicalize_lenient(&config_path).unwrap());
     }
 
     #[test]

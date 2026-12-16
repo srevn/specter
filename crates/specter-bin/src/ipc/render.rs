@@ -22,6 +22,8 @@
 
 use std::fmt::{self, Display};
 
+use specter_core::UnwatchableKind;
+
 use self::style::{PadRight, Styler};
 
 pub(crate) mod diagnostic;
@@ -47,4 +49,12 @@ pub(crate) fn label_cell(styler: Styler, label: &str) -> impl Display + '_ {
 #[must_use]
 pub(crate) fn counted(count: usize, one: &'static str, many: &'static str) -> impl Display {
     fmt::from_fn(move |f| write!(f, "{count} {}", if count == 1 { one } else { many }))
+}
+
+/// What holds a pending watch's name that no watch is put on, as a screen says it.
+const fn unwatchable_kind(kind: UnwatchableKind) -> &'static str {
+    match kind {
+        UnwatchableKind::Symlink => "a symlink",
+        UnwatchableKind::Special => "a special file",
+    }
 }

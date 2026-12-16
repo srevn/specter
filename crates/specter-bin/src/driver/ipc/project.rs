@@ -31,8 +31,8 @@ use crate::ipc::wire::WireTime;
 use crate::loader::CONFIG_WATCH;
 
 /// The operator's watch `name` names: any the engine holds, a match of a dynamic watch among them,
-/// but one by the name kept for the daemon's own ([`CONFIG_WATCH`]). Every verb finds a watch through
-/// this or [`watches`].
+/// but one by the name kept for the daemon's own ([`CONFIG_WATCH`]). Every verb finds an operator's
+/// watch through this or [`watches`].
 #[must_use]
 pub(super) fn watch<'e>(engine: &'e Engine, name: &str) -> Option<Watch<'e>> {
     engine.watch(name).filter(|watch| watch.name() != CONFIG_WATCH)

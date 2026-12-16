@@ -1,12 +1,13 @@
 //! `specter status` projection — the daemon's uptime and reloads, how many watches, Profiles and
-//! kernel watches it holds, and the paths it is bound to.
+//! kernel watches it holds, and the config file and socket it runs on, with whether a change of the
+//! file reloads it.
 
 use super::watches;
 use crate::driver::DriverState;
-use crate::ipc::protocol::{StatusResponse, WireLastReload};
+use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastReload};
 use crate::ipc::wire::WireTime;
-use crate::loader::Loader;
-use specter_core::LossyPath;
+use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
+use specter_core::{LossyPath, WatchState};
 use specter_engine::{Engine, WatchReaction};
 use specter_sensor::WatchCount;
 use std::time::Instant;
@@ -32,7 +33,42 @@ pub(crate) fn status(
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
         config_path: LossyPath::from(loader.path()),
+        config_watch: config_watch(engine, loader, now),
         socket_path: LossyPath::from(driver_state.socket_path.as_path()),
+    }
+}
+
+/// How the config file's own watch stands at `now`, or why there is none: the loader says whether
+/// it wants one, and the engine how the one it wants stands, found by the name no verb finds
+/// ([`super::watch`]).
+fn config_watch(engine: &Engine, loader: &Loader, now: Instant) -> WireConfigWatch {
+    match loader.config_watch() {
+        ConfigWatch::Off => WireConfigWatch::Off,
+        ConfigWatch::Unresolved(why) => WireConfigWatch::Unresolved { why: why.clone() },
+        ConfigWatch::Wanted(_) => {
+            // A take steps the set it wants in the same call, and the start steps it before its first
+            // tick: a watch wanted and not held is a breach, loud in a debug build, and said in a
+            // release one as none.
+            let Some(watch) = engine.watch(CONFIG_WATCH) else {
+                debug_assert!(false, "the engine holds the config file's watch the loader wants");
+                return WireConfigWatch::Unresolved {
+                    why: "the daemon holds no watch on the file".to_owned(),
+                };
+            };
+            match watch.state(now) {
+                WatchState::Pending { awaits, under, unwatchable } => {
+                    WireConfigWatch::Pending { awaits, under, unwatchable }
+                }
+                WatchState::Parked { resumes_at } => WireConfigWatch::Parked { resumes_at },
+                // A burst reads as at rest: the line says whether a change reloads.
+                WatchState::Idle { .. }
+                | WatchState::Batching { .. }
+                | WatchState::Verifying { .. }
+                | WatchState::Draining { .. }
+                | WatchState::Awaiting { .. }
+                | WatchState::Rebasing { .. } => WireConfigWatch::Watched,
+            }
+        }
     }
 }
 
@@ -40,14 +76,17 @@ pub(crate) fn status(
 mod tests {
     use super::status;
     use crate::driver::DriverState;
-    use crate::ipc::protocol::ReloadTrigger;
+    use crate::ipc::protocol::{ReloadTrigger, WireConfigWatch};
+    use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state};
-    use specter_config::Config;
-    use specter_core::LossyPath;
-    use specter_engine::Engine;
+    use specter_config::{Config, LogConfig};
+    use specter_core::{ClassSet, FsEvent, LossyPath, ProbeFailure, ProbeOutcome, StateLabel};
+    use specter_engine::testkit::{Harness, anchor_request};
+    use specter_engine::{Engine, Input};
     use specter_sensor::WatchCount;
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// What a watcher that holds no watch and keeps no share says.
@@ -175,6 +214,50 @@ mod tests {
         );
         assert_eq!(response.discovery_active, 2, "one per template");
         assert_eq!(response.sub_total, 3, "templates count in the registry total too");
+    }
+
+    /// The `config` line says why the daemon holds no watch on its config file, or how the one it
+    /// wants stands: waiting for the file, watched from its first read on, or parked by a refusal.
+    #[test]
+    fn status_says_how_the_config_files_own_watch_stands() {
+        let loader = |config_watch| {
+            let config = Config::from_str("").expect("empty config parses");
+            Loader::new("/etc/specter.toml".into(), config, LogConfig::default(), config_watch)
+        };
+        let config_watch = |engine: &Engine, loader: &Loader| {
+            status(engine, &fresh_state(), loader, NONE_HELD, Instant::now()).config_watch
+        };
+        let etc = || LossyPath::from(Path::new("/etc"));
+        assert_eq!(config_watch(&Engine::new(), &loader(ConfigWatch::Off)), WireConfigWatch::Off);
+        let why = "resolves to /srv/\u{fffd}, which is not UTF-8";
+        assert_eq!(
+            config_watch(&Engine::new(), &loader(ConfigWatch::Unresolved(why.to_owned()))),
+            WireConfigWatch::Unresolved { why: why.to_owned() },
+        );
+
+        let request = anchor_request(CONFIG_WATCH, "/etc/specter.toml");
+        let watching = loader(ConfigWatch::Wanted(Arc::new(request)));
+        let mut harness = Harness::new(["/etc/"]);
+        harness.step(Input::Watches(watching.wanted()));
+        assert_eq!(
+            config_watch(harness.engine(), &watching),
+            WireConfigWatch::Pending {
+                awaits: "specter.toml".into(),
+                under: etc(),
+                unwatchable: None
+            },
+        );
+
+        harness.disk_mut().create("/etc/specter.toml");
+        harness.inject("/etc", FsEvent::Changed(ClassSet::STRUCTURE));
+        assert_eq!(harness.watch(CONFIG_WATCH).label(), StateLabel::Verifying, "its first read");
+        assert_eq!(config_watch(harness.engine(), &watching), WireConfigWatch::Watched);
+
+        harness.answer(CONFIG_WATCH, ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+        assert_eq!(
+            config_watch(harness.engine(), &watching),
+            WireConfigWatch::Parked { resumes_at: Some(etc()) },
+        );
     }
 
     #[test]
