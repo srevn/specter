@@ -126,8 +126,7 @@ impl Engine {
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
     /// Profile the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
     /// they are sealed into the template's [`MintSpec`], what it stamps onto each Sub it mints, while
-    /// its own Profile takes the chain's identity ([`ProfileIdentity::discovery`]) and is founded
-    /// at the discovery debounce.
+    /// its own Profile takes the chain's identity ([`ProfileIdentity::discovery`]).
     ///
     /// The request is borrowed, a set keeping it: what the Sub keeps is cloned — its name, its
     /// parameters, and the scan into the identity its Profile is found by, which a join pays too. A

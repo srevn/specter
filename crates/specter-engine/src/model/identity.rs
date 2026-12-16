@@ -15,14 +15,14 @@ use specter_core::{ClassSet, MatchChain, ScanConfig, SubtreeScan};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The settle a discovery Profile is founded at, and a template's debounce.
+/// A template's debounce.
 ///
 /// Never a watch's own `settle`, which debounces its reaction: a `settle = "30s"` must not become
 /// thirty seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass.
 pub(super) const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
 /// A discovery Profile's ceiling: it bounds mint latency under sustained chain churn.
 const DISCOVERY_MAX_SETTLE: Duration = Duration::from_secs(2);
-// The order `Profile::new` asserts of every Profile: no settle above its ceiling.
+// A walk whose settle passed its ceiling would meet its deadline before its window closed.
 const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nanos());
 
 /// The Profile partition key's config half, reified.
