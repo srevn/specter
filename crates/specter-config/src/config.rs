@@ -746,7 +746,7 @@ fn validate_static_path(watch_index: usize, raw_path: &str) -> Result<AttachPath
             ),
         })
         .and_then(|written| {
-            canonicalize_lenient(&written).map_err(|error| match error {
+            canonicalize_lenient(written.as_path()).map_err(|error| match error {
                 PathError::Inaccessible { at, source } => {
                     let detail = if at == written.as_path() {
                         format!("path `{raw_path}` is inaccessible: {source}")
@@ -784,7 +784,7 @@ fn validate_dynamic_pattern(
         .map_err(|error| (IssueKind::InvalidPattern, format!("`{raw_path}`: {error}")))
         .and_then(|pattern| {
             let written = pattern.prefix.as_str();
-            canonicalize_lenient(&pattern.prefix)
+            canonicalize_lenient(pattern.prefix.as_path())
                 .map_err(|error| match error {
                     PathError::Inaccessible { at, source } => {
                         let detail = if at == pattern.prefix.as_path() {
