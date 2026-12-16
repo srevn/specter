@@ -68,13 +68,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-/// What the daemon holds beside its watches, its walks, its spawn and its clients: its stdio, its
-/// log, its poll, its signal pipe, its socket and the config's own watch — fourteen at most — and
-/// two it opens for a moment, which can meet in a reload: the driver thread's, a rebind's new
-/// descriptor before the old one goes or a reload's read of the config, and the log file's writer's,
-/// the next file before the old one goes. A descriptor the daemon comes to hold beside them is
-/// counted here, or the watcher's share takes it.
-const DESCRIPTORS_AT_REST: usize = 16;
+/// What the daemon holds beside its watches, the config file's own among them, its walks, its spawn
+/// and its clients: its stdio, its log, its socket, its signal pipe's two ends, its poll, the waker
+/// and the hub's handle on the poll, and the watcher's queue — eleven at most — and two it opens
+/// for a moment, which can meet in a reload: the driver thread's, a rebind's new descriptor before
+/// the old one goes or a reload's read of the config, and the log file's writer's, the next file
+/// before the old one goes. A descriptor the daemon comes to hold beside them is counted here, or
+/// the watcher's share takes it.
+const DESCRIPTORS_AT_REST: usize = 13;
 
 /// Run the bin against the parsed daemon arguments.
 ///
