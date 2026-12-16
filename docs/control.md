@@ -76,16 +76,17 @@ config              /etc/specter.toml
 socket              /run/user/1000/specter.sock
 ```
 
-`subs … attached` counts every watch the daemon holds: each static watch,
-each dynamic watch, and each of its matches. `profiles … active` counts the
-watched trees at work — settling, reading or running, or waiting for a
-path not there yet — one for the watches that share a tree.
+`subs … attached` counts every watch the config declares that the daemon
+holds: each static watch, each dynamic watch, and each of its matches.
+`profiles … active` counts the watched trees at work — settling, reading
+or running, or waiting for a path not there yet — one for the watches that
+share a tree, the daemon's own on its config file among them.
 `discovery` counts the dynamic watches attached. `kernel` counts the
-kernel watches the daemon holds. On macOS each holds a file descriptor, and
-the share is what the open-file limit leaves them: past it a watch is
-refused, and `show`'s `unwatched` says which watch went without. On Linux
-the line says the count alone: the kernel's `max_user_watches` is the limit
-there.
+kernel watches the daemon holds, the two on its config file among them.
+On macOS and FreeBSD each holds a file descriptor, and the share is what
+the open-file limit leaves them: past it a watch is refused, and `show`'s
+`unwatched` says which watch went without. On Linux the line says the
+count alone: the kernel's `max_user_watches` is the limit there.
 
 `-o json` emits the lossless wire shape. `--wide` is accepted and changes
 nothing: `status` has no wider view.
@@ -255,10 +256,11 @@ specter reload: reload_refused: /etc/specter.toml: 1 validation error(s):
   watch[0].max_settle: max_settle (1s) must be ≥ 4 × settle (500ms) (max-settle-too-small)
 ```
 
-A `SIGHUP` or an edit the daemon refuses is said in its log alone. Like
-the other mutating verbs, `reload` is refused with `shutting_down` once
-the daemon has begun a graceful exit, and a `SIGHUP` or an edit then
-reloads nothing.
+A `SIGHUP` or an edit the daemon refuses is said in its log, and an
+edit's refusal on `tail` too, as a `run_failed` of `@config`
+([Lines](#lines)). Like the other mutating verbs, `reload` is refused
+with `shutting_down` once the daemon has begun a graceful exit, and a
+`SIGHUP` or an edit then reloads nothing.
 
 ### `tail`
 
@@ -405,6 +407,11 @@ tree's number (`profile`), which watches on one path share when their
 scan, `events` and `max_settle` agree. A watch's `sub_attached` pairs its
 name with its own number (`sub`) and its tree's, so a log read after the
 daemon stopped can be placed by it. Numbers hold until the daemon stops.
+
+`@config` is the daemon's own watch on its config file: no `[[watch]]`
+declares it, `list` does not show it and no verb takes its name. Its
+`sub_fired` says the file settled after a change, and a reload follows;
+its `run_failed` says the daemon refused the file, and the log says why.
 
 | Tag | Level | Means |
 |-----|-------|-------|

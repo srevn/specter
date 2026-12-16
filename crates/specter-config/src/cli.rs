@@ -117,15 +117,9 @@ pub struct DaemonArgs {
     /// SIGHUP and `specter reload` still reload.
     ///
     /// Auto-reload applies an edit once the file is saved. Disable it where the file's changes are
-    /// not seen:
-    ///
-    /// - on a network file system (NFS, SMB, CIFS, FUSE), where another host's writes go unseen;
-    ///
-    /// - where the config path is a symlink retargeted after the daemon starts: the file it named
-    ///   at the start is the one watched;
-    ///
-    /// - where the config's directory is replaced after the daemon starts: the old one is the one
-    ///   watched.
+    /// not seen, as on a network file system (NFS, SMB, CIFS, FUSE), where another host's writes go
+    /// unseen. Where the config path is a symlink, retargeting it is no edit of the file: reload
+    /// after it.
     #[arg(long, env = "SPECTER_NO_CONFIG_WATCH")]
     pub no_config_watch: bool,
 }

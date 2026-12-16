@@ -404,13 +404,17 @@ Three triggers, same apply path:
 | IPC `specter reload`      | Operator client over the UNIX socket.                   |
 | Auto file-watch (default) | Edit-and-save; disable with `--no-config-watch`.        |
 
-Auto-reload is on by default; turn it off where the file's own changes
-are not seen — on a network file system, through a symlink retargeted
-after the daemon starts, or in a directory replaced after it starts.
-SIGHUP and `specter reload` always reload, and nothing reloads once the
-daemon has begun to stop. `specter reload` answers what came of it
+Auto-reload is on by default; turn it off (`--no-config-watch`) where
+the file's changes are not seen, as on a network file system. Where the
+path is a symlink, the daemon watches the file the link named when it
+last loaded: after retargeting the link, reload. A config handed on stdin
+is not watched on macOS: reload it with SIGHUP or `specter reload`. A
+change of the file's permissions alone reloads nothing. SIGHUP and
+`specter reload` always reload, and nothing reloads once the daemon has
+begun to stop. `specter reload` answers what came of it
 ([control.md](control.md#reload)); a file the daemon refuses otherwise
-leaves the running config in place and says why in the log.
+leaves the running config in place and says why in the log, and is read
+again at the next change to it, of its permissions too.
 
 A reload leaves each watch the file did not change as it was. An edit of
 `actions`, `settle` or `scope` applies in place, the watch's history
