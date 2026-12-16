@@ -2,10 +2,10 @@
 //! `tail` prints it after its time and level, and sent to operator-IPC subscribers.
 //!
 //! [`EngineDriver::step`] steps the engine lent the owned watcher ([`specter_engine::Engine::step`]),
-//! and [`EngineDriver::forward`] ships what the step hands on: `probe_ops` → `prober.submit` /
-//! `cancel`; `effects` → `actuator_io.effects_tx`; `diagnostics` → [`log`], each at its level, and,
-//! where an IPC subscriber stands, a [`WireLine`] each, which
-//! [`crate::driver::Hub::dispatch_to_subscribers`] sends.
+//! and [`EngineDriver::forward`] ships what the step hands on: `diagnostics` → [`log`], each at its
+//! level, and, where an IPC subscriber stands, a [`WireLine`] each, which
+//! [`crate::driver::Hub::dispatch_to_subscribers`] sends; `probe_ops` → `prober.submit` / `cancel`;
+//! `effects` → `actuator_io.effects_tx`.
 
 use super::EngineDriver;
 use super::ipc::conns::DiagnosticSub;
@@ -24,12 +24,10 @@ impl<W: FsWatcher> EngineDriver<W> {
         self.forward(out);
     }
 
-    /// Push a [`StepOutput`] to its downstream consumers.
+    /// Push a [`StepOutput`] to its downstream consumers: its lines, then its reads, then its runs.
     ///
-    /// **Every Effect reaches `effects_tx`, in the step's order, until a send fails; the step's lines
-    /// are said whatever its sends met.** The channel has no bound
-    /// ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops: it fails
-    /// only once the actuator's run is over.
+    /// **The step's lines are said first**, whatever its sends then meet: a line the prober or the
+    /// actuator says, on its own thread, of a read or a run the step sent follows them.
     ///
     /// **Probe ops dispatch directly.** [`StepOutput::into_parts`] yields an owner-keyed map (at
     /// most one op per owner by construction), the producer-side image of the prober's own `expected`
@@ -37,14 +35,13 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// the shape collapses it before the wire. Probe *correctness* is the engine's — a stale or
     /// superseded response folds to `StaleProbeResponse` at its response gate, never this drain's.
     ///
-    /// **Diagnostic fan-out lives on [`Self::forward_diagnostics`].** The wall-clock + per-subscriber
-    /// byte-identical `at` contract is documented there; the call site below is one line so the
-    /// terminal-drain ordering above is unobstructed by it.
+    /// **Every Effect reaches `effects_tx`, in the step's order, until a send fails.** The channel
+    /// has no bound ([`crate::actuator::ActuatorIO::pair`]), so a send never blocks and never drops:
+    /// it fails only once the actuator's run is over.
     pub(super) fn forward(&mut self, out: StepOutput) {
-        // Terminal-consumer drain: `out` is already resealed (every `StepOutput`-returning entry
-        // point sorts before returning), so a single by-value destructure preserves the sort and
-        // the dispatch order below without one clone per Effect.
         let StepOutputParts { probe_ops, effects, diagnostics } = out.into_parts();
+
+        self.forward_diagnostics(&diagnostics);
 
         for op in probe_ops.into_values() {
             match op {
@@ -61,8 +58,6 @@ impl<W: FsWatcher> EngineDriver<W> {
                 break;
             }
         }
-
-        self.forward_diagnostics(&diagnostics);
     }
 
     /// Log each [`Diagnostic`] as `tail` prints it after its time and level, and send its line to
