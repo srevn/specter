@@ -364,14 +364,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         }
     }
 
-    match stop {
-        Stop::Asked => {
-            tracing::info!("specter exited cleanly");
-            Ok(())
-        }
-        // No closing line: why it stopped was said where it was met.
-        Stop::Unasked => Err(()),
-    }
+    answer_stop(stop)
 }
 
 /// CLI overrides for `[log]`. Captured at startup so SIGHUP-driven reloads can re-apply them on top
@@ -409,4 +402,38 @@ fn spawn_actuator_thread(
         // teardown).
         actuator.run(wiring, &engine_in);
     })
+}
+
+/// What the daemon's exit says of `stop`: `Ok`, with the closing line, where it was asked; `Err`
+/// where it was not.
+fn answer_stop(stop: Stop) -> Result<(), ()> {
+    match stop {
+        Stop::Asked => {
+            tracing::info!("specter exited cleanly");
+            Ok(())
+        }
+        // No closing line: why it stopped was said where it was met.
+        Stop::Unasked => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Stop, answer_stop};
+    use crate::testkit::MockLog;
+    use tracing::Level;
+
+    /// A stop asked for answers `Ok`, with the closing line; one nobody asked for answers `Err`,
+    /// with none.
+    #[test]
+    fn only_an_asked_stop_exits_cleanly() {
+        for (stop, answer, lines) in [
+            (Stop::Asked, Ok(()), vec![(Level::INFO, "specter exited cleanly".to_owned())]),
+            (Stop::Unasked, Err(()), vec![]),
+        ] {
+            let log = MockLog::default();
+            let answered = tracing::subscriber::with_default(log.clone(), || answer_stop(stop));
+            assert_eq!((answered, log.take_lines()), (answer, lines));
+        }
+    }
 }

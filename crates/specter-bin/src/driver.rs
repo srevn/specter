@@ -226,7 +226,7 @@ impl<W: FsWatcher> Drop for EngineDriver<W> {
 
 /// How the driver's loop ended ([`EngineDriver::run`]).
 #[must_use]
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Stop {
     /// The actuator ended after a SIGINT or a SIGTERM told it to.
     Asked,
