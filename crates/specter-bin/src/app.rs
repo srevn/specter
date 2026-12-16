@@ -81,9 +81,10 @@ const DESCRIPTORS_AT_REST: usize = 16;
 ///
 /// Loads + validates the config, starts the log, builds the reactor + the one surviving worker thread
 /// (the actuator), drives the engine to completion, and runs the shutdown sequence. Returns
-/// `ExitCode::SUCCESS` where the daemon stopped as asked ([`Stop::Asked`]); `ExitCode::from(1)` on
-/// startup failure (config / watcher / prober / thread spawn / reactor / IPC server / listener bind)
-/// or a stop nobody asked for.
+/// `ExitCode::SUCCESS` where the daemon stopped as asked and its actuator's thread ended well
+/// ([`answer_stop`]); `ExitCode::from(1)` on startup failure (config / watcher / prober / thread
+/// spawn / reactor / IPC server / listener bind), a stop nobody asked for, or an actuator that
+/// panicked.
 pub(crate) fn run(args: DaemonArgs) -> ExitCode {
     match try_run(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -91,8 +92,8 @@ pub(crate) fn run(args: DaemonArgs) -> ExitCode {
     }
 }
 
-/// [`run`], `Err` where a step refused the start or the daemon stopped unasked, having said why: on
-/// stderr before the log stands, through it after.
+/// [`run`], `Err` where a step refused the start or the way out answers a failure ([`answer_stop`]),
+/// having said why: on stderr before the log stands, through it after.
 fn try_run(args: DaemonArgs) -> Result<(), ()> {
     let DaemonArgs {
         config,
@@ -324,20 +325,6 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
     // `unlink_guard`'s Drop runs and cleans up.
     unlink_guard.unlink_now();
 
-    // Actuator: where its end stopped the loop, `join()` is immediate — the actuator-gone signal
-    // that closed `driver.run()` IS the thread's exit, and a panic that unwound the closure drops
-    // the thread's sink the same way. Clean exits return `Ok(())`; panics return `Err(payload)` so
-    // the operator log carries the actual panic text rather than a Debug-formatted `Box<dyn Any>`
-    // shell.
-    if let Err(payload) = actuator_handle.join() {
-        let message = payload
-            .downcast_ref::<&'static str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("(non-string panic payload)");
-        tracing::error!(%message, "actuator thread panicked");
-    }
-
     // Prober: now that the driver is dropped, only `App` holds the Arc. `try_unwrap` succeeds →
     // explicit `shutdown` returns the per-worker join `Vec` so this site fans out the
     // operator-narration log at the right teardown phase. The `Drop` impl on `WorkerProber` is the
@@ -364,7 +351,7 @@ fn try_run(args: DaemonArgs) -> Result<(), ()> {
         }
     }
 
-    answer_stop(stop)
+    answer_stop(stop, actuator_handle.join())
 }
 
 /// CLI overrides for `[log]`. Captured at startup so SIGHUP-driven reloads can re-apply them on top
@@ -404,16 +391,27 @@ fn spawn_actuator_thread(
     })
 }
 
-/// What the daemon's exit says of `stop`: `Ok`, with the closing line, where it was asked; `Err`
-/// where it was not.
-fn answer_stop(stop: Stop) -> Result<(), ()> {
-    match stop {
-        Stop::Asked => {
+/// What the daemon's exit says of `stop`, its actuator's thread having ended as `actuator` says:
+/// `Ok`, with the closing line, where the stop was asked and the thread ended well; `Err` for any
+/// other, each said where it was met, a panic of the actuator's here.
+fn answer_stop(stop: Stop, actuator: thread::Result<()>) -> Result<(), ()> {
+    match (stop, actuator) {
+        (Stop::Asked, Ok(())) => {
             tracing::info!("specter exited cleanly");
             Ok(())
         }
+        (_, Err(payload)) => {
+            // Its text, where it is a string: the `Box<dyn Any>` it comes in prints as `Any { .. }`.
+            let message = payload
+                .downcast_ref::<&'static str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("(non-string panic payload)");
+            tracing::error!(payload = %message, "actuator thread panicked");
+            Err(())
+        }
         // No closing line: why it stopped was said where it was met.
-        Stop::Unasked => Err(()),
+        (Stop::Unasked, Ok(())) => Err(()),
     }
 }
 
@@ -421,19 +419,25 @@ fn answer_stop(stop: Stop) -> Result<(), ()> {
 mod tests {
     use super::{Stop, answer_stop};
     use crate::testkit::MockLog;
+    use std::thread;
     use tracing::Level;
 
-    /// A stop asked for answers `Ok`, with the closing line; one nobody asked for answers `Err`,
-    /// with none.
+    /// A stop asked for, its actuator's thread ended well, answers `Ok`, with the closing line; any
+    /// other answers `Err` with none, the actuator's panic said.
     #[test]
-    fn only_an_asked_stop_exits_cleanly() {
-        for (stop, answer, lines) in [
-            (Stop::Asked, Ok(()), vec![(Level::INFO, "specter exited cleanly".to_owned())]),
-            (Stop::Unasked, Err(()), vec![]),
+    fn only_an_asked_stop_whose_actuator_ended_well_exits_cleanly() {
+        let panicked = || -> thread::Result<()> { Err(Box::new("boom")) };
+        let said = |level, line: &str| vec![(level, line.to_owned())];
+        for (stop, actuator, answer, lines) in [
+            (Stop::Asked, Ok(()), Ok(()), said(Level::INFO, "specter exited cleanly")),
+            (Stop::Unasked, Ok(()), Err(()), vec![]),
+            (Stop::Asked, panicked(), Err(()), said(Level::ERROR, "actuator thread panicked")),
+            (Stop::Unasked, panicked(), Err(()), said(Level::ERROR, "actuator thread panicked")),
         ] {
             let log = MockLog::default();
-            let answered = tracing::subscriber::with_default(log.clone(), || answer_stop(stop));
-            assert_eq!((answered, log.take_lines()), (answer, lines));
+            let answered =
+                tracing::subscriber::with_default(log.clone(), || answer_stop(stop, actuator));
+            assert_eq!((answered, log.take_lines()), (answer, lines), "{stop:?}");
         }
     }
 }
