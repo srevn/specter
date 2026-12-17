@@ -37,11 +37,11 @@ fn folded(harness: &Harness, out: &StepOutput) -> bool {
     out.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile })
 }
 
-/// How many commands `w` ran, and how many of its bursts folded.
-fn counts(harness: &Harness) -> (u64, u64) {
-    match harness.watch("w").reaction() {
+/// How many commands the watch `name` ran, and how many bursts of its tree folded.
+fn counts(harness: &Harness, name: &str) -> (u64, u64) {
+    match harness.watch(name).reaction() {
         WatchReaction::Spawn { history, absorb_count, .. } => (history.fire_count, absorb_count),
-        other @ WatchReaction::Mint { .. } => panic!("w runs its program: {other:?}"),
+        other @ WatchReaction::Mint { .. } => panic!("{name} runs its program: {other:?}"),
     }
 }
 
@@ -65,7 +65,25 @@ fn a_burst_born_under_a_live_window_folds_where_it_would_run() {
     assert_eq!(w.label(), StateLabel::Idle);
     let view = w.view().expect("read");
     assert_eq!(w.baseline(), &Baseline::Snapshot(view), "the view it folded is the baseline");
-    assert_eq!(counts(&harness), (0, 1), "folded, not run");
+    assert_eq!(counts(&harness, "w"), (0, 1), "folded, not run");
+}
+
+/// `v`, of `w`'s mask, attached at `/w` beside it, joins its tree at rest; a window is armed on `w`
+/// alone. The burst born under it folds where it would run, for both: no Effect, the fold said, and
+/// each watch's record counts it folded, not run.
+#[test]
+fn a_window_armed_on_one_of_two_watches_of_one_mask() {
+    let mut harness = watching();
+    harness.attach(request("v", "/w", DEFAULT_EVENTS));
+    absorb(&mut harness, None);
+
+    let concluded = drift(&mut harness, "echo.rs");
+
+    assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
+    assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
+    for name in ["w", "v"] {
+        assert_eq!(counts(&harness, name), (0, 1), "{name}: folded, not run");
+    }
 }
 
 /// A window armed while a burst rests for its read folds that burst, as one it was born under; armed
@@ -88,7 +106,7 @@ fn a_window_armed_for_no_duration_folds_the_resting_burst_and_is_spent() {
     assert_eq!(windows(&harness), [], "spent");
     let next = drift(&mut harness, "b.rs");
     assert_eq!(next.effects().len(), 1, "the next burst runs");
-    assert_eq!(counts(&harness), (1, 1));
+    assert_eq!(counts(&harness, "w"), (1, 1));
 }
 
 /// A window armed for a duration folds each burst born inside it, and lapses at its end: the first
@@ -102,7 +120,7 @@ fn a_window_for_a_duration_folds_each_burst_born_inside_it() {
         let concluded = drift(&mut harness, name);
         assert!(folded(&harness, &concluded), "{name}: {:?}", concluded.diagnostics);
     }
-    assert_eq!(counts(&harness), (0, 2));
+    assert_eq!(counts(&harness, "w"), (0, 2));
     harness.advance(SETTLE * 5);
     let lapsed = drift(&mut harness, "c.rs");
 
@@ -124,7 +142,7 @@ fn a_burst_that_would_run_nothing_leaves_the_window_standing() {
     assert_eq!(windows(&harness).len(), 1, "the window stands");
     let concluded = drift(&mut harness, "echo.rs");
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
-    assert_eq!(counts(&harness), (0, 1));
+    assert_eq!(counts(&harness, "w"), (0, 1));
 }
 
 /// A window armed while the read after a run is in flight folds the burst that read restarts, born
@@ -148,7 +166,7 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
 
     assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
-    assert_eq!(counts(&harness), (1, 1), "the run before it ran, the restart folded");
+    assert_eq!(counts(&harness, "w"), (1, 1), "the run before it ran, the restart folded");
 }
 
 /// An `absorb` for no duration arms a window of one settle, spent at its first fold; one for a

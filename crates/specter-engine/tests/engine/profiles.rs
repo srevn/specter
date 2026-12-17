@@ -5,11 +5,11 @@
 
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
-    ClassSet, EffectCompletion, EffectOutcome, FsEvent, GlobPattern, ProbeFailure, ProbeOutcome,
-    StateLabel, SubAttachRequest, SubtreeScan, WatchState,
+    ClassSet, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, GlobPattern, ProbeFailure,
+    ProbeOutcome, ReapTrigger, StateLabel, SubAttachRequest, SubtreeScan, Termination, WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
@@ -79,6 +79,68 @@ fn parent_stays_gated_across_child_run_restart() {
     assert_eq!(harness.watch("child").label(), StateLabel::Idle);
     harness.advance(Duration::ZERO);
     assert_eq!(read_ms(&harness, "parent"), 0, "the restarted burst's end releases the parent");
+}
+
+/// `absorb` armed on the child while its burst settles, the parent draining for it: the parent drains
+/// on, held by no nested watch, until that burst folds, whose end releases it.
+#[test]
+fn a_child_burst_met_by_an_absorb_while_its_parent_drains() {
+    let mut harness = draining();
+
+    harness.step(Input::ArmAbsorb { sub: harness.watch("child").id(), duration: None });
+
+    let WatchState::Draining { held_by, .. } = harness.watch("parent").state(harness.now()) else {
+        panic!("the arm releases nothing: {:?}", harness.watch("parent").label())
+    };
+    assert_eq!(held_by.count, 0, "no nested watch holds it");
+    let concluded = harness.conclude("child");
+    let folded = Diagnostic::QuiescenceAbsorbed { profile: harness.watch("child").profile() };
+    assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
+    harness.advance(Duration::ZERO);
+    assert_eq!(read_ms(&harness, "parent"), 0, "the folded burst's end releases the parent");
+}
+
+/// `absorb` armed on the child while its command runs, the parent draining for it, and a write said
+/// while the read after the run is in flight: that read restarts the child's burst in place, born
+/// under the window, and the parent drains on, held by no nested watch, until the restarted burst
+/// folds, whose end releases it. The parent hears its files' metadata alone and the child their
+/// content, as in `parent_stays_gated_across_child_run_restart`.
+#[test]
+fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
+    let mut harness = Harness::new(["/src/foo/bar"]);
+    for (name, anchor, events) in
+        [("parent", "/src", ClassSet::METADATA), ("child", "/src/foo", ClassSet::CONTENT)]
+    {
+        harness.attach(request(name, anchor, events));
+        harness.read(name);
+    }
+    harness.disk_mut().write("/src/foo/bar", 1);
+    for class in [ClassSet::CONTENT, ClassSet::METADATA] {
+        harness.inject("/src/foo/bar", FsEvent::Changed(class));
+    }
+    // Both windows close at once: the child's read runs it before the parent's concludes.
+    harness.advance_to_read("parent");
+    let fired = harness.read("child");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    harness.read("parent");
+    assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: the run holds it");
+    harness.step(Input::ArmAbsorb { sub: harness.watch("child").id(), duration: None });
+    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.disk_mut().write("/src/foo/bar", 2);
+    harness.inject("/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
+
+    harness.read("child");
+
+    assert_eq!(harness.watch("child").label(), StateLabel::Batching, "the read restarts the burst");
+    let WatchState::Draining { held_by, .. } = harness.watch("parent").state(harness.now()) else {
+        panic!("the restart releases nothing: {:?}", harness.watch("parent").label())
+    };
+    assert_eq!(held_by.count, 0, "no nested watch holds it");
+    let concluded = harness.conclude("child");
+    let folded = Diagnostic::QuiescenceAbsorbed { profile: harness.watch("child").profile() };
+    assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
+    harness.advance(Duration::ZERO);
+    assert_eq!(read_ms(&harness, "parent"), 0, "the folded burst's end releases the parent");
 }
 
 /// A watch draining for a nested watch whose read is in flight reads once its deadline is reached,
@@ -153,6 +215,33 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     harness.advance(Duration::ZERO);
     assert_eq!(read_ms(&harness, "a"), 0, "p's end releases a, off its chain");
+}
+
+/// The child runs, and is removed while its command runs; its anchor's watch is then refused at an
+/// overflow's re-ask, which ends the burst its tree stood on: the tree is reaped while the command
+/// runs, and the parent, which drained for it, is released. The command's end, failed, is said by
+/// the child's number alone.
+#[test]
+fn a_child_removed_mid_run_then_refused_at_its_anchor() {
+    let mut harness = draining();
+    let fired = harness.conclude("child");
+    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+    let (sub, profile) = (harness.watch("child").id(), harness.watch("child").profile());
+    harness.detach("child");
+    // The refusal lasts, so no ask need take it: an answer set for the next ask trips the watcher
+    // where none comes.
+    harness.watcher_mut().refuse("/src/mid/foo", PRESSURE);
+
+    let refused = harness.step(Input::SensorOverflow);
+
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
+    assert!(refused.diagnostics.contains(&reaped), "{:?}", refused.diagnostics);
+    assert_eq!(harness.watch("parent").label(), StateLabel::Batching, "released while it runs");
+    let outcome = EffectOutcome::Failed(Termination::Exit { code: 1 });
+    let late = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
+    let correlation = effect.correlation;
+    let unknown = Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome };
+    assert_eq!(late.diagnostics[..], [unknown], "its line alone");
 }
 
 /// A nested watch's run holds an outer watch back through the watch between them before that one
