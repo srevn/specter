@@ -9,7 +9,7 @@ use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
     ProfileId, ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateLabel,
-    SubAttachRequest, SubId, SubRef, SubtreeScan, UnwatchableKind, WatchState,
+    SubAttachRequest, SubId, SubRef, UnwatchableKind, WatchState,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
@@ -707,9 +707,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     harness.attach(discovery_request("alpha", "/data/*"));
     harness.read("alpha");
     harness.read("alpha@/data/a");
-    // `beta` mints under another scan: its match's watch is on a tree of its own.
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..discovery_request("beta", "/data/*") });
+    harness.attach(discovery_request("beta", "/data/*"));
     let alpha_tree = harness.watch("alpha@/data/a").profile();
     let detach = harness.detach("alpha");
     let reaped = Diagnostic::ProfileReaped { profile: alpha_tree, via: ReapTrigger::Immediate };

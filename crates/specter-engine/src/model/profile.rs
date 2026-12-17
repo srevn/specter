@@ -1454,17 +1454,12 @@ mod tests {
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
 
-        let profile_a = profiles
-            .attach(&mut tree, make_profile(resource, scan(), Duration::from_secs(6), NO_EVENTS));
-        // Different max_settle ⇒ different config_hash ⇒ distinct Profile.
-        let profile_b = profiles
-            .attach(&mut tree, make_profile(resource, scan(), Duration::from_secs(12), NO_EVENTS));
+        let profile_a =
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
+        let profile_b =
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
 
-        let mut got: Vec<_> = tree.profiles(resource).collect();
-        got.sort();
-        let mut expected = vec![profile_a, profile_b];
-        expected.sort();
-        assert_eq!(got, expected);
+        assert_eq!(tree.profiles(resource).collect::<Vec<_>>(), [profile_a, profile_b]);
     }
 
     #[test]

@@ -7,12 +7,11 @@
 use super::{lifted, path, request, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, EntryKind,
-    ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateLabel, SubAttachRequest,
-    UnwatchableKind, WatchOutcome, WatchState, WindowAccount, WindowTrigger,
+    ForcedWindow, FsEvent, LookOutcome, ProbeFailure, ProbeOutcome, StateLabel, UnwatchableKind,
+    WatchOutcome, WatchState, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, watches};
 use specter_engine::{Input, WatchReaction};
-use std::time::Duration;
 
 /// A file that appears after its watch attached is witnessed: the attach's look found it absent,
 /// and the look its parent's change sends finds it, so the Seed born there owes its appearance a
@@ -491,20 +490,16 @@ fn a_directory_placed_anew_sends_down_a_watch_waiting_there_and_no_refused_one()
 }
 
 /// A name placed anew sends down each watch anchored there that waits elsewhere: `/q/x`, made with
-/// no note of it, is bound by a second watch attached there under a Profile of its own, and the watch
-/// that waits in `/q` for it finds its anchor and holds it.
+/// no note of it, is bound by a second watch attached there, and the watch that waits in `/q` for
+/// it finds its anchor and holds it.
 #[test]
 fn a_name_placed_anew_sends_down_a_watch_waiting_for_it() {
     let mut harness = Harness::new(["/q/"]);
     harness.attach(request("waits", "/q/x", NO_EVENTS));
     harness.disk_mut().create("/q/x");
 
-    // Its bound gives it a Profile of its own on the same anchor, under the same mask.
-    let max_settle = MAX_SETTLE + Duration::from_secs(1);
-    let second = SubAttachRequest { max_settle, ..request("second", "/q/x", NO_EVENTS) };
-    let placed = harness.attach(second);
+    let placed = harness.attach(request("second", "/q/x", NO_EVENTS));
 
-    assert_ne!(harness.watch("second").profile(), harness.watch("waits").profile());
     assert_eq!(lifted(&placed), Some((StateLabel::Pending, DescentWitness::Appeared)));
     assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
 }
@@ -536,7 +531,7 @@ fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
     assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
 }
 
-/// An anchor whose watch another Profile's claim holds bound is held at its own claim's answer: the
+/// An anchor whose watch another watch's claim holds bound is held at its own claim's answer: the
 /// ask, kept, tells the watch that holds it nothing, its first read still the one in flight.
 #[test]
 fn an_anchor_whose_watch_stands_is_held_at_its_own_answer() {
@@ -545,12 +540,8 @@ fn an_anchor_whose_watch_stands_is_held_at_its_own_answer() {
     let first = harness.request("first").correlation();
     let asked = harness.watcher().asks().len();
 
-    // Its bound gives it a Profile of its own on the same anchor, under the same mask.
-    let max_settle = MAX_SETTLE + Duration::from_secs(1);
-    let second = SubAttachRequest { max_settle, ..request("second", "/src", ClassSet::CONTENT) };
-    harness.attach(second);
+    harness.attach(request("second", "/src", ClassSet::CONTENT));
 
-    assert_ne!(harness.watch("second").profile(), harness.watch("first").profile());
     assert_eq!(harness.watcher().asks()[asked..], ["/src"]);
     assert_eq!(harness.watch("second").label(), StateLabel::Verifying, "held, its Seed reading");
     assert_eq!(

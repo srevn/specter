@@ -287,20 +287,17 @@ fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read()
     }
 }
 
-/// Two watches on one anchor whose scans differ have a tree each and share the anchor's watch, which
-/// the second's claim asks for again. A change there wakes both, and each reads it itself, again
-/// where a second change meets both reads in flight: a read of one tree stands in for none of the
-/// other's.
+/// Two watches on one anchor share the anchor's watch, which the second's claim asks for again. A
+/// change there wakes both, and each reads it itself, again where a second change meets both reads
+/// in flight: a read of one tree stands in for none of the other's.
 #[test]
 fn co_located_trees_each_read_a_change_at_their_anchor() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("a", "/src", DEFAULT_EVENTS));
     harness.read("a");
     let asked = harness.watcher().asks().len();
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..request("b", "/src", DEFAULT_EVENTS) });
+    harness.attach(request("b", "/src", DEFAULT_EVENTS));
     harness.read("b");
-    assert_ne!(harness.watch("a").profile(), harness.watch("b").profile(), "a tree each");
     assert_eq!(harness.watcher().asks()[asked..], ["/src"], "b's claim asks");
 
     harness.disk_mut().create("/src/x");

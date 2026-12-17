@@ -60,7 +60,7 @@ fn saved(file: &str) -> [Op; 2] {
 fn saved_under_two_watches(after: u64) -> Scenario {
     let watches = watch(DEFAULT)
         .with(Op::write("w/f", 10))
-        .watch(Watch::at("w").named("w2").max_settle(9000))
+        .watch(Watch::at("w").named("w2"))
         .at(1000, Op::append("w/f", 1));
     on_each_run(watches, after, &saved("w/f"))
 }
@@ -748,13 +748,12 @@ fn an_inner_watchs_command_writing_inside_an_outer_watchs_run() {
 
 /// `f` may not be opened (mode 0200), so its watch is refused; `trig` made at 1000, and the command,
 /// lasting `lasts` ms, makes `f` readable 100 ms in and appends to it 100 ms later. A second watch
-/// of `w`, under another mask and so on a Profile of its own, attaches at `attached`: its first read
-/// binds `f`.
+/// of `w` attaches at `attached`: its first read binds `f`.
 fn bound_by_a_second_watch(lasts: u64, attached: At) -> Scenario {
     watch(DEFAULT)
         .with(Op::write("w/f", 1))
         .with(Op::chmod("w/f", 0o200))
-        .watch(Watch::at("w").named("w2").events(DEFAULT | ClassSet::METADATA).attached(attached))
+        .watch(Watch::at("w").named("w2").attached(attached))
         .at(1000, Op::write("w/trig", 1))
         .command(1, Command::lasting(lasts))
         .at(At::fire(1, 100), Op::chmod("w/f", 0o644))

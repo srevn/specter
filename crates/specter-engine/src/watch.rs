@@ -857,10 +857,10 @@ mod tests {
             }
         }
 
-        /// Two watches of two Profiles at one name whose bind never finds it, attached a step apart,
-        /// each rest on the absence its own ask finds. The first looks down its path twice and asks
-        /// three times, its anchor's watch before and after its directory's; the second looks once
-        /// and asks once, standing by the first's directory, and its answer tells the first nothing.
+        /// Two watches at one name whose bind never finds it, attached a step apart, each rest on
+        /// the absence its own ask finds. The first looks down its path twice and asks three times,
+        /// its anchor's watch before and after its directory's; the second looks once and asks once,
+        /// standing by the first's directory, and its answer tells the first nothing.
         #[test]
         fn two_watches_at_a_name_its_bind_never_finds_each_rest_on_their_own_ask() {
             let mut watcher = Moving {
@@ -876,9 +876,7 @@ mod tests {
             assert_eq!(watcher.watcher.asks(), ["/w/a", "/w", "/w/a"]);
             let (looked, asked) = (watcher.watcher.looks().len(), watcher.watcher.asks().len());
 
-            // Its mask gives it a Profile of its own.
-            let second = SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("q", "/w/a") };
-            let _ = engine.step(watches([first, second]), now, &mut watcher);
+            let _ = engine.step(watches([first, anchor_request("q", "/w/a")]), now, &mut watcher);
 
             assert_eq!(watcher.watcher.looks()[looked..], ["/w", "/w/a"]);
             assert_eq!(watcher.watcher.asks()[asked..], ["/w/a"]);

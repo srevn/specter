@@ -8,9 +8,7 @@ use specter_core::{
     ProbeOutcome, ProbeRequest, ReapTrigger, StateLabel, SubAttachRequest, SubtreeScan, WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, SETTLE, probe_response,
-};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, SETTLE, probe_response};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
@@ -52,10 +50,10 @@ fn structure_only_subtree_watches_no_file() {
     assert_eq!(harness.watcher().held(), ["/", "/src"]);
 }
 
-/// Two watches on one anchor whose masks differ have a Profile each, and the anchor's watch, asked
-/// for again as the second arrives, registers both masks.
+/// Two watches on one anchor whose masks differ: the anchor's watch, asked for again as the second
+/// arrives, registers both masks.
 #[test]
-fn two_subs_different_masks_fork_separate_profiles() {
+fn two_watches_of_two_masks_register_their_union() {
     let mut harness = Harness::new(["/build/"]);
     harness.attach(request("make", "/build", ClassSet::CONTENT));
     assert_eq!(harness.watcher().watched("/build"), Some(ClassSet::CONTENT));
@@ -63,7 +61,6 @@ fn two_subs_different_masks_fork_separate_profiles() {
 
     harness.attach(request("audit", "/build", ClassSet::METADATA));
 
-    assert_ne!(harness.watch("make").profile(), harness.watch("audit").profile());
     assert_eq!(harness.watcher().asks()[asked..], ["/build"], "the widening's ask");
     assert_eq!(harness.watcher().watched("/build"), Some(ClassSet::CONTENT | ClassSet::METADATA));
 }
@@ -335,15 +332,14 @@ fn anchor_removed_after_detach_reaps_and_lets_every_watch_go() {
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
-/// Two watches on one anchor whose `max_settle` differs have a Profile each, both reading when the
-/// anchor's removal is heard: the first, detached while it rested, is reaped at it, and the second
-/// waits for its anchor under `/`. The anchor's watch is let go with each the views held, and `/`
-/// stays watched for the second.
+/// Two watches on one anchor, both reading when the anchor's removal is heard: the first, detached
+/// while it rested, is reaped at it, and the second waits for its anchor under `/`. The anchor's
+/// watch is let go with each the views held, and `/` stays watched for the second.
 #[test]
 fn anchor_removed_reaps_the_detached_profile_and_the_other_descends() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src", ClassSet::CONTENT) });
+    for name in ["P", "Q"] {
+        harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
     let p = harness.watch("P").profile();
@@ -402,15 +398,15 @@ fn rebase_vanished_lets_its_views_watches_go() {
     assert_eq!(harness.watcher().held(), ["/"]);
 }
 
-/// Two watches on one anchor whose `max_settle` differs have a Profile each, whose claims share each
-/// watch of the tree. The first, detached while both read, is reaped where its read finds the anchor
-/// gone, and leaves each watch held for the second, asked for nothing again; the second's own read,
-/// which finds the anchor gone too, lets each of the tree's go.
+/// Two watches on one anchor, whose claims share each watch of the tree. The first, detached while
+/// both read, is reaped where its read finds the anchor gone, and leaves each watch held for the
+/// second, asked for nothing again; the second's own read, which finds the anchor gone too, lets
+/// each of the tree's go.
 #[test]
 fn one_profiles_reap_leaves_the_other_its_watches() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src", ClassSet::CONTENT) });
+    for name in ["P", "Q"] {
+        harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
     harness.disk_mut().write("/src/a", 1);

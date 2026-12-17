@@ -6,14 +6,11 @@ use super::{lifted, path, request, said};
 use compact_str::CompactString;
 use specter_core::{
     ClaimKind, ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, LossyPath, ProfileId,
-    ReapTrigger, StateLabel, SubAttachRequest, WatchFailure, WatchState,
+    ReapTrigger, StateLabel, WatchFailure, WatchState,
 };
-use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, watches,
-};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, watches};
 use specter_engine::{Input, StepOutput};
 use std::path::Path;
-use std::time::Duration;
 
 /// The Profiles whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
 fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<ProfileId> {
@@ -66,13 +63,8 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
 #[test]
 fn anchor_claim_purged_for_two_profiles_each_no_panic() {
     let mut harness = Harness::new(["/src/"]);
-    // Q's bound gives it a Profile of its own on the same anchor.
-    for (name, max_settle) in [("P", MAX_SETTLE), ("Q", MAX_SETTLE + Duration::from_secs(1))] {
-        harness.attach(SubAttachRequest {
-            events: ClassSet::CONTENT,
-            max_settle,
-            ..anchor_request(name, "/src")
-        });
+    for name in ["P", "Q"] {
+        harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
     let (p, q) = (harness.watch("P").profile(), harness.watch("Q").profile());

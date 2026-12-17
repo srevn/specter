@@ -515,8 +515,7 @@ mod tests {
             );
         }
 
-        /// Each watch at a slot whose scan covers the holder is reached, whatever its number: two a
-        /// `max_settle` apart, a tree each.
+        /// Each watch at a slot whose scan covers the holder is reached, whatever its number.
         #[test]
         fn each_watch_that_covers_at_a_slot_is_reached() {
             let mut tree = Tree::default();
@@ -524,12 +523,11 @@ mod tests {
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
-            let watches = [6, 12].map(|secs| {
-                let scan = SubtreeScan::builder().build();
-                let max_settle = Duration::from_secs(secs);
-                profiles.attach(&mut tree, profile_with(root, ResourceKind::Dir, scan, max_settle))
-            });
-            for watch in watches {
+            let first =
+                profiles.attach(&mut tree, profile_at(root, SubtreeScan::builder().build()));
+            let second =
+                profiles.attach(&mut tree, profile_at(root, SubtreeScan::builder().build()));
+            for watch in [first, second] {
                 assert!(reaches(&tree, &profiles, leaf, watch), "{watch:?}");
             }
         }
@@ -657,15 +655,11 @@ mod tests {
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile_a = attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
-            // A second, distinct Profile co-located at the same Resource: differing `max_depth` ⇒
-            // differing config_hash (two Profiles sharing a slot must differ in identity). Its config
-            // is irrelevant to the assertion — the exclusion is purely structural (the ascent starts
-            // above `root`).
-            let _profile_x = attach_active(
+            let _ = attach_active(
                 &mut tree,
                 &mut profiles,
                 root,
-                SubtreeScan::builder().max_depth(NonZeroU32::new(1)),
+                SubtreeScan::builder(),
                 Some(asked()),
             );
             assert!(

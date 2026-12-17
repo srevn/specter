@@ -555,12 +555,7 @@ fn a_rotated_log_under_two_watches_of_two_masks() {
 
 #[test]
 fn a_rotated_log_under_two_watches_of_one_mask() {
-    rotated([
-        Watch::at("w").settle(500),
-        Watch::at("w").named("w2").settle(500).max_settle(7_200_000),
-    ])
-    .run()
-    .pins(
+    rotated([Watch::at("w").settle(500), Watch::at("w").named("w2").settle(500)]).run().pins(
         "
         2 w idle
         2 w2 idle
@@ -606,20 +601,18 @@ fn a_renamed_log_whose_writer_goes_on() {
 
 #[test]
 fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
-    renamed_while_written(watch(DEFAULT).watch(Watch::at("w").named("w2").max_settle(9000)))
-        .run()
-        .pins(
-            "
-            2 w idle
-            2 w2 idle
-            4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
-            4002 w2 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
-            4302 w idle
-            4302 w2 idle
-            end w: idle; view = disk; reference = disk
-            end w2: idle; view = disk; reference = disk
-            ",
-        );
+    renamed_while_written(watch(DEFAULT).watch(Watch::at("w").named("w2"))).run().pins(
+        "
+        2 w idle
+        2 w2 idle
+        4002 w #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+        4002 w2 #1 held {app.log.1=11} diff r:[app.log>app.log.1]
+        4302 w idle
+        4302 w2 idle
+        end w: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
+        ",
+    );
 }
 
 /// A second watch at `w`, `late`, attaches at 1000; the rename lands after the drain of the instant
@@ -627,7 +620,7 @@ fn a_renamed_log_whose_writer_goes_on_under_two_watches() {
 #[test]
 fn a_renamed_log_whose_writer_goes_on_beside_a_watch_whose_read_predates_it() {
     watch(DEFAULT)
-        .watch(Watch::at("w").named("late").max_settle(9000).attached(1000))
+        .watch(Watch::at("w").named("late").attached(1000))
         .with(Op::write("w/app.log", 1))
         .after_drain(At::read_by("late", "w/app.log", 1), Op::rename("w/app.log", "w/app.log.1"))
         .every(1200, 3000, 200, &Op::append("w/app.log.1", 1))

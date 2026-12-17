@@ -290,26 +290,23 @@ fn a_quiet_run_restarts_at_its_completion_on_what_its_own_bind_found() {
 }
 
 /// What another watch's bind finds against the run's view is the run's: another object under a name
-/// the run's view holds, bound by a watch of another tree as its first read claims it. While the
-/// command runs it is absorbed, read after the run at the listing that held it; while that read is
-/// in flight it is the run's still, and restarts no burst.
+/// the run's view holds, bound by another watch as its first read claims it. While the command runs
+/// it is absorbed, read after the run at the listing that held it; while that read is in flight it
+/// is the run's still, and restarts no burst.
 #[test]
 fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    // Each watch's bound makes it a tree of its own.
-    let attach = |harness: &mut Harness, name: &str, max_settle| {
-        harness.attach(SubAttachRequest { max_settle, ..request(name, "/src") });
-        harness.read(name);
-    };
     harness.disk_mut().replace("/src/a.rs");
-    attach(&mut harness, "other", MAX_SETTLE + Duration::from_secs(1));
+    harness.attach(request("other", "/src"));
+    harness.read("other");
 
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     assert_eq!(chains(&harness, "test"), [Path::new("/src")], "the read after the run");
 
     harness.disk_mut().replace("/src/a.rs");
-    attach(&mut harness, "third", MAX_SETTLE + Duration::from_secs(2));
+    harness.attach(request("third", "/src"));
+    harness.read("third");
     harness.read("test");
     assert_eq!(harness.watch("test").label(), StateLabel::Idle, "no burst restarts");
 }

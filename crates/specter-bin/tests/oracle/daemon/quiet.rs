@@ -61,7 +61,7 @@ fn a_rotated_log_under_two_watches_of_two_masks() {
 
 #[test]
 fn a_rotated_log_under_two_watches_of_one_mask() {
-    rotated([Watch::at("w"), Watch::at("w").named("w2").max_settle(7_200_000)]).pins(
+    rotated([Watch::at("w"), Watch::at("w").named("w2")]).pins(
         "
         w #1 held {app.log=11}
         w #2 held {app.log=3 app.log.1=11}

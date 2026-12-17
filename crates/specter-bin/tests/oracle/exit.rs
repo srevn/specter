@@ -420,10 +420,11 @@ fn the_branch_the_run_wrote_removed_before_the_exits_read() {
     );
 }
 
-/// A second watch of `w`, under another mask and so on a Profile of its own, attaches 500 ms into
-/// the run; a second name made for `b/g` outside the tree half a second later opens its burst, whose
-/// closing read is sent in the first watch's exit instant. `b/g` is saved a millisecond after the
-/// exit, so that read binds the new file while the first watch's walk is in flight.
+/// A second watch of `w` attaches 500 ms into the run, its mask adding `metadata`: a second name
+/// made for `b/g` outside the tree half a second later moves the file's link count, which that class
+/// alone hears, and opens its burst, whose closing read is sent in the first watch's exit instant.
+/// `b/g` is saved a millisecond after the exit, so that read binds the new file while the first
+/// watch's walk is in flight.
 #[test]
 fn a_file_another_watch_binds_replaced_inside_the_exits_read() {
     writing_one_branch()
@@ -698,12 +699,11 @@ fn an_inner_watchs_tail_under_an_outer_structure_only() {
     );
 }
 
-/// The outer watch through the inner's tail, beside `w2`, an outer watch of its mask whose
-/// `max_settle` is a second longer, which keeps it on a tree of its own: the inner's run holds both
-/// back.
+/// The outer watch through the inner's tail, beside `w2`, an outer watch of its mask: the inner's
+/// run holds both back.
 #[test]
 fn an_inner_watchs_tail_under_two_outers_of_one_mask() {
-    nested(DEFAULT).watch(Watch::at("w").named("w2").events(DEFAULT).max_settle(9000)).run().pins(
+    nested(DEFAULT).watch(Watch::at("w").named("w2").events(DEFAULT)).run().pins(
         "
         2 in idle
         2 w idle
