@@ -263,7 +263,7 @@ impl<'e> Watch<'e> {
     /// that left while it reads after its run is named by no one: it holds for that read alone.
     fn held_by(self) -> Sample<Holder> {
         let Engine { tree, profiles, subs, .. } = self.engine;
-        let holders = holding_descendants(tree, profiles, self.profile(), ScanPath::default());
+        let holders = holding_descendants(tree, profiles, self.profile, ScanPath::default());
         let names = holders.flat_map(|holder| {
             let held = subs.at(holder);
             let removed = profiles

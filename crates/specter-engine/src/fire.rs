@@ -63,12 +63,14 @@ impl Engine {
                     profile.note_absorb_fold();
                     None
                 } else if !self.is_deadline_reached(id)
-                    && crate::coverage::has_holding_descendant(
-                        &self.tree,
-                        &self.profiles,
-                        id,
-                        &mut self.coverage_scratch,
-                    )
+                    && self.profiles.get(id).is_some_and(|ancestor| {
+                        crate::coverage::has_holding_descendant(
+                            &self.tree,
+                            &self.profiles,
+                            ancestor,
+                            &mut self.coverage_scratch,
+                        )
+                    })
                 {
                     self.transition_to_draining(id, out);
                     return;

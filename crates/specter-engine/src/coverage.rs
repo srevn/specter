@@ -6,12 +6,10 @@
 //! ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`]. The class per-event routing
 //! reads ([`covering_profiles`]) decides whether an `FsEvent` at a slot drives a Profile's burst.
 //!
-//! [`nearest_covering_ancestor`] reads a class as a cover, and [`holding_descendants`] (via
-//! [`chain_reaches`]) is the pure query answering, fresh at each consult point, "which
-//! strict-descendant Profiles that hold their covering ancestors still cover this one?" — whether
-//! there is a first ([`has_holding_descendant`]) is the condition a `Draining` burst is released
-//! on. Evaluating it as a query rather than maintaining it as a counter is what makes it robust to
-//! mid-burst topology moves; the rationale lives on [`holding_descendants`].
+//! [`holding_descendants`] is the pure query answering, fresh at each consult point, "which Profiles
+//! below this one, holding their covering ancestors, have it on their chain?" ([`chain_reaches`],
+//! where any class but `Outside` is a cover) — whether there is a first ([`has_holding_descendant`])
+//! is the condition a `Draining` burst is released on.
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
@@ -43,11 +41,7 @@ use std::borrow::BorrowMut;
 ///   it — a leaf's interior *is* its content), and every covered Dir the shape descends into.
 ///
 /// Neither the pre-fire target nor the watch a commit asks for reads this classification: both read
-/// what the snapshot listed. The chain queries ([`nearest_covering_ancestor`] / [`chain_reaches`])
-/// deliberately read any class but `Outside` as a cover: a minted Profile's anchor sits on the
-/// discovery Profile's terminus slot — `Boundary` for the discovery Profile — and minted bursts gate
-/// outer Profiles *through* the discovery Profile by resolving their chain across exactly that
-/// boundary coverage. Lifting the classification into the chain queries would sever the gate.
+/// what the snapshot listed.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum CoverageClass {
     Outside,
@@ -97,70 +91,6 @@ fn classify(
         CoverageClass::Interior
     } else {
         CoverageClass::Boundary
-    }
-}
-
-/// Resolve the nearest covering ancestor Profile of `child` — the **query core** of a `Draining`
-/// burst's release.
-///
-/// Walks Resource ancestors of `child.resource`; at each ancestor Resource, picks the smallest
-/// covering [`ProfileId`] for a deterministic tie-break. Returns `None` for root Profiles whose
-/// ancestor chain holds no covering Profile.
-///
-/// "Nearest ancestor *Profile*, not Resource" is the easy mistake: a Resource ancestor with no
-/// Profile is skipped; the walk continues to the next Resource ancestor.
-///
-/// **One upward pass.** The ascent collects the names below `child`'s anchor as it climbs, so every
-/// candidate at a height-`h` ancestor classifies against the already-collected `&names[..h]`
-/// ([`classify`]) instead of re-walking child → ancestor per candidate. The consult sits under the
-/// per-fire Draining gate ([`chain_reaches`] re-enters this per chain hop), where a per-candidate
-/// re-walk would be quadratic in depth on co-covered trees; `scratch` is caller-threaded for the
-/// same reason (see the module doc).
-///
-/// **Pure, never cached.** The result is a total function of `(tree, profiles, child)` — no peer
-/// state, no stored edge (`scratch` is workspace, not state: its contents never survive observably).
-/// It is not cached into a per-Profile `parent_profile` edge: a refcount keyed on a recomputable
-/// derivation cannot be kept balanced across mid-burst topology moves. The derivation stands alone:
-/// [`chain_reaches`] climbs it hop-by-hop and [`has_holding_descendant`] evaluates the reconfirm
-/// predicate fresh from it.
-///
-/// Each `child → result` step is a strict Resource-ancestor move: the ascent starts at
-/// `child.resource`'s parent, so neither `child` nor a Profile co-anchored with it is a candidate,
-/// and iterating it ([`chain_reaches`]) terminates structurally — a cycle is unrepresentable, with
-/// no self-edge assertion needed.
-#[must_use]
-fn nearest_covering_ancestor(
-    tree: &Tree, profiles: &ProfileMap, child: ProfileId, scratch: &mut ScanPath,
-) -> Option<ProfileId> {
-    let child = profiles.get(child)?;
-    let anchor = child.resource();
-    // The anchor's kind is its Profile's to say: no read of that Profile kinds its own anchor's slot.
-    // A Profile that holds none is a hop of a chain, another Profile anchored below it, so it is
-    // anchored at a directory: read as a file, an ancestor's `pattern` would refuse it and release
-    // a `Draining` burst early.
-    let target_kind = child.kind().unwrap_or(ResourceKind::Dir);
-    let mut names: SmallVec<[&str; 8]> = SmallVec::new();
-    let mut current = anchor;
-    loop {
-        let parent = tree.parent(current)?;
-        // A live slot always carries its segment; `None` means `current` went stale, which a `&Tree`
-        // walk cannot produce — and nothing above could classify across the gap anyway.
-        names.push(tree.name(current)?);
-        let nearest = tree
-            .profiles(parent)
-            .filter(|&id| {
-                profiles.get(id).is_some_and(|profile| {
-                    !matches!(
-                        classify(profile.config(), &names, target_kind, scratch),
-                        CoverageClass::Outside
-                    )
-                })
-            })
-            .min();
-        if nearest.is_some() {
-            return nearest;
-        }
-        current = parent;
     }
 }
 
@@ -222,86 +152,96 @@ pub(crate) fn covering_profiles(
     covering
 }
 
-/// Each **strict-descendant** Profile of `ancestor`'s subtree that holds its covering ancestors
-/// ([`Profile::holds_ancestors`]) **and** has `ancestor` on its transitive
-/// [`nearest_covering_ancestor`] chain: what holds `ancestor`'s fire back. `scratch` is the caller's,
-/// borrowed where it keeps one, or owned by the iterator.
+/// Each Profile anchored strictly below `ancestor` that holds its covering ancestors
+/// ([`Profile::holds_ancestors`]) **and** has `ancestor` on its chain ([`chain_reaches`]): what holds
+/// `ancestor`'s fire back. `scratch` is the caller's, borrowed where it keeps one, or owned by the
+/// iterator.
 ///
-/// A derived, never-cached query over the *transitive nearest-covering-ancestor chain* — **not**
-/// the raw Tree subtree and **not** whether `ancestor` covers it directly (a cover is not transitive:
-/// an intermediate broader Profile keeps a deeper one on `ancestor`'s chain even where `ancestor`'s
-/// own `max_depth`/`pattern` would exclude it). Evaluated fresh at each consult point, never
-/// accumulated, so no mid-burst topology move can desynchronise it.
+/// A derived, never-cached query over the chain — **not** the raw Tree subtree and **not** whether
+/// `ancestor` covers a holder directly (a cover is not transitive: an intermediate broader Profile
+/// keeps a deeper one on `ancestor`'s chain even where `ancestor`'s own `max_depth`/`pattern` would
+/// exclude it). Evaluated fresh at each consult point, never accumulated, so no mid-burst topology
+/// move can desynchronise it.
 ///
-/// **Profile-major scan, never subtree-major.** Iterates the Profile map directly
-/// ([`ProfileMap::iter`]), keeps each candidate that holds, then tests **strict** Tree-descendancy
-/// of its anchor under `ancestor.resource` by an upward parent walk ([`Tree::ancestors`], which
-/// starts above the candidate's own anchor). The strict test fails for `ancestor` itself and for
-/// any co-anchor Profile sharing its slot. Strict descendancy is a sound superset of `{D : ancestor
-/// ∈ chain(D)}` (every [`nearest_covering_ancestor`] hop is a strict Resource-ancestor move, so a
-/// contributing `D.resource` is necessarily a Tree-descendant of `ancestor.resource`);
-/// [`chain_reaches`] is the exact filter, each witness yielded as it is found.
-///
-/// Profile-major (`O(profiles × depth)`), not subtree-major (`O(covered slots)`): this consult is
-/// hot — `Engine::conclude` runs it on **every** natural fire — and a walk of the Tree's subtree
-/// would visit every covered Resource slot beneath the anchor (under a mask that hears files, every
-/// covered *file* slot) even where no Profile sits below. The query is existential, so its iteration
-/// order is unobservable. With the superset producer `O(depth)`, [`chain_reaches`] re-deriving
-/// [`nearest_covering_ancestor`] per hop is the dominant per-witness cost; fine at Profile
-/// cardinalities.
-///
-/// A pattern's own burst holds no one, for it runs no command; [`chain_reaches`] stays
-/// shape-agnostic, so a mid-burst **minted** descendant still holds the outer ancestor, resolving
-/// its chain *through* the discovery Profile.
+/// **Profile-major scan, never subtree-major** (`O(profiles × depth)`, not `O(covered slots)`): this
+/// consult is hot — `Engine::conclude` runs it on **every** natural fire — and a walk of the Tree's
+/// subtree would visit every covered Resource slot beneath the anchor (under a mask that hears files,
+/// every covered *file* slot) even where no Profile sits below.
 pub(crate) fn holding_descendants<'a>(
-    tree: &'a Tree, profiles: &'a ProfileMap, ancestor: ProfileId,
+    tree: &'a Tree, profiles: &'a ProfileMap, ancestor: &'a Profile,
     mut scratch: impl BorrowMut<ScanPath>,
 ) -> impl Iterator<Item = ProfileId> {
-    let root = profiles.get(ancestor).map(Profile::resource);
-    root.map(move |root| {
-        profiles.iter().filter_map(move |(descendant, profile)| {
-            // The hold first; then the strict-descendancy superset test — an upward parent walk that
-            // starts above `descendant`'s own anchor, so `root` and its co-anchors fail it; and only
-            // then `chain_reaches`, the exact filter and costliest term, gated last.
-            (profile.holds_ancestors()
-                && tree.ancestors(profile.resource()).any(|above| above == root)
-                && chain_reaches(tree, profiles, descendant, ancestor, scratch.borrow_mut()))
-            .then_some(descendant)
-        })
+    profiles.iter().filter_map(move |(descendant, profile)| {
+        // The hold first; then strict descendancy by parent pointers alone — `Tree::ancestors` starts
+        // above `descendant`'s own anchor, so `ancestor` and its co-anchors fail it — which spares
+        // a holder outside `ancestor`'s tree the climb's scans; and only then the climb, the
+        // costliest term. It starts from the anchor as its Profile holds it, for no read of a Profile
+        // kinds its own anchor's slot: a holder holds its anchor, so it has a kind, and a directory
+        // is the side that holds, a `pattern` passing what it would refuse as a file.
+        (profile.holds_ancestors()
+            && tree.ancestors(profile.resource()).any(|above| above == ancestor.resource())
+            && chain_reaches(
+                tree,
+                profiles,
+                profile.resource(),
+                profile.kind().unwrap_or(ResourceKind::Dir),
+                ancestor,
+                scratch.borrow_mut(),
+            ))
+        .then_some(descendant)
     })
-    .into_iter()
-    .flatten()
 }
 
 /// Whether anything holds `ancestor`'s fire back: the first of [`holding_descendants`], the condition
 /// a `Draining` burst is released on once it goes false.
 pub(crate) fn has_holding_descendant(
-    tree: &Tree, profiles: &ProfileMap, ancestor: ProfileId, scratch: &mut ScanPath,
+    tree: &Tree, profiles: &ProfileMap, ancestor: &Profile, scratch: &mut ScanPath,
 ) -> bool {
     holding_descendants(tree, profiles, ancestor, scratch).next().is_some()
 }
 
-/// True iff `ancestor` lies on `descendant`'s transitive [`nearest_covering_ancestor`] chain — i.e.
-/// climbing `descendant → nca(descendant) → nca(nca(descendant)) → …` reaches `ancestor`. This is
-/// exactly the chain the deleted `propagate` walked via the cached `parent_profile` edge (that edge
-/// *was* `nearest_covering_ancestor`'s result), recomputed fresh.
-///
-/// Terminates structurally: every hop is a strict Resource-ancestor move (see
-/// [`nearest_covering_ancestor`]), so the climb is bounded by `descendant`'s Tree depth and a cycle
-/// cannot form. A `descendant == ancestor` call (not produced by [`holding_descendants`]' strict
-/// walk, but well-defined) returns `false`: the chain is strictly above `descendant`.
+/// Whether `ancestor` is on the chain of a holder that stands at `anchor`, which it holds as `kind`:
+/// the holder's place. The chain is each watch whose scan covers that place, and, in turn, each whose
+/// scan covers, as a directory, the anchor of a watch on the chain. A scan covers a place below its
+/// anchor that [`classify`] does not class [`CoverageClass::Outside`]: a boundary is a cover, so
+/// the hold passes through a dynamic watch to the matches on its termini, and through a watch that
+/// lists a nested anchor without reading into it.
 fn chain_reaches(
-    tree: &Tree, profiles: &ProfileMap, descendant: ProfileId, ancestor: ProfileId,
-    scratch: &mut ScanPath,
+    tree: &Tree, profiles: &ProfileMap, anchor: ResourceId, mut kind: ResourceKind,
+    ancestor: &Profile, scratch: &mut ScanPath,
 ) -> bool {
-    let mut current = descendant;
-    while let Some(nearest) = nearest_covering_ancestor(tree, profiles, current, scratch) {
-        if nearest == ancestor {
-            return true;
+    // A slot at a time. The nearest slot above at which a watch anchored there covers the place the
+    // climb last started from is a hop, and the climb starts again from it; `ancestor` answers for
+    // itself at its own anchor. That is the whole chain because `classify` reads each name above
+    // its target as a directory: a scan that covers a place covers each slot on the way down to it,
+    // so a watch on the chain covers each place the climb starts from below its anchor.
+    let mut names: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut current = anchor;
+    loop {
+        // Past the root, `ancestor` is anchored nowhere above. A live slot always carries its
+        // segment: `None` means `current` went stale, which a `&Tree` walk cannot produce, and
+        // nothing above could classify across the gap anyway.
+        let (Some(above), Some(name)) = (tree.parent(current), tree.name(current)) else {
+            return false;
+        };
+        names.push(name);
+        if above == ancestor.resource() {
+            return !matches!(
+                classify(ancestor.config(), &names, kind, scratch),
+                CoverageClass::Outside
+            );
         }
-        current = nearest;
+        // A watch that waits for its anchor makes a hop too: its scan says where its tree would
+        // reach.
+        if tree.profiles(above).filter_map(|id| profiles.get(id)).any(|anchored| {
+            !matches!(classify(anchored.config(), &names, kind, scratch), CoverageClass::Outside)
+        }) {
+            // A hop has a slot below it, so it is a directory, whatever is anchored there.
+            names.clear();
+            kind = ResourceKind::Dir;
+        }
+        current = above;
     }
-    false
 }
 
 #[cfg(test)]
@@ -314,20 +254,23 @@ mod tests {
     use std::time::Duration;
 
     /// The subtree `Profile` fixture: `scan` under the supplied `max_settle`, `NO_EVENTS`, at rest
-    /// holding a directory anchor. Coverage is a pure function of `(resource, config)` over the
-    /// Profiles that hold their anchor; the other identity axes are held constant so every test reads
-    /// as a config-shape variation.
-    fn profile_with(resource: ResourceId, scan: SubtreeScan, max_settle: Duration) -> Profile {
+    /// holding its anchor as `kind`. Coverage reads a Profile's anchor, the kind it holds it as and
+    /// its scan; the other identity axes are held constant so every test reads as a config-shape
+    /// variation.
+    fn profile_with(
+        resource: ResourceId, kind: ResourceKind, scan: SubtreeScan, max_settle: Duration,
+    ) -> Profile {
         let identity = ProfileIdentity::new(scan, max_settle, NO_EVENTS);
         let mut profile = Profile::new(resource, identity, DescentWitness::Unobserved);
-        let _ = profile.materialize_anchor(ResourceKind::Dir);
+        let _ = profile.materialize_anchor(kind);
         profile
     }
 
-    /// [`profile_with`] at the canonical `MAX_SETTLE` — the dominant shape. Tests that need two
-    /// co-located Profiles fork identity through `profile_with`'s explicit `max_settle` instead.
+    /// [`profile_with`] holding a directory at the canonical `MAX_SETTLE` — the dominant shape. Tests
+    /// that need two co-located Profiles fork identity through `profile_with`'s explicit `max_settle`
+    /// instead.
     fn profile_at(resource: ResourceId, scan: SubtreeScan) -> Profile {
-        profile_with(resource, scan, MAX_SETTLE)
+        profile_with(resource, ResourceKind::Dir, scan, MAX_SETTLE)
     }
 
     /// The slot `segment` under `parent`, of `kind`, so the scope predicates have a stable answer.
@@ -499,161 +442,60 @@ mod tests {
         }
     }
 
-    mod nearest_covering_ancestor {
+    /// The climb's rules over a place and the watches attached above it.
+    mod chain_reaches {
         use super::*;
 
+        /// Whether the watch `ancestor` is on the chain of a holder at `anchor`, a directory.
+        fn reaches(
+            tree: &Tree, profiles: &ProfileMap, anchor: ResourceId, ancestor: ProfileId,
+        ) -> bool {
+            let ancestor = profiles.get(ancestor).expect("an attached watch");
+            let mut scratch = ScanPath::default();
+            chain_reaches(tree, profiles, anchor, ResourceKind::Dir, ancestor, &mut scratch)
+        }
+
+        /// The climb starts above the holder's slot, so a watch anchored there is not reached, and
+        /// ends at the root, so neither is a watch beside the holder's path.
         #[test]
-        fn returns_none_for_orphan_profile() {
+        fn a_watch_not_anchored_above_the_holder_is_not_reached() {
             let mut tree = Tree::default();
             let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let profile =
-                profiles.attach(&mut tree, profile_at(root, SubtreeScan::builder().build()));
-            assert!(
-                nearest_covering_ancestor(&tree, &profiles, profile, &mut ScanPath::default())
-                    .is_none()
-            );
+            let a = child(&mut tree, root, "a", ResourceKind::Dir);
+            let b = child(&mut tree, root, "b", ResourceKind::Dir);
+            let [at_root, at_a, at_b] = [root, a, b].map(|resource| {
+                profiles.attach(&mut tree, profile_at(resource, SubtreeScan::builder().build()))
+            });
+            assert!(reaches(&tree, &profiles, a, at_root));
+            assert!(!reaches(&tree, &profiles, a, at_a), "the holder's own slot");
+            assert!(!reaches(&tree, &profiles, a, at_b), "a slot beside its path");
         }
 
+        /// A slot no watch is anchored at is passed and its name kept, and a watch answers for itself
+        /// beside one that covers: of the two at `/root`, the unbounded one covers `b` two names
+        /// below it, and the one a level deep does not.
         #[test]
-        fn walks_up_to_first_covering_ancestor() {
+        fn a_watch_is_reached_by_the_names_down_to_the_holder() {
             let mut tree = Tree::default();
             let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let a = child(&mut tree, root, "a", ResourceKind::Dir);
             let b = child(&mut tree, a, "b", ResourceKind::Dir);
-            let root_profile =
-                profiles.attach(&mut tree, profile_at(root, SubtreeScan::builder().build()));
-            let profile_a =
-                profiles.attach(&mut tree, profile_at(a, SubtreeScan::builder().build()));
-            let profile_b =
-                profiles.attach(&mut tree, profile_at(b, SubtreeScan::builder().build()));
-
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default()),
-                Some(profile_a)
-            );
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, profile_a, &mut ScanPath::default()),
-                Some(root_profile)
-            );
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, root_profile, &mut ScanPath::default()),
-                None
-            );
+            let [unbounded, one_level] = [None, NonZeroU32::new(1)].map(|max_depth| {
+                let scan = SubtreeScan::builder().max_depth(max_depth).build();
+                profiles.attach(&mut tree, profile_at(root, scan))
+            });
+            assert!(reaches(&tree, &profiles, b, unbounded));
+            assert!(!reaches(&tree, &profiles, b, one_level));
         }
 
+        /// The climb hands the fold its names from the ancestor down: a watch whose scan excludes
+        /// `b` reaches the holder at `a/b`, and not the one at `b/a`.
         #[test]
-        fn skips_non_covering_ancestor() {
-            // root has Profile p_root with recursive=false → does not cover deep descendants. The
-            // deeper Profile's resolution must walk past p_root and return None (no further covering
-            // ancestor).
-            let mut tree = Tree::default();
-            let mut profiles = ProfileMap::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let a = child(&mut tree, root, "a", ResourceKind::Dir);
-            let b = child(&mut tree, a, "b", ResourceKind::Dir);
-            let _root_profile = profiles.attach(
-                &mut tree,
-                profile_at(root, SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()),
-            );
-            let profile_b =
-                profiles.attach(&mut tree, profile_at(b, SubtreeScan::builder().build()));
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default()),
-                None
-            );
-        }
-
-        #[test]
-        fn co_anchors_are_not_each_others_ancestor() {
-            // Two Profiles co-anchored at one slot: the ascent starts above it, so neither resolves
-            // to the other.
-            let mut tree = Tree::default();
-            let mut profiles = ProfileMap::default();
-            let fs_root = tree.ensure_root();
-            let resource = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let profile_a = profiles.attach(
-                &mut tree,
-                profile_with(resource, SubtreeScan::builder().build(), Duration::from_secs(6)),
-            );
-            let profile_b = profiles.attach(
-                &mut tree,
-                profile_with(resource, SubtreeScan::builder().build(), Duration::from_secs(12)),
-            );
-            // Both at `/root`, whose one ancestor, `/`, holds no Profile.
-            assert!(
-                nearest_covering_ancestor(&tree, &profiles, profile_a, &mut ScanPath::default())
-                    .is_none()
-            );
-            assert!(
-                nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default())
-                    .is_none()
-            );
-        }
-
-        #[test]
-        fn ties_by_smallest_profile_id() {
-            // Two co-located covering Profiles at the same ancestor Resource. Resolution for a deeper
-            // Profile picks the smaller ProfileId.
-            let mut tree = Tree::default();
-            let mut profiles = ProfileMap::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
-            // Two distinct Profiles at root, distinct config_hashes via differing max_settle (makes
-            // them separate Profiles).
-            let root_profile_a = profiles.attach(
-                &mut tree,
-                profile_with(root, SubtreeScan::builder().build(), Duration::from_secs(6)),
-            );
-            let root_profile_b = profiles.attach(
-                &mut tree,
-                profile_with(root, SubtreeScan::builder().build(), Duration::from_secs(12)),
-            );
-            let leaf_profile =
-                profiles.attach(&mut tree, profile_at(leaf, SubtreeScan::builder().build()));
-
-            let smaller = std::cmp::min(root_profile_a, root_profile_b);
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, leaf_profile, &mut ScanPath::default()),
-                Some(smaller),
-            );
-        }
-
-        #[test]
-        fn skips_resource_ancestor_lacking_profile() {
-            // root(profiled, recursive) → a(NO profile) → b(profiled). The walk from `b` skips the
-            // Profile-less Resource `a` and resolves to `root_profile` two Resource-hops up.
-            let mut tree = Tree::default();
-            let mut profiles = ProfileMap::default();
-            let fs_root = tree.ensure_root();
-            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
-            let a = child(&mut tree, root, "a", ResourceKind::Dir);
-            let b = child(&mut tree, a, "b", ResourceKind::Dir);
-            let root_profile =
-                profiles.attach(&mut tree, profile_at(root, SubtreeScan::builder().build()));
-            // `a` deliberately carries no Profile.
-            let profile_b =
-                profiles.attach(&mut tree, profile_at(b, SubtreeScan::builder().build()));
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, profile_b, &mut ScanPath::default()),
-                Some(root_profile),
-                "Profile-less Resource ancestor is skipped; walk continues",
-            );
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, root_profile, &mut ScanPath::default()),
-                None
-            );
-        }
-
-        /// The ascent hands the fold its names from the ancestor down: an ancestor whose scan
-        /// excludes `b` covers the watch two names below it at `a/b`, and not the one at `b/a`.
-        #[test]
-        fn reads_the_names_from_the_ancestor_down() {
+        fn the_names_are_read_from_the_ancestor_down() {
             let mut tree = Tree::default();
             let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
@@ -662,25 +504,34 @@ mod tests {
             let a_b = child(&mut tree, a, "b", ResourceKind::Dir);
             let b = child(&mut tree, root, "b", ResourceKind::Dir);
             let b_a = child(&mut tree, b, "a", ResourceKind::Dir);
-            let ancestor = profiles.attach(
+            let without_b = profiles.attach(
                 &mut tree,
                 profile_at(root, SubtreeScan::builder().exclude(glob("b")).build()),
             );
-            let under_a =
-                profiles.attach(&mut tree, profile_at(a_b, SubtreeScan::builder().build()));
-            let under_b =
-                profiles.attach(&mut tree, profile_at(b_a, SubtreeScan::builder().build()));
+            assert!(reaches(&tree, &profiles, a_b, without_b), "`a/b` passes an exclude of `b`");
+            assert!(
+                !reaches(&tree, &profiles, b_a, without_b),
+                "`b/a` lies under the excluded `b`"
+            );
+        }
 
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, under_a, &mut ScanPath::default()),
-                Some(ancestor),
-                "`a/b` passes an exclude of `b`",
-            );
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, under_b, &mut ScanPath::default()),
-                None,
-                "`b/a` lies under the excluded `b`",
-            );
+        /// Each watch at a slot whose scan covers the holder is reached, whatever its number: two a
+        /// `max_settle` apart, a tree each.
+        #[test]
+        fn each_watch_that_covers_at_a_slot_is_reached() {
+            let mut tree = Tree::default();
+            let mut profiles = ProfileMap::default();
+            let fs_root = tree.ensure_root();
+            let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
+            let leaf = child(&mut tree, root, "leaf", ResourceKind::Dir);
+            let watches = [6, 12].map(|secs| {
+                let scan = SubtreeScan::builder().build();
+                let max_settle = Duration::from_secs(secs);
+                profiles.attach(&mut tree, profile_with(root, ResourceKind::Dir, scan, max_settle))
+            });
+            for watch in watches {
+                assert!(reaches(&tree, &profiles, leaf, watch), "{watch:?}");
+            }
         }
     }
 
@@ -706,15 +557,17 @@ mod tests {
             WindowOpening { at: Instant::now(), by: WindowTrigger::Event, path: None }
         }
 
-        /// A Profile at `resource` driven into a pre-fire burst `opened` by what asked it for quiet,
-        /// if anything did. Phase is `Batching` — the lightest `Active` state (no `ProbeSlot`, so
-        /// no correlation plumbing and no armed-slot Drop tripwire at test teardown); the synthetic
-        /// timer ids are never inspected (these Profiles are never stepped).
+        /// A Profile at `resource`, holding it as its slot is kinded, driven into a pre-fire burst
+        /// `opened` by what asked it for quiet, if anything did. Phase is `Batching` — the lightest
+        /// `Active` state (no `ProbeSlot`, so no correlation plumbing and no armed-slot Drop tripwire
+        /// at test teardown); the synthetic timer ids are never inspected (these Profiles are never
+        /// stepped).
         fn attach_active(
             tree: &mut Tree, profiles: &mut ProfileMap, resource: ResourceId,
             builder: SubtreeScanBuilder, opened: Option<WindowOpening>,
         ) -> ProfileId {
-            let mut profile = profile_at(resource, builder.build());
+            let kind = tree.get(resource).and_then(Resource::kind).expect("a slot `child` made");
+            let mut profile = profile_with(resource, kind, builder.build(), MAX_SETTLE);
             profile.transition_state(ProfileState::Active(
                 ActiveBurst::PreFire(Box::new(PreFireBurst::new(
                     TimerId::from(1),
@@ -731,13 +584,20 @@ mod tests {
             profiles.attach(tree, profile)
         }
 
+        /// Whether a burst below the watch `ancestor` holds its run back.
+        fn is_held(tree: &Tree, profiles: &ProfileMap, ancestor: ProfileId) -> bool {
+            let ancestor = profiles.get(ancestor).expect("an attached watch");
+            has_holding_descendant(tree, profiles, ancestor, &mut ScanPath::default())
+        }
+
         #[test]
         fn follows_transitive_chain_not_subtree() {
             // a(recursive, max_depth=1) → mid(recursive, unbounded) → deep(holding). `a` does NOT
-            // directly cover `deep` (depth 2 > max_depth 1), but `deep`'s nearest-covering-ancestor
-            // chain is deep → p_mid → p_a, so the predicate is true *via the intermediate broader
-            // Profile*. Pins: the query is the transitive chain, not the raw subtree filtered by
-            // whether `a` covers each Profile directly.
+            // directly cover `deep` (depth 2 > max_depth 1), but `deep`'s chain climbs to `mid`,
+            // whose watch covers it, and on from `mid`, which `a` covers as a boundary, so the
+            // predicate is true *via the intermediate broader Profile*. Pins: the query is the
+            // transitive chain, not the raw subtree filtered by whether `a` covers each Profile
+            // directly.
             let mut tree = Tree::default();
             let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
@@ -766,7 +626,7 @@ mod tests {
                 "premise: `a` does not cover `deep` (depth 2 > max_depth 1)",
             );
             assert!(
-                has_holding_descendant(&tree, &profiles, profile_a, &mut ScanPath::default()),
+                is_held(&tree, &profiles, profile_a),
                 "true via the transitive chain deep → p_mid → p_a",
             );
             // Sanity: with the deep Profile Idle the predicate is false.
@@ -784,28 +644,23 @@ mod tests {
             );
             let _ = attach_idle(&mut tree2, &mut profiles_idle, mid2, SubtreeScan::builder());
             let _ = attach_idle(&mut tree2, &mut profiles_idle, deep2, SubtreeScan::builder());
-            assert!(!has_holding_descendant(
-                &tree2,
-                &profiles_idle,
-                profile_a2,
-                &mut ScanPath::default()
-            ));
+            assert!(!is_held(&tree2, &profiles_idle, profile_a2));
         }
 
         #[test]
         fn excludes_co_anchor_profile() {
-            // Two Profiles co-located at the ancestor's own Resource. The strict-subtree DFS starts
-            // at `root`'s *children*, so a co-anchor Profile whose burst holds does NOT make the
-            // predicate true for its sibling.
+            // Two Profiles co-located at the ancestor's own Resource. The strict-descendancy ascent
+            // starts above a candidate's own anchor, so a co-anchor Profile whose burst holds does
+            // NOT make the predicate true for its sibling.
             let mut tree = Tree::default();
             let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
             let root = child(&mut tree, fs_root, "root", ResourceKind::Dir);
             let profile_a = attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
-            // A second, distinct Profile co-located at the same Resource: differing `recursive` ⇒
+            // A second, distinct Profile co-located at the same Resource: differing `max_depth` ⇒
             // differing config_hash (two Profiles sharing a slot must differ in identity). Its config
-            // is irrelevant to the assertion — the exclusion is purely structural (the DFS starts
-            // at `root`'s children).
+            // is irrelevant to the assertion — the exclusion is purely structural (the ascent starts
+            // above `root`).
             let _profile_x = attach_active(
                 &mut tree,
                 &mut profiles,
@@ -814,7 +669,7 @@ mod tests {
                 Some(asked()),
             );
             assert!(
-                !has_holding_descendant(&tree, &profiles, profile_a, &mut ScanPath::default()),
+                !is_held(&tree, &profiles, profile_a),
                 "a co-anchor Profile is not a strict descendant",
             );
         }
@@ -836,15 +691,11 @@ mod tests {
                 attach_active(&mut tree, &mut profiles, c2, SubtreeScan::builder(), Some(asked()));
             let profile_c3 =
                 attach_active(&mut tree, &mut profiles, c3, SubtreeScan::builder(), Some(asked()));
+            let ancestor = profiles.get(root_profile).expect("an attached watch");
             let holders: Vec<ProfileId> =
-                holding_descendants(&tree, &profiles, root_profile, ScanPath::default()).collect();
+                holding_descendants(&tree, &profiles, ancestor, ScanPath::default()).collect();
             assert_eq!(holders, [profile_c2, profile_c3], "in the map's order");
-            assert!(has_holding_descendant(
-                &tree,
-                &profiles,
-                root_profile,
-                &mut ScanPath::default()
-            ));
+            assert!(is_held(&tree, &profiles, root_profile));
         }
 
         #[test]
@@ -860,55 +711,37 @@ mod tests {
                 let root_profile =
                     attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
                 let _ = attach_active(&mut tree, &mut profiles, c, SubtreeScan::builder(), opened);
-                has_holding_descendant(&tree, &profiles, root_profile, &mut ScanPath::default())
+                is_held(&tree, &profiles, root_profile)
             };
             assert!(!topo(None), "a cold descendant holds no one");
             assert!(topo(Some(asked())), "the same descendant asked for quiet holds its ancestor");
         }
 
+        /// A holder's own name is read as the kind it holds, and a hop's as a directory: the watch
+        /// of `*.rs` at `/p` is held by a run on a file at `x.rs`, and by one at `m/x.txt` through
+        /// the watch at `m`, which it passes as a directory, and not by one at `x.txt`.
         #[test]
-        fn chain_uses_min_profile_id_tie_break() {
-            // a(recursive) → mid → deep(holding), with two co-located covering Profiles at `mid`.
-            // `chain_reaches` climbs `nearest_covering_ancestor`, whose co-anchor tie-break is the
-            // smallest ProfileId — deterministically resolving `deep`'s first hop and still reaching
-            // `profile_a`.
+        fn a_file_holder_is_read_as_a_file_and_a_hop_as_a_directory() {
             let mut tree = Tree::default();
             let mut profiles = ProfileMap::default();
             let fs_root = tree.ensure_root();
-            let a = child(&mut tree, fs_root, "a", ResourceKind::Dir);
-            let mid = child(&mut tree, a, "mid", ResourceKind::Dir);
-            let deep = child(&mut tree, mid, "deep", ResourceKind::Dir);
-            let profile_a = attach_idle(&mut tree, &mut profiles, a, SubtreeScan::builder());
-            // Two distinct co-located Profiles at `mid`: differing `recursive` ⇒ differing
-            // config_hash ⇒ separate ProfileIds. Both still cover `deep` (it is their depth-1 child,
-            // which a non-recursive Profile also covers), so the chain hop is a real
-            // smallest-covering-id tie-break, not a fallback to the only covering one.
-            let mid_profile_1 = attach_idle(&mut tree, &mut profiles, mid, SubtreeScan::builder());
-            let mid_profile_2 = attach_idle(
+            let p = child(&mut tree, fs_root, "p", ResourceKind::Dir);
+            let m = child(&mut tree, p, "m", ResourceKind::Dir);
+            let rust = attach_idle(
                 &mut tree,
                 &mut profiles,
-                mid,
-                SubtreeScan::builder().max_depth(NonZeroU32::new(1)),
+                p,
+                SubtreeScan::builder().pattern(glob("*.rs")),
             );
-            let deep_profile = attach_active(
-                &mut tree,
-                &mut profiles,
-                deep,
-                SubtreeScan::builder(),
-                Some(asked()),
-            );
-            // Both `mid` Profiles cover `deep` (it is their depth-1 child); the tie-break picks the
-            // smaller id.
-            let smaller = std::cmp::min(mid_profile_1, mid_profile_2);
-            assert_eq!(
-                nearest_covering_ancestor(&tree, &profiles, deep_profile, &mut ScanPath::default()),
-                Some(smaller),
-                "deep's first chain hop is the deterministic min-id co-anchor",
-            );
-            assert!(
-                has_holding_descendant(&tree, &profiles, profile_a, &mut ScanPath::default()),
-                "the chain still reaches `profile_a` through the resolved `mid` Profile",
-            );
+            let _ = attach_idle(&mut tree, &mut profiles, m, SubtreeScan::builder());
+            let [_, rs, m_txt] = [(p, "x.txt"), (p, "x.rs"), (m, "x.txt")].map(|(parent, name)| {
+                let file = child(&mut tree, parent, name, ResourceKind::File);
+                attach_active(&mut tree, &mut profiles, file, SubtreeScan::builder(), Some(asked()))
+            });
+            let rust = profiles.get(rust).expect("an attached watch");
+            let holders: Vec<ProfileId> =
+                holding_descendants(&tree, &profiles, rust, ScanPath::default()).collect();
+            assert_eq!(holders, [rs, m_txt], "`*.rs` refuses `x.txt`, and passes `m`");
         }
     }
 }

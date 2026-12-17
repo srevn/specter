@@ -245,11 +245,10 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
 }
 
 /// A nested watch's run holds an outer watch back through the watch between them before that one
-/// has read, and where it holds no anchor at all: each anchor on the chain is the directory the
-/// Profile anchored at it holds it as, or, where that Profile holds none, the directory another
-/// anchor below it makes it, whatever its slot says. `outer` lists its anchor alone, so no read has
-/// listed `src`; and both take files by a pattern that a directory passes and that `src` and `m`,
-/// read as files, would not.
+/// has read, and where it holds no anchor at all: the holder's anchor is read as the kind its watch
+/// holds, and each hop as a directory, another anchor below it making it one, whatever its slot says.
+/// `outer` lists its anchor alone, so no read has listed `src`; and both take files by a pattern
+/// that a directory passes and that `src` and `m`, read as files, would not.
 #[test]
 fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read() {
     for parked in [false, true] {

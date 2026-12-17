@@ -757,7 +757,7 @@ impl Engine {
                     && !crate::coverage::has_holding_descendant(
                         &self.tree,
                         &self.profiles,
-                        ancestor,
+                        candidate,
                         &mut self.coverage_scratch,
                     ))
                 .then_some(ancestor)
