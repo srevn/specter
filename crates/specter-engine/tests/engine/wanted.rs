@@ -322,6 +322,31 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     );
 }
 
+/// An edit of a dynamic watch's settle moves the window its match's next burst opens for.
+#[test]
+fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
+    let mut harness = Harness::new(["/srv/x/"]);
+    // The match hears its tree's listings, so a change in it wakes it.
+    let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
+    harness.attach(watch.clone());
+    harness.read("disc");
+    harness.read("disc@/srv/x");
+    let parameters = SubParameters { settle: SETTLE * 5, ..watch.parameters.clone() };
+    harness.step(watches([SubAttachRequest { parameters, ..watch }]));
+
+    harness.disk_mut().create("/srv/x/f");
+    harness.inject("/srv/x", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.advance(Duration::ZERO);
+    harness.read("disc@/srv/x");
+
+    let WatchState::Batching { reads_in_ms, .. } =
+        harness.watch("disc@/srv/x").state(harness.now())
+    else {
+        panic!("its look rests the burst: {:?}", harness.watch("disc@/srv/x").state(harness.now()))
+    };
+    assert_eq!(reads_in_ms, 500, "the window closes the new settle after its look");
+}
+
 /// A dynamic watch's rebind reaches each tree it minted onto: the next window that tree opens is
 /// the least settle of the watches there, the match's moved with its dynamic watch, an operator's
 /// beside the match included.

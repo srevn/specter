@@ -525,6 +525,33 @@ fn a_name_placed_anew_sends_down_a_watch_waiting_for_it() {
     assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
 }
 
+/// A watch sent down its path again while its anchor's answer is out looks once: `waits` rests on
+/// `/p/d/n` not there, standing on `/p/d`, and `parked` at `/p/d` rests on its read's refusal,
+/// standing on `/p`. `/p/d` is renamed away and made again holding `n`, and the note of its listing
+/// sends both down, in one batch: `waits` claims its anchor, and `parked` claims `/p/d`, whose watch
+/// is placed anew on the new directory before `waits`' anchor answers. The placement sends `waits`
+/// down again, its anchor's answer holds it, and the next batch passes it by. It rests on `/p/d`
+/// being asked before `/p/d/n`, the order their slots were made in.
+#[test]
+fn a_watch_whose_stand_is_placed_anew_as_it_finds_its_anchor_looks_once() {
+    let mut harness = Harness::new(["/p/d/"]);
+    harness.attach(request("waits", "/p/d/n", NO_EVENTS));
+    harness.attach(request("parked", "/p/d", NO_EVENTS));
+    harness.answer("parked", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+    assert_eq!(harness.watch("parked").label(), StateLabel::Parked);
+    harness.disk_mut().rename("/p/d", "/old");
+    for made in ["/p/d/", "/p/d/n"] {
+        harness.disk_mut().create(made);
+    }
+    let (asked, looked) = (harness.watcher().asks().len(), harness.watcher().looks().len());
+
+    harness.inject("/p/d", FsEvent::Changed(ClassSet::STRUCTURE));
+
+    assert_eq!(harness.watcher().looks()[looked..], ["/p", "/p/d", "/p/d/n"], "one look a name");
+    assert_eq!(harness.watcher().asks()[asked..], ["/p/d", "/p/d/n"]);
+    assert_eq!(harness.watch("waits").label(), StateLabel::Verifying);
+}
+
 /// An anchor whose watch another Profile's claim holds bound is held at its own claim's answer: the
 /// ask, kept, tells the watch that holds it nothing, its first read still the one in flight.
 #[test]

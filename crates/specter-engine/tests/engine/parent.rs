@@ -8,10 +8,8 @@ use specter_core::{
     ClassSet, Departure, Diagnostic, FsEvent, LookOutcome, ProbeFailure, StateLabel,
     SubAttachRequest, WatchOutcome, WatchState,
 };
-use specter_engine::StepOutput;
-use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request, watches,
-};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request};
+use specter_engine::{Input, StepOutput};
 use std::path::Path;
 
 /// A watch on `/p/src` watches `/p` for its listing beside its anchor, under a mask that hears
@@ -256,22 +254,24 @@ fn a_look_wanting_memory_under_a_held_watch_asks_its_anchors_watch_again() {
     assert_eq!(harness.watch("watch").label(), StateLabel::Idle);
 }
 
-/// `b` waits in `/w` for `s`. `/w/s` is made with no note of it, and one set of watches attaches
-/// `a` at `/w/s` and joins a second watch to `b`, so one answer at `/w/s` holds `a`'s anchor and
-/// moves `b`'s stand off `/w`, the directory `a` stands on: the anchor is held first, and its claim
-/// on `/w` arrives while `b`'s watch still stands there, so `a` stands on that watch and `/w` is
-/// asked nothing.
+/// `a` waits in `/` for `w`, and `b`, attached once `/w` is made, waits in `/w` for `s`. `/w/s` is
+/// made with no note of it, and an overflow sends both down their paths: one answer at `/w/s` holds
+/// `a`'s anchor and moves `b`'s stand off `/w`, the directory `a` comes to stand on. The anchor is
+/// held first, and its claim on `/w` arrives while `b`'s watch still stands there, so `a` stands on
+/// that watch and `/w` is not asked again.
 #[test]
 fn an_anchor_held_as_a_stand_moves_off_its_parent() {
-    let mut harness = Harness::new(["/w/"]);
+    let mut harness = Harness::new([]);
+    harness.attach(anchor_request("a", "/w/s"));
+    harness.disk_mut().create("/w/");
     harness.attach(anchor_request("b", "/w/s/x/y"));
     harness.disk_mut().create("/w/s/");
     let asked = harness.watcher().asks().len();
 
-    let joined = ["b", "b2"].map(|name| anchor_request(name, "/w/s/x/y"));
-    harness.step(watches(joined.into_iter().chain([anchor_request("a", "/w/s")])));
+    harness.step(Input::SensorOverflow);
 
-    assert_eq!(harness.watcher().asks()[asked..], ["/w/s"].map(Path::new));
+    assert_eq!(harness.watcher().asks()[asked..], ["/", "/w", "/w/s"].map(Path::new));
+    assert_eq!(harness.watcher().held(), ["/w", "/w/s"]);
     assert_eq!(harness.watch("a").label(), StateLabel::Verifying, "its anchor held");
 }
 

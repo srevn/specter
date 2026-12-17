@@ -176,6 +176,8 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
 /// A match is minted on its listing's word and takes no look: its watch claims the terminus, and
 /// holds it at that watch's answer. One that refuses is never held, so no claim of its is purged,
 /// and it rests on the refusal standing on the prefix, whose watch stood: nothing is asked twice.
+/// The next pass, which mints a match made since, mints nothing for the one that rests: its watch
+/// is anchored at the match's slot, whatever it holds there.
 #[test]
 fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
     let mut harness = Harness::new(["/data/x/", "/data/y/"]);
@@ -190,6 +192,14 @@ fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
     assert_eq!(said(&pass), ["watch_op_rejected", "profile_parked"], "{:?}", pass.diagnostics);
     assert!(harness.watch("disc@/data/x").is_probing(), "held at its answer, its Seed reads");
     let parked = WatchState::Parked { resumes_at: Some(path("/data")) };
+    assert_eq!(harness.watch("disc@/data/y").state(harness.now()), parked);
+
+    harness.disk_mut().create("/data/z/");
+    harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
+    let again = harness.conclude("disc");
+
+    let template = harness.watch("disc").id();
+    assert_eq!(mints(&again), [(template, path("/data/z"), MintEntry::Appeared)]);
     assert_eq!(harness.watch("disc@/data/y").state(harness.now()), parked);
 }
 
