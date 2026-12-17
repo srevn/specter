@@ -1,6 +1,6 @@
 //! The coverage relation, its proof-object refinement, and the reconfirm query derived from it.
 //!
-//! [`classify_chain`] folds the scope predicate over the names from an anchor down to a target —
+//! [`classify`] folds the scope predicate over the names from an anchor down to a target —
 //! [`specter_core::ScanConfig::accepts`] at each, the single source of the predicate, shared with
 //! the walker — then refines an admitted directory by the shape's recursion edge
 //! ([`specter_core::ScanConfig::descends_into`]) into [`CoverageClass`]. The class per-event routing
@@ -19,9 +19,9 @@
 //! on **every natural fire**, not only the rarer `finish_burst_to_idle` Draining sweep). Engine
 //! callers pass `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and
 //! is not hot, a fresh one ([`crate::Watch::state`]); tests hold a local. The same economy drives
-//! the walk shape: the upward-walking queries collect the target's segment chain once and classify
-//! every candidate Profile against its suffix ([`classify_chain`]), rather than re-walking target →
-//! anchor per candidate.
+//! the walk shape: the upward-walking queries collect the target's names once and classify every
+//! candidate Profile against the names below its anchor ([`classify`]), rather than walking from
+//! the target to each candidate's anchor again.
 
 use crate::model::{Profile, ProfileMap, Resource, Tree};
 use smallvec::SmallVec;
@@ -31,9 +31,9 @@ use std::borrow::BorrowMut;
 /// Where a target sits relative to a Profile's **proof object** — the `(path, attribute)` cells that
 /// actually fold into `dir_hash` / `leaf_hash` — not merely whether the scope predicate admits it.
 ///
-/// - [`Self::Outside`] — some prefix on the anchor → target chain fails
+/// - [`Self::Outside`] — a name from the anchor down to the target is refused by
 ///   [`specter_core::ScanConfig::accepts`]. The target contributes nothing to this Profile.
-/// - [`Self::Boundary`] — admitted at every prefix, but the scan shape does not descend below it.
+/// - [`Self::Boundary`] — every name admitted, but the scan shape does not descend below the target.
 ///   **Dir-only by construction**: a covered Dir at depth `d` with `descends_into(d)` false. The
 ///   walker records such a Dir as `DirChild::Uncovered(fs_id)`, so the proof object folds only its
 ///   *identity* where the parent enumerated it — member churn inside it is invisible to every
@@ -55,31 +55,29 @@ pub(crate) enum CoverageClass {
     Interior,
 }
 
-/// Fold the admission predicate over one anchor → target segment chain, then refine the admitted
-/// case by the recursion edge — the classification [`covering_profiles`] and
-/// [`nearest_covering_ancestor`] share. The chain is **target-to-root order** (the natural order an
-/// upward Tree walk collects; the fold iterates it reversed). The empty chain is the anchor itself:
-/// the fold reads no name, and every shape descends into depth 0, so it is
-/// [`CoverageClass::Interior`].
+/// The class `config` gives the entry `names` lead to from its anchor, read as `target_kind`. `names`
+/// come target first, the order an upward Tree walk collects them, and the fold reads them reversed.
+/// None is the anchor itself: the fold reads no name, and every shape descends into depth 0, so it
+/// is [`CoverageClass::Interior`].
 ///
-/// Intermediate prefixes test as [`ResourceKind::Dir`] (the Tree invariant: a non-Dir parent has no
-/// children); the final prefix — the deepest segment, `segments[0]` — tests as `target_kind`.
+/// Each name is read through [`ScanConfig::accepts`] at its path from the anchor: those above the
+/// target as [`ResourceKind::Dir`] (a non-Dir parent has no children), the target's own, `names[0]`,
+/// as `target_kind`. An admitted directory is then refined by the shape's recursion edge.
 ///
-/// Per-prefix evaluation through the same predicate the walker consumes is what makes
-/// pattern/exclude/depth/hidden semantics co-evolve across the walker and coverage. Drift is
-/// structurally impossible only because both also measure from the same origin: this builds each
-/// prefix's `relative` from the anchor, and the walker measures every dirent from the anchor shipped
-/// on `ProbeRequest::Subtree`'s `anchor_path` — same predicate body, same basis. A walker measuring
-/// `relative` from a deeper recursion root would silently diverge here.
-fn classify_chain(
-    config: &ScanConfig, segments: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
+/// The walker reads its entries through the same predicate, so pattern, exclude, depth and hidden
+/// semantics co-evolve across the two. They agree only because both measure from the same origin:
+/// this builds each name's path from the anchor, and the walker measures every dirent from the anchor
+/// shipped on `ProbeRequest::Subtree`'s `anchor_path`. A walker measuring from a deeper recursion
+/// root would silently diverge here.
+fn classify(
+    config: &ScanConfig, names: &[&str], target_kind: ResourceKind, scratch: &mut ScanPath,
 ) -> CoverageClass {
     // One incremental build into the caller-owned `scratch` (capacity retained across calls;
     // `clear()` per call so the cross-call residue is never observable). An early `return` mid-walk
     // leaves `scratch` dirty; the next entry's `clear()` is the reset.
     scratch.clear();
-    for (index, segment) in segments.iter().enumerate().rev() {
-        scratch.push(segment);
+    for (index, name) in names.iter().enumerate().rev() {
+        scratch.push(name);
         let kind = if index == 0 { target_kind } else { ResourceKind::Dir };
         if !config.accepts(scratch, kind) {
             return CoverageClass::Outside;
@@ -112,12 +110,12 @@ fn classify_chain(
 /// "Nearest ancestor *Profile*, not Resource" is the easy mistake: a Resource ancestor with no
 /// Profile is skipped; the walk continues to the next Resource ancestor.
 ///
-/// **One upward pass.** The ascent collects the child-anchor-relative segment chain as it climbs,
-/// so every candidate at a height-`h` ancestor classifies against the already-collected
-/// `&segments[..h]` ([`classify_chain`]) instead of re-walking child → ancestor per candidate. The
-/// consult sits under the per-fire Draining gate ([`chain_reaches`] re-enters this per chain hop),
-/// where a per-candidate re-walk would be quadratic in depth on co-covered trees; `scratch` is
-/// caller-threaded for the same reason (see the module doc).
+/// **One upward pass.** The ascent collects the names below `child`'s anchor as it climbs, so every
+/// candidate at a height-`h` ancestor classifies against the already-collected `&names[..h]`
+/// ([`classify`]) instead of re-walking child → ancestor per candidate. The consult sits under the
+/// per-fire Draining gate ([`chain_reaches`] re-enters this per chain hop), where a per-candidate
+/// re-walk would be quadratic in depth on co-covered trees; `scratch` is caller-threaded for the
+/// same reason (see the module doc).
 ///
 /// **Pure, never cached.** The result is a total function of `(tree, profiles, child)` — no peer
 /// state, no stored edge (`scratch` is workspace, not state: its contents never survive observably).
@@ -141,19 +139,19 @@ fn nearest_covering_ancestor(
     // anchored at a directory: read as a file, an ancestor's `pattern` would refuse it and release
     // a `Draining` burst early.
     let target_kind = child.kind().unwrap_or(ResourceKind::Dir);
-    let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut names: SmallVec<[&str; 8]> = SmallVec::new();
     let mut current = anchor;
     loop {
         let parent = tree.parent(current)?;
         // A live slot always carries its segment; `None` means `current` went stale, which a `&Tree`
         // walk cannot produce — and nothing above could classify across the gap anyway.
-        segments.push(tree.name(current)?);
+        names.push(tree.name(current)?);
         let nearest = tree
             .profiles(parent)
             .filter(|&id| {
                 profiles.get(id).is_some_and(|profile| {
                     !matches!(
-                        classify_chain(profile.config(), &segments, target_kind, scratch),
+                        classify(profile.config(), &names, target_kind, scratch),
                         CoverageClass::Outside
                     )
                 })
@@ -180,9 +178,9 @@ fn nearest_covering_ancestor(
 /// kernel-watched through another claim — a co-anchored Profile's, a view's, the one another watch
 /// stands on — so events at it do pass the head guard and would otherwise dispatch here. An event
 /// at a slot such a watch stands on, or is anchored at, sends it down its path instead
-/// (`Engine::classify_event_carriers`). Filtering here makes the routing contract explicit:
-/// covering-Profile dispatch (Standard burst, anchor terminal event) only sees Profiles that hold
-/// their anchor.
+/// ([`crate::Engine::reobserve`], [`crate::Engine::depart`]). Filtering here makes the routing
+/// contract explicit: covering-Profile dispatch (Standard burst, anchor terminal event) only sees
+/// Profiles that hold their anchor.
 #[must_use]
 pub(crate) fn covering_profiles(
     tree: &Tree, profiles: &ProfileMap, target: ResourceId, scratch: &mut ScanPath,
@@ -190,15 +188,15 @@ pub(crate) fn covering_profiles(
     let target_kind = tree.get(target).map_or(ResourceKind::File, Resource::kind_or_file);
     let mut covering: SmallVec<[(ProfileId, CoverageClass); 2]> = SmallVec::new();
 
-    // One upward pass: the ascent collects the segment chain once (target-to-root, the order
-    // `classify_chain` consumes), so the candidates at a height-`h` ancestor classify against
-    // `&segments[..h]` — their own anchor-relative suffix — instead of re-walking resource → anchor
-    // per Profile. This is the per-event routing entry, where the per-candidate re-walk would be
-    // quadratic in depth on co-covered trees. No dedup pass is needed: a Profile is anchored at
-    // exactly one Resource and the strict ascent visits each Resource once, so a ProfileId cannot
-    // repeat across the walk. Inline for 8 names: a source tree's depth below a workspace anchor
-    // (`src/foo/bar/baz/qux/file.rs` is 6 deep); 4 spilled on every such path.
-    let mut segments: SmallVec<[&str; 8]> = SmallVec::new();
+    // One upward pass: the ascent collects the names once (target first, the order [`classify`]
+    // reads), so the candidates at a height-`h` ancestor classify against `&names[..h]` — the names
+    // below their own anchor — instead of re-walking resource → anchor per Profile. This is the
+    // per-event routing entry, where the per-candidate re-walk would be quadratic in depth on
+    // co-covered trees. No dedup pass is needed: a Profile is anchored at exactly one Resource and
+    // the strict ascent visits each Resource once, so a ProfileId cannot repeat across the walk.
+    // Inline for 8 names: the ascent pushes one at every slot up to `/`, whatever anchors it passes,
+    // so an event more than eight names below `/` spills them to the heap.
+    let mut names: SmallVec<[&str; 8]> = SmallVec::new();
     let mut anchor = target;
     loop {
         for id in tree.profiles(anchor) {
@@ -208,7 +206,7 @@ pub(crate) fn covering_profiles(
             if !profile.state().holds_anchor() {
                 continue;
             }
-            let class = classify_chain(profile.config(), &segments, target_kind, scratch);
+            let class = classify(profile.config(), &names, target_kind, scratch);
             if !matches!(class, CoverageClass::Outside) {
                 covering.push((id, class));
             }
@@ -218,7 +216,7 @@ pub(crate) fn covering_profiles(
         let (Some(parent), Some(name)) = (tree.parent(anchor), tree.name(anchor)) else {
             break;
         };
-        segments.push(name);
+        names.push(name);
         anchor = parent;
     }
     covering
@@ -345,15 +343,15 @@ mod tests {
 
     /// The fold's rules over values: a scan and the names below an anchor, with no `Tree` and no
     /// `Profile`. A scope predicate's own arms are `core/scan.rs`'s grid's.
-    mod classify_chain {
+    mod classify {
         use super::*;
         use specter_core::PatternSpec;
 
         /// The class `config` gives the entry of `kind` at `relative` below its anchor (`""`, the
         /// anchor itself), its names handed as an ascent collects them: the target's first.
         fn class(config: &ScanConfig, relative: &str, kind: ResourceKind) -> CoverageClass {
-            let segments: SmallVec<[&str; 8]> = relative.rsplit_terminator('/').collect();
-            classify_chain(config, &segments, kind, &mut ScanPath::default())
+            let names: SmallVec<[&str; 8]> = relative.rsplit_terminator('/').collect();
+            classify(config, &names, kind, &mut ScanPath::default())
         }
 
         /// The scan `builder` builds.
