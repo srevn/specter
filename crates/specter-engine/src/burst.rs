@@ -83,13 +83,13 @@ impl Engine {
     }
 
     /// Start a Seed burst: a burst born over a view its reads may not stand on — none yet (an attach,
-    /// a recovery) or one an overflow or a template's join has put in doubt — so it owes every
-    /// closing read the whole subtree ([`PathScope::Whole`]), and takes the first at its birth:
-    /// silence before that read proves nothing, so a `settle` spent waiting for it is a wait no
-    /// reader needs. It is born resting by the rule every burst is ([`PreFireBurst::new`]), and the
-    /// read goes over that rest, as a reached deadline's does. Its window opens at its birth where
-    /// something asked it for quiet — a trigger, at its entry, or evidence an earlier burst parked,
-    /// at no one entry — and nothing about its reads forks on that.
+    /// a recovery) or one an overflow has put in doubt — so it owes every closing read the whole
+    /// subtree ([`PathScope::Whole`]), and takes the first at its birth: silence before that read
+    /// proves nothing, so a `settle` spent waiting for it is a wait no reader needs. It is born
+    /// resting by the rule every burst is ([`PreFireBurst::new`]), and the read goes over that rest,
+    /// as a reached deadline's does. Its window opens at its birth where something asked it for quiet
+    /// — a trigger, at its entry, or evidence an earlier burst parked, at no one entry — and nothing
+    /// about its reads forks on that.
     ///
     /// - **`None`** — the engine decided the Seed, with no kernel signal behind it. Nothing asks it
     ///   for quiet unless an earlier burst parked evidence, so its first fully read answer meets

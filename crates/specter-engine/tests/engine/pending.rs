@@ -226,22 +226,6 @@ fn a_change_reaches_each_watch_waiting_at_its_directory_in_one_step() {
     assert!(!other.is_probing());
 }
 
-/// A watch that joins one waiting for its anchor sends it down its path again, whichever word it
-/// reads: a name made with no note of it, its directory's watch having said nothing, is found by
-/// the join's look.
-#[test]
-fn a_watch_that_joins_a_waiting_one_sends_it_down_its_path() {
-    let mut harness = Harness::new(["/w/"]);
-    harness.attach(request("first", "/w/x", ClassSet::CONTENT));
-    harness.disk_mut().create("/w/x");
-
-    let joined = harness.attach(request("second", "/w/x", ClassSet::CONTENT));
-
-    assert_eq!(harness.watch("second").profile(), harness.watch("first").profile(), "one tree");
-    assert_eq!(lifted(&joined), Some((StateLabel::Pending, DescentWitness::Appeared)));
-    assert_eq!(harness.watch("first").label(), StateLabel::Verifying);
-}
-
 /// A path cannot run through a file: a name that is no directory, and not the anchor's, is one not
 /// there yet. The watch waits in the file's directory, its path seen incomplete, and once a directory
 /// takes the name one look finds the rest of its path whole: the anchor's appearance.

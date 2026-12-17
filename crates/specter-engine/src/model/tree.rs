@@ -255,42 +255,26 @@ impl Tree {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
-    /// Record `profile` at `id` under `config_hash`, where [`Self::find_profile`] finds it: a slot
-    /// holds one Profile a hash, which a debug build asserts. Panics where `id` is no live slot.
-    pub(super) fn attach_profile(&mut self, id: ResourceId, config_hash: u64, profile: ProfileId) {
-        debug_assert!(
-            self.find_profile(id, config_hash).is_none(),
-            "Tree::attach_profile called twice for one (resource, config_hash)",
-        );
+    /// Record `profile`, founded at `id`, after every Profile anchored there. Panics where `id` is
+    /// no live slot.
+    pub(super) fn attach_profile(&mut self, id: ResourceId, profile: ProfileId) {
         self.resources
             .get_mut(id)
             .expect("a Profile attaches at a live slot")
             .profiles
-            .push((config_hash, profile));
+            .push(profile);
     }
 
     /// Forget `profile` at `id`; nothing where the slot is gone.
     pub(super) fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
         if let Some(resource) = self.resources.get_mut(id) {
-            resource.profiles.retain(|&mut (_, anchored)| anchored != profile);
+            resource.profiles.retain(|&mut anchored| anchored != profile);
         }
     }
 
     /// The Profiles anchored at `id`, in attach order.
     pub(crate) fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
-        self.resources
-            .get(id)
-            .into_iter()
-            .flat_map(|resource| resource.profiles.iter().map(|&(_, profile)| profile))
-    }
-
-    /// The Profile anchored at `id` under `config_hash`: a Profile is one per `(resource,
-    /// config_hash)`. `None` where the slot holds none under that hash, or is gone.
-    #[must_use]
-    pub(crate) fn find_profile(&self, id: ResourceId, config_hash: u64) -> Option<ProfileId> {
-        let (_, profile) =
-            self.resources.get(id)?.profiles.iter().find(|(hash, _)| *hash == config_hash)?;
-        Some(*profile)
+        self.resources.get(id).into_iter().flat_map(|resource| resource.profiles.iter().copied())
     }
 
     /// Segment string of `id`, if the slot exists.

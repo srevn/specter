@@ -543,10 +543,9 @@ fn a_config_locked_out_edited_and_let_back_in() {
 }
 
 /// An operator's watch on the config file under the knobs of the file's own watch, one level deep,
-/// hearing `content` and `metadata`, `max_settle` an hour: one tree with it, one run. Its command
-/// takes two seconds. The file edited, which reloads it and runs the command; edited again while
-/// the command runs, adding a watch, which the run takes in; edited once more, whose reload takes
-/// both.
+/// hearing `content` and `metadata`, `max_settle` an hour. Its command takes two seconds. The file
+/// edited, which reloads it and runs the command; edited again while the command runs, adding a
+/// watch, which is reloaded with no further edit; edited once more, which reloads it again.
 #[test]
 fn a_config_edited_while_a_watch_alike_to_its_own_runs() {
     let sb = Sandbox::new();
@@ -570,12 +569,10 @@ fn a_config_edited_while_a_watch_alike_to_its_own_runs() {
     .expect("the reload, and the command out");
     let added = format!("{edited}{}", one_watch_config("b", &watched_anchor(&sb), 50));
     fs::write(&sb.config, &added).expect("edit the config while the command runs");
-    poll_status_until(&sb.socket, |answer| answer.profile_active == 0, PATIENCE)
-        .expect("the run over, and the read after it answered");
-    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 1, 0));
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
     fs::write(&sb.config, format!("{added}# edited again\n")).expect("edit the config once more");
-    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 2, 0));
+    assert_settles(&sb, Tally(3, Some(ReloadTriggerSnapshot::Auto), 2, 0));
 
     let exit = terminate(daemon);
     assert!(exit.success(), "clean exit; got {exit:?}");

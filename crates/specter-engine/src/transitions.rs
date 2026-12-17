@@ -649,11 +649,12 @@ impl Engine {
                 }
                 DriveOutcome::Opened
             }
-            ProfileState::Active(_, _) => self.note(id, note, origin, now, out),
-            // A Profile that holds no anchor never reaches here from an event: `covering_profiles`
-            // filters it at the source. A mint's appearance does, and is dropped: the watch keeps
-            // what it has seen of its own path.
-            ProfileState::Pending(_) => DriveOutcome::Dropped,
+            // A burst is told it. No caller hands over a watch without its anchor: an event's
+            // dispatch filters it at the source, and a bind compares a view, which a held anchor
+            // alone has. The gate says such a breach.
+            ProfileState::Active(_, _) | ProfileState::Pending(_) => {
+                self.note(id, note, origin, now, out)
+            }
         }
     }
 
@@ -1394,21 +1395,17 @@ mod tests {
 
     // ---- a burst outlives its last watch ----
 
-    /// The last Sub to leave a running burst sets the floor it winds down at: here `fast`'s, the
-    /// slower Sub having left first. No Sub remains for the registry to fold one from.
+    /// A watch detached while its first read is out leaves its burst the settle it set: the burst
+    /// opens its windows for it, no Sub being left on the Profile to read one from.
     #[test]
-    fn zombie_burst_opens_its_windows_for_its_last_subs_settle() {
+    fn zombie_burst_opens_its_windows_for_its_subs_settle() {
         let mut harness = Harness::new(["/anchor/"]);
-        for (name, millis) in [("fast", 50), ("slow", 200)] {
-            let request = anchor_request(name, "/anchor");
-            let settle = Duration::from_millis(millis);
-            let parameters = SubParameters { settle, ..request.parameters };
-            harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
-        }
-        let profile = harness.watch("fast").profile();
+        let request = anchor_request("w", "/anchor");
+        let parameters = SubParameters { settle: Duration::from_millis(50), ..request.parameters };
+        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
+        let profile = harness.watch("w").profile();
         let resource = harness.engine().profiles.get(profile).expect("attached").resource();
-        harness.detach("slow");
-        harness.detach("fast");
+        harness.detach("w");
         let mut engine = harness.into_engine();
         assert_eq!(
             engine.profiles.get(profile).unwrap().state().burst_finish(),

@@ -8,7 +8,6 @@ use smallvec::SmallVec;
 use specter_core::{
     DetachReason, Diagnostic, SubAttachRequest, SubAttachTarget, SubId, SubRef, WatchSet,
 };
-use std::time::Instant;
 
 impl Engine {
     /// Bring the Subs requests made to `wanted`: what is held and is not wanted as it sits leaves,
@@ -18,9 +17,9 @@ impl Engine {
     /// Each leaver's `sub_detached`, with what follows from it, is said in the names' order; then
     /// each `sub_rebound` or `sub_attached`, in the names' order. A replaced watch's two lines are
     /// in one step, apart.
-    pub(crate) fn on_watches(&mut self, wanted: &WatchSet, now: Instant, out: &mut StepOutput) {
-        // Every leaver before any arrival, so no request attaches onto a tree a leaver still holds
-        // at rest. Collected first: a detach writes the registry this reads.
+    pub(crate) fn on_watches(&mut self, wanted: &WatchSet, out: &mut StepOutput) {
+        // Every leaver before any arrival, since a replaced watch's successor takes its name.
+        // Collected first: a detach writes the registry this reads.
         let leavers: SmallVec<[(SubId, DetachReason); 4]> = self
             .subs
             .requested()
@@ -49,18 +48,15 @@ impl Engine {
                         });
                     }
                 }
-                None => self.attach_sub(request, now, out),
+                None => self.attach_sub(request, out),
             }
         }
     }
 
     /// Whether `sub`, a Sub a request made, sits where `request` asks: at its path, as its kind of
-    /// watch, on the identity its knobs seal to. What an attach of `request` builds, read back: the
+    /// watch, on the identity its knobs build. What an attach of `request` builds, read back: the
     /// kind of watch is its Profile's scan to state, a subtree's where a path founded it and a
     /// chain's where a pattern did.
-    ///
-    /// Where two knob sets share one key, the attach joins the other's Profile, which seals them
-    /// not: the watch is replaced at each set stepped, a limit at a 64-bit collision's reach.
     fn sits_as(&self, sub: &Sub, request: &SubAttachRequest) -> bool {
         // Whole, so a field a request gains is sorted before it compiles: a seat's here, or a
         // parameter's, which `SubRegistry::rebind` brings about.
@@ -80,11 +76,11 @@ impl Engine {
         // its template's anchor.
         anchor.path().as_os_str() == target.path().as_str()
             && match target {
-                // A Sub that runs is found under the identity its knobs seal to, which no chain's
-                // Profile holds: a template under the name sits on none.
+                // A Sub that runs sits on the identity its knobs build, which no chain's Profile
+                // holds: a template under the name sits on none.
                 SubAttachTarget::Path(_) => profile.identity().seals(scan, *max_settle, *events),
-                // A template is found under its chain, and stamps the identity the knobs seal to; a
-                // Sub that runs under the name sits on no chain.
+                // A template sits on its chain, and stamps the identity the knobs build; a Sub that
+                // runs under the name sits on no chain.
                 SubAttachTarget::Pattern(pattern) => {
                     profile.config().match_chain() == Some(&pattern.chain)
                         && sub

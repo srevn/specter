@@ -12,9 +12,8 @@
 //! the matches `T`, each at its slot — and holds it against each template's minted set `M`
 //! ([`crate::model::SubRegistry::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
 //! for it, and closes. It reads the whole set, not the graft's diff, which names only what the tree
-//! did — a template that joins over an unchanged tree owes mints no diff carries — so a cold Seed's
-//! first enumeration, a Standard burst, a recovery and a forced ceiling are one idempotent
-//! reconciliation.
+//! did, so a cold Seed's first enumeration, a Standard burst, a recovery and a forced ceiling are
+//! one idempotent reconciliation.
 //!
 //! A miss enters as its template's miss (`MintState::miss`) in a [`Branch`] that stood, and as an
 //! enumeration in one that opened. The rule reads the template and the baseline, never how the burst
@@ -39,7 +38,6 @@ use specter_core::{
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// A template whose minted set holds more Subs than this makes
 /// [`Diagnostic::DiscoveryFanoutThreshold`], once in its lifetime: the pattern is matching more
@@ -208,12 +206,9 @@ impl Engine {
     /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
     /// enumeration, so a template's first real walk still enumerates.
     ///
-    /// No unchanged hash skips a pass: a template that joins over an unchanged tree owes mints there,
-    /// and nothing it holds says a pass ran for it; and a matched file's size and mtime move the
-    /// hash where a pass reads names and kinds alone.
-    pub(crate) fn reconcile_matches(
-        &mut self, discovery: ProfileId, now: Instant, out: &mut StepOutput,
-    ) {
+    /// No unchanged hash skips a pass: a first walk's view is its baseline, and owes every mint;
+    /// and a matched file's size and mtime move the hash where a pass reads names and kinds alone.
+    pub(crate) fn reconcile_matches(&mut self, discovery: ProfileId, out: &mut StepOutput) {
         let Some(profile) = self.profiles.get(discovery) else {
             return;
         };
@@ -239,7 +234,7 @@ impl Engine {
         );
         for &matched in &matches.matched {
             for &template in &templates {
-                self.mint_missing(template, matched, now, out);
+                self.mint_missing(template, matched, out);
             }
         }
         for &template in &templates {
@@ -253,21 +248,16 @@ impl Engine {
     /// Seat `template`'s Sub at `matched` unless it holds one there. In a branch that stood the miss
     /// enters as the template's miss; in one that opened it is an enumeration, whatever the template
     /// holds.
-    fn mint_missing(
-        &mut self, template: SubId, matched: Match, now: Instant, out: &mut StepOutput,
-    ) {
-        let Some(Reaction::Mint { spec, state }) = self.subs.get(template).map(Sub::reaction)
-        else {
+    fn mint_missing(&mut self, template: SubId, matched: Match, out: &mut StepOutput) {
+        let Some(Reaction::Mint { state, .. }) = self.subs.get(template).map(Sub::reaction) else {
             return;
         };
-        // What `template` minted here sits on the Profile its minted identity keys at this slot.
-        // The identity is frozen for the template's lifetime — an edit of it replaces the template,
-        // and a rebind is handed none — so every mint of it carries this hash.
+        // What `template` minted here is anchored at this slot, whatever it holds of it: a match's
+        // watch that waits for its anchor, or rests on a refusal, is anchored there still.
         if self
             .tree
-            .find_profile(matched.resource, spec.identity().config_hash())
-            .and_then(|profile| self.subs.minted_at(template, profile))
-            .is_some()
+            .profiles(matched.resource)
+            .any(|profile| self.subs.minted_at(template, profile).is_some())
         {
             return;
         }
@@ -275,7 +265,7 @@ impl Engine {
             Branch::Standing => state.miss(),
             Branch::Opened => MintEntry::Enumerated,
         };
-        self.mint_sub(template, matched.resource, matched.kind, entry, now, out);
+        self.mint_sub(template, matched.resource, matched.kind, entry, out);
     }
 
     /// Detach each Sub `template` minted that `matches` certifies absent, in slot order, each after
@@ -489,11 +479,11 @@ mod tests {
         let mut harness = Harness::new(["/srv/"]);
         harness.attach(discovery_request("disc", "/srv/*"));
         let template = harness.watch("disc");
-        let (sub, profile, now) = (template.id(), template.profile(), harness.now());
+        let (sub, profile) = (template.id(), template.profile());
         let mut engine = harness.into_engine();
 
         let mut out = StepOutput::default();
-        engine.reconcile_matches(profile, now, &mut out);
+        engine.reconcile_matches(profile, &mut out);
         assert!(
             out.diagnostics.is_empty(),
             "no termini ⇒ no mints, no narration; got {:?}",

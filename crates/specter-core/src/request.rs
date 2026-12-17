@@ -78,7 +78,7 @@ impl SpawnSpec {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubParameters {
     /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its Profile's
-    /// identity: Subs whose settles alone differ share one Profile.
+    /// identity: an edit of it rebinds the Sub in place.
     pub settle: Duration,
     pub spawn: SpawnSpec,
 }

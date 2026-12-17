@@ -108,8 +108,8 @@ fn a_removal_mid_burst_drains_for_no_nested_watch() {
 }
 
 /// An edit of a watch's parameters while its burst rests rebinds it in place: one line, its number
-/// and its burst standing — nothing detached, revived or reaped — no watch asked for again or let
-/// go, and no read sent.
+/// and its burst standing — nothing detached or reaped — no watch asked for again or let go, and no
+/// read sent.
 #[test]
 fn a_parameters_edit_mid_burst_rebinds_in_place() {
     let mut harness = Harness::new(["/src/a"]);
@@ -347,41 +347,9 @@ fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
     assert_eq!(reads_in_ms, 500, "the window closes the new settle after its look");
 }
 
-/// A dynamic watch's rebind reaches each tree it minted onto: the next window that tree opens is
-/// the least settle of the watches there, the match's moved with its dynamic watch, an operator's
-/// beside the match included.
-#[test]
-fn a_template_rebind_moves_each_minted_window() {
-    let mut harness = Harness::new(["/srv/x/"]);
-    let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
-    harness.attach(watch.clone());
-    harness.read("disc");
-    harness.read("disc@/srv/x");
-    let operator = request("op", "/srv/x");
-    let parameters = SubParameters { settle: SETTLE * 3, ..operator.parameters.clone() };
-    let operator = SubAttachRequest { parameters, ..operator };
-    harness.attach(operator.clone());
-    let shared = harness.watch("disc@/srv/x").profile();
-    assert_eq!(harness.watch("op").profile(), shared, "premise: op joins the match's tree");
-    let mut slow = watch;
-    slow.parameters.settle = SETTLE * 5;
-
-    harness.step(watches([slow, operator]));
-    assert_eq!(harness.watch("disc@/srv/x").settle(), SETTLE * 5, "the rebind reaches the match");
-
-    harness.disk_mut().create("/srv/x/f");
-    harness.inject("/srv/x", FsEvent::Changed(ClassSet::STRUCTURE));
-    harness.advance(Duration::ZERO);
-    harness.read("op");
-    let WatchState::Batching { reads_in_ms, .. } = harness.watch("op").state(harness.now()) else {
-        panic!("its look rests the burst: {:?}", harness.watch("op").state(harness.now()))
-    };
-    assert_eq!(reads_in_ms, 300, "op's settle, the least once the match's moved");
-}
-
-/// A watch wanted at the seat another leaves in the same step starts from the tree it finds: the
-/// leaver goes first, its tree at rest reaped, so neither the arrival nor the leaver's successor
-/// sits on that tree, its baseline and its counts; each finds its anchor anew, its Seed reading.
+/// A watch wanted at the seat another leaves in the same step starts from the tree it finds, and so
+/// does the leaver's successor: each founds a tree of its own and finds its anchor anew, its Seed
+/// reading.
 #[test]
 fn an_arrival_at_the_seat_a_leaver_leaves_starts_from_the_tree_it_finds() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
@@ -398,9 +366,8 @@ fn an_arrival_at_the_seat_a_leaver_leaves_starts_from_the_tree_it_finds() {
     }
 }
 
-/// Two watches trading paths at rest both start afresh: each leaves before either arrives, its tree
-/// reaped, so neither sits on the tree the other left, and each finds its anchor anew, its Seed
-/// reading.
+/// Two watches trading paths at rest both start afresh: each founds a tree of its own at its new
+/// path, and finds its anchor anew, its Seed reading.
 #[test]
 fn two_watches_trading_paths_at_rest_both_start_afresh() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
@@ -417,28 +384,6 @@ fn two_watches_trading_paths_at_rest_both_start_afresh() {
         assert_eq!(harness.watch(name).label(), StateLabel::Verifying, "{name}");
         assert!(harness.watch(name).view().is_none(), "{name} holds a view it never read");
     }
-}
-
-/// A watch trading onto the tree another leaves in its burst joins that burst: the tree, whose reap
-/// waited for the burst's end, is taken up again, and runs for the change made before the trade.
-#[test]
-fn a_watch_trading_onto_a_tree_in_a_burst_joins_it() {
-    let mut harness = Harness::new(["/srv/x/", "/srv/y/f"]);
-    for (name, anchor) in [("a", "/srv/x"), ("b", "/srv/y")] {
-        harness.attach(request(name, anchor));
-        harness.read(name);
-    }
-    let tree = harness.watch("b").profile();
-    harness.disk_mut().write("/srv/y/f", 1);
-    harness.inject("/srv/y/f", FsEvent::Changed(ClassSet::CONTENT));
-
-    let traded = harness.step(watches([request("a", "/srv/y"), request("b", "/srv/x")]));
-
-    assert_eq!(harness.watch("a").profile(), tree, "a sits on the tree b left in its burst");
-    let revived = Diagnostic::ReapPendingCancelled { profile: tree };
-    assert!(traded.diagnostics.contains(&revived), "{:?}", traded.diagnostics);
-    let fired = harness.conclude("a");
-    assert_eq!(fired.effects().len(), 1, "a runs for the change: {:?}", fired.effects());
 }
 
 /// A replaced watch's two lines are said in one step, apart: every leaver's line first, in the names'

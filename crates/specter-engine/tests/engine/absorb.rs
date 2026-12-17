@@ -68,22 +68,24 @@ fn a_burst_born_under_a_live_window_folds_where_it_would_run() {
     assert_eq!(counts(&harness, "w"), (0, 1), "folded, not run");
 }
 
-/// `v`, of `w`'s mask, attached at `/w` beside it, joins its tree at rest; a window is armed on `w`
-/// alone. The burst born under it folds where it would run, for both: no Effect, the fold said, and
-/// each watch's record counts it folded, not run.
+/// `v`, of `w`'s mask, attached at `/w` beside it, reads its own tree; a window is armed on `w`
+/// alone. A change folds where `w` would run, said, and runs `v`: `w`'s record counts it folded,
+/// not run, and `v`'s run, not folded.
 #[test]
 fn a_window_armed_on_one_of_two_watches_of_one_mask() {
     let mut harness = watching();
     harness.attach(request("v", "/w", DEFAULT_EVENTS));
+    harness.read("v");
     absorb(&mut harness, None);
 
     let concluded = drift(&mut harness, "echo.rs");
 
     assert!(concluded.effects().is_empty(), "{:?}", concluded.effects());
     assert!(folded(&harness, &concluded), "{:?}", concluded.diagnostics);
-    for name in ["w", "v"] {
-        assert_eq!(counts(&harness, name), (0, 1), "{name}: folded, not run");
-    }
+    let ran = harness.conclude("v");
+    assert_eq!(ran.effects().len(), 1, "{:?}", ran.effects());
+    assert_eq!(counts(&harness, "w"), (0, 1), "w: folded, not run");
+    assert_eq!(counts(&harness, "v"), (1, 0), "v: run, not folded");
 }
 
 /// A window armed while a burst rests for its read folds that burst, as one it was born under; armed

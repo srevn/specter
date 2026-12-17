@@ -132,8 +132,8 @@ fn log(diagnostic: &Diagnostic) {
 
 /// What a [`Diagnostic`] is about, as a filtered stream reads it ([`DiagnosticSub`]): the `about`
 /// [`super::Hub::dispatch_to_subscribers`] takes, projected here so the hub never names
-/// [`Diagnostic`] internals. A Profile-keyed line (`ProfileReaped`, `ReapPendingCancelled`, …) is
-/// about no Sub and reaches unfiltered subscribers only.
+/// [`Diagnostic`] internals. A Profile-keyed line (`ProfileReaped`, `ProfileParked`, …) is about no
+/// Sub and reaches unfiltered subscribers only.
 ///
 /// Total over the [`Diagnostic`] enum — a new core variant is a compile error here. The verbose
 /// `None`-arm enumeration is deliberate: a future variant carrying a Sub that this function silently
@@ -183,7 +183,6 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::PendingPathAwaitingSegment { .. }
         | D::PendingPathUnwatchable { .. }
         | D::PendingPathMaterialized { .. }
-        | D::ReapPendingCancelled { .. }
         | D::ProfileReaped { .. }
         | D::ProfileParked { .. }
         | D::ProfileClaimPurged { .. }
@@ -311,7 +310,6 @@ mod tests {
             }),
             None
         );
-        assert_eq!(diagnostic_sub(&Diagnostic::ReapPendingCancelled { profile }), None);
         assert_eq!(diagnostic_sub(&Diagnostic::ProbeVanished { profile }), None);
         assert_eq!(
             diagnostic_sub(&Diagnostic::StaleProbeResponse {

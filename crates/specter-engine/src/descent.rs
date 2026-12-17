@@ -12,14 +12,13 @@
 //! ([`Engine::reask_anchor`]); where it stops, the anchor's slot has departed, and the watch stands
 //! where its path stops.
 //!
-//! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow, a join and a
-//! hold in doubt all run that one procedure, and differ in what the watch has seen of its path, or
-//! holds, when it starts. It converges from wherever the watch stands, so nothing of a look is kept
-//! between steps: only where the watch stands ([`Profile::prefix`]), what it came to rest on
+//! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
+//! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
+//! when it starts. It converges from wherever the watch stands, so nothing of a look is kept between
+//! steps: only where the watch stands ([`Profile::prefix`]), what it came to rest on
 //! ([`DescentFinding`]) and whether it has seen its path incomplete ([`DescentWitness`]).
 
 use crate::Engine;
-use crate::engine::appearance;
 use crate::model::{ContribKey, DescentFinding, EntryNote, Profile};
 use crate::output::StepOutput;
 use crate::watch::{claim_watch, reask_watch, release_watch};
@@ -225,7 +224,11 @@ impl Engine {
                 if let Some(profile) = self.profiles.get_mut(id) {
                     profile.note_appeared();
                 }
-                Some(EntryNote::new(self.anchor_path(anchor), appearance(kind)))
+                let note = match kind {
+                    ResourceKind::File => EntryNote::File,
+                    ResourceKind::Dir | ResourceKind::Unknown => EntryNote::Listing,
+                };
+                Some(note(self.anchor_path(anchor)))
             }
         };
         self.start_seed_burst(id, trigger, now, out);
@@ -239,7 +242,7 @@ impl Engine {
     /// an ask's finding climbs: a watch refused the directory it would stand on, or told nothing is
     /// there, stands on the one above, and where it ends does not turn on where it stood. Where no
     /// directory is above, `/` having refused its watch, it waits standing where it stood, deaf to
-    /// its path until an overflow, a watch that joins it or a reload.
+    /// its path until an overflow, its anchor's watch placed anew, or a reload that replaces it.
     pub(crate) fn stop(&mut self, id: ProfileId, finding: DescentFinding, out: &mut StepOutput) {
         if !finding.is_refusal()
             && let Some(profile) = self.profiles.get_mut(id)

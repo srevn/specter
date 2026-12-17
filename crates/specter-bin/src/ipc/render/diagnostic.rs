@@ -177,8 +177,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "prior", prior)?;
             field(out, styler, "witness", witness)
         }
-        Diagnostic::ReapPendingCancelled { profile }
-        | Diagnostic::QuiescenceAbsorbed { profile } => field(out, styler, "profile", profile),
+        Diagnostic::QuiescenceAbsorbed { profile } => field(out, styler, "profile", profile),
         Diagnostic::AbsorbArmed { profile, mode } => {
             field(out, styler, "profile", profile)?;
             field(out, styler, "mode", mode)

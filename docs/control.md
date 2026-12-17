@@ -451,7 +451,6 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
-| `reap_pending_cancelled` | debug | A watch attached to a tree being let go; the tree stays. |
 | `run_failed` | warn | A watch's run ended with `failed` of its `commands` failed, the last as `last` says: `exit(N)`, `signal(N)`, `stopped` (by the daemon, at its `timeout` or as the daemon stops), or `internal` (it could not be started or waited on). The watch runs what they were handed again at its next change. |
 | `sensor_overflow` | warn | The kernel dropped change notices: each watch reads its whole tree again. |
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |

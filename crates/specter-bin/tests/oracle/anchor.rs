@@ -21,10 +21,10 @@ fn a_pending_path_whose_directory_is_made_as_a_file() {
 }
 
 /// A watch named at a file the daemon may not read, named twice: `p` is refused its watch at the
-/// start and rests on that, and `q`, which joins `p`'s Profile at 2, sends it down its path once
-/// more, to the same refusal.
+/// start and rests on that, and `q`, attached at 2, is refused the same watch and rests beside it,
+/// `p` told nothing.
 #[test]
-fn a_second_watch_named_at_an_unreadable_file_joins_its_rest() {
+fn a_second_watch_named_at_an_unreadable_file_rests_beside_the_first() {
     Scenario::new()
         .with(Op::write("p", 1))
         .with(Op::chmod("p", 0o200))

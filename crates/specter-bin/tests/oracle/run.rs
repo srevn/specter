@@ -102,7 +102,8 @@ fn a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
 
 /// `one` and `two` at `w`, of one mask: `trig` made at 1000. At the first run `one`'s command,
 /// lasting 300 ms, makes `one` 150 ms in, and `two`'s, lasting two seconds, makes `two` a second
-/// in: one tree, whose one run takes both writes in.
+/// in: each run takes in what is written while it runs, so `two`'s write, after `one`'s run ends,
+/// runs `one` again.
 #[test]
 fn commands_lasting_apart_writing_under_two_watches_of_one_mask() {
     on(Watch::at("w").named("one"))
@@ -118,8 +119,10 @@ fn commands_lasting_apart_writing_under_two_watches_of_one_mask() {
             2 two idle
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
-            4006 one idle
+            2306 one idle
             4006 two idle
+            4008 one #2 held {one=1 trig=1 two=1} diff c:[two]
+            4308 one idle
             end one: idle; view = disk; reference = disk
             end two: idle; view = disk; reference = disk
             ",
@@ -930,8 +933,8 @@ fn a_per_file_target_whose_slot_another_watch_reaped() {
         );
 }
 
-/// `one` and `two`, of one mask, at `w`: `trig` made at 1000, and `two` detached at 2100, while the
-/// run both started runs; their Profile stands for `one`, which runs alone at `new`, made at 6000.
+/// `one` and `two`, of one mask, at `w`: `trig` made at 1000, and `two` detached at 2100, while its
+/// run runs: it is gone at that run's end, and `one` runs alone at `new`, made at 6000.
 #[test]
 fn one_of_two_watches_of_one_mask_detached_mid_run() {
     on(Watch::at("w").named("one"))
@@ -945,8 +948,8 @@ fn one_of_two_watches_of_one_mask_detached_mid_run() {
             2 two idle
             2004 one #1 held {trig=1} diff c:[trig]
             2004 two #1 held {trig=1} diff c:[trig]
-            2100 two gone
             2304 one idle
+            2304 two gone
             7004 one #2 held {new=1 trig=1} diff c:[new]
             7304 one idle
             end one: idle; view = disk; reference = disk
@@ -955,7 +958,7 @@ fn one_of_two_watches_of_one_mask_detached_mid_run() {
 }
 
 /// `one` at `w`: `trig` made at 1000, and `one` detached at 2100, while its command runs; `two`, of
-/// its mask, attached at 2200, before the run ends, joins its Profile, and runs at `new`, made
+/// its mask, attached at 2200, before the run ends, reads its own tree, and runs at `new`, made
 /// at 6000.
 #[test]
 fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
@@ -968,8 +971,8 @@ fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
             "
             2 one idle
             2004 one #1 held {trig=1} diff c:[trig]
-            2200 one gone
-            2304 two idle
+            2202 two idle
+            2304 one gone
             7004 two #1 held {new=1 trig=1} diff c:[new]
             7304 two idle
             end two: idle; view = disk; reference = disk
@@ -978,8 +981,8 @@ fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
 }
 
 /// `w`: `trig` made at 1000; `w` detached at 2100, while its four-second command runs, and attached
-/// again at 2200, which takes back the tree the run holds; the command makes `out` a second in, after
-/// the return, a change the run takes in.
+/// again at 2200, a watch that reads its own tree. The command makes `out` a second in, a change to
+/// the new watch, which runs beside the old command; the old watch is gone at its run's end.
 #[test]
 fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
     on(Watch::at("w").detached(2100))
@@ -992,8 +995,10 @@ fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
             "
             2 idle
             2004 #1 held {trig=1} diff c:[trig]
-            2200 gone
-            6006 idle
+            2202 idle
+            4008 #2 held {out=1 trig=1} diff c:[out]
+            4308 idle
+            6004 gone
             end: idle; view = disk; reference = disk
             ",
         );

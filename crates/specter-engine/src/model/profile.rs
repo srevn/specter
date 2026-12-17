@@ -1,8 +1,7 @@
 //! `Profile`, `ProfileMap`, and the state machine a Profile runs.
 //!
-//! `Profile.config_hash` is sealed onto the [`ProfileIdentity`] at its construction (one fold over
-//! `(config, max_settle, events)`) and is the lifetime-stable identity of the Profile. A Profile is
-//! one per `(resource, config_hash)`, the pair its anchor's slot records ([`Tree::find_profile`]):
+//! A Profile is founded at its anchor's slot, by one attach or one mint, under the
+//! [`ProfileIdentity`] it holds for its lifetime; the slot records it ([`Tree::profiles`]), and
 //! `ProfileMap::attach` and `ProfileMap::detach` are that record's only writers.
 
 use crate::model::burst::{
@@ -34,9 +33,9 @@ pub(crate) enum BurstFinish {
     /// The Profile rests at [`ProfileState::Idle`].
     ReturnToIdle,
     /// The burst's last Sub left while it ran: the burst runs to its end, so the Draining sweep at
-    /// its finish runs before the Profile leaves the map, and the Profile is then reaped, unless a
-    /// Sub joins first ([`ProfileState::clear_deferred_reap`]). `settle` is the departed Sub's: the
-    /// floor the burst's windows open for, with no Sub on the Profile to fold one from.
+    /// its finish runs before the Profile leaves the map, and the Profile is then reaped. `settle`
+    /// is the departed Sub's: the floor the burst's windows open for, with no Sub on the Profile to
+    /// fold one from.
     Reap { settle: Duration },
 }
 
@@ -168,21 +167,6 @@ impl ProfileState {
     const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
         if let Self::Active(_, finish) = self {
             *finish = BurstFinish::Reap { settle };
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Flip an Active burst's [`BurstFinish`] back from [`BurstFinish::Reap`] to
-    /// [`BurstFinish::ReturnToIdle`]: a Sub joined the zombie, whose floor is its Subs' again.
-    /// Returns `true` iff a zombie was revived, so a revival alone narrates
-    /// [`specter_core::Diagnostic::ReapPendingCancelled`]; a normal join, Idle and Pending are
-    /// `false`.
-    #[must_use]
-    const fn clear_deferred_reap(&mut self) -> bool {
-        if let Self::Active(_, finish @ BurstFinish::Reap { .. }) = self {
-            *finish = BurstFinish::ReturnToIdle;
             true
         } else {
             false
@@ -528,13 +512,10 @@ enum AnchorClassification {
 
 /// Frozen config identity plus the cache that is a *total function* of it. Private fields and a sole
 /// constructor make "derived once from a frozen identity, never independently writable" a structural
-/// property rather than a documented convention. The partition hash is not cached here: the identity
-/// arrives already sealed over it ([`ProfileIdentity::config_hash`] is a field read), so a
-/// Profile-side mirror would be a second copy of the same key.
+/// property rather than a documented convention.
 ///
-/// `identity` ([`ProfileIdentity`] = `{config, max_settle, events, hash}`) is the Profile partition
-/// key's config half; `exclude_strings` is a pure projection of it, materialised once at
-/// [`Self::new`].
+/// `identity` ([`ProfileIdentity`] = `{config, max_settle, events}`) is what the Profile is founded
+/// under; `exclude_strings` is a pure projection of it, materialised once at [`Self::new`].
 #[derive(Debug)]
 struct ProfileConfig {
     identity: ProfileIdentity,
@@ -570,8 +551,8 @@ pub struct AbsorbWindow {
     pub mode: AbsorbMode,
 }
 
-/// One stability state machine per `(Resource, ProfileIdentity)`, decomposed into single-concern
-/// substructures.
+/// One stability state machine, founded with its Sub at its anchor's slot, decomposed into
+/// single-concern substructures.
 ///
 /// Every concern is module-private, exposing a typed accessor / transition API — the engine writes
 /// through `Profile`'s methods, never a field assignment. The substructures that own a cross-field
@@ -586,14 +567,12 @@ pub struct AbsorbWindow {
 /// conclusion that owed no run — is counted here.
 #[derive(Debug)]
 pub(crate) struct Profile {
-    /// The Tree slot this Profile's stability machine anchors at — the slot axis of the `(resource,
-    /// config_hash)` partition key.
+    /// The Tree slot this Profile's stability machine anchors at, where it was founded.
     ///
     /// **Write-once** at [`Profile::new`]: re-assigning this would desynchronise the anchor slot's
-    /// record of the Profile ([`Tree::find_profile`]) and every reader of [`Self::resource`]. The
+    /// record of the Profile ([`Tree::profiles`]) and every reader of [`Self::resource`]. The
     /// invariant is held by encapsulation — module-private with no setter — matching the discipline
-    /// on [`Self::config`] (`config_hash` is the other half of the partition key, frozen the same
-    /// way).
+    /// on [`Self::config`], frozen the same way.
     resource: ResourceId,
     /// Frozen config identity and its derived cache, never independently writable (sole constructor
     /// [`ProfileConfig::new`]).
@@ -630,7 +609,7 @@ pub(crate) struct Profile {
     /// Count of folds this Profile has absorbed — the per-Profile mirror of per-Sub fire history
     /// ([`crate::model::FireHistory::fire_count`]). A fold is per-Profile *by construction* (every
     /// Sub on a Profile folds together), so the count lives where its identity is and shares the
-    /// window's lifetime (both reset when a config-hash change rebuilds the Profile). Bumped by
+    /// window's lifetime (both reset when an edit of its seat replaces the watch). Bumped by
     /// [`Self::note_absorb_fold`]; read via [`Self::absorb_count`] and projected per-Sub at the
     /// `show` boundary.
     absorb_count: u64,
@@ -663,10 +642,8 @@ impl Profile {
     /// `witness` of its path — nothing, for a watch a request asks, and its listing's word for a
     /// match. No view, a baseline never set, no prefix.
     ///
-    /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events, hash}`) is the Profile
-    /// partition key's config half, taken by value: it arrives already sealed over its canonical
-    /// hash, and `ProfileConfig::new` derives the `exclude_strings` projection from it. There is no
-    /// path to a Profile with an unset or stale hash.
+    /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events}`) is taken by value, and
+    /// `ProfileConfig::new` derives the `exclude_strings` projection from it.
     #[must_use]
     pub(crate) fn new(
         resource: ResourceId, identity: ProfileIdentity, witness: DescentWitness,
@@ -941,8 +918,8 @@ impl Profile {
         }
     }
 
-    /// The Profile's user-declared event-class mask. Invariant for the Profile's lifetime (folds
-    /// into `config_hash`). Stable read seam over the frozen identity.
+    /// The Profile's user-declared event-class mask. Invariant for the Profile's lifetime. Stable
+    /// read seam over the frozen identity.
     #[must_use]
     pub(crate) const fn events(&self) -> ClassSet {
         self.config.identity.events()
@@ -971,24 +948,15 @@ impl Profile {
         self.config.identity.config_shared()
     }
 
-    /// The Tree slot this Profile anchors at — the slot axis of the `(resource, config_hash)`
-    /// partition key. Write-once at [`Self::new`]; see the field rustdoc for the load-bearing
-    /// invariant.
+    /// The Tree slot this Profile anchors at, where it was founded. Write-once at [`Self::new`];
+    /// see the field rustdoc for the load-bearing invariant.
     #[must_use]
     pub(crate) const fn resource(&self) -> ResourceId {
         self.resource
     }
 
-    /// The lifetime-stable canonical config hash — the config axis of the `(resource, config_hash)`
-    /// partition key. A read through the frozen identity, which seals the hash when it is built.
-    #[must_use]
-    const fn config_hash(&self) -> u64 {
-        self.config.identity.config_hash()
-    }
-
-    /// The settle-deadline ceiling — the identity half of the burst timings (folds into
-    /// `config_hash`; invariant for the Profile's lifetime, in deliberate contrast to the mutable
-    /// `settle`).
+    /// The settle-deadline ceiling — the identity half of the burst timings (invariant for the
+    /// Profile's lifetime, in deliberate contrast to the mutable `settle`).
     #[must_use]
     pub(crate) const fn max_settle(&self) -> Duration {
         self.config.identity.max_settle()
@@ -1133,13 +1101,6 @@ impl Profile {
         self.state.mark_deferred_reap(settle)
     }
 
-    /// Revive a zombie burst (`Reap → ReturnToIdle`). `true` iff a zombie was revived. Delegates to
-    /// [`ProfileState::clear_deferred_reap`].
-    #[must_use]
-    pub(crate) const fn clear_deferred_reap(&mut self) -> bool {
-        self.state.clear_deferred_reap()
-    }
-
     /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
     /// exited Ok, toward the run the Profile awaits — pure delegation through the state machine to
     /// the [`PostFireBurst`] whose [`crate::model::Run`] is the count's one writer.
@@ -1242,8 +1203,8 @@ impl Profile {
     }
 
     /// The live burst concluded on the baseline and ran nothing: where something asked it for quiet
-    /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin,
-    /// a reseed over an unchanged tree and a join asked nothing, and count nothing.
+    /// — an event, an appearance, evidence an earlier burst parked — count it. A first read's pin
+    /// and a reseed over an unchanged tree asked nothing, and count nothing.
     pub(crate) fn note_suppressed(&mut self) {
         if self.pre_fire_burst().is_some_and(|burst| burst.opened.is_some()) {
             self.suppressed_count = self.suppressed_count.saturating_add(1);
@@ -1277,17 +1238,15 @@ pub(crate) struct ProfileMap {
 }
 
 impl ProfileMap {
-    /// Insert a fresh Profile and record it on its anchor's slot ([`Tree::attach_profile`]), where
-    /// [`Tree::find_profile`] finds it. Caller has verified that lookup returns `None` for
-    /// `(profile.resource, profile.config_hash)`.
+    /// Found `profile`: insert it and record it on its anchor's slot ([`Tree::attach_profile`]),
+    /// beside every Profile already anchored there.
     ///
     /// Panics if `profile.resource` is stale (no live Tree slot). The Engine must construct the
     /// Resource before attaching a Profile to it.
     pub(crate) fn attach(&mut self, tree: &mut Tree, profile: Profile) -> ProfileId {
         let resource = profile.resource;
-        let config_hash = profile.config_hash();
         let id = self.profiles.insert(profile);
-        tree.attach_profile(resource, config_hash, id);
+        tree.attach_profile(resource, id);
         id
     }
 
@@ -1440,33 +1399,13 @@ mod tests {
     }
 
     #[test]
-    fn config_hash_matches_its_identity() {
-        let resource = ResourceId::default();
-        let identity = ProfileIdentity::new(scan(), MAX_SETTLE, NO_EVENTS);
-        let expected = identity.config_hash();
-        let profile = Profile::new(resource, identity, DescentWitness::Unobserved);
-        assert_eq!(profile.config_hash(), expected);
-    }
-
-    /// Different `events` mask produces different `config_hash` (partition-by-mask).
-    #[test]
-    fn config_hash_partitions_by_events() {
-        let resource = ResourceId::default();
-        let content_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT);
-        let metadata_profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA);
-        assert_ne!(content_profile.config_hash(), metadata_profile.config_hash());
-    }
-
-    #[test]
     fn attach_records_the_profile_on_its_slot() {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
-        let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
-        let hash = unattached.config_hash();
-        let profile = profiles.attach(&mut tree, unattached);
+        let profile =
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
 
-        assert_eq!(tree.find_profile(resource, hash), Some(profile));
         assert!(tree.profiles(resource).eq([profile]));
     }
 
@@ -1487,13 +1426,11 @@ mod tests {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
         let resource = tree.ensure_root();
-        let unattached = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
-        let hash = unattached.config_hash();
-        let profile = profiles.attach(&mut tree, unattached);
+        let profile =
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
 
         let detached = profiles.detach(&mut tree, profile);
         assert!(detached.is_some(), "detach yields the removed Profile");
-        assert!(tree.find_profile(resource, hash).is_none());
         assert_eq!(tree.profiles(resource).next(), None);
     }
 
@@ -1544,20 +1481,6 @@ mod tests {
             profiles.attach(&mut tree, make_profile(resource2, scan(), MAX_SETTLE, NO_EVENTS));
         assert_ne!(profile_a, profile_b);
         assert_eq!(profiles.len(), 2);
-    }
-
-    #[test]
-    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out in release")]
-    #[should_panic(expected = "called twice")]
-    fn attach_duplicate_panics_in_debug() {
-        let mut tree = Tree::default();
-        let mut profiles = ProfileMap::default();
-        let resource = tree.ensure_root();
-        let _profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
-        // Caller failed to `find_profile` first; second attach hits debug_assert.
-        let _profile2 =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
     }
 
     /// [`ProfileMap::active_count`] counts a Profile by the word it reads: one that waits for a name
@@ -2608,10 +2531,9 @@ mod tests {
         assert_eq!(first.take_probe(), Some(correlation));
         assert_eq!(first.take_probe(), None, "delegate idled the slot");
 
-        // mark/clear_active_for_reap delegate the bool semantics; the mark carries the floor.
+        // mark_deferred_reap delegates the bool semantics; the mark carries the floor.
         let mut second = at_rest(resource, ResourceKind::Dir);
         assert!(!second.mark_deferred_reap(SETTLE), "Idle cannot be marked");
-        assert!(!second.clear_deferred_reap(), "Idle has nothing to clear");
         second.transition_state(active_pre_fire());
         assert!(second.mark_deferred_reap(SETTLE), "Active flips to Reap");
         assert_eq!(
@@ -2619,8 +2541,6 @@ mod tests {
             Some(BurstFinish::Reap { settle: SETTLE }),
             "the zombie carries its departed Sub's settle",
         );
-        assert!(second.clear_deferred_reap(), "zombie revived");
-        assert!(!second.clear_deferred_reap(), "nothing left to clear");
     }
 
     #[test]

@@ -199,7 +199,8 @@ fn a_watch_whose_next_directory_refuses_keeps_where_it_stood() {
 }
 
 /// A watch refused every directory up to `/` stands nowhere: each refusal is said, and it rests on
-/// the last, deaf to its path until an overflow, a watch that joins it or a reload.
+/// the last, deaf to its path until an overflow, its anchor's watch placed anew, or a reload that
+/// replaces it.
 #[test]
 fn a_watch_refused_every_directory_up_to_the_root_stands_nowhere() {
     let mut harness = Harness::new(["/w/"]);

@@ -511,8 +511,8 @@ fn a_delete_then_a_rewrite_inside_the_settle_structure_only() {
         );
 }
 
-/// `one` and `two` at `w`, of one mask, `one` settling in 500 ms and `two` in three seconds: one
-/// tree, whose window opens for the least of its watches' settles. `trig` made at 1000.
+/// `one` and `two` at `w`, of one mask, `one` settling in 500 ms and `two` in three seconds: each
+/// waits its own settle. `trig` made at 1000.
 #[test]
 fn a_change_under_two_watches_of_one_mask_settling_apart() {
     on(Watch::at("w").named("one").settle(500))
@@ -524,9 +524,9 @@ fn a_change_under_two_watches_of_one_mask_settling_apart() {
             2 one idle
             2 two idle
             1504 one #1 held {trig=1} diff c:[trig]
-            1504 two #1 held {trig=1} diff c:[trig]
             1804 one idle
-            1804 two idle
+            4004 two #1 held {trig=1} diff c:[trig]
+            4304 two idle
             end one: idle; view = disk; reference = disk
             end two: idle; view = disk; reference = disk
             ",

@@ -552,8 +552,8 @@ fn a_failed_run_then_a_net_zero_change_structure_only() {
         );
 }
 
-/// Two watches of one mask at `w`, on one Profile: `trig` at 1000, whose run fails for the first
-/// watch alone; `new` made at 6000.
+/// Two watches of one mask at `w`: `trig` at 1000, whose run fails for the first watch alone; at
+/// `new`, made at 6000, the first runs `trig` again beside it, and the second runs `new` alone.
 #[test]
 fn a_run_failing_for_one_of_two_watches_of_one_mask() {
     Scenario::new()
@@ -573,7 +573,7 @@ fn a_run_failing_for_one_of_two_watches_of_one_mask() {
             2304 one idle
             2304 two idle
             7004 one #2 held {new=1 trig=1} diff c:[new,trig]
-            7004 two #2 held {new=1 trig=1} diff c:[new,trig]
+            7004 two #2 held {new=1 trig=1} diff c:[new]
             7304 one idle
             7304 two idle
             end one: idle; view = disk; reference = disk

@@ -371,17 +371,13 @@ pub enum Diagnostic {
         prior: StateLabel,
         witness: DescentWitness,
     },
-    /// A Profile whose last Sub detached mid-burst, its reap owed at the burst's end, took a new
-    /// Sub before the burst ended: the reap is called off, and the Profile lives on under the new
-    /// Sub. Informational — not an error. A reap that ran is [`Self::ProfileReaped`].
-    ReapPendingCancelled { profile: ProfileId },
     /// A Profile was reaped: it is gone, and every claim it held on a watch let go. `via` says when
     /// ([`ReapTrigger`]). Informational — not an error.
     ProfileReaped { profile: ProfileId, via: ReapTrigger },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the
-    /// directory it stands on, where a change resumes it; with none, an overflow, a watch that joins
-    /// it or a reload does.
+    /// directory it stands on, where a change resumes it; with none, an overflow, its anchor's watch
+    /// placed anew, or a reload that replaces it does.
     ProfileParked { profile: ProfileId, recovery: Option<ResourceId> },
     /// `profile`'s claim on `resource`, which `claim` names, went because the sensor refused the
     /// slot's watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which
@@ -578,7 +574,6 @@ tags!(Diagnostic {
     PendingPathAwaitingSegment: "pending_path_awaiting_segment",
     PendingPathUnwatchable: "pending_path_unwatchable",
     PendingPathMaterialized: "pending_path_materialized",
-    ReapPendingCancelled: "reap_pending_cancelled",
     ProfileReaped: "profile_reaped",
     ProfileParked: "profile_parked",
     ProfileClaimPurged: "profile_claim_purged",

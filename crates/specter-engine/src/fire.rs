@@ -51,7 +51,7 @@ impl Engine {
             _ if self.subs.at(id).is_empty() => None,
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             ScanConfig::MatchChain(_) => {
-                self.reconcile_matches(id, now, out);
+                self.reconcile_matches(id, out);
                 None
             }
             ScanConfig::Subtree(_) => {

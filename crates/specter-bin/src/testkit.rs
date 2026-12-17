@@ -370,11 +370,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967354  anchor=4294967355  prior=parked  witness=unobserved",
         ),
         (
-            Diagnostic::ReapPendingCancelled { profile: key(60) },
-            json!({"diag": "reap_pending_cancelled", "level": "debug", "profile": id(60)}),
-            "profile=4294967356",
-        ),
-        (
             Diagnostic::ProfileReaped { profile: key(61), via: ReapTrigger::Immediate },
             json!({"diag": "profile_reaped", "level": "info", "profile": id(61), "via": "immediate"}),
             "profile=4294967357  via=immediate",

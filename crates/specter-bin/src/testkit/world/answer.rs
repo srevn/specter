@@ -14,12 +14,12 @@ use std::path::Path;
 ///
 /// The pin holds, in the order they came, each run — what the tree held, the engine's view where it
 /// held otherwise, the diff — each arrival of a watch at rest (`idle`, `pending`, `parked`) a forward
-/// ends in, and each detached watch `gone` once its Profile is reaped or another watch stands on
-/// it; then each watch's end: where it rests, `walking` where a walk of its is still out, and its
-/// view and its reference against a fresh whole read, `=` where they are that read, `~` where they
-/// hold its names and sizes and not its stamps or identities. The trace holds how the engine reaches
-/// it — a line a forward, the refusals its loop stepped folded in, every walk and diagnostic — and
-/// moves with the engine where a pin does not.
+/// ends in, and each detached watch `gone` once its Profile is reaped; then each watch's end: where
+/// it rests, `walking` where a walk of its is still out, and its view and its reference against a
+/// fresh whole read, `=` where they are that read, `~` where they hold its names and sizes and not
+/// its stamps or identities. The trace holds how the engine reaches it — a line a forward, the
+/// refusals its loop stepped folded in, every walk and diagnostic — and moves with the engine where
+/// a pin does not.
 #[derive(Debug)]
 pub struct Answer {
     pub(super) lines: Vec<String>,

@@ -84,13 +84,11 @@ pub(crate) struct Resource {
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
     /// dependency on global Tree attach history.
     pub(super) children: BTreeMap<CompactString, ResourceId>,
-    /// The Profiles anchored at this slot, each beside its `config_hash`: a Profile is one per
-    /// `(resource, config_hash)`, and this is where the pair is looked up
-    /// ([`crate::model::Tree::find_profile`]). Written by the Tree's edges alone
-    /// ([`crate::model::Tree::attach_profile`], [`crate::model::Tree::detach_profile`]). Inline cap
-    /// 1 covers the typical case: most Resources have at most one Profile anchored at them;
-    /// cross-`ScanConfig` sharing on one slot is rare.
-    pub(super) profiles: SmallVec<[(u64, ProfileId); 1]>,
+    /// The Profiles anchored at this slot, in attach order: each watch founds its own. Written by
+    /// the Tree's edges alone ([`crate::model::Tree::attach_profile`],
+    /// [`crate::model::Tree::detach_profile`]). Inline cap 1 covers the typical case: most Resources
+    /// have at most one watch anchored at them.
+    pub(super) profiles: SmallVec<[ProfileId; 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine
     /// writes the classified kind via [`crate::model::Tree::set_kind`] once a walk's commit or a
@@ -232,7 +230,7 @@ mod tests {
     #[test]
     fn anchored_when_profiles_present() {
         let mut resource = Resource::new(None, dummy_segment(), dummy_path());
-        resource.profiles.push((42, ProfileId::default()));
+        resource.profiles.push(ProfileId::default());
         assert!(resource.has_anchors());
     }
 

@@ -246,7 +246,7 @@ impl Tracked {
 #[derive(PartialEq, Eq)]
 enum Hold {
     Held,
-    /// Detached, its Profile neither reaped nor another watch's yet: a burst of its runs on.
+    /// Detached, its Profile not reaped yet: a burst of its runs on.
     Leaving(ProfileId),
     Gone,
 }
@@ -714,21 +714,19 @@ impl World {
     }
 
     /// Each tracked watch's move since the world last saw it, and each arrival at rest; a watch
-    /// leaving its Profile is gone once the step's `lines` reap that Profile or the door holds
-    /// another watch on it.
+    /// leaving its Profile is gone once the step's `lines` reap that Profile.
     fn observe(&mut self, lines: &[Diagnostic]) -> Vec<String> {
         let now = self.clock.now;
         let mut moves = Vec::new();
         for tracked in &mut self.tracked {
-            if let Hold::Leaving(profile) = tracked.hold {
-                let reaped = lines.iter().any(|line| {
+            if let Hold::Leaving(profile) = tracked.hold
+                && lines.iter().any(|line| {
                     matches!(line, Diagnostic::ProfileReaped { profile: p, .. } if *p == profile)
-                });
-                if reaped || self.engine.watches().any(|watch| watch.profile() == profile) {
-                    tracked.hold = Hold::Gone;
-                    moves.push(format!("{} gone", tracked.name));
-                    self.events.push((now, Event::Gone { name: tracked.name.clone() }));
-                }
+                })
+            {
+                tracked.hold = Hold::Gone;
+                moves.push(format!("{} gone", tracked.name));
+                self.events.push((now, Event::Gone { name: tracked.name.clone() }));
             }
             let Some(label) = tracked.label(&self.engine) else { continue };
             let prior = tracked.seen.replace(label);

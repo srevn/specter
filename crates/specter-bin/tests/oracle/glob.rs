@@ -68,11 +68,11 @@ fn a_per_file_globs_match_appearing_after_its_first_pass_structure_only() {
     );
 }
 
-/// A watch waiting at `w/m`, settling in 100 ms, and a pattern `w/*` of its identity: `m` made at
-/// 1000, and the watch's first command over in 10 ms, before the pattern's pass mints a Sub onto
-/// its Profile; `m/a` made at 3000.
+/// A watch waiting at `w/m`, settling in 100 ms, and a pattern `w/*` over its directory: `m` made
+/// at 1000 runs the watch, its command over in 10 ms, and the pattern's pass then mints a watch of
+/// its own at `m`, which runs for the match's appearance; `m/a` made at 3000 runs each.
 #[test]
-fn a_match_minted_onto_a_standing_profile() {
+fn a_match_made_where_a_watch_already_stands() {
     Scenario::new()
         .with(Op::mkdir("w"))
         .watch(Watch::at("w/m").named("m").settle(100))
@@ -88,12 +88,12 @@ fn a_match_minted_onto_a_standing_profile() {
             1102 m #1 held {} diff ∅
             1112 m idle
             1154 w/* idle
-            1256 m idle
-            1256 w/*@w/m idle
+            2156 w/*@w/m #1 held {} diff ∅
+            2456 w/*@w/m idle
             3104 m #2 held {a=1} diff c:[a]
-            3104 w/*@w/m #1 held {a=1} diff c:[a]
             3404 m idle
-            3404 w/*@w/m idle
+            4004 w/*@w/m #2 held {a=1} diff c:[a]
+            4304 w/*@w/m idle
             end m: idle; view = disk; reference = disk
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
@@ -102,8 +102,9 @@ fn a_match_minted_onto_a_standing_profile() {
 }
 
 /// `w/*` over `w/m`: `m/trig` made at 1000; `w/*` detached at 2100, while its match's four-second
-/// command runs, and attached again at 2200, whose pass mints the match again onto the tree the run
-/// holds; the command makes `m/out` a second in, after the return, a change the run takes in.
+/// command runs, and attached again at 2200, whose pass mints the match a watch that reads its own
+/// tree. The command makes `m/out` a second in, a change to the new match's watch, which runs beside
+/// the old command; the old match's watch is gone at its run's end.
 #[test]
 fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
     Scenario::new()
@@ -122,8 +123,10 @@ fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
             2004 w/*@w/m #1 held {trig=1} diff c:[trig]
             2100 w/* gone
             2202 w/* idle
-            2202 w/*@w/m gone
-            6006 w/*@w/m idle
+            2204 w/*@w/m idle
+            4008 w/*@w/m #2 held {out=1 trig=1} diff c:[out]
+            4308 w/*@w/m idle
+            6004 w/*@w/m gone
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
             ",

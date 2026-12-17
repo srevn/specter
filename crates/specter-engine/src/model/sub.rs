@@ -19,9 +19,8 @@ use std::time::{Duration, Instant};
 /// its parameters there.
 ///
 /// Sealed by the engine, once per template attach, from the request's knobs ([`Self::new`]): the
-/// identity is built from a subtree scan, so no minted Sub sits on a chain. It is the mint dedup's
-/// key, and its sealed hash the Profile partition key, one source by construction; it is frozen for
-/// the template's lifetime, and an edit of it replaces the template, where an edit of the parameters
+/// identity is built from a subtree scan, so no minted Sub sits on a chain. It is frozen for the
+/// template's lifetime, and an edit of it replaces the template, where an edit of the parameters
 /// rebinds them ([`SubRegistry::rebind`]).
 #[derive(Debug)]
 pub(crate) struct MintSpec {
@@ -162,8 +161,8 @@ impl Reaction {
 #[derive(Debug)]
 pub(crate) struct Sub {
     pub(crate) name: CompactString,
-    /// The Profile this Sub attaches to: the one its anchor's slot holds under the scan, the ceiling
-    /// and the mask it is read under ([`crate::model::ProfileIdentity`]).
+    /// The Profile this Sub founded where it attached, under the scan, the ceiling and the mask it
+    /// is read under ([`crate::model::ProfileIdentity`]).
     ///
     /// **Write-once** at construction: re-assigning this would orphan [`SubRegistry::by_profile`]
     /// (the secondary index by `ProfileId`), break the `Sub`-to-`Profile` lifetime presupposition
@@ -382,9 +381,7 @@ impl SubRegistry {
         self.by_template.get(&template).map_or_default(BTreeSet::iter).copied()
     }
 
-    /// The Sub `template` minted on `profile`, read off the one or two Subs the Profile holds — the
-    /// mint dedup. Another Sub sharing the Profile, an operator's or another template's, is no
-    /// answer.
+    /// The Sub `template` minted on `profile`, where the Profile holds one — the mint dedup.
     #[must_use]
     pub(crate) fn minted_at(&self, template: SubId, profile: ProfileId) -> Option<SubId> {
         self.at(profile)
@@ -498,12 +495,12 @@ impl SubRegistry {
     /// `None` where it runs them already, or `id` names no Sub.
     ///
     /// **Preserves**: every [`SubId`], `profile`, `name` and `minted_by`, every [`FireHistory`], a
-    /// template's [`MintState`], and its spec's identity — the edge is handed none, so the mint
-    /// dedup's key outlives every rebind. Ids and Profile joins are invariants of a Sub's lifetime,
-    /// and parameters carry no provenance to change `minted_by` with; `name` is the key the caller
-    /// found `id` by. A Sub's run history records its runs under its operator-facing name, which a
-    /// program swap leaves. A template's enumeration stands as it was, so a match that appears after
-    /// the edit is still an appearance.
+    /// template's [`MintState`], and its spec's identity — the edge is handed none, so each Sub it
+    /// minted reads its tree under the identity it stamps. Ids and Profile joins are invariants of
+    /// a Sub's lifetime, and parameters carry no provenance to change `minted_by` with; `name` is
+    /// the key the caller found `id` by. A Sub's run history records its runs under its
+    /// operator-facing name, which a program swap leaves. A template's enumeration stands as it was,
+    /// so a match that appears after the edit is still an appearance.
     ///
     /// **Replaces**: the [`SubParameters`] wholesale — a firing Sub's own, or a template's spec's
     /// and each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived
@@ -1010,11 +1007,6 @@ mod tests {
             [reg.insert(minted(at_a, "other@/a", other)), reg.insert(declared(at_a, "op"))];
         reg.record_fired(a, NonZeroU32::MIN, Instant::now());
         reg.close_enumeration(disc);
-        let identity = |reg: &SubRegistry| {
-            let spec = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
-            spec.identity().config_hash()
-        };
-        let frozen = identity(&reg);
 
         let program = anchor_only_program();
         let rebound = reg.rebind(
@@ -1043,7 +1035,12 @@ mod tests {
             Arc::ptr_eq(stamped.parameters().spawn.program(), &program),
             "the template stamps the new parameters from now on",
         );
-        assert_eq!(identity(&reg), frozen, "its identity stands");
+        // The knobs `mint_spec` builds the template's identity from.
+        let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+        assert!(
+            stamped.identity().seals(&scan, SETTLE * 4, ClassSet::EMPTY),
+            "its identity stands"
+        );
         let Some(Reaction::Mint { state, .. }) = reg.get(disc).map(Sub::reaction) else {
             panic!("the template is live");
         };

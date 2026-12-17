@@ -525,56 +525,6 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
 }
 
-/// Two watches of one tree each hold their share of its run: the first share to end is its watch's
-/// to keep while the other's command still runs, and the run's last completion ends the other's.
-#[test]
-fn fire_cycle_two_subs_each_end_their_share_of_one_run() {
-    let mut harness = Harness::new(["/src/"]);
-    for name in ["a", "b"] {
-        harness.attach(request(name, "/src"));
-    }
-    let (a, b, profile) =
-        (harness.watch("a").id(), harness.watch("b").id(), harness.watch("a").profile());
-    assert_eq!(harness.watch("b").profile(), profile, "both watches share one Profile");
-    harness.read("a");
-    harness.disk_mut().create("/src/a.rs");
-    harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
-    let fired = harness.conclude("a");
-    let [effect_a, effect_b] = [a, b].map(|sub| {
-        fired.effects().iter().find(|effect| effect.sub == sub).expect("each watch is handed one")
-    });
-
-    let exited = Termination::Exit { code: 3 };
-    let failed = EffectOutcome::Failed(exited);
-    let first = harness.step(Input::EffectComplete(EffectCompletion::new(effect_a, failed)));
-    let first_at = harness.now();
-    let failures = Failures { count: NonZeroU32::MIN, last: exited };
-    let end_a = RunEnd { commands: NonZeroU32::MIN, failures: Some(failures) };
-    let ref_a = SubRef { id: a, name: "a".into(), minted_by: None };
-    let line = Diagnostic::RunFailed { sub: ref_a, profile, commands: NonZeroU32::MIN, failures };
-    assert_eq!(first.diagnostics[..], [line], "a's run is said while b's command runs");
-    assert_eq!(last_run(&harness, "a"), Some((first_at, end_a)), "a's share ended at its command");
-    assert_eq!(last_run(&harness, "b"), None, "b's command still runs");
-    let commands = NonZeroU32::new(2).expect("two watches");
-    let awaiting = WatchState::Awaiting { commands, ended: 1 };
-    assert_eq!(harness.watch("b").state(harness.now()), awaiting);
-
-    harness.advance(Duration::from_millis(10));
-    let last =
-        harness.step(Input::EffectComplete(EffectCompletion::new(effect_b, EffectOutcome::Ok)));
-    assert!(
-        !last.diagnostics.iter().any(|line| matches!(line, Diagnostic::RunFailed { .. })),
-        "b's commands all exited Ok: its run says nothing",
-    );
-    let end_b = RunEnd { commands: NonZeroU32::MIN, failures: None };
-    assert_eq!(last_run(&harness, "b"), Some((harness.now(), end_b)));
-    assert_eq!(
-        last_run(&harness, "a"),
-        Some((first_at, end_a)),
-        "the run's end leaves a's as it was"
-    );
-}
-
 /// A watch detached while its command runs leaves its Profile to the run: no watch is found by its
 /// name while the Profile is counted at work, and the run's last completion ends the burst, says
 /// the run's end under the detached watch's name, and reaps the Profile, where a watch's burst would

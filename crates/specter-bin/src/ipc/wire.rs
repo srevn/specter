@@ -314,7 +314,6 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::WatchOpRejected { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
-        | Diagnostic::ReapPendingCancelled { .. }
         | Diagnostic::SubAttached { sub: SubRef { minted_by: Some(_), .. }, .. }
         | Diagnostic::DiscoveryMinted { .. }
         | Diagnostic::DiscoverySubReaped { .. } => WireLevel::Debug,
