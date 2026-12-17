@@ -112,9 +112,8 @@ impl Engine {
         if !self.require(id, BurstHelper::StartSeedBurst, out) {
             return;
         }
-        // `require` proved the Profile live and Idle; a Profile with no Sub has no floor.
-        let (Some(settle), Some(profile)) = (self.settle_floor(id), self.profiles.get_mut(id))
-        else {
+        // `require` proved the Profile live and Idle, so its Sub is on it: a settle to rest on.
+        let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
             return;
         };
         // A Profile at rest holds its anchor, and its claim on it with it: the claim is made before
@@ -181,9 +180,8 @@ impl Engine {
         if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
-        // `require` proved the Profile live and Idle; a Profile with no Sub has no floor.
-        let (Some(settle), Some(profile)) = (self.settle_floor(id), self.profiles.get_mut(id))
-        else {
+        // `require` proved the Profile live and Idle, so its Sub is on it: a settle to rest on.
+        let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
             return;
         };
         // Birth consult: a Standard burst born under a live `absorb` window freezes the fold latch,
@@ -261,7 +259,7 @@ impl Engine {
                 }
             };
         }
-        let Some(settle) = self.settle_floor(profile) else {
+        let Some(settle) = self.settle(profile) else {
             return DriveOutcome::Dropped;
         };
         let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
@@ -306,7 +304,7 @@ impl Engine {
             self.probe_correlation(profile).is_none(),
             "transition_to_batching with a probe in flight (profile = {profile:?})",
         );
-        let Some(settle) = self.settle_floor(profile) else {
+        let Some(settle) = self.settle(profile) else {
             return;
         };
         let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
@@ -358,7 +356,7 @@ impl Engine {
         &mut self, profile: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
         now: Instant, out: &mut StepOutput,
     ) {
-        let Some(settle) = self.settle_floor(profile) else {
+        let Some(settle) = self.settle(profile) else {
             return;
         };
         let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
@@ -693,9 +691,9 @@ impl Engine {
     /// its own, so the verdict does not depend on the splice-mutated `Profile::view`.
     ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
-    /// (the last Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after
-    /// the Draining sweep — `via = DeferredFromBurst` distinguishes this path from the immediate
-    /// reap in `detach_sub`. Otherwise the Profile rests at [`ProfileState::Idle`].
+    /// (its Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after the
+    /// Draining sweep — `via = DeferredFromBurst` distinguishes this path from the immediate reap
+    /// in `detach_sub`. Otherwise the Profile rests at [`ProfileState::Idle`].
     pub(crate) fn finish_burst_to_idle(&mut self, id: ProfileId, out: &mut StepOutput) {
         // Cancel-first entry precondition (debug). The `map_state` below consumes the prior burst;
         // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
@@ -768,8 +766,8 @@ impl Engine {
         }
 
         // Honour the burst-finish directive captured from the prior state. `Reap` is set by
-        // `detach_sub` (last Sub detached mid-burst); we defer the reap to here so the Profile's
-        // burst doesn't fire Effects against a Sub registry that no longer holds the reference.
+        // `detach_sub` (its Sub detached mid-burst); we defer the reap to here so the Profile's burst
+        // doesn't fire Effects against a Sub registry that no longer holds the reference.
         // `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm above
         // installed it).
         if matches!(finish, BurstFinish::Reap { .. }) {
@@ -809,10 +807,9 @@ impl Engine {
             self.finish_burst_to_idle(id, out);
             return;
         }
-        // A Profile with no Sub has no floor to rest a restart on, which `settle_floor` asserts
-        // unreachable: the burst finishes.
-        let (Some(settle), Some(profile)) = (self.settle_floor(id), self.profiles.get_mut(id))
-        else {
+        // A burst that returns to idle is one whose Sub is still on its Profile, which `settle`
+        // asserts: a breach has no settle to rest a restart on, and the burst finishes.
+        let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
             self.finish_burst_to_idle(id, out);
             return;
         };

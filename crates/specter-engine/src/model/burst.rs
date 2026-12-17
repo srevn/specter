@@ -3,7 +3,6 @@
 
 use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
-use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryRef, Failures, FsEvent, LeafEntry,
     ProofAuthority, ProofObligation, ResourceId, SubRef, Termination, TimerId, WindowTrigger,
@@ -445,7 +444,7 @@ pub(crate) struct PostFireBurst {
 
 /// Post-fire phase discriminator: each phase holds the one thing it waits on, the run or the read.
 ///
-/// `Awaiting`: the fire's Effects are out, and each completion its [`Run`] holds counts down; the
+/// `Awaiting`: the fire's Effects are out, and each completion of one counts its [`Run`] down; the
 /// last sends the rebase, or ends the burst where the run left nothing to read or the burst carries
 /// [`crate::model::BurstFinish::Reap`]. No timer bounds the wait: each command is bounded by its
 /// own deadline, where it runs.
@@ -485,28 +484,18 @@ pub(crate) struct Residual {
     pub(crate) opened: Option<WindowOpening>,
 }
 
-/// The Effects one fire emitted, as each Sub's share of them still in flight: a share that has ended
-/// leaves the run, so the completion that empties it is the run's last.
+/// The Effects one fire emitted, still in flight: the watch that ran them, their consecutive
+/// correlations, how many are out, and how those that failed ended.
 ///
-/// A completion counts once, and only toward the share holding its correlation. A share counts down
-/// rather than ticking Effects off, so a completion delivered twice while its share is in flight
-/// would end the share early; one delivered once the share has ended finds none.
+/// A completion counts once, toward the run that minted its correlation. The run counts down rather
+/// than ticking Effects off, so a completion delivered twice while it is in flight would end it
+/// early; one delivered once it has ended counts nothing.
 #[derive(Debug)]
 pub(crate) struct Run {
-    /// How many Effects the fire emitted, the shares that have ended among them.
-    len: NonZeroU32,
-    sub_runs: SmallVec<[SubRun; 2]>,
-}
-
-/// One Sub's share of a [`Run`]: the consecutive correlations its fire minted for its Effects, how
-/// many of them have not completed, and how those that failed ended.
-#[derive(Debug)]
-pub(crate) struct SubRun {
     sub: SubRef,
     first: CorrelationId,
     len: NonZeroU32,
-    /// Never zero: the completion that would take it there takes the share out of its run.
-    outstanding: NonZeroU32,
+    outstanding: u32,
     failures: Option<Failures>,
 }
 
@@ -518,15 +507,11 @@ pub struct RunEnd {
 }
 
 impl Run {
-    /// The run of `sub_runs`, each a Sub's share of one fire's Effects; `None` for a fire that
-    /// emitted none.
+    /// `sub`'s run of the `len` Effects whose correlations follow on from `first`, none of them
+    /// completed.
     #[must_use]
-    pub(crate) fn new(sub_runs: SmallVec<[SubRun; 2]>) -> Option<Self> {
-        let len = sub_runs
-            .iter()
-            .map(|sub_run| sub_run.len)
-            .reduce(|len, more| len.saturating_add(more.get()))?;
-        Some(Self { len, sub_runs })
+    pub(crate) const fn new(sub: SubRef, first: CorrelationId, len: NonZeroU32) -> Self {
+        Self { sub, first, len, outstanding: len.get(), failures: None }
     }
 
     /// How many Effects the fire emitted.
@@ -535,75 +520,54 @@ impl Run {
         self.len
     }
 
-    /// How many of the run's Effects have not completed.
+    /// How many of its Effects have not completed: zero once its last completion is counted, its
+    /// burst moving on in that step.
     #[must_use]
-    pub(crate) fn outstanding(&self) -> u32 {
-        self.sub_runs.iter().map(|sub_run| sub_run.outstanding.get()).sum()
+    pub(crate) const fn outstanding(&self) -> u32 {
+        self.outstanding
     }
 
-    /// The Subs whose shares are in flight, as their fire captured them: a Sub the registry no longer
-    /// holds among them.
-    pub(crate) fn subs(&self) -> impl Iterator<Item = &SubRef> {
-        self.sub_runs.iter().map(|sub_run| &sub_run.sub)
+    /// The watch that ran it, as its fire named it: the registry may hold it no longer, where it
+    /// was removed while its commands ran.
+    #[must_use]
+    pub(crate) const fn sub(&self) -> &SubRef {
+        &self.sub
     }
 
     /// Counts the completion of the Effect minted `correlation`, which failed as `failure` says or
-    /// exited Ok: [`AwaitVerdict::Unawaited`] where no share holds it; otherwise its share's end
-    /// where it was that share's last, and the run's where no other share is left.
+    /// exited Ok: [`AwaitVerdict::Unawaited`] where the run did not mint it or has ended; its end
+    /// where it was the last.
     fn note(&mut self, correlation: CorrelationId, failure: Option<Termination>) -> AwaitVerdict {
-        let Some(index) = self.sub_runs.iter().position(|sub_run| sub_run.holds(correlation))
-        else {
-            return AwaitVerdict::Unawaited;
-        };
-        let sub_run = &mut self.sub_runs[index];
-        if let Some(last) = failure {
-            let count = sub_run.failures.map_or(NonZeroU32::MIN, |f| f.count.saturating_add(1));
-            sub_run.failures = Some(Failures { count, last });
-        }
-        if let Some(outstanding) = NonZeroU32::new(sub_run.outstanding.get() - 1) {
-            sub_run.outstanding = outstanding;
-            return AwaitVerdict::Decremented;
-        }
-        let SubRun { sub, len, failures, .. } = self.sub_runs.remove(index);
-        let end = RunEnd { commands: len, failures };
-        if self.sub_runs.is_empty() {
-            AwaitVerdict::LastReached(sub, end)
-        } else {
-            AwaitVerdict::SubRunEnded(sub, end)
-        }
-    }
-}
-
-impl SubRun {
-    /// `sub`'s share of the `len` Effects whose correlations follow on from `first`, none of them
-    /// completed.
-    #[must_use]
-    pub(crate) const fn new(sub: SubRef, first: CorrelationId, len: NonZeroU32) -> Self {
-        Self { sub, first, len, outstanding: len, failures: None }
-    }
-
-    /// Whether its fire minted `correlation` for one of this share's Effects.
-    fn holds(&self, correlation: CorrelationId) -> bool {
-        correlation
+        let minted = correlation
             .as_u64()
             .checked_sub(self.first.as_u64())
-            .is_some_and(|offset| offset < u64::from(self.len.get()))
+            .is_some_and(|offset| offset < u64::from(self.len.get()));
+        if !minted || self.outstanding == 0 {
+            return AwaitVerdict::Unawaited;
+        }
+        if let Some(last) = failure {
+            let count = self.failures.map_or(NonZeroU32::MIN, |f| f.count.saturating_add(1));
+            self.failures = Some(Failures { count, last });
+        }
+        self.outstanding -= 1;
+        if self.outstanding > 0 {
+            AwaitVerdict::Decremented
+        } else {
+            AwaitVerdict::Ended(RunEnd { commands: self.len, failures: self.failures })
+        }
     }
 }
 
 /// Verdict of one `EffectComplete` against the run a Profile awaits, its route resolved by the call
-/// that counts it. A Sub's share that ended is handed over with how it ended, moved out of the run
-/// it left.
+/// that counts it.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum AwaitVerdict {
-    /// Counted; its Sub's share has more in flight.
+    /// Counted; the run has more in flight.
     Decremented,
-    /// Its Sub's share ended; the run has others in flight.
-    SubRunEnded(SubRef, RunEnd),
-    /// The run's last completion: its Sub's share ended, and no other is in flight.
-    LastReached(SubRef, RunEnd),
-    /// No run awaits it: the Profile is not `Active(PostFire(Awaiting))`, or no share of the run it
-    /// awaits holds this Effect — another run's, or one whose share has ended.
+    /// The run's last completion, and how its commands ended.
+    Ended(RunEnd),
+    /// No run awaits it: the Profile is not `Active(PostFire(Awaiting))`, or the run it awaits did
+    /// not mint this Effect — another run's — or has ended.
     Unawaited,
 }
 
@@ -1392,14 +1356,11 @@ pub enum TimerKind {
 mod tests {
     use super::{
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, Failures, PathScope, PathSet,
-        PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, Run, RunEnd,
+        PostFireBurst, PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Residual, RunEnd,
         StableReason, TimerKind, Window, WindowOpening, WindowTrigger, quiescence_verdict,
     };
     use crate::model::probe::ProbeSlot;
-    use crate::testkit::{
-        batching_burst, held, path_set, rebasing, run, share, sub_ref, timer, unit_pre,
-    };
-    use smallvec::smallvec;
+    use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
     use specter_core::{CorrelationId, ProofAuthority, ProofObligation, ResourceId, Termination};
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1508,34 +1469,26 @@ mod tests {
         assert!(awaiting.timer_token(TimerKind::BurstDeadline).is_none());
     }
 
-    /// A run counts each completion toward the Sub's share holding it, down to that share's end,
-    /// which hands the Sub over with how its commands ended: how many there were, how many failed,
-    /// and how the last of those ended. The share leaves, and the run ends with its last. A
-    /// completion no share holds — minted before the run's first or past its last, or one of a share
-    /// that has ended — counts nothing. A run is born holding every share's Effects.
+    /// A run counts each completion of an Effect it minted down to its end, which hands over how
+    /// its commands ended: how many there were, how many failed, and how the last of those ended. A
+    /// completion it did not mint — before its first or past its last — counts nothing, nor does
+    /// one once it has ended. A run is born with every Effect out.
     #[test]
-    fn a_run_counts_each_subs_share_to_its_end() {
-        let run = Run::new(smallvec![share(1, 5, 3), share(2, 8, 1)]).expect("a run holds a share");
-        assert_eq!((run.len(), run.outstanding()), (non_zero(4), 4));
-        assert_eq!(run.subs().collect::<Vec<_>>(), [&sub_ref(1), &sub_ref(2)]);
+    fn a_run_counts_to_its_end() {
+        let run = run(5, 3);
+        assert_eq!((run.len(), run.outstanding()), (non_zero(3), 3));
         let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run);
         let mut complete = |number, failed: Option<Termination>| {
             let failure = failed.map(|ended| (ended, PathScope::Whole));
             burst.note_effect_completion(CorrelationId::from(number), failure)
         };
         assert_eq!(complete(4, None), AwaitVerdict::Unawaited, "before its first");
-        assert_eq!(complete(9, None), AwaitVerdict::Unawaited, "past its last");
+        assert_eq!(complete(8, None), AwaitVerdict::Unawaited, "past its last");
         assert_eq!(complete(5, Some(Termination::Exit { code: 1 })), AwaitVerdict::Decremented);
-        let clean = RunEnd { commands: non_zero(1), failures: None };
-        assert_eq!(complete(8, None), AwaitVerdict::SubRunEnded(sub_ref(2), clean));
-        assert_eq!(complete(8, None), AwaitVerdict::Unawaited, "its share has ended");
         assert_eq!(complete(6, None), AwaitVerdict::Decremented);
         let failures = Failures { count: non_zero(2), last: Termination::Signal { signal: 15 } };
         let end = RunEnd { commands: non_zero(3), failures: Some(failures) };
-        assert_eq!(
-            complete(7, Some(Termination::Signal { signal: 15 })),
-            AwaitVerdict::LastReached(sub_ref(1), end),
-        );
+        assert_eq!(complete(7, Some(Termination::Signal { signal: 15 })), AwaitVerdict::Ended(end));
         assert_eq!(complete(7, None), AwaitVerdict::Unawaited, "the run has ended");
     }
 

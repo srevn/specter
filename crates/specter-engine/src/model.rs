@@ -15,7 +15,7 @@ mod tree;
 
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason, SubRun, WindowOpening,
+    PreFireBurst, PreFirePhase, QuiescenceVerdict, Reach, Run, StableReason, WindowOpening,
     WindowReopening, quiescence_verdict, reopens,
 };
 pub use burst::{RunEnd, TimerKind};

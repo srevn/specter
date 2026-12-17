@@ -3,9 +3,7 @@
 
 use crate::model::{
     EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Run,
-    SubRun,
 };
-use smallvec::smallvec;
 use specter_core::testkit::key;
 use specter_core::{CorrelationId, ProofObligation, ResourceId, SubRef, TimerId};
 use std::num::NonZeroU32;
@@ -19,23 +17,12 @@ pub(crate) fn timer(number: u64) -> TimerId {
     TimerId::from(number)
 }
 
-/// The watch `w<number>`, declared.
-#[must_use]
-pub(crate) fn sub_ref(number: u64) -> SubRef {
-    SubRef { id: key(number), name: format!("w{number}").into(), minted_by: None }
-}
-
-/// Sub `number`'s share of the `len` Effects whose correlations follow on from `first`.
-#[must_use]
-pub(crate) fn share(number: u64, first: u64, len: u32) -> SubRun {
-    let len = NonZeroU32::new(len).expect("a share holds an Effect");
-    SubRun::new(sub_ref(number), CorrelationId::from(first), len)
-}
-
-/// The run of `len` Effects whose correlations follow on from `first`, all one Sub's.
+/// The declared watch `w`'s run of the `len` Effects whose correlations follow on from `first`.
 #[must_use]
 pub(crate) fn run(first: u64, len: u32) -> Run {
-    Run::new(smallvec![share(1, first, len)]).expect("a run holds a share")
+    let len = NonZeroU32::new(len).expect("a run holds an Effect");
+    let sub = SubRef { id: key(1), name: "w".into(), minted_by: None };
+    Run::new(sub, CorrelationId::from(first), len)
 }
 
 /// What `set` holds, in its order.

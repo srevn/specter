@@ -232,27 +232,26 @@ impl Engine {
         })
     }
 
-    /// The settle `id`'s windows open for: the least of its Subs' ([`SubRegistry::settle_floor`]),
-    /// or, its last Sub gone mid-burst, that Sub's ([`BurstFinish::Reap`]). Read where a timer or a
-    /// window is armed, so a Sub that leaves or is rebound moves the next one and leaves an armed
-    /// one as it is. `None` for a stale id; a live Profile with neither is a breach of the attach
-    /// and detach edges, loud in debug.
+    /// The settle `id`'s windows open for: its Sub's, or, its Sub gone mid-burst, the one it left
+    /// ([`BurstFinish::Reap`]). Read where a timer or a window is armed, so a rebind moves the next
+    /// one and leaves an armed one as it is. `None` for a stale id; a live Profile with neither is
+    /// a breach of the attach and detach edges, loud in debug.
     #[must_use]
-    pub(crate) fn settle_floor(&self, id: ProfileId) -> Option<Duration> {
+    pub(crate) fn settle(&self, id: ProfileId) -> Option<Duration> {
         let profile = self.profiles.get(id)?;
         if let Some(BurstFinish::Reap { settle }) = profile.state().burst_finish() {
             return Some(settle);
         }
-        let floor = self.subs.settle_floor(id);
+        let settle = self.subs.at(id).map(|(_, sub)| sub.settle());
         debug_assert!(
-            floor.is_some(),
-            "a live Profile holds a Sub, or its burst outlives the last (profile = {id:?})",
+            settle.is_some(),
+            "a live Profile holds its Sub, or its burst outlives it (profile = {id:?})",
         );
-        floor
+        settle
     }
 
-    /// Detach `sub`, a Sub the registry holds. The last Sub to leave a Profile reaps it, at once or
-    /// at burst end ([`DetachLifecycle`]); `reason` rides its [`Diagnostic::SubDetached`]. A number
+    /// Detach `sub`, a Sub the registry holds: its Profile is reaped with it, at once or at its
+    /// burst's end ([`DetachLifecycle`]); `reason` rides its [`Diagnostic::SubDetached`]. A number
     /// the registry does not hold is a breach, loud in a debug build, and detaches nothing.
     ///
     /// Takes no `now`: nothing here schedules a timer or moves a burst, and a burst on a detached
@@ -282,23 +281,15 @@ impl Engine {
 
         // A template's orphans detach before its own Profile bookkeeping: each minted Sub's detach
         // fully resolves (its Profile reaps) while causally downstream of the template's
-        // `SubDetached` above. Each minted Sub lives on the Profile its mint founded, never on the
-        // discovery Profile, so the cascade cannot perturb the Sub count read below.
+        // `SubDetached` above.
         self.reap_orphans(removed.orphans, out);
-
-        // The Subs that remain hold the Profile as it stands: they share its identity, mask included,
-        // and a window reads its floor from them where it is armed.
-        if !self.subs.at(profile).is_empty() {
-            return;
-        }
 
         match self.profiles.get(profile).map(|p| p.state().detach_lifecycle()) {
             Some(DetachLifecycle::ReapNow) => {
                 self.reap_profile(profile, ReapTrigger::Immediate, out);
             }
             Some(DetachLifecycle::DeferToBurstEnd) => {
-                // The burst runs on with no Sub to fold a floor from: it keeps the one this Sub set,
-                // the last of the Profile's.
+                // The burst runs on with no Sub to read a settle from: it keeps this Sub's.
                 let settle = removed.sub.settle();
                 let marked =
                     self.profiles.get_mut(profile).is_some_and(|p| p.mark_deferred_reap(settle));
@@ -318,7 +309,7 @@ impl Engine {
     /// ([`Tree::try_reap`], which climbs its path). The claims are its view's, its anchor's, and
     /// the one above its anchor on every directory of its path: that reaches a claim that awaits an
     /// answer, which only a reap inside the round can meet — at a burst's end an answer brought
-    /// about, on a Profile whose last Sub had left. No state is written on the way out.
+    /// about, on a Profile whose Sub had left. No state is written on the way out.
     ///
     /// `via` says when, for [`Diagnostic::ProfileReaped`], said last: the caller knows it, at a
     /// detach that found no burst ([`Self::detach_sub`]) or at the end of the burst one found in

@@ -1,15 +1,15 @@
-//! Discovery — what a stable verdict on a `MatchChain` Profile does: the Subs each of its templates
-//! minted are made to match what the certified snapshot lists.
+//! Discovery — what a stable verdict on a `MatchChain` Profile does: the Subs its template minted
+//! are made to match what the certified snapshot lists.
 //!
-//! A discovery Profile's Subs are templates, each carrying a [`crate::model::MintSpec`]. It fires
+//! A discovery Profile's Sub is a template, carrying a [`crate::model::MintSpec`]. It fires
 //! attachments and detachments, never Effects, so nothing here writes burst state or meets the
 //! Draining gate: the burst leaves through the ordinary silent seal. A template's lifecycle is here:
 //! what it mints comes and goes through [`Engine::reconcile_matches`] as the tree moves and
 //! [`Engine::reap_orphans`] when it leaves, and its enumeration is closed where its prefix was seen
-//! absent ([`Engine::close_enumerations`]).
+//! absent ([`Engine::close_enumeration`]).
 //!
 //! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
-//! the matches `T`, each at its slot — and holds it against each template's minted set `M`
+//! the matches `T`, each at its slot — and holds it against the template's minted set `M`
 //! ([`crate::model::SubRegistry::minted`]): it mints `T ∖ M`, reaps `M ∖ T` where a listing answers
 //! for it, and closes. It reads the whole set, not the graft's diff, which names only what the tree
 //! did, so a cold Seed's first enumeration, a Standard burst, a recovery and a forced ceiling are
@@ -164,44 +164,33 @@ fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
 }
 
 impl Engine {
-    /// The templates on `profile`, in id order — the order a pass mints in and a ceiling names what
-    /// it went on without: every Sub of a discovery Profile, and none of any other. Only a
-    /// [`specter_core::SubAttachTarget::Pattern`] request seats a Sub on a chain Profile, and it
-    /// seats a template, so the Profile's shape is the one discriminant. `SubRegistry::at` yields
-    /// attach order, which slot reuse can decouple from id order.
-    fn templates_at(&self, profile: ProfileId) -> SmallVec<[SubId; 2]> {
-        let mut templates = SmallVec::new();
-        if self.profiles.get(profile).is_some_and(|p| p.config().match_chain().is_some()) {
-            templates.extend_from_slice(self.subs.at(profile));
-            templates.sort_unstable();
-        }
-        templates
-    }
-
-    /// Name, for each template on `discovery` and in `(template, path)` order, every directory its
-    /// walk had cause to read and could not: what a pass at its ceiling goes on without.
+    /// Name, in path order, every directory the walk of `discovery`'s template had cause to read
+    /// and could not: what a pass at its ceiling goes on without.
     pub(crate) fn narrate_denied(
         &self, discovery: ProfileId, denied: &NonEmptyPathSet, out: &mut StepOutput,
     ) {
-        for template in self.templates_at(discovery) {
-            out.diagnostics.extend(denied.iter().map(|path| Diagnostic::DiscoveryDenied {
+        let Some((template, _)) = self.subs.at(discovery) else {
+            return;
+        };
+        out.diagnostics.extend(
+            denied.iter().map(|path| Diagnostic::DiscoveryDenied {
                 template,
                 path: Arc::clone(path).into(),
-            }));
-        }
+            }),
+        );
     }
 
     /// Reconcile the match set of the discovery Profile `discovery` against its post-graft view —
     /// what a chain Profile's conclusion does ([`Engine::conclude`]): one read of the snapshot
-    /// ([`MatchSet::resolve`]), then each template's [`Self::mint_missing`], [`Self::reap_vanished`]
-    /// and [`Self::close_pass`].
+    /// ([`MatchSet::resolve`]), then its template's [`Self::mint_missing`] at each match,
+    /// [`Self::reap_vanished`] and [`Self::close_pass`].
     ///
-    /// Matches go in path order, templates in id order. Diagnostics are not resealed, so this is
-    /// the `StepOutput`'s order, and identically driven engines mint identical ids. Every mint
-    /// precedes every reap, so no id a reap frees is reused by a mint of the same pass; every close
-    /// follows the last mint, so each miss of a pass enters by the state its template came in with
-    /// — nothing a mint runs closes an enumeration: the Profile a mint seeds holds no template for
-    /// [`Self::close_enumerations`] to close.
+    /// Matches go in path order. Diagnostics are not resealed, so this is the `StepOutput`'s order,
+    /// and identically driven engines mint identical ids. Every mint precedes every reap, so no id
+    /// a reap frees is reused by a mint of the same pass; the close follows the last mint, so each
+    /// miss of a pass enters by the state its template came in with — nothing a mint runs closes an
+    /// enumeration: the Profile a mint seeds holds no template for [`Self::close_enumeration`] to
+    /// close.
     ///
     /// A pass with no Dir view (a file, or absent) reads nothing, makes no slot and closes no
     /// enumeration, so a template's first real walk still enumerates.
@@ -212,18 +201,19 @@ impl Engine {
         let Some(profile) = self.profiles.get(discovery) else {
             return;
         };
-        let Some(chain) = profile.config().match_chain() else {
+        let (Some(chain), Some((template, _))) =
+            (profile.config().match_chain(), self.subs.at(discovery))
+        else {
             debug_assert!(
                 false,
-                "reconcile_matches: a conclusion hands over a chain Profile alone \
-                 (profile = {discovery:?})",
+                "reconcile_matches: a conclusion hands over a chain Profile that holds its \
+                 template (profile = {discovery:?})",
             );
             return;
         };
         let Some(root) = profile.view_dir() else {
             return;
         };
-        let templates = self.templates_at(discovery);
         let matches = MatchSet::resolve(
             &mut self.tree,
             profile.resource(),
@@ -233,16 +223,10 @@ impl Engine {
             chain.terminus_depth(),
         );
         for &matched in &matches.matched {
-            for &template in &templates {
-                self.mint_missing(template, matched, out);
-            }
+            self.mint_missing(template, matched, out);
         }
-        for &template in &templates {
-            self.reap_vanished(template, &matches, out);
-        }
-        for template in templates {
-            self.close_pass(template, &matches, out);
-        }
+        self.reap_vanished(template, &matches, out);
+        self.close_pass(template, &matches, out);
     }
 
     /// Seat `template`'s Sub at `matched` unless it holds one there. In a branch that stood the miss
@@ -254,11 +238,9 @@ impl Engine {
         };
         // What `template` minted here is anchored at this slot, whatever it holds of it: a match's
         // watch that waits for its anchor, or rests on a refusal, is anchored there still.
-        if self
-            .tree
-            .profiles(matched.resource)
-            .any(|profile| self.subs.minted_at(template, profile).is_some())
-        {
+        if self.tree.profiles(matched.resource).any(|profile| {
+            self.subs.at(profile).is_some_and(|(_, sub)| sub.minted_by() == Some(template))
+        }) {
             return;
         }
         let entry = match matched.branch {
@@ -323,16 +305,14 @@ impl Engine {
         }
     }
 
-    /// The prefix of `discovery` was seen absent before it went live: every template on it holds a
-    /// certified set — the empty one — so a miss in a branch that stood is an appearance, and what
+    /// `profile`'s anchor was seen absent before it went live: where its Sub is a template, it holds
+    /// a certified set — the empty one — so a miss in a branch that stood is an appearance, and what
     /// was delivered with the prefix runs. The pass could not read this off the Seed: a cold Seed
-    /// an event interrupts has its window opened too.
-    ///
-    /// The tail every anchor found goes through calls this for any appearance it witnessed
-    /// ([`Self::hold_anchor`]); on a firing Profile it closes nothing, as [`Self::templates_at`]
-    /// answers none there.
-    pub(crate) fn close_enumerations(&mut self, discovery: ProfileId) {
-        for template in self.templates_at(discovery) {
+    /// an event interrupts has its window opened too. A Sub that runs a command closes nothing.
+    pub(crate) fn close_enumeration(&mut self, profile: ProfileId) {
+        if let Some((template, sub)) = self.subs.at(profile)
+            && sub.mint_spec().is_some()
+        {
             self.subs.close_enumeration(template);
         }
     }

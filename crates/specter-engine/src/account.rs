@@ -112,15 +112,14 @@ impl<'e> Watch<'e> {
                 None => awaiting(self.profile.resource(), None),
             },
             ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
-                // Never `None`, the floor folding this watch's own settle; a breach, loud in a debug
-                // build, degrades to that settle: the floor of a tree the watch held alone.
-                let settle =
-                    self.engine.settle_floor(self.profile()).unwrap_or_else(|| self.settle());
+                // The door finds a watch the registry holds, so its tree's burst opens for its own
+                // settle.
+                let settle = self.settle();
                 let account = self.burst_account(burst, settle, now);
                 match &burst.phase {
                     PreFirePhase::Batching { timer, .. } => {
                         // A note that moves the window's close past the armed timer leaves it, and
-                        // its pop rests the burst again; a floor that falls under it leaves it too,
+                        // its pop rests the burst again; a settle edited under it leaves it too,
                         // and its pop sends the read: the read is sent at the later of the two.
                         let (_, at) = burst.rest(settle);
                         let read = self.engine.timers.due(*timer).map_or(at, |due| due.max(at));
@@ -257,26 +256,18 @@ impl<'e> Watch<'e> {
         }
     }
 
-    /// The watches that hold its run back ([`holding_descendants`]), by name: each holder's, or,
-    /// where a holder's last watch left while its run's commands still run, the run's, removed. One
-    /// that left while it reads after its run is named by no one: it holds for that read alone.
+    /// The watches that hold its run back ([`holding_descendants`]), one name a holder: its watch's,
+    /// or, where its watch left while its commands still run, the run's, removed. One whose watch
+    /// left while it reads after its run is named by no one: it holds for that read alone.
     fn held_by(self) -> Sample<Holder> {
         let Engine { tree, profiles, subs, .. } = self.engine;
         let holders = holding_descendants(tree, profiles, self.profile, ScanPath::default());
-        let names = holders.flat_map(|holder| {
-            let held = subs.at(holder);
-            let removed = profiles
-                .get(holder)
-                .filter(|_| held.is_empty())
-                .and_then(Profile::post_fire_burst)
-                .and_then(|burst| match &burst.phase {
-                    PostFirePhase::Awaiting(run) => Some(run.subs()),
-                    PostFirePhase::Rebasing { .. } => None,
-                });
-            held.iter()
-                .filter_map(|&sub| subs.get(sub))
-                .map(|sub| Holder::Watch(sub.name.clone()))
-                .chain(removed.into_iter().flatten().map(|sub| Holder::Removed(sub.name.clone())))
+        let names = holders.filter_map(|holder| match subs.at(holder) {
+            Some((_, sub)) => Some(Holder::Watch(sub.name.clone())),
+            None => match &profiles.get(holder)?.post_fire_burst()?.phase {
+                PostFirePhase::Awaiting(run) => Some(Holder::Removed(run.sub().name.clone())),
+                PostFirePhase::Rebasing { .. } => None,
+            },
         });
         Sample::new(names, std::convert::identity)
     }

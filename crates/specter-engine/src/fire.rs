@@ -1,16 +1,15 @@
-//! What a concluded burst does: it runs where its view differs from its baseline, each Sub's share
-//! of the run said as it starts and kept as it ends, and pins where it starts no run.
+//! What a concluded burst does: it runs where its view differs from its baseline, its run said as
+//! it starts and kept as it ends, and pins where it starts no run.
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
-use crate::model::{Run, RunEnd, StableReason, SubRun, Tree};
+use crate::model::{PostFirePhase, Profile, Run, RunEnd, StableReason, Tree};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
-use smallvec::SmallVec;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
-    ProfileId, ResourceId, ResourceKind, ScanConfig, SubId, SubRef,
+    ProfileId, ResourceId, ResourceKind, ScanConfig, SubRef,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -32,7 +31,7 @@ impl Engine {
     /// - before its deadline, a covered descendant that may still run a command holds it in
     ///   `Draining` ([`crate::coverage::has_holding_descendant`]), whose finish rests it for the
     ///   closing read that concludes it again;
-    /// - otherwise each Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
+    /// - otherwise its Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
     ///   pins where none started.
     ///
     /// Held in `Draining`, the burst still owes all it read. Otherwise it ends here, and first
@@ -46,9 +45,9 @@ impl Engine {
             return;
         };
         let run = match profile.config() {
-            // Asked of the registry, whose list is what every arm below hands its conclusion to:
-            // with none left, a burst would run, fold, hold or reconcile for no one.
-            _ if self.subs.at(id).is_empty() => None,
+            // Asked of the registry, whose Sub every arm below hands its conclusion to: with none
+            // left, a burst would run, fold, hold or reconcile for no one.
+            _ if self.subs.at(id).is_none() => None,
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             ScanConfig::MatchChain(_) => {
                 self.reconcile_matches(id, out);
@@ -89,23 +88,32 @@ impl Engine {
         }
     }
 
-    /// Hand each Sub of `id` the view's difference from its baseline
-    /// ([`crate::model::Profile::net_diff`]), by its scope: a subtree Sub one Effect at the anchor,
-    /// carrying the diff where its program reads one; a per-file Sub one Effect for each file
-    /// [`stable_file_targets`] yields. The diff is built at the first Sub that reads it and shared
-    /// through one `Arc`. Where the deadline forced the conclusion (`reason`), every Effect is told
-    /// so, and each Sub's line says what the deadline cut short ([`ForcedWindow`]).
+    /// Hand `id`'s Sub the view's difference from its baseline ([`crate::model::Profile::net_diff`]),
+    /// by its scope: a subtree Sub one Effect at the anchor, carrying the diff where its program
+    /// reads one; a per-file Sub one Effect for each file [`stable_file_targets`] yields. The diff
+    /// is built where an Effect first reads it and shared through one `Arc`. Where the deadline
+    /// forced the conclusion (`reason`), every Effect is told so, and the Sub's line says what the
+    /// deadline cut short ([`ForcedWindow`]).
     ///
-    /// Returns the [`Run`] of the Effects it appended to `out`, a share for each Sub that ran, or
-    /// `None` where it appended none. Each Sub that ran is counted
-    /// ([`crate::model::SubRegistry::record_fired`]) and narrated once ([`Diagnostic::SubFired`],
-    /// counting a per-file Sub's files), so the wire stream stays linear in Subs; its share ends at
-    /// [`Self::end_sub_run`].
+    /// Returns the [`Run`] of the Effects it appended to `out`, or `None` where it appended none. A
+    /// Sub that ran is counted ([`crate::model::SubRegistry::record_fired`]) and narrated once
+    /// ([`Diagnostic::SubFired`], counting a per-file Sub's files); its run ends at
+    /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
         &mut self, id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
         let profile = self.profiles.get(id)?;
+        // A conclusion hands over a subtree's Profile that holds its Sub, which runs a program: a
+        // breach runs nothing, loud in dev, never daemon-fatal in release.
+        let Some((sub, name, spec, minted_by)) = self
+            .subs
+            .at(id)
+            .and_then(|(sub, s)| Some((sub, &s.name, s.spawn_spec()?, s.minted_by())))
+        else {
+            debug_assert!(false, "emit reached no firing Sub (profile = {id:?})");
+            return None;
+        };
         // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
         // fire transition drops only after this: its entry is read off the same window.
         let forced = match reason {
@@ -124,99 +132,81 @@ impl Engine {
         let exclude_strings = Arc::clone(profile.exclude_strings());
         let anchor_path: Arc<Path> = self.tree.path_of(anchor).unwrap_or_else(empty_path);
         let diff = LazyCell::new(|| Arc::new(profile.net_diff()));
-        // A copy of the registry's own list, inline-2 as its storage: the loop borrows `self.subs`
-        // again, `&mut` to count each run.
-        let firing: SmallVec<[SubId; 2]> = self.subs.at(id).into();
-        let mut sub_runs: SmallVec<[SubRun; 2]> = SmallVec::new();
-        for sub in firing {
-            let Some((name, spec, minted_by)) =
-                self.subs.get(sub).and_then(|s| Some((&s.name, s.spawn_spec()?, s.minted_by())))
-            else {
-                // Neither a stale id nor a template reaches here: `firing` is the registry's own
-                // list, which nothing in this loop shrinks, and a template's Profile reconciles
-                // before any emit. A breach degrades to a skip — a template must never fire — loud
-                // in dev, never daemon-fatal in release.
-                debug_assert!(
-                    false,
-                    "emit reached no firing Sub (sub = {sub:?}, profile = {id:?})",
-                );
-                continue;
-            };
-            // Each Effect of this Sub takes the next correlation: its share is the `pushed` that
-            // follow from here.
-            let first = self.effect_correlations.upcoming();
-            let effect = |correlation, target| Effect {
-                sub,
-                profile: id,
-                anchor,
-                correlation,
-                forced: forced.is_some(),
-                sub_name: name.clone(),
-                program: Arc::clone(spec.program()),
-                anchor_path: Arc::clone(&anchor_path),
-                anchor_kind,
-                exclude: Arc::clone(&exclude_strings),
-                target,
-            };
-            let pushed: u32 = match spec.scope() {
-                EffectScope::SubtreeRoot => {
+        // Each Effect takes the next correlation: the run is the `pushed` that follow from here.
+        let first = self.effect_correlations.upcoming();
+        let effect = |correlation, target| Effect {
+            sub,
+            profile: id,
+            anchor,
+            correlation,
+            forced: forced.is_some(),
+            sub_name: name.clone(),
+            program: Arc::clone(spec.program()),
+            anchor_path: Arc::clone(&anchor_path),
+            anchor_kind,
+            exclude: Arc::clone(&exclude_strings),
+            target,
+        };
+        let pushed: u32 = match spec.scope() {
+            EffectScope::SubtreeRoot => {
+                out.push_effect(effect(
+                    self.effect_correlations.next(),
+                    EffectTarget::Subtree { diff: spec.needs_diff().then(|| Arc::clone(&*diff)) },
+                ));
+                1
+            }
+            EffectScope::PerStableFile => {
+                let mut files: u32 = 0;
+                for (resource, relative) in stable_file_targets(&mut self.tree, anchor, &diff) {
                     out.push_effect(effect(
                         self.effect_correlations.next(),
-                        EffectTarget::Subtree {
-                            diff: spec.needs_diff().then(|| Arc::clone(&*diff)),
+                        EffectTarget::PerFile {
+                            resource,
+                            relative: relative.clone(),
+                            diff: Arc::clone(&*diff),
                         },
                     ));
-                    1
+                    files = files.saturating_add(1);
                 }
-                EffectScope::PerStableFile => {
-                    let mut files: u32 = 0;
-                    for (resource, relative) in stable_file_targets(&mut self.tree, anchor, &diff) {
-                        out.push_effect(effect(
-                            self.effect_correlations.next(),
-                            EffectTarget::PerFile {
-                                resource,
-                                relative: relative.clone(),
-                                diff: Arc::clone(&*diff),
-                            },
-                        ));
-                        files = files.saturating_add(1);
-                    }
-                    files
-                }
-            };
-            debug_assert_eq!(
-                self.effect_correlations.upcoming().as_u64() - first.as_u64(),
-                u64::from(pushed),
-                "every correlation a fire mints is one of its Sub's Effects",
-            );
-            let Some(len) = NonZeroU32::new(pushed) else {
-                continue;
-            };
-            let fired = SubRef { id: sub, name: name.clone(), minted_by };
-            out.diagnostics.push(Diagnostic::SubFired {
-                sub: fired.clone(),
-                profile: id,
-                count: len,
-                forced: forced.clone(),
-            });
-            self.subs.record_fired(sub, len, now);
-            sub_runs.push(SubRun::new(fired, first, len));
-        }
-        Run::new(sub_runs)
+                files
+            }
+        };
+        debug_assert_eq!(
+            self.effect_correlations.upcoming().as_u64() - first.as_u64(),
+            u64::from(pushed),
+            "every correlation a fire mints is one of its Effects",
+        );
+        let len = NonZeroU32::new(pushed)?;
+        let fired = SubRef { id: sub, name: name.clone(), minted_by };
+        out.diagnostics.push(Diagnostic::SubFired {
+            sub: fired.clone(),
+            profile: id,
+            count: len,
+            forced,
+        });
+        self.subs.record_fired(sub, len, now);
+        Some(Run::new(fired, first, len))
     }
 
-    /// `sub`'s share of `profile`'s run ended as `end`, at `now`: the Sub keeps it
-    /// ([`crate::model::SubRegistry::record_ended`]), and a share in which a command failed is a
-    /// line, [`Diagnostic::RunFailed`], naming the watch as the fire captured it — the registry may
-    /// no longer hold a watch removed while its commands ran.
-    pub(crate) fn end_sub_run(
-        &mut self, profile: ProfileId, sub: SubRef, end: RunEnd, now: Instant, out: &mut StepOutput,
+    /// `id`'s run ended as `end`, at `now`, read where it rests: its Sub keeps it
+    /// ([`crate::model::SubRegistry::record_ended`]), and a run in which a command failed is a line,
+    /// [`Diagnostic::RunFailed`], naming the watch as the fire captured it — the registry may no
+    /// longer hold a watch removed while its commands ran. Asked at the run's last completion, where
+    /// the burst still awaits it: a miss there is a broken state machine.
+    pub(crate) fn end_run(
+        &mut self, id: ProfileId, end: RunEnd, now: Instant, out: &mut StepOutput,
     ) {
+        let Some(PostFirePhase::Awaiting(run)) =
+            self.profiles.get(id).and_then(Profile::post_fire_burst).map(|burst| &burst.phase)
+        else {
+            unreachable!("end_run: Profile {id:?} not Awaiting at its run's last completion");
+        };
+        let sub = run.sub();
         self.subs.record_ended(sub.id, end, now);
         if let Some(failures) = end.failures {
             out.diagnostics.push(Diagnostic::RunFailed {
-                sub,
-                profile,
+                sub: sub.clone(),
+                profile: id,
                 commands: end.commands,
                 failures,
             });

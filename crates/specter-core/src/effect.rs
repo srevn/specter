@@ -52,7 +52,7 @@ pub struct Effect {
 
 /// The fire shape of an [`Effect`].
 ///
-/// Named `EffectTarget` (not `EffectScope` — that is `sub.rs`'s user-intent axis) so the two
+/// Named `EffectTarget` (not [`crate::EffectScope`], a request's user-intent axis) so the two
 /// Subtree/PerFile vocabularies stay distinct. Carries the only fields whose meaning differs per
 /// shape; shared identity/payload stays flat on [`Effect`].
 #[derive(Clone, Debug)]
@@ -160,8 +160,8 @@ impl EffectKey {
 /// Terminal outcome of an Effect's plan at the engine boundary.
 ///
 /// The engine routes on `Ok` against `Failed` alone: what a failed Effect was handed stays out of
-/// the baseline. The [`Termination`] payload says how it failed, which its Sub's share of the run
-/// keeps ([`crate::Failures::last`]); it routes nothing.
+/// the baseline. The [`Termination`] payload says how it failed, which its run keeps
+/// ([`crate::Failures::last`]); it routes nothing.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectOutcome {

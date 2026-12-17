@@ -34,8 +34,7 @@ pub enum Input {
     /// watch's, each of its matches': its next fireable burst, or the one in flight, advances the
     /// baseline silently instead of firing — an expected replication folded into the settled
     /// reference, not echoed ([`specter_core::Diagnostic::AbsorbArmed`] per window,
-    /// [`specter_core::Diagnostic::QuiescenceAbsorbed`] per fold). A window is per Profile: every
-    /// Sub on it folds together. A stale `sub` arms nothing.
+    /// [`specter_core::Diagnostic::QuiescenceAbsorbed`] per fold). A stale `sub` arms nothing.
     ///
     /// `duration` is the window length: `None` ⇒ one `settle` interval of the Profile it arms,
     /// consume-on-first (a one-shot cover for a single replication); `Some(d)` ⇒ a window persisting

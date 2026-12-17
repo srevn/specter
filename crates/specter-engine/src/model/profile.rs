@@ -32,17 +32,17 @@ use std::time::{Duration, Instant};
 pub(crate) enum BurstFinish {
     /// The Profile rests at [`ProfileState::Idle`].
     ReturnToIdle,
-    /// The burst's last Sub left while it ran: the burst runs to its end, so the Draining sweep at
-    /// its finish runs before the Profile leaves the map, and the Profile is then reaped. `settle`
-    /// is the departed Sub's: the floor the burst's windows open for, with no Sub on the Profile to
-    /// fold one from.
+    /// The burst's Sub left while it ran: the burst runs to its end, so the Draining sweep at its
+    /// finish runs before the Profile leaves the map, and the Profile is then reaped. `settle` is
+    /// the departed Sub's, which the burst's windows open for, with no Sub on the Profile to read
+    /// one from.
     Reap { settle: Duration },
 }
 
-/// Where should a Profile land when its last Sub detaches?
+/// Where should a Profile land when its Sub detaches?
 ///
-/// Computed by [`ProfileState::detach_lifecycle`] at the moment the last Sub is removed. The two
-/// arms encode the only paths that preserve the burst-end drain ordering:
+/// Computed by [`ProfileState::detach_lifecycle`] at the moment its Sub is removed. The two arms
+/// encode the only paths that preserve the burst-end drain ordering:
 ///
 /// - [`Self::ReapNow`]: the Profile is [`ProfileState::Idle`] or [`ProfileState::Pending`] — there
 ///   is no burst to drain, and `reap_profile` runs at once.
@@ -52,7 +52,7 @@ pub(crate) enum BurstFinish {
 ///   `reap_profile` once the burst converges.
 ///
 /// Declared beside [`ProfileState`] because the classification is a projection over it — the state
-/// knows what its last-Sub-detached outcome must be.
+/// knows what its Sub's detach must leave of it.
 #[derive(Debug)]
 pub(crate) enum DetachLifecycle {
     /// Profile has no burst — reap synchronously.
@@ -84,7 +84,7 @@ pub(crate) enum ProfileState {
     Pending(DescentState),
     /// A burst runs, with what the Profile does at its end: a burst launches with
     /// [`BurstFinish::ReturnToIdle`], and [`Self::mark_deferred_reap`] flips it where the Profile
-    /// loses its last Sub mid-burst.
+    /// loses its Sub mid-burst.
     Active(ActiveBurst, BurstFinish),
 }
 
@@ -146,8 +146,7 @@ impl ProfileState {
         }
     }
 
-    /// Classify the reap path when a Profile's last Sub detaches. Called by `detach_sub` once no
-    /// Subs remain on the Profile — the result chooses between immediate `reap_profile` and
+    /// Classify the reap path when a Profile's Sub detaches: immediate `reap_profile`, or
     /// deferred-to-burst-end via [`Self::mark_deferred_reap`].
     ///
     /// Lives on [`ProfileState`] because the choice is a pure projection over the variant — the
@@ -160,8 +159,8 @@ impl ProfileState {
         }
     }
 
-    /// Mark the Active burst its last Sub left, `settle` being that Sub's ([`BurstFinish::Reap`]).
-    /// Returns `true` iff the state was [`Self::Active`]: the caller has established that it is (via
+    /// Mark the Active burst its Sub left, `settle` being that Sub's ([`BurstFinish::Reap`]). Returns
+    /// `true` iff the state was [`Self::Active`]: the caller has established that it is (via
     /// [`Self::detach_lifecycle`]), and the `bool` lets it `debug_assert!` against a routing breach.
     #[must_use]
     const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
@@ -563,8 +562,8 @@ pub struct AbsorbWindow {
 /// their payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of every
 /// burst invariant. What releases a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`]
 /// over the live tree), not a cached counter. A Sub's runs are counted on the Sub
-/// ([`crate::model::FireHistory`]); what a burst decides for every Sub of the Profile — a fold, a
-/// conclusion that owed no run — is counted here.
+/// ([`crate::model::FireHistory`]); what its burst decides with no run — a fold, a conclusion that
+/// owed none — is counted here.
 #[derive(Debug)]
 pub(crate) struct Profile {
     /// The Tree slot this Profile's stability machine anchors at, where it was founded.
@@ -606,12 +605,10 @@ pub(crate) struct Profile {
     /// (consume-on-first); read live-gated via [`Self::absorb_window_if_live`] (and its boolean
     /// [`Self::is_absorb_window_live`]).
     absorb: Option<AbsorbWindow>,
-    /// Count of folds this Profile has absorbed — the per-Profile mirror of per-Sub fire history
-    /// ([`crate::model::FireHistory::fire_count`]). A fold is per-Profile *by construction* (every
-    /// Sub on a Profile folds together), so the count lives where its identity is and shares the
-    /// window's lifetime (both reset when an edit of its seat replaces the watch). Bumped by
-    /// [`Self::note_absorb_fold`]; read via [`Self::absorb_count`] and projected per-Sub at the
-    /// `show` boundary.
+    /// Count of folds this Profile has absorbed — the mirror of its Sub's fire history
+    /// ([`crate::model::FireHistory::fire_count`]). A fold is its burst's, so the count lives beside
+    /// the window and shares its lifetime (both reset when an edit of its seat replaces the watch).
+    /// Bumped by [`Self::note_absorb_fold`]; read via [`Self::absorb_count`].
     absorb_count: u64,
     /// Count of bursts something asked for quiet that concluded on the baseline, owing no run —
     /// `absorb_count`'s twin, the decision being the Profile's as a fold is. Bumped by
@@ -886,12 +883,12 @@ impl Profile {
     /// may. Past its fire it does, whatever fired it, until the burst ends; a restart is in place,
     /// so the hold carries into it. Before its fire it does where something asked it for quiet
     /// ([`PreFireBurst::opened`]) and what it concludes can run one: its scan is a subtree's
-    /// ([`ScanConfig::subtree`]), a Sub is left on it ([`BurstFinish::ReturnToIdle`]), and it was
-    /// not born under `absorb` to fold ([`ProfileState::is_fold_latched`]).
+    /// ([`ScanConfig::subtree`]), its Sub is still on it ([`BurstFinish::ReturnToIdle`]), and it
+    /// was not born under `absorb` to fold ([`ProfileState::is_fold_latched`]).
     ///
-    /// A hold that drops before its burst ends — its last Sub detached, or `absorb` armed while it
-    /// settles — is swept by nothing: an ancestor already draining for it is released at that burst's
-    /// end, as while it held.
+    /// A hold that drops before its burst ends — its Sub detached, or `absorb` armed while it settles
+    /// — is swept by nothing: an ancestor already draining for it is released at that burst's end,
+    /// as while it held.
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
@@ -1094,7 +1091,7 @@ impl Profile {
         self.state.take_probe()
     }
 
-    /// Mark the Active burst its last Sub left, `settle` being that Sub's. `true` iff the mark landed
+    /// Mark the Active burst its Sub left, `settle` being that Sub's. `true` iff the mark landed
     /// (Active). Delegates to [`ProfileState::mark_deferred_reap`].
     #[must_use]
     pub(crate) const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
@@ -1756,35 +1753,6 @@ mod tests {
         assert!(profile.exclude_strings().is_empty());
     }
 
-    /// The Arc on `Profile.exclude_strings` is the substitution-side handle shared across every Sub
-    /// joined to this Profile. Two clones of the field point at the same allocation; the
-    /// `bytes-per-Arc` cost is constant regardless of Sub fanout.
-    #[test]
-    fn profile_exclude_strings_arc_shared_across_siblings() {
-        let resource = ResourceId::default();
-        let scan = SubtreeScan::builder()
-            .exclude(glob("*.tmp"))
-            .exclude(glob("*.bak"))
-            .max_depth(NonZeroU32::new(1))
-            .build();
-
-        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS);
-
-        let initial = Arc::strong_count(profile.exclude_strings());
-        let sibling_a = Arc::clone(profile.exclude_strings());
-        let sibling_b = Arc::clone(profile.exclude_strings());
-
-        assert!(
-            Arc::ptr_eq(&sibling_a, &sibling_b),
-            "siblings reading exclude_strings observe one allocation",
-        );
-        assert_eq!(
-            Arc::strong_count(profile.exclude_strings()),
-            initial + 2,
-            "each sibling clone bumps the strong count",
-        );
-    }
-
     // -----------------------------------------------------------------------
     // ProfileState projections: timer_token / is_draining / the read in flight
     // -----------------------------------------------------------------------
@@ -2085,7 +2053,7 @@ mod tests {
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Decremented);
         assert!(matches!(
             profile.note_effect_completion(correlation(2), None),
-            AwaitVerdict::LastReached(..)
+            AwaitVerdict::Ended(_)
         ));
     }
 
@@ -2526,7 +2494,7 @@ mod tests {
         assert_eq!(first.take_probe(), Some(correlation));
         assert_eq!(first.take_probe(), None, "delegate idled the slot");
 
-        // mark_deferred_reap delegates the bool semantics; the mark carries the floor.
+        // mark_deferred_reap delegates the bool semantics; the mark carries the departed settle.
         let mut second = at_rest(resource, ResourceKind::Dir);
         assert!(!second.mark_deferred_reap(SETTLE), "Idle cannot be marked");
         second.transition_state(active_pre_fire());

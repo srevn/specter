@@ -9,7 +9,6 @@ use crate::model::burst::RunEnd;
 use crate::model::identity::{DISCOVERY_SETTLE, ProfileIdentity};
 use compact_str::CompactString;
 use slotmap::SlotMap;
-use smallvec::SmallVec;
 use specter_core::{ClassSet, MintEntry, ProfileId, SpawnSpec, SubId, SubParameters, SubtreeScan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -278,7 +277,7 @@ impl Sub {
 /// Each index keys on a field no edge writes after [`Self::insert`] — a Sub's `profile`, `name` and
 /// `minted_by` — so `insert` and [`Self::remove`] are the only writers of every index.
 ///
-/// - `by_profile` groups Subs by `ProfileId` (insertion order within a Profile).
+/// - `by_profile` files each Profile's Sub ([`Self::at`]).
 /// - `by_name` resolves an operator-facing or synthesised name to its `SubId`. Indexes **every**
 ///   Sub regardless of provenance: the config validator reserves the `@` byte, so a `[[watch]].name`
 ///   never carries one and a minted `<template_name>@<matched_path>` always does — the two
@@ -289,20 +288,21 @@ impl Sub {
 ///   every minted Sub carries. An entry leaves with its last member, or with its template, whose
 ///   removal hands the members back ([`RemovedSub::orphans`]).
 ///
-/// A duplicate name is loud in dev — `insert`'s `debug_assert!` — and unreachable in correct
-/// operation: a set of watches holds one request a name, attached only where no Sub a request made
-/// holds it (static side), the discovery reconcile's dedup does the same for a template's matches
-/// (dynamic side), and the `@`-disjointness keeps the two construction sites from racing each other.
-/// A release-mode breach is contained by `remove`'s id-checked clear of `by_name`: the index is
-/// last-writer-wins, so the name resolves to the later id, and the id-check refuses to clear that
-/// mapping when the earlier (shadowed) id is removed — the *mapping* stays 1:1, the wrong name→id
-/// edge never forms. The shadowed Sub is **not** inert, though: its slotmap entry stays in
-/// `by_profile` and keeps firing on its Profile's verdicts until that Profile is reaped — it is
-/// merely unreachable by name. Containment bounds the damage; it does not erase the duplicate.
+/// A second Sub under one Profile or one name is loud in dev — `insert`'s `debug_assert!`s — and
+/// unreachable in correct operation: a founding makes one Sub for the Profile it makes; a set of
+/// watches holds one request a name, attached only where no Sub a request made holds it (static
+/// side), the discovery reconcile's dedup does the same for a template's matches (dynamic side),
+/// and the `@`-disjointness keeps the two construction sites from racing each other. A release-mode
+/// breach is contained by `remove`'s id-checked clears: each index is last-writer-wins, so the key
+/// resolves to the later id, and the id-check refuses to clear that mapping when the earlier
+/// (shadowed) id is removed — the *mapping* stays 1:1, the wrong key→id edge never forms. The
+/// shadowed Sub is **not** inert, though: it is still reached by the key it was not shadowed under,
+/// and one shadowed by name fires on its Profile's verdicts until that Profile is reaped. Containment
+/// bounds the damage; it does not erase the duplicate.
 #[derive(Debug, Default)]
 pub(crate) struct SubRegistry {
     subs: SlotMap<SubId, Sub>,
-    by_profile: BTreeMap<ProfileId, SmallVec<[SubId; 2]>>,
+    by_profile: BTreeMap<ProfileId, SubId>,
     by_name: BTreeMap<CompactString, SubId>,
     by_template: BTreeMap<SubId, BTreeSet<SubId>>,
 }
@@ -325,7 +325,11 @@ impl SubRegistry {
         let name = sub.name.clone();
         let template = sub.minted_by();
         let id = self.subs.insert(sub);
-        self.by_profile.entry(profile).or_default().push(id);
+        debug_assert!(
+            !self.by_profile.contains_key(&profile),
+            "a second Sub on one Profile escaped its founding: {profile:?}",
+        );
+        self.by_profile.insert(profile, id);
         debug_assert!(
             !self.by_name.contains_key(&name),
             "duplicate Sub name escaped registration: {name:?}",
@@ -343,11 +347,8 @@ impl SubRegistry {
     #[must_use]
     pub(crate) fn remove(&mut self, id: SubId) -> Option<RemovedSub> {
         let sub = self.subs.remove(id)?;
-        if let Some(subs) = self.by_profile.get_mut(&sub.profile) {
-            subs.retain(|other| *other != id);
-            if subs.is_empty() {
-                self.by_profile.remove(&sub.profile);
-            }
+        if self.by_profile.get(&sub.profile) == Some(&id) {
+            self.by_profile.remove(&sub.profile);
         }
         if self.by_name.get(&sub.name) == Some(&id) {
             self.by_name.remove(&sub.name);
@@ -370,10 +371,13 @@ impl SubRegistry {
         self.subs.get(id)
     }
 
-    /// Subs attached to `profile`, in insertion order. Empty slice if none.
+    /// The Sub on `profile`, under its number; `None` for a number no Sub names: a stale one, or a
+    /// Profile whose Sub left while its burst ran.
     #[must_use]
-    pub(crate) fn at(&self, profile: ProfileId) -> &[SubId] {
-        self.by_profile.get(&profile).map_or(&[], |v| v.as_slice())
+    pub(crate) fn at(&self, profile: ProfileId) -> Option<(SubId, &Sub)> {
+        self.by_profile.get(&profile).map(|&id| {
+            (id, self.subs.get(id).expect("by_profile and the slotmap move in lockstep"))
+        })
     }
 
     /// The Subs `template` minted, in id order; empty for a Sub that minted nothing.
@@ -381,18 +385,9 @@ impl SubRegistry {
         self.by_template.get(&template).map_or_default(BTreeSet::iter).copied()
     }
 
-    /// The Sub `template` minted on `profile`, where the Profile holds one — the mint dedup.
-    #[must_use]
-    pub(crate) fn minted_at(&self, template: SubId, profile: ProfileId) -> Option<SubId> {
-        self.at(profile)
-            .iter()
-            .copied()
-            .find(|&id| self.subs.get(id).is_some_and(|s| s.minted_by() == Some(template)))
-    }
-
     /// The Profiles `id`'s watch fires on, in the minted Subs' id order: a firing Sub's own; for a
-    /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted sits
-    /// on — one per Sub, by the mint dedup ([`Self::minted_at`]). Empty for a stale id.
+    /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted
+    /// founded. Empty for a stale id.
     pub(crate) fn firing_profiles(&self, id: SubId) -> impl Iterator<Item = ProfileId> {
         let own = self.subs.get(id).filter(|s| s.spawn_spec().is_some());
         let minted = self
@@ -524,20 +519,6 @@ impl SubRegistry {
         Some(rebound)
     }
 
-    /// The least settle of the Subs on `profile` — the floor its Profile debounces at; `None` for a
-    /// Profile with no Sub. Loud, not filtered: `insert` and `remove` keep `by_profile` and the
-    /// slotmap in lockstep, so an id one holds and the other does not is a breach of this registry's
-    /// own invariant, and a floor folded past it would be silently too high.
-    #[must_use]
-    pub(crate) fn settle_floor(&self, profile: ProfileId) -> Option<Duration> {
-        self.at(profile)
-            .iter()
-            .map(|&id| {
-                self.subs.get(id).expect("by_profile and the slotmap move in lockstep").settle()
-            })
-            .min()
-    }
-
     /// Whether `template` makes `what` now: `true` the first time, `false` ever after — the check
     /// and the record are one edge, so a line is made once per template lifetime by construction. A
     /// stale id is `false`.
@@ -636,37 +617,32 @@ mod tests {
     }
 
     #[test]
-    fn registry_at_groups_by_profile() {
+    fn registry_at_keys_by_profile() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
+        let (profile, other) = (key(1), key(2));
 
-        let sub1 = reg.insert(declared(profile, "a"));
-        let sub2 = reg.insert(declared(profile, "b"));
+        let sub = reg.insert(declared(profile, "a"));
+        let _ = reg.insert(declared(other, "b"));
 
-        let mut got = reg.at(profile).to_vec();
-        got.sort();
-        let mut expected = vec![sub1, sub2];
-        expected.sort();
-        assert_eq!(got, expected);
+        assert_eq!(reg.at(profile).map(|(id, found)| (id, found.name.as_str())), Some((sub, "a")));
     }
 
     #[test]
-    fn registry_at_empty_for_unknown_profile() {
+    fn registry_at_none_for_unknown_profile() {
         let reg = SubRegistry::default();
-        assert_eq!(reg.at(ProfileId::default()), []);
+        assert!(reg.at(ProfileId::default()).is_none());
     }
 
     /// After a multi-insert/remove sequence, every key `iter()` yields re-looks-up via `get` to the
-    /// same Sub, and `at(profile)` equals the live key set. The slotmap key is the sole identity
-    /// authority (a `Sub` carries no `id`).
+    /// same Sub, and `at` answers each live Sub at its Profile and none at the removed one's. The
+    /// slotmap key is the sole identity authority (a `Sub` carries no `id`).
     #[test]
     fn registry_iter_keys_round_trip_through_get() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let declared_sub = |name: &str| declared(profile, name);
-        let a = reg.insert(declared_sub("a"));
-        let b = reg.insert(declared_sub("b"));
-        let c = reg.insert(declared_sub("c"));
+        let (at_a, at_b, at_c) = (key(1), key(2), key(3));
+        let a = reg.insert(declared(at_a, "a"));
+        let b = reg.insert(declared(at_b, "b"));
+        let c = reg.insert(declared(at_c, "c"));
         let _ = reg.remove(b);
 
         let mut iter_keys: Vec<SubId> = reg
@@ -686,9 +662,12 @@ mod tests {
         want.sort();
         assert_eq!(iter_keys, want, "iter yields exactly the live keys");
 
-        let mut at = reg.at(profile).to_vec();
-        at.sort();
-        assert_eq!(at, want, "at(profile) agrees with the live key set");
+        let sub_at = |profile| reg.at(profile).map(|(id, _)| id);
+        assert_eq!(
+            [sub_at(at_a), sub_at(at_b), sub_at(at_c)],
+            [Some(a), None, Some(c)],
+            "at agrees with the live key set",
+        );
 
         assert!(reg.get(b).is_none(), "removed key no longer resolves");
     }
@@ -722,9 +701,8 @@ mod tests {
     #[test]
     fn by_name_indexes_declared_and_minted_subs() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let declared = reg.insert(declared(profile, "foo"));
-        let minted = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
+        let declared = reg.insert(declared(key(1), "foo"));
+        let minted = reg.insert(minted(key(2), "p@/tmp/x", SubId::default()));
 
         assert_eq!(reg.find_by_name("foo"), Some(declared), "a declared name resolves");
         assert_eq!(
@@ -740,10 +718,9 @@ mod tests {
     #[test]
     fn requested_leaves_out_what_a_template_minted() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let disc = reg.insert(template(profile, "disc"));
-        let x = reg.insert(minted(profile, "disc@/x", disc));
-        let build = reg.insert(declared(profile, "build"));
+        let disc = reg.insert(template(key(1), "disc"));
+        let x = reg.insert(minted(key(2), "disc@/x", disc));
+        let build = reg.insert(declared(key(3), "build"));
 
         let requested: Vec<SubId> = reg.requested().map(|(id, _)| id).collect();
         assert_eq!(requested, [build, disc], "by name");
@@ -766,11 +743,11 @@ mod tests {
             reg.find_by_name("p@/tmp/x").is_none(),
             "the minted Sub's by_name entry dropped on remove",
         );
-        assert!(reg.at(profile).is_empty(), "by_profile bucket dropped when last Sub leaves");
+        assert!(reg.at(profile).is_none(), "the minted Sub's by_profile entry dropped on remove");
     }
 
     #[test]
-    fn registry_remove_clears_by_profile_and_drops_empty_bucket() {
+    fn registry_remove_clears_by_profile() {
         let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
         let sub = reg.insert(declared(profile, "build"));
@@ -778,7 +755,21 @@ mod tests {
         let removed = reg.remove(sub);
         assert!(removed.is_some());
         assert!(reg.get(sub).is_none());
-        assert_eq!(reg.at(profile), []);
+        assert!(reg.at(profile).is_none());
+    }
+
+    /// A second Sub on one Profile, which no founding makes, is loud in a debug build; in a release
+    /// build it is filed over the first, and the first's removal leaves it filed.
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "a second Sub on one Profile"))]
+    fn a_second_sub_on_one_profile_is_loud_in_debug_and_filed_over_the_first() {
+        let mut reg = SubRegistry::default();
+        let profile = ProfileId::default();
+        let first = reg.insert(declared(profile, "a"));
+        let second = reg.insert(declared(profile, "b"));
+        assert_eq!(reg.at(profile).map(|(id, _)| id), Some(second), "the later is filed");
+        let _ = reg.remove(first).expect("live");
+        assert_eq!(reg.at(profile).map(|(id, _)| id), Some(second), "the first leaves it filed");
     }
 
     /// The minted set follows the two edges: `insert` files a minted Sub under its template and
@@ -787,11 +778,10 @@ mod tests {
     #[test]
     fn minted_set_follows_insert_and_remove_and_leaves_with_its_template() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let template = reg.insert(template(profile, "disc"));
-        let a = reg.insert(minted(profile, "disc@/a", template));
-        let b = reg.insert(minted(profile, "disc@/b", template));
-        let _ = reg.insert(declared(profile, "build"));
+        let template = reg.insert(template(key(1), "disc"));
+        let a = reg.insert(minted(key(2), "disc@/a", template));
+        let b = reg.insert(minted(key(3), "disc@/b", template));
+        let _ = reg.insert(declared(key(4), "build"));
         assert_eq!(reg.minted(template).collect::<Vec<_>>(), [a, b]);
 
         let removed = reg.remove(a).expect("live");
@@ -809,24 +799,6 @@ mod tests {
 
         let _ = reg.remove(b).expect("live");
         assert!(reg.by_template.is_empty(), "no entry outlives the Subs it holds");
-    }
-
-    /// `minted_at` answers with the template's own Sub on a Profile: an operator's Sub or another
-    /// template's mint there is no answer, and a Profile the template never minted on has none.
-    #[test]
-    fn minted_at_reads_only_the_templates_own_sub_on_a_profile() {
-        let (discovery, shared) = (key(1), key(2));
-        let mut reg = SubRegistry::default();
-        let alpha = reg.insert(template(discovery, "alpha"));
-        let beta = reg.insert(template(discovery, "beta"));
-        let _ = reg.insert(declared(shared, "build"));
-        assert_eq!(reg.minted_at(alpha, shared), None, "an operator's Sub");
-        let beta_mint = reg.insert(minted(shared, "beta@/x", beta));
-        assert_eq!(reg.minted_at(alpha, shared), None, "another template's mint");
-        assert_eq!(reg.minted_at(beta, shared), Some(beta_mint));
-        let alpha_mint = reg.insert(minted(shared, "alpha@/x", alpha));
-        assert_eq!(reg.minted_at(alpha, shared), Some(alpha_mint));
-        assert_eq!(reg.minted_at(alpha, discovery), None, "nothing minted there");
     }
 
     /// The spawn program is reference-counted: cloning it bumps the strong count without copying
@@ -993,18 +965,17 @@ mod tests {
     }
 
     /// A template's rebind gives the params to its spec and to every Sub it minted, and to no other
-    /// Sub on their Profiles — an operator's, or another template's mint; the template's identity
+    /// Sub — an operator's, or another template's mint at one of its paths; the template's identity
     /// and state stand, as does each minted Sub's history.
     #[test]
     fn rebind_of_a_template_reaches_what_it_minted_and_nothing_beside() {
-        let (discovery, at_a, at_b) = (key(1), key(2), key(3));
         let mut reg = SubRegistry::default();
-        let disc = reg.insert(template(discovery, "disc"));
-        let other = reg.insert(template(discovery, "other"));
-        let a = reg.insert(minted(at_a, "disc@/a", disc));
-        let b = reg.insert(minted(at_b, "disc@/b", disc));
+        let disc = reg.insert(template(key(1), "disc"));
+        let other = reg.insert(template(key(2), "other"));
+        let a = reg.insert(minted(key(3), "disc@/a", disc));
+        let b = reg.insert(minted(key(4), "disc@/b", disc));
         let beside =
-            [reg.insert(minted(at_a, "other@/a", other)), reg.insert(declared(at_a, "op"))];
+            [reg.insert(minted(key(5), "other@/a", other)), reg.insert(declared(key(6), "op"))];
         reg.record_fired(a, NonZeroU32::MIN, Instant::now());
         reg.close_enumeration(disc);
 
@@ -1029,7 +1000,7 @@ mod tests {
             [Some(SETTLE * 2); 2],
             "and the new settle",
         );
-        assert!(!beside.into_iter().any(runs), "no other Sub on their Profiles moves");
+        assert!(!beside.into_iter().any(runs), "no other Sub moves");
         let stamped = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
         assert!(
             Arc::ptr_eq(stamped.parameters().spawn.program(), &program),

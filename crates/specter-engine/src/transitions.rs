@@ -99,8 +99,8 @@ impl Engine {
             return;
         }
 
-        // Class-aware routing: per-Profile dispatch reads `classes` against the Profile's `events`
-        // (every Sub on a Profile shares the same mask, so the union is each Sub's mask).
+        // Class-aware routing: per-Profile dispatch reads `classes` against the Profile's `events`,
+        // its Sub's mask.
         for (profile, class) in covering {
             let Some((is_anchor, profile_events)) =
                 self.profiles.get(profile).map(|p| (p.resource() == id, p.events()))
@@ -457,10 +457,9 @@ impl Engine {
     pub(crate) fn on_settle_expired(
         &mut self, profile: ProfileId, now: Instant, out: &mut StepOutput,
     ) {
-        let (Some(burst), Some(settle)) = (
-            self.profiles.get(profile).and_then(Profile::pre_fire_burst),
-            self.settle_floor(profile),
-        ) else {
+        let (Some(burst), Some(settle)) =
+            (self.profiles.get(profile).and_then(Profile::pre_fire_burst), self.settle(profile))
+        else {
             return;
         };
         if !matches!(burst.phase, PreFirePhase::Batching { .. }) {
@@ -475,20 +474,18 @@ impl Engine {
     /// Dispatch a [`crate::Input::EffectComplete`].
     ///
     /// The Profile is resolved from the completion's key ([`EffectKey::profile`] is O(1)), never
-    /// from the Sub registry, which keeps how a Sub's share ended and names a completion no run
-    /// awaits.
+    /// from the Sub registry, which keeps how a run ended and names a completion no run awaits.
     ///
     /// A failed completion goes down with how it ended, and what it was handed, which joins what
     /// the run failed (`PostFireBurst::failed`) where its run counts it, the baseline moving over
     /// none of it: the whole subtree where a subtree Effect failed, and a failed per-file Effect's
     /// file, the path of the slot its key names.
     ///
-    /// The awaited run owns its count and its zero-edges
+    /// The awaited run owns its count and its zero-edge
     /// ([`crate::model::Profile::note_effect_completion`]); this routes the verdict, matched by
     /// value:
-    /// - `SubRunEnded` ⇒ the Sub's share ended ([`Engine::end_sub_run`]); the run awaits the rest.
-    /// - `LastReached` ⇒ the share ended, then a zombie's ([`BurstFinish::Reap`]) burst finishes;
-    ///   any other moves the baseline over the run's input, but for what failed
+    /// - `Ended` ⇒ the run ended ([`Engine::end_run`]), then a zombie's ([`BurstFinish::Reap`]) burst
+    ///   finishes; any other moves the baseline over the run's input, but for what failed
     ///   ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that input consumed.
     ///   Then the run's one read is sent at once ([`Engine::rebase_walk`],
     ///   [`Engine::transition_to_rebasing`]) — probe-first, no driving FS event to debounce — or,
@@ -525,22 +522,20 @@ impl Engine {
         };
         match profile.note_effect_completion(correlation, failure) {
             AwaitVerdict::Decremented => {}
-            AwaitVerdict::SubRunEnded(sub, end) => {
-                self.end_sub_run(id, sub, end, now, out);
-            }
-            // No Subs left to rebase for; finish_burst_to_idle runs the burst-end Draining-sweep
-            // reconfirm then the deferred reap (a direct reap_profile would skip the sweep).
-            AwaitVerdict::LastReached(sub, end)
+            // Its Sub left while the run was out, so no Sub is left to rebase for;
+            // finish_burst_to_idle runs the burst-end Draining-sweep reconfirm then the deferred
+            // reap (a direct reap_profile would skip the sweep).
+            AwaitVerdict::Ended(end)
                 if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
             {
-                self.end_sub_run(id, sub, end, now, out);
+                self.end_run(id, end, now, out);
                 self.finish_burst_to_idle(id, out);
             }
             // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
             // and the baseline moves to it here, once: a run that left nothing to read ends on this
             // move, the residual's paths holding their fire-time state there.
-            AwaitVerdict::LastReached(sub, end) => {
-                self.end_sub_run(id, sub, end, now, out);
+            AwaitVerdict::Ended(end) => {
+                self.end_run(id, end, now, out);
                 self.rebase_baseline(id);
                 match self.rebase_walk(id) {
                     Some((target, obligation)) => {
@@ -677,7 +672,7 @@ impl Engine {
         &mut self, sub: SubId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
         for id in self.subs.firing_profiles(sub) {
-            let Some(settle) = self.settle_floor(id) else {
+            let Some(settle) = self.settle(id) else {
                 continue;
             };
             let (expiry, mode) = match duration {
@@ -858,10 +853,9 @@ impl Engine {
         &mut self, profile: ProfileId, authority: &ProofAuthority, sent: Instant, now: Instant,
         out: &mut StepOutput,
     ) {
-        let (Some(burst), Some(settle)) = (
-            self.profiles.get(profile).and_then(Profile::pre_fire_burst),
-            self.settle_floor(profile),
-        ) else {
+        let (Some(burst), Some(settle)) =
+            (self.profiles.get(profile).and_then(Profile::pre_fire_burst), self.settle(profile))
+        else {
             return;
         };
         match quiescence_verdict(authority, &burst.deadline, burst.window(sent, settle)) {
@@ -1356,9 +1350,9 @@ mod tests {
 
     // ---- an overflow meets a zombie's burst ----
 
-    /// A zombie's burst — its last Sub detached while its walk is in flight — is reseeded in place
-    /// as any burst an overflow meets: its walk replaced by one read and no wire `Cancel`, and its
-    /// reap left to the burst's end.
+    /// A zombie's burst — its Sub detached while its walk is in flight — is reseeded in place as
+    /// any burst an overflow meets: its walk replaced by one read and no wire `Cancel`, and its reap
+    /// left to the burst's end.
     #[test]
     fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
         let mut harness = seeding();
@@ -1373,7 +1367,7 @@ mod tests {
                 engine.profiles.get(profile).unwrap().state().burst_finish(),
                 Some(BurstFinish::Reap { .. })
             ),
-            "fixture: burst marked Reap by detaching the last Sub",
+            "fixture: burst marked Reap by detaching its Sub",
         );
 
         let out = engine.dispatch(Input::SensorOverflow, Instant::now());
@@ -1393,7 +1387,7 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    // ---- a burst outlives its last watch ----
+    // ---- a burst outlives its watch ----
 
     /// A watch detached while its first read is out leaves its burst the settle it set: the burst
     /// opens its windows for it, no Sub being left on the Profile to read one from.

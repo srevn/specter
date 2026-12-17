@@ -191,8 +191,8 @@ impl Engine {
     /// the anchor whole at its birth ([`Self::start_seed_burst`]).
     ///
     /// Where its path was seen incomplete the anchor appeared, and the Seed is told so by its two
-    /// readers: every template on the Profile closes its enumeration ([`Self::close_enumerations`]),
-    /// a baseline never set is absence ([`Profile::note_appeared`]), and the appearance is the Seed's
+    /// readers: a template on the Profile closes its enumeration ([`Self::close_enumeration`]), a
+    /// baseline never set is absence ([`Profile::note_appeared`]), and the appearance is the Seed's
     /// trigger, noted as what it is at the anchor — a directory's listing moved, a file changed —
     /// so its window opens. A path never seen incomplete tells the Seed nothing: what a watch
     /// attached over is never run on.
@@ -220,7 +220,7 @@ impl Engine {
         let trigger = match descent.witness() {
             DescentWitness::Unobserved => None,
             DescentWitness::Appeared => {
-                self.close_enumerations(id);
+                self.close_enumeration(id);
                 if let Some(profile) = self.profiles.get_mut(id) {
                     profile.note_appeared();
                 }

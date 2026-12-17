@@ -122,9 +122,9 @@ crate::words!(DetachReason {
 /// `DeferredFromBurst` reaps is churn on watches mid-burst; `Immediate` is a detach's steady state.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ReapTrigger {
-    /// At the detach of its last Sub: no burst was in flight.
+    /// At its Sub's detach: no burst was in flight.
     Immediate,
-    /// At the end of the burst its last Sub's detach found in flight.
+    /// At the end of the burst its Sub's detach found in flight.
     DeferredFromBurst,
 }
 
@@ -438,9 +438,9 @@ pub enum Diagnostic {
         count: NonZeroU32,
         forced: Option<ForcedWindow>,
     },
-    /// A Sub's share of a run ended with `failures.count` of its `commands` failed, the last of them
-    /// as `failures.last` says. Said once a share, at its last completion, which need not be a
-    /// failure's; a share whose commands all exited Ok says nothing.
+    /// A Sub's run ended with `failures.count` of its `commands` failed, the last of them as
+    /// `failures.last` says. Said once a run, at its last completion, which need not be a failure's;
+    /// a run whose commands all exited Ok says nothing.
     RunFailed {
         #[serde(flatten)]
         sub: SubRef,
@@ -451,12 +451,12 @@ pub enum Diagnostic {
     },
     /// A burst folded instead of firing: an armed `absorb` window caught a would-have-fired verdict,
     /// so the engine advanced the baseline silently (the rebase-family seal) rather than running
-    /// the Subs' reactions. The fold counterpart of [`Self::SubFired`] — one emission per folded
+    /// its Sub's reaction. The fold counterpart of [`Self::SubFired`] — one emission per folded
     /// episode, where a concluded burst whose view differs from its baseline folds.
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
-    /// replication is the whole point. `profile`-scoped, not `sub`-scoped, because a fold is
-    /// per-Profile — every Sub on the Profile folds together. Bumps the per-Profile `absorb_count`.
+    /// replication is the whole point. `profile`-scoped, as the window and the burst it folds are
+    /// the Profile's. Bumps the per-Profile `absorb_count`.
     QuiescenceAbsorbed { profile: ProfileId },
     /// An operator `absorb` armed a window on a Profile: one line per Profile it reached, so a `tail`
     /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes
