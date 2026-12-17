@@ -190,20 +190,15 @@ last successful run left.
   runs the watch again. A process a command leaves behind (`&`, `nohup`, a
   daemon) that keeps writing runs the watch again after each run, for as
   long as it writes.
+- **Two watches on one tree.** Each reads it, settles and runs for itself.
+  Where the commands of both write into it, they run each other: list
+  them as one watch's `actions` to run them as one, or `exclude` what
+  they write. One watch with several actions reads a large tree once,
+  where two watches read it once each.
 - **A failed run.** A run fails where one of its commands does
   (`run_failed`, and `show`'s `last run`). Nothing retries it; the next
   change runs the watch on everything since its last successful run, what
   failed included: a per-file watch, the files that failed with the new.
-
-### Watches on one tree
-
-Watches on one path that agree on the scan settings (`pattern`,
-`exclude`, `hidden`, `recursive`, `max_depth`), on `events` and on
-`max_settle` share one tree. They settle together, at the least `settle`
-among them, while `show` prints each one's own; they keep one record of
-what last ran, so a failed command of one runs both again at the next
-change; and they share one `absorb` window, one count of suppressed runs,
-and one count on `awaiting`. Each watch's commands still run in turn.
 
 ## Dynamic watches
 
@@ -232,9 +227,7 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   reload that adds or replaces it, at `enable` — do not run its actions. A
   match that appears later runs them once it settles. A prefix the daemon
   saw absent delivers what it holds, when it appears, as matches that
-  appeared: they run. A match at a path another watch already watches with
-  the same scan settings, `events` and `max_settle` shares that watch's
-  record of what ran there: it runs at the next change, not for appearing.
+  appeared: they run.
 - **What is skipped.** A match that is a symlink or a special file anchors
   nothing; the first one is named (`discovery_unsupported_anchor_kind`).
 - **A directory the daemon may not read** on the way to the matches is
@@ -246,8 +239,10 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   listing moved, or a walk of the whole pattern.
 - **Matches come and go.** A match that vanishes leaves with its watch
   (`discovery_sub_reaped`); one replaced at its path keeps its watch, as a
-  static watch keeps its own across a replace. Past 1000 matches the watch
-  warns, once (`discovery_fanout_threshold`).
+  static watch keeps its own across a replace. Commands a vanished match
+  was running run to their end, and a match made again at its path
+  meanwhile can start its command beside them. Past 1000 matches the
+  watch warns, once (`discovery_fanout_threshold`).
 - **The control surface** lists each match as `<name>@<path>`. `disable` and
   `absorb` take the watch's own name and reach every match it holds; a
   match's own name is refused (`minted_sub_no_op`). `show` takes either:
@@ -429,8 +424,8 @@ entry stays in the file.
 
 A watch removed or edited while its commands run lets them run to their
 end, each stopped at its own timeout; `list` no longer shows a removed
-one meanwhile, and an edit that replaces the watch can start the new
-watch's command beside them.
+one meanwhile, and a watch replaced by an edit, or disabled and enabled
+again, can start its command beside them.
 
 `[log] level` applies at the reload; a new `destination` or `path` waits
 for the next start, and the log says so. Each reload opens the log file

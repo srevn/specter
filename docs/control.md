@@ -79,8 +79,8 @@ socket              /run/user/1000/specter.sock
 `subs … attached` counts every watch the config declares that the daemon
 holds: each static watch, each dynamic watch, and each of its matches.
 `profiles … active` counts the watched trees at work — settling, reading
-or running, or waiting for a path not there yet — one for the watches that
-share a tree, the daemon's own on its config file among them.
+or running, or waiting for a path not there yet — each watch's own, the
+daemon's on its config file among them.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds, the two on its config file among them.
 On macOS and FreeBSD each holds a file descriptor, and the share is what
@@ -116,8 +116,7 @@ any failed (`show` says how), and `-` before a run has ended.
 
 `DEDUP_SUPPRESSED` counts the times a change woke the watch and its tree
 settled as the watch last left it — its last successful run, an `absorb`,
-or the tree it started from — so nothing ran. Watches on one tree share
-the count ([configuration.md](configuration.md#watches-on-one-tree)).
+or the tree it started from — so nothing ran.
 
 `REACTION` is `spawn` for a watch or a match that runs actions, and `mint`
 for a dynamic watch's own row: it runs nothing itself, so its fire columns
@@ -157,8 +156,7 @@ Before its run — `batching`, `verifying`, `draining` — the block also says
 when `max_settle` falls (`deadline in 41m 12s`, or `deadline reached`),
 what last restarted the quiet — a change that was reported, or one a read
 found that nothing reported — and where, and each directory the watch
-cannot read. Watches on one tree share one quiet window and one run, so
-each shows both.
+cannot read.
 
 `events` lists the watch's classes as its `[[watch]]` names them: what
 each wakes the watch for, and what a mask without `structure` or `content`
@@ -226,9 +224,7 @@ specter absorb my-watch --for 30s    # absorb every change for the next 30s
   replication starts after a setup delay longer than the settle window,
   or comes as several changes with pauses between them.
 
-Watches on one tree share one window and its count
-([configuration.md](configuration.md#watches-on-one-tree)). Arming again
-replaces the window.
+Arming again replaces the window.
 
 While a window is live, `show <name>` adds an `absorbing until <T>
 (<mode>)` line; the `fires` line's `absorbed: <n>` counts the changes
@@ -385,12 +381,11 @@ it `show` says what the watch waits for.
   hold.
 - **`awaiting`** — its commands are handed out and not all ended: running,
   waiting their turn behind the watch's earlier ones, or waiting for a
-  place among `--concurrency`'s. `show` says `2 of 5 commands ended`,
-  counting the commands of every watch on the tree together. What changes
-  meanwhile is absorbed by the run. Only the last command's end ends it,
-  each command bounded by its own timeout. A watch removed meanwhile
-  leaves `list` at once; its commands run on, and a failed one is said by
-  `run_failed`.
+  place among `--concurrency`'s. `show` says `2 of 5 commands ended`.
+  What changes meanwhile is absorbed by the run. Only the last command's
+  end ends it, each command bounded by its own timeout. A watch removed
+  meanwhile leaves `list` at once; its commands run on, and a failed one
+  is said by `run_failed`.
 - **`rebasing`** — one read after the run, of what the run may have
   touched (`reading for 0.01s`); a run that left nothing to read takes
   none. Then the watch rests, or, where something changed after its
@@ -410,10 +405,9 @@ the same value.
 
 What each line `tail` streams and the daemon logs means, by tag. A line
 about a watch names it (`watch`); a line about a watched tree carries the
-tree's number (`profile`), which watches on one path share when their
-scan, `events` and `max_settle` agree. A watch's `sub_attached` pairs its
-name with its own number (`sub`) and its tree's, so a log read after the
-daemon stopped can be placed by it. Numbers hold until the daemon stops.
+tree's number (`profile`). A watch's `sub_attached` pairs its name with
+its own number (`sub`) and its tree's, so a log read after the daemon
+stopped can be placed by it. Numbers hold until the daemon stops.
 
 `@config` is the daemon's own watch on its config file: no `[[watch]]`
 declares it, `list` does not show it and no verb takes its name. Its
@@ -447,7 +441,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `probe_vanished` | warn | A watch's path is gone; it looks for it at once, and waits where it is not back. |
 | `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), or at the directory above it where it hears its path come and go (`prefix`). |
 | `profile_parked` | warn | A watch stopped at a refusal: its path's read was denied, a kernel watch on its path refused, or a lookup on its way failed. It starts again at a change in `recovery`, at an overflow, or when attached again. |
-| `profile_reaped` | info | A watched tree was let go, its last watch gone (`via`: at once, or once the read or the run it was in ended). |
+| `profile_reaped` | info | A watched tree was let go, its watch gone (`via`: at once, or once the read or the run it was in ended). |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |

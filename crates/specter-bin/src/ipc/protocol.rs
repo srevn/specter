@@ -347,8 +347,8 @@ pub(crate) struct ListRow {
     pub(crate) last_run: Option<WireLastRun>,
     /// Cumulative Effect emissions. `None` for `mint` rows and non-attached rows.
     pub(crate) fire_count: Option<u64>,
-    /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the Profile's,
-    /// shared by each Sub on it. `None` for `mint` rows and non-attached rows.
+    /// Cumulative bursts that woke and owed no run, the view equal to the baseline. `None` for `mint`
+    /// rows and non-attached rows.
     pub(crate) dedup_suppressed_count: Option<u64>,
     /// Its own settle in milliseconds ([`specter_engine::Watch::settle`]). `None` for non-attached
     /// rows.
@@ -421,8 +421,8 @@ pub(crate) struct SubDetails {
     /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
     /// one's.
     pub(crate) anchor: LossyPath,
-    /// What no kernel watch speaks for on the Profile's tree, shared by each Sub on it. On a `mint`
-    /// row the tree is the discovery walk's; each match says its own.
+    /// What no kernel watch speaks for on the Profile's tree. On a `mint` row the tree is the
+    /// discovery walk's; each match says its own.
     pub(crate) unwatched: UnwatchedAccount,
     /// Its own settle in milliseconds ([`specter_engine::Watch::settle`]); on a `mint` row, distinct
     /// from `minted_settle_ms`, which its matches take.
@@ -454,7 +454,7 @@ pub(crate) enum WireReaction {
     Spawn {
         /// `SpawnSpec.scope`.
         scope: EffectScope,
-        /// The Profile's `max_settle`, shared by each Sub on it.
+        /// The Profile's `max_settle`.
         max_settle_ms: u64,
         /// The Profile's mask: the classes of change that wake the watch.
         events: ClassSet,
@@ -467,15 +467,12 @@ pub(crate) enum WireReaction {
         last_run: Option<WireLastRun>,
         /// Cumulative fires — per-leaf for `PerStableFile`, per-burst for `SubtreeRoot`.
         fire_count: u64,
-        /// Cumulative bursts that woke and owed no run, the view equal to the baseline — the
-        /// Profile's, shared by each Sub on it.
+        /// Cumulative bursts that woke and owed no run, the view equal to the baseline.
         dedup_suppressed_count: u64,
         /// The Profile's armed `absorb` window, live-gated: `None` once its expiry has passed, though
-        /// the engine's lazy expiry leaves it resident. Per Profile — every Sub on the Profile shares
-        /// one window.
+        /// the engine's lazy expiry leaves it resident.
         absorb: Option<WireAbsorbWindow>,
-        /// Folds the Profile has absorbed — the fold counterpart of `fire_count`, per Profile (a
-        /// fold is), projected per Sub.
+        /// Folds the Profile has absorbed — the fold counterpart of `fire_count`.
         absorb_count: u64,
     },
     Mint {

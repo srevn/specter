@@ -38,8 +38,8 @@ impl Engine {
 
 /// A watch the engine holds, read off the engine as it stands, for the life of one answer.
 ///
-/// Its state, its view and its counts are its Profile's, which every watch on its tree shares; its
-/// name, its settle and its runs are its own.
+/// Its state, its view and its counts are its Profile's; its name, its settle and its runs are its
+/// own.
 ///
 /// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
 /// [`Self::is_probing`] — is what an instrument reads to set against the disk.
@@ -73,8 +73,7 @@ impl<'e> Watch<'e> {
         self.engine.anchor_path(self.profile.resource())
     }
 
-    /// Its own settle; a dynamic watch's is its walk's. A tree several watches share opens its
-    /// windows for the least of theirs.
+    /// Its own settle; a dynamic watch's is its walk's.
     #[must_use]
     pub const fn settle(self) -> Duration {
         self.sub.settle()

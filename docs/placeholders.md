@@ -39,8 +39,7 @@ run — before its first, since the tree it found when it attached; an
 everything it holds as created. An editor's atomic save replaces the
 file: it is in `deleted` and `created`, not `modified`. A per-file
 watch's command for each file is handed the run's whole lists, not its
-own file's, and watches on one tree keep one record of what last ran
-([configuration.md](configuration.md#watches-on-one-tree)).
+own file's.
 
 The lists are filled where the command's argv names one of the five, or
 the watch is per-file; otherwise each is empty, in argv and environment
