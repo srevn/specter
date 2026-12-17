@@ -511,6 +511,28 @@ fn a_delete_then_a_rewrite_inside_the_settle_structure_only() {
         );
 }
 
+/// `one` and `two` at `w`, of one mask, `one` settling in 500 ms and `two` in three seconds: one
+/// tree, whose window opens for the least of its watches' settles. `trig` made at 1000.
+#[test]
+fn a_change_under_two_watches_of_one_mask_settling_apart() {
+    on(Watch::at("w").named("one").settle(500))
+        .watch(Watch::at("w").named("two").settle(3000))
+        .at(1000, Op::write("w/trig", 1))
+        .run()
+        .pins(
+            "
+            2 one idle
+            2 two idle
+            1504 one #1 held {trig=1} diff c:[trig]
+            1504 two #1 held {trig=1} diff c:[trig]
+            1804 one idle
+            1804 two idle
+            end one: idle; view = disk; reference = disk
+            end two: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch
 /// detached at 1200, while its burst is under way.
 #[test]
@@ -532,6 +554,34 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
             2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
             2304 w idle
             end w: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch's
+/// command lasting two seconds; the outer watch, draining for it, detached half a second into it.
+/// It drains to the inner run's end, and its own timer then sends one read for no one, whose answer
+/// reaps it.
+#[test]
+fn an_outer_watch_detached_while_it_drains_for_an_inner() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::write("w/a", 1))
+        .with(Op::mkdir("w/in"))
+        .with(Op::write("w/in/b", 1))
+        .watch(Watch::at("w").events(DEFAULT).detached(At::fire_of("in", 1, 500)))
+        .watch(Watch::at("w/in").named("in").events(DEFAULT))
+        .at(1000, Op::write("w/in/x", 1))
+        .command_of("in", 1, Command::lasting(2000))
+        .run()
+        .pins(
+            "
+            2 in idle
+            2 w idle
+            2004 in #1 held {b=1 x=1} diff c:[x]
+            4004 in idle
+            4007 w gone
+            end in: idle; view = disk; reference = disk
             ",
         );
 }

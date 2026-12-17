@@ -1,7 +1,7 @@
 //! A glob's matches.
 
 use super::{STRUCTURE, creates};
-use specter_bin::testkit::world::{Command, Op, Scenario, Watch};
+use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
 
 /// A glob's first match, from its appearance to its first command.
 #[test]
@@ -95,6 +95,35 @@ fn a_match_minted_onto_a_standing_profile() {
             3404 m idle
             3404 w/*@w/m idle
             end m: idle; view = disk; reference = disk
+            end w/*: idle; view = disk; reference = disk
+            end w/*@w/m: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `w/*` over `w/m`: `m/trig` made at 1000; `w/*` detached at 2100, while its match's four-second
+/// command runs, and attached again at 2200, whose pass mints the match again onto the tree the run
+/// holds; the command makes `m/out` a second in, after the return, a change the run takes in.
+#[test]
+fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .with(Op::mkdir("w/m"))
+        .watch(Watch::pattern("w/*").detached(2100))
+        .watch(Watch::pattern("w/*").attached(2200))
+        .at(1000, Op::write("w/m/trig", 1))
+        .command_of("w/*@w/m", 1, Command::lasting(4000))
+        .at(At::fire_of("w/*@w/m", 1, 1000), Op::write("w/m/out", 1))
+        .run()
+        .pins(
+            "
+            2 w/* idle
+            4 w/*@w/m idle
+            2004 w/*@w/m #1 held {trig=1} diff c:[trig]
+            2100 w/* gone
+            2202 w/* idle
+            2202 w/*@w/m gone
+            6006 w/*@w/m idle
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
             ",

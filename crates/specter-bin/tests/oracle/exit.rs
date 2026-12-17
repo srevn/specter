@@ -698,6 +698,29 @@ fn an_inner_watchs_tail_under_an_outer_structure_only() {
     );
 }
 
+/// The outer watch through the inner's tail, beside `w2`, an outer watch of its mask whose
+/// `max_settle` is a second longer, which keeps it on a tree of its own: the inner's run holds `w`
+/// back, and `w2` runs beside it.
+#[test]
+fn an_inner_watchs_tail_under_two_outers_of_one_mask() {
+    nested(DEFAULT).watch(Watch::at("w").named("w2").events(DEFAULT).max_settle(9000)).run().pins(
+        "
+        2 in idle
+        2 w idle
+        2 w2 idle
+        2004 in #1 held {b=1 trig=1} diff c:[trig]
+        2004 w2 #1 held {a=1 in/{b=1 trig=1}} diff c:[in/trig]
+        2306 in idle
+        2306 w2 idle
+        3108 w #1 held {a=1 in/{b=1 out=1 trig=1}} diff c:[in/out,in/trig]
+        3408 w idle
+        end w: idle; view = disk; reference = disk
+        end in: idle; view = disk; reference = disk
+        end w2: idle; view = disk; reference = disk
+        ",
+    );
+}
+
 /// `a/tmp` made at exit + 1, in the branch the run wrote, and removed at exit + `removed`.
 fn net_zero_around_the_exits_read(removed: u64) -> Scenario {
     writing_one_branch()

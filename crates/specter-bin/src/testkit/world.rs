@@ -1115,28 +1115,4 @@ mod tests {
             ",
         );
     }
-
-    /// `w` detached at 2100, while its command runs, and attached again at 2200, before the run ends:
-    /// two watches of one name, the first gone at the join and the second resting as the run ends;
-    /// the answer names no line.
-    #[test]
-    fn a_name_detached_and_attached_again_is_two_watches() {
-        Scenario::new()
-            .with(Op::mkdir("w"))
-            .with(Op::write("w/log", 1))
-            .watch(Watch::at("w").detached(2100))
-            .watch(Watch::at("w").attached(2200))
-            .at(1000, Op::append("w/log", 1))
-            .until(4000)
-            .run()
-            .pins(
-                "
-            2 idle
-            2002 #1 held {log=2} diff m:[log]
-            2200 gone
-            2302 idle
-            end: idle; view = disk; reference = disk
-            ",
-            );
-    }
 }

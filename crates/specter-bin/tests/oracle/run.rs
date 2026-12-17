@@ -100,6 +100,32 @@ fn a_command_saving_its_file_as_it_exits_under_two_watches_of_one_mask() {
     );
 }
 
+/// `one` and `two` at `w`, of one mask: `trig` made at 1000. At the first run `one`'s command,
+/// lasting 300 ms, makes `one` 150 ms in, and `two`'s, lasting two seconds, makes `two` a second
+/// in: one tree, whose one run takes both writes in.
+#[test]
+fn commands_lasting_apart_writing_under_two_watches_of_one_mask() {
+    on(Watch::at("w").named("one"))
+        .watch(Watch::at("w").named("two"))
+        .at(1000, Op::write("w/trig", 1))
+        .at(At::fire_of("one", 1, 150), Op::write("w/one", 1))
+        .command_of("two", 1, Command::lasting(2000))
+        .at(At::fire_of("two", 1, 1000), Op::write("w/two", 1))
+        .run()
+        .pins(
+            "
+            2 one idle
+            2 two idle
+            2004 one #1 held {trig=1} diff c:[trig]
+            2004 two #1 held {trig=1} diff c:[trig]
+            4006 one idle
+            4006 two idle
+            end one: idle; view = disk; reference = disk
+            end two: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// An outer watch at `w` and an inner one at `w/in`: `in/f` appended at 1000, and saved by the outer
 /// watch's command 100 ms into each run.
 #[test]
@@ -947,6 +973,28 @@ fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
             7004 two #1 held {new=1 trig=1} diff c:[new]
             7304 two idle
             end two: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// `w`: `trig` made at 1000; `w` detached at 2100, while its four-second command runs, and attached
+/// again at 2200, which takes back the tree the run holds; the command makes `out` a second in, after
+/// the return, a change the run takes in.
+#[test]
+fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
+    on(Watch::at("w").detached(2100))
+        .watch(Watch::at("w").attached(2200))
+        .at(1000, Op::write("w/trig", 1))
+        .command(1, Command::lasting(4000))
+        .at(At::fire(1, 1000), Op::write("w/out", 1))
+        .run()
+        .pins(
+            "
+            2 idle
+            2004 #1 held {trig=1} diff c:[trig]
+            2200 gone
+            6006 idle
+            end: idle; view = disk; reference = disk
             ",
         );
 }
