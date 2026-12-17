@@ -1,10 +1,9 @@
 //! In-place file edit (`echo 'test' > file.txt`) inside a subtree-root watched directory does **not**
 //! bump the parent directory's mtime on APFS / HFS+, so a `STRUCTURE`-only watch on the parent emits
-//! no event. The fix: when the user's events mask includes `CONTENT`, the engine sets
-//! `has_per_file_fds = true` and registers a per-file FD on every covered Leaf (driven by
-//! `claim_created` / `ensure_descendant` in `crates/specter-engine/src/graft.rs`). The kernel then
-//! emits `NOTE_WRITE` plus `NOTE_EXTEND` on the file's own FD; the watcher normalizes that to a
-//! `content` change.
+//! no event. The fix: where the user's events mask hears files (`content`), the engine asks for a
+//! watch on every regular file a read lists (`watched_as` in `crates/specter-engine/src/graft.rs`),
+//! which the watcher registers as a per-file FD. The kernel then emits `NOTE_WRITE` plus
+//! `NOTE_EXTEND` on the file's own FD; the watcher normalizes that to a `content` change.
 //!
 //! This test pins the **kernel + watcher + translator** half of the closure: when the watcher
 //! installs both a Dir watch (STRUCTURE) and a per-file watch (CONTENT), an in-place edit fires a
@@ -20,8 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
-/// In-place file edit (`>` redirect, no rename) fires a `content` change on the per-file FD installed
-/// by the engine's `has_per_file_fds = true` reconciler gating (`claim_created`).
+/// In-place file edit (`>` redirect, no rename) fires a `content` change on the per-file FD the
+/// engine asks for where its mask hears files (`watched_as`).
 ///
 /// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
 /// (`STRUCTURE | CONTENT`):

@@ -526,37 +526,34 @@ enum AnchorClassification {
     },
 }
 
-/// Frozen config identity plus the two caches that are *total functions* of it. Private fields and
-/// a sole constructor make "derived once from a frozen identity, never independently writable" a
-/// structural property rather than a documented convention. The partition hash is not cached here:
-/// the identity arrives already sealed over it ([`ProfileIdentity::config_hash`] is a field read),
-/// so a Profile-side mirror would be a second copy of the same key.
+/// Frozen config identity plus the cache that is a *total function* of it. Private fields and a sole
+/// constructor make "derived once from a frozen identity, never independently writable" a structural
+/// property rather than a documented convention. The partition hash is not cached here: the identity
+/// arrives already sealed over it ([`ProfileIdentity::config_hash`] is a field read), so a
+/// Profile-side mirror would be a second copy of the same key.
 ///
 /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events, hash}`) is the Profile partition
-/// key's config half; `exclude_strings` and `has_per_file_fds` are each a pure projection of it,
-/// materialised once at [`Self::new`].
+/// key's config half; `exclude_strings` is a pure projection of it, materialised once at
+/// [`Self::new`].
 #[derive(Debug)]
 struct ProfileConfig {
     identity: ProfileIdentity,
     exclude_strings: Arc<[CompactString]>,
-    has_per_file_fds: bool,
 }
 
 impl ProfileConfig {
-    /// Derive both caches from a frozen [`ProfileIdentity`]: `exclude_strings` projects
+    /// Derive the cache from a frozen [`ProfileIdentity`]: `exclude_strings` projects
     /// [`ScanConfig::exclude_globs`](specter_core::ScanConfig::exclude_globs) in the
     /// builder-canonical order (already sorted by source, so no re-sort; the empty slice for shapes
-    /// that carry no excludes); `has_per_file_fds` is true iff the event mask carries CONTENT or
-    /// METADATA (covered regular files then need their own FDs).
+    /// that carry no excludes).
     fn new(identity: ProfileIdentity) -> Self {
-        let has_per_file_fds = identity.events().intersects(ClassSet::CONTENT | ClassSet::METADATA);
         let exclude_strings: Arc<[CompactString]> = identity
             .config()
             .exclude_globs()
             .iter()
             .map(|g| CompactString::from(g.source()))
             .collect();
-        Self { identity, exclude_strings, has_per_file_fds }
+        Self { identity, exclude_strings }
     }
 }
 
@@ -578,7 +575,7 @@ pub struct AbsorbWindow {
 ///
 /// Every concern is module-private, exposing a typed accessor / transition API — the engine writes
 /// through `Profile`'s methods, never a field assignment. The substructures that own a cross-field
-/// invariant: `ProfileConfig` (frozen identity ⇒ derived caches) and `AnchorClassification` (the
+/// invariant: `ProfileConfig` (frozen identity ⇒ its derived cache) and `AnchorClassification` (the
 /// kind ⊕ the view). The burst state machine needs no such wrapper: it is the plain module-private
 /// [`ProfileState`] field `state`, read via [`Self::state`] and transitioned via
 /// [`Self::transition_state`], [`Self::map_state`] and the typed-move accessors — its variants and
@@ -598,9 +595,7 @@ pub(crate) struct Profile {
     /// on [`Self::config`] (`config_hash` is the other half of the partition key, frozen the same
     /// way).
     resource: ResourceId,
-    /// Frozen config identity and its derived caches. Read via [`Self::config`] /
-    /// [`Self::config_hash`] / [`Self::exclude_strings`] / [`Self::max_settle`] / [`Self::events`]
-    /// / [`Self::has_per_file_fds`]; never independently writable (sole constructor
+    /// Frozen config identity and its derived cache, never independently writable (sole constructor
     /// [`ProfileConfig::new`]).
     config: ProfileConfig,
     /// The anchor's kind and its view as one sum; the discriminant *is* the kind, and "no view while
@@ -670,8 +665,8 @@ impl Profile {
     ///
     /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events, hash}`) is the Profile
     /// partition key's config half, taken by value: it arrives already sealed over its canonical
-    /// hash, and `ProfileConfig::new` derives the `exclude_strings` / `has_per_file_fds` projections
-    /// from it. There is no path to a Profile with an unset or stale hash.
+    /// hash, and `ProfileConfig::new` derives the `exclude_strings` projection from it. There is no
+    /// path to a Profile with an unset or stale hash.
     #[must_use]
     pub(crate) fn new(
         resource: ResourceId, identity: ProfileIdentity, witness: DescentWitness,
@@ -997,14 +992,6 @@ impl Profile {
     #[must_use]
     pub(crate) const fn max_settle(&self) -> Duration {
         self.config.identity.max_settle()
-    }
-
-    /// True iff covered Leaves need their own FDs (the event mask carries CONTENT or METADATA).
-    /// Invariant for the Profile's lifetime — the reconciler reads it to decide per-file watch
-    /// installation.
-    #[must_use]
-    pub(crate) const fn has_per_file_fds(&self) -> bool {
-        self.config.has_per_file_fds
     }
 
     /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
@@ -1408,44 +1395,6 @@ mod tests {
         // Absorb state initialises empty: no window armed, zero folds.
         assert!(profile.absorb.is_none(), "fresh Profile has no absorb window");
         assert_eq!(profile.absorb_count(), 0, "fresh Profile has folded nothing");
-    }
-
-    /// `has_per_file_fds` defaults to false when `events` excludes both CONTENT and METADATA. The
-    /// flag is invariant for the Profile's lifetime — set once at construction from the events mask.
-    #[test]
-    fn new_profile_initialises_has_per_file_fds_false_for_empty_events() {
-        let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
-        assert!(!profile.has_per_file_fds());
-        assert_eq!(profile.events(), ClassSet::EMPTY);
-    }
-
-    /// `has_per_file_fds` is true when CONTENT is in the mask (the `subtree-root` default), so
-    /// in-place edits surface as events through per-file FDs instead of waiting for a probe.
-    #[test]
-    fn new_profile_has_per_file_fds_when_content_in_events() {
-        let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::CONTENT);
-        assert!(profile.has_per_file_fds());
-        assert_eq!(profile.events(), ClassSet::CONTENT);
-    }
-
-    /// `has_per_file_fds` is also true when METADATA is in the mask (a metadata-only watch needs
-    /// per-file FDs for chmod / nlink signals).
-    #[test]
-    fn new_profile_has_per_file_fds_when_metadata_in_events() {
-        let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::METADATA);
-        assert!(profile.has_per_file_fds());
-    }
-
-    /// STRUCTURE-only watch does not flip `has_per_file_fds` — directory entries are observed at
-    /// the parent dir's FD, not at per-file FDs.
-    #[test]
-    fn new_profile_has_per_file_fds_false_for_structure_only() {
-        let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, ClassSet::STRUCTURE);
-        assert!(!profile.has_per_file_fds());
     }
 
     /// For the `Subtree` shape, [`Profile::unannounced`] is what [`ClassSet::SUBTREE_CHANGES`] holds

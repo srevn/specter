@@ -125,7 +125,10 @@ fn watched_as(profile: &Profile, listing: &DirSnapshot, entry: &ChildEntry) -> O
     match entry {
         ChildEntry::Leaf(leaf) => {
             let regular = matches!(ResourceKind::try_from(leaf.kind()), Ok(ResourceKind::File));
-            (regular && profile.has_per_file_fds()).then_some(profile.events())
+            // A file's own watch says its content and its metadata; its coming and going is its
+            // directory's.
+            (regular && profile.events().intersects(ClassSet::CONTENT | ClassSet::METADATA))
+                .then_some(profile.events())
         }
         ChildEntry::Dir(DirChild::Covered(_)) => Some(profile.events()),
         ChildEntry::Dir(DirChild::Uncovered(fs_id)) => {
@@ -337,8 +340,8 @@ mod tests {
 
     #[test]
     fn a_subtree_only_profile_claims_dir_creates_only() {
-        // Diff::all_created over a fresh response ⇒ every entry is a creation. Subtree-only Profile
-        // (has_per_file_fds=false) ⇒ the Dir's watch is asked for, the Leaf's is not.
+        // Diff::all_created over a fresh response ⇒ every entry is a creation. A mask that hears
+        // listings alone ⇒ the Dir's watch is asked for, the Leaf's is not.
         let (mut tree, profiles, root, profile) = anchor(ClassSet::STRUCTURE);
         let response = dir_snapshot_nested_at(
             100,
@@ -363,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_per_file_profile_claims_a_leaf_create() {
-        // has_per_file_fds=true ⇒ a Leaf's watch is asked for too.
+        // A mask that hears files ⇒ a Leaf's watch is asked for too.
         let (mut tree, profiles, root, profile) = anchor(ClassSet::CONTENT);
         let response = dir_snapshot_nested_at(
             100,
@@ -479,8 +482,8 @@ mod tests {
 
     #[test]
     fn a_per_file_leaf_deletion_releases_its_watch() {
-        // PerStableFile Profile (has_per_file_fds=true): covered Leaf carries a Watch contribution;
-        // delete should release it (symmetric to create).
+        // A mask that hears files: a covered Leaf holds its watch's claim, and its deletion lets it
+        // go, as its creation claimed it.
         let (mut tree, _, root, profile) = anchor(ClassSet::CONTENT);
         let leaf = tree.ensure_child(root, "a.rs").expect("test live parent");
         tree.set_kind(leaf, ResourceKind::File);

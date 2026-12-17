@@ -244,9 +244,9 @@ pub(crate) fn covering_profiles(
 ///
 /// Profile-major (`O(profiles × depth)`), not subtree-major (`O(covered slots)`): this consult is
 /// hot — `Engine::conclude` runs it on **every** natural fire — and a walk of the Tree's subtree
-/// would visit every covered Resource slot beneath the anchor (with `has_per_file_fds`, every covered
-/// *file* slot) even where no Profile sits below. The query is existential, so its iteration order
-/// is unobservable. With the superset producer `O(depth)`, [`chain_reaches`] re-deriving
+/// would visit every covered Resource slot beneath the anchor (under a mask that hears files, every
+/// covered *file* slot) even where no Profile sits below. The query is existential, so its iteration
+/// order is unobservable. With the superset producer `O(depth)`, [`chain_reaches`] re-deriving
 /// [`nearest_covering_ancestor`] per hop is the dominant per-witness cost; fine at Profile
 /// cardinalities.
 ///

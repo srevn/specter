@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
-/// An in-place file edit (`>` redirect, no rename) fires a `content` change on the per-file wd
-/// installed by the engine's `has_per_file_fds = true` reconciler gating (`claim_created`).
+/// An in-place file edit (`>` redirect, no rename) fires a `content` change on the per-file wd the
+/// engine asks for where its mask hears files (`watched_as`).
 ///
 /// The setup mirrors what the engine produces for a `subtree-root` Sub with default events
 /// (`STRUCTURE | CONTENT`):
