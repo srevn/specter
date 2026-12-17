@@ -542,6 +542,45 @@ fn a_config_locked_out_edited_and_let_back_in() {
     assert!(exit.success(), "clean exit; got {exit:?}");
 }
 
+/// An operator's watch on the config file under the knobs of the file's own watch, one level deep,
+/// hearing `content` and `metadata`, `max_settle` an hour: one tree with it, one run. Its command
+/// takes two seconds. The file edited, which reloads it and runs the command; edited again while
+/// the command runs, adding a watch, which the run takes in; edited once more, whose reload takes
+/// both.
+#[test]
+fn a_config_edited_while_a_watch_alike_to_its_own_runs() {
+    let sb = Sandbox::new();
+    let block = format!(
+        "[[watch]]\nname = \"a\"\npath = \"{}\"\nsettle = \"100ms\"\nmax_settle = \"1h\"\n\
+         max_depth = 1\nevents = [\"content\", \"metadata\"]\n\
+         actions = [{{ exec = [\"sleep\", \"2\"] }}]\n",
+        sb.config.display(),
+    );
+    fs::write(&sb.config, &block).expect("write config");
+    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
+    wait_for_start(&sb.socket);
+
+    let edited = format!("{block}# edited\n");
+    fs::write(&sb.config, &edited).expect("edit the config in place");
+    poll_status_until(
+        &sb.socket,
+        |answer| answer.reload_count == 1 && answer.profile_active == 1,
+        PATIENCE,
+    )
+    .expect("the reload, and the command out");
+    let added = format!("{edited}{}", one_watch_config("b", &watched_anchor(&sb), 50));
+    fs::write(&sb.config, &added).expect("edit the config while the command runs");
+    poll_status_until(&sb.socket, |answer| answer.profile_active == 0, PATIENCE)
+        .expect("the run over, and the read after it answered");
+    assert_settles(&sb, Tally(1, Some(ReloadTriggerSnapshot::Auto), 1, 0));
+
+    fs::write(&sb.config, format!("{added}# edited again\n")).expect("edit the config once more");
+    assert_settles(&sb, Tally(2, Some(ReloadTriggerSnapshot::Auto), 2, 0));
+
+    let exit = terminate(daemon);
+    assert!(exit.success(), "clean exit; got {exit:?}");
+}
+
 /// A config handed by a path relative to the directory the daemon runs in, through a `..`, then
 /// edited in place.
 #[test]
