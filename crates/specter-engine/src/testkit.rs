@@ -5,7 +5,8 @@
 //! too, are its unit tests' alone.
 //!
 //! Discipline: a fn drives the engine and returns what its caller reads next; it asserts only what
-//! the step it drives must do, so a failure there is a setup bug. Topology, the timeline and the
+//! the step it drives must do, so a failure there is a setup bug. [`assert_invariants`] alone asserts
+//! what every step leaves true, so a failure there is the engine's. Topology, the timeline and the
 //! test's claim stay at the call site — the harness drives, the test proves.
 
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod burst;
 #[cfg(test)]
 mod dispatch;
 pub mod harness;
+pub mod invariants;
 
 #[cfg(test)]
 pub(crate) use burst::{
@@ -24,6 +26,7 @@ pub(crate) use dispatch::{
     probe_requests, probes, seed_to_idle, seed_to_idle_with, settle_timer,
 };
 pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
+pub use invariants::assert_invariants;
 
 use specter_core::{
     AttachPath, ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,

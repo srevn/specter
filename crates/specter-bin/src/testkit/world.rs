@@ -62,6 +62,7 @@ use specter_core::{
     ProofAuthority, ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachRequest,
     SubAttachTarget, SubParameters, Termination, WatchFailure, WatchOutcome, WatchSet,
 };
+use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutputParts, TreeSnapshot};
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{DefaultWatcher, FsWatcher, Prober, Watcher, WatcherEvent, WorkerProber};
@@ -562,9 +563,10 @@ impl World {
         self.step(&format!("detach {name}"), Input::Watches(wanted));
     }
 
-    /// Step `input`, lent the world's watcher, and take what the step hands on where the driver's
-    /// forward would. A set of watches it steps is the one each later attach and detach steps one
-    /// request off.
+    /// Step `input`, lent the world's watcher, assert what every step leaves true of the engine
+    /// ([`assert_invariants`]), which the driver does not, and take what the step hands on where
+    /// the driver's forward would. A set of watches it steps is the one each later attach and detach
+    /// steps one request off.
     fn step(&mut self, what: &str, input: Input) {
         if let Input::Watches(wanted) = &input {
             self.wanted = wanted.clone();
@@ -574,6 +576,7 @@ impl World {
             Asks { watcher: &mut self.watcher, paths: &mut self.paths, looks: Vec::new() };
         let StepOutputParts { probe_ops, effects, diagnostics } =
             self.engine.step(input, now, &mut asks).into_parts();
+        assert_invariants(&self.engine);
         let mut notes = Vec::new();
         // A name above the root is no part of the scenario, and its depth none of the trace's.
         let looks: Vec<String> = asks

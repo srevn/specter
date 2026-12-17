@@ -1,6 +1,7 @@
 //! The engine over a disk a test edits, driven through its edge ([`Harness`], [`Disk`]), and the
 //! watcher it lends a step's round ([`DiskWatcher`]), which answers a watch ask as a kernel binds.
 
+use crate::testkit::assert_invariants;
 use crate::{Engine, Input, ProbeOp, StepOutput, Watch};
 use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven};
@@ -94,10 +95,11 @@ impl Harness {
     }
 
     /// One step at the clock: the read a response answers — its owner's, at its correlation — taken
-    /// out of flight, the step's watch asks and looks answered from the disk, each read it sends
-    /// held in flight in place of its owner's last, and each it cancels let go. A response to a read
-    /// no longer in flight takes none out: the engine's gate says it is stale. A set of watches it
-    /// steps is the one [`Self::attach`] and [`Self::detach`] step off from then on.
+    /// out of flight, the step's watch asks and looks answered from the disk, what every step leaves
+    /// true asserted ([`assert_invariants`]), each read it sends held in flight in place of its
+    /// owner's last, and each it cancels let go. A response to a read no longer in flight takes none
+    /// out: the engine's gate says it is stale. A set of watches it steps is the one [`Self::attach`]
+    /// and [`Self::detach`] step off from then on.
     pub fn step(&mut self, input: Input) -> StepOutput {
         if let Input::Watches(wanted) = &input {
             self.wanted = wanted.clone();
@@ -110,6 +112,7 @@ impl Harness {
             read.remove();
         }
         let out = self.engine.step(input, self.now, &mut self.watcher);
+        assert_invariants(&self.engine);
         for (owner, op) in out.probe_ops() {
             match op {
                 ProbeOp::Probe { request } => {
