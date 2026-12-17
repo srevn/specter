@@ -1064,8 +1064,8 @@ mod tests {
     use crate::error::{ConfigError, IssueKind};
     use specter_core::program::SpawnBody;
     use specter_core::{
-        ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, ScanConfig, SubAttachRequest,
-        SubtreeScan,
+        ArgPart, ClassSet, EffectScope, GlobPattern, PatternSpec, Placeholder, ScanConfig,
+        SubAttachRequest, SubtreeScan,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1757,7 +1757,7 @@ mod tests {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(pattern.prefix.as_path(), weird);
-        assert_eq!(pattern.chain.source(), "*.log");
+        assert_eq!(pattern.chain, PatternSpec::parse("/*.log").expect("a pattern").chain);
     }
 
     // ---- @-in-name rejection ----
@@ -1820,7 +1820,7 @@ mod tests {
         let SubAttachTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
-        assert_eq!((pattern.prefix.as_str(), pattern.chain.source()), ("/srv/log", "*"));
+        assert_eq!(*pattern, PatternSpec::parse("/srv/log/*").expect("a pattern"));
     }
 
     /// Path with `?` → dynamic.
@@ -1954,7 +1954,7 @@ mod tests {
         let SubAttachTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
-        assert_eq!((pattern.prefix.as_str(), pattern.chain.source()), ("/srv/log", "*"));
+        assert_eq!(*pattern, PatternSpec::parse("/srv/log/*").expect("a pattern"));
         assert_eq!(request.parameters.spawn.scope(), EffectScope::PerStableFile);
         assert_eq!(request.parameters.settle, Duration::from_millis(300));
         assert_eq!(request.max_settle, Duration::from_millis(1200));

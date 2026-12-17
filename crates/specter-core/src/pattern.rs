@@ -27,8 +27,8 @@ pub struct PatternSpec {
 /// What a pattern matches below its prefix: a component a level, each a name or a glob, the first a
 /// glob. A match ends [`Self::terminus_depth`] levels below the anchor.
 pub struct MatchChain {
-    /// The components as written, a `/` between them: the chain's identity, in equality and in the
-    /// scan's bytes. The components are a function of it.
+    /// The components as written, a `/` between them: the chain's identity in equality. The
+    /// components are a function of it.
     source: CompactString,
     components: Box<[PatternComponent]>,
 }
@@ -143,12 +143,6 @@ impl MatchChain {
         Ok(Self { source: source.into(), components })
     }
 
-    /// The components as written, a `/` between them.
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-
     /// How many levels below the anchor a match ends: the chain's length.
     #[must_use]
     pub fn terminus_depth(&self) -> u32 {
@@ -211,7 +205,7 @@ mod tests {
     fn parse_mixed_pattern_decomposes_components() {
         let pattern = PatternSpec::parse("/srv/staging/*/data/*/log").expect("valid pattern");
         assert_eq!(pattern.prefix.as_str(), "/srv/staging");
-        assert_eq!(pattern.chain.source(), "*/data/*/log");
+        assert_eq!(pattern.chain.source, "*/data/*/log");
         assert!(matches!(
             &*pattern.chain.components,
             [
@@ -240,7 +234,7 @@ mod tests {
     fn parse_reads_the_prefix_as_a_static_path() {
         let pattern = PatternSpec::parse("//var/./log/*").expect("valid pattern");
         assert_eq!(pattern.prefix.as_str(), "/var/log");
-        assert_eq!(pattern.chain.source(), "*");
+        assert_eq!(pattern.chain.source, "*");
     }
 
     #[test]

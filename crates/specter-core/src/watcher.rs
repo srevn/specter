@@ -188,9 +188,6 @@ crate::words!(Departure { Removed: "removed", Renamed: "renamed", Revoked: "revo
 ///   count. File-only: a directory's own attributes fold into no proof object, so no directory watch
 ///   registers them.
 ///
-/// The set is backed by a `u8` bitmask — `bits()` is the canonical representation a Profile's
-/// identity folds (two watches differing only on classes fork separate Profiles).
-///
 /// A mask is told as its classes' words, in [`Self::WORDS`]' order (`["structure", "content"]`),
 /// and is read back from that list alone: each class once, in that order.
 #[derive(Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
@@ -250,12 +247,6 @@ impl ClassSet {
     #[must_use]
     pub const fn intersects(self, other: Self) -> bool {
         (self.0 & other.0) != 0
-    }
-
-    /// Canonical bit representation — folded into `config_hash`.
-    #[must_use]
-    pub const fn bits(self) -> u8 {
-        self.0
     }
 
     #[must_use]
@@ -409,7 +400,6 @@ mod tests {
         #[test]
         fn empty_is_default() {
             assert_eq!(ClassSet::default(), ClassSet::EMPTY);
-            assert_eq!(ClassSet::EMPTY.bits(), 0);
             assert!(ClassSet::EMPTY.is_empty());
         }
 
@@ -498,26 +488,6 @@ mod tests {
             assert_eq!(format!("{:?}", ClassSet::CONTENT), "ClassSet(CONTENT)");
             let all = ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA;
             assert_eq!(format!("{all:?}"), "ClassSet(STRUCTURE | CONTENT | METADATA)");
-        }
-
-        #[test]
-        fn bits_round_trip_through_or() {
-            // Each case pairs a `ClassSet` with an *independently spelled* bitmask. Asserting the
-            // exact `u8` (not popcount) catches a bit-position swap in the constants or `BitOr` —
-            // an equal-popcount pair such as 0b011 / 0b101 would hide it.
-            let cases: [(ClassSet, u8); 8] = [
-                (ClassSet::EMPTY, 0b000),
-                (ClassSet::STRUCTURE, 0b001),
-                (ClassSet::CONTENT, 0b010),
-                (ClassSet::METADATA, 0b100),
-                (ClassSet::STRUCTURE | ClassSet::CONTENT, 0b011),
-                (ClassSet::CONTENT | ClassSet::METADATA, 0b110),
-                (ClassSet::STRUCTURE | ClassSet::METADATA, 0b101),
-                (ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA, 0b111),
-            ];
-            for (set, expected) in cases {
-                assert_eq!(set.bits(), expected, "{set:?} must encode as {expected:#05b}");
-            }
         }
 
         /// A mask reads back from the words it writes, and a list it never writes is refused: the

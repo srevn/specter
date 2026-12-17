@@ -477,11 +477,11 @@ impl ResourceKind {
 ///   [`Diff::all_created`], [`Diff::all_deleted`]), so its Profile gives it no Tree slot and never
 ///   asks for a watch the kernel would refuse on a directory the process may not read.
 ///
-/// Within a Profile — whose `config_hash` freezes the scan shape and its depth bounds, and whose
-/// cross-fs identity bifurcates through `fs_id` rather than this variant — one identity changes
-/// variant one way only: `Denied` → `Covered`, a branch that opened. Between a listed variant and
-/// `Uncovered` a change would need a gate the config froze, and `Covered` → `Denied` would be a walk
-/// denied a directory it held a listing of, where that listing stands in. An entry the shape filters
+/// Within a Profile — whose scan shape and depth bounds are fixed for its life, and whose cross-fs
+/// identity bifurcates through `fs_id` rather than this variant — one identity changes variant one
+/// way only: `Denied` → `Covered`, a branch that opened. Between a listed variant and `Uncovered` a
+/// change would need a gate the config froze, and `Covered` → `Denied` would be a walk denied a
+/// directory it held a listing of, where that listing stands in. An entry the shape filters
 /// (`exclude`, a chain's positional match) is absent from the parent's `entries` map — no variant
 /// applies.
 ///
@@ -1209,10 +1209,10 @@ fn diff_same_name(
                 }
                 _ => {
                     // Every other same-fs_id flip is unreachable. Between a listed variant and
-                    // `Uncovered` it would need a gate the config froze (`max_depth` and cross-fs
-                    // are `config_hash`-frozen per Profile or change `fs_id`); `Covered` → `Denied`
-                    // would be a walk denied a directory it held a listing of, where that listing
-                    // stands in.
+                    // `Uncovered` it would need a gate the config froze (a Profile's `max_depth` is
+                    // fixed for its life, and a crossing of devices changes `fs_id`); `Covered` →
+                    // `Denied` would be a walk denied a directory it held a listing of, where that
+                    // listing stands in.
                     //
                     // Degrade, don't abort: a panic here stalls the single-threaded engine driver
                     // for a compounding routing breach. Release stages the name as replaced,

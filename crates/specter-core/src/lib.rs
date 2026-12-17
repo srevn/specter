@@ -6,12 +6,12 @@
 #![forbid(unsafe_code)]
 
 pub mod effect;
-pub mod hash;
 pub mod program;
 
 mod account;
 mod diagnostic;
 mod diff;
+mod hash;
 mod ids;
 mod inode;
 mod path;

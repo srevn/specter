@@ -36,7 +36,6 @@
 //! (slotmap-generational, survives delete-and-recreate); the two layers compose but are independent.
 
 use crate::hash::StableHasher;
-use std::hash::Hasher;
 
 /// Kernel-side observable identity of an inode at `stat` time.
 ///
@@ -44,16 +43,8 @@ use std::hash::Hasher;
 /// `FsIdentity::synthetic` (test-only). See the module-level docs for the semantics and atomicity
 /// invariant.
 ///
-/// ## Digest encoding
-///
-/// Snapshot digests fold `FsIdentity` **exclusively** through `encode_into` — `inode` then `device`,
-/// each as a little-endian `u64`, in declaration order, with no discriminator or length prefix. That
-/// order is byte-identical to the historical `inode` then `device` `u64` fold; the
-/// `encode_into_matches_inode_then_device` regression pins the equivalence and the snapshot goldens
-/// (`hash_leaf` / `hash_dir`) pin it end-to-end, so a future field reorder fires at `cargo nextest`
-/// time. `FsIdentity` deliberately has **no** `Hash` impl: the only route to a digest is
-/// `encode_into`, mirroring the [`StableHasher`] "own the bytes" discipline — a blanket-`Hash` digest
-/// path is unconstructable.
+/// It deliberately has **no** `Hash` impl: a snapshot digest folds it through `encode_into` alone,
+/// so a blanket-`Hash` digest path is unconstructable.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FsIdentity {
     inode: u64,
@@ -100,13 +91,16 @@ impl FsIdentity {
     }
 }
 
-/// Fold a [`FsIdentity`] into a stable digest: `inode` then `device`, each as a little-endian `u64`.
+/// Fold a [`FsIdentity`] into a stable digest: `inode` then `device`, each as a little-endian `u64`,
+/// in declaration order, with no discriminator or length prefix — byte-identical on every target to
+/// a blanket-`Hash` fold of the two. `encode_into_matches_inode_then_device` pins the equivalence
+/// and the snapshot goldens (`hash_leaf` / `hash_dir`) pin it end to end, so a reorder of the fields
+/// fails a test.
 ///
 /// The single named route for committing `FsIdentity` to a digest — the seam analogue beside the
 /// type (the kernel identity is the domain knowledge the primitive-only [`StableHasher`] deliberately
-/// does not carry). Byte-identical to the historical `inode` then `device` `u64` fold on every
-/// target.
-pub(crate) fn encode_into<H: Hasher>(fs_id: FsIdentity, hasher: &mut StableHasher<H>) {
+/// does not carry).
+pub(crate) fn encode_into(fs_id: FsIdentity, hasher: &mut StableHasher) {
     hasher.put_u64(fs_id.inode);
     hasher.put_u64(fs_id.device);
 }
