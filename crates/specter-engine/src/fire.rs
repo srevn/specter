@@ -136,7 +136,6 @@ impl Engine {
         let effect = |correlation, target| Effect {
             sub,
             profile: id,
-            anchor,
             correlation,
             forced: forced.is_some(),
             sub_name: name.clone(),

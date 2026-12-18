@@ -22,13 +22,13 @@ use std::sync::Arc;
 
 /// Effect — a command-to-be plus the bookkeeping needed to spawn it and to route its completion.
 ///
-/// The flat fields are irreducible identity scalars (frozen at emit time; `(sub, profile, anchor)`
-/// survives any post-emit state churn) plus the substitution payload the actuator-side resolver reads
-/// to render argv/env/cwd. The fire *shape* — whole-subtree vs per-stable-file — is the
-/// [`EffectTarget`] sum. Every cross-cutting concern ([`key`](Effect::key),
-/// [`sort_key`](Effect::sort_key), [`target_path`](Effect::target_path), [`diff`](Effect::diff),
-/// [`file`](Effect::file), [`relative`](Effect::relative)) is a derived method, never a stored field,
-/// so a stored projection cannot drift from the shape.
+/// The flat fields are irreducible identity scalars (frozen at emit time; `(sub, profile)` survives
+/// any post-emit state churn) plus the substitution payload the actuator-side resolver reads to
+/// render argv/env/cwd. The fire *shape* — whole-subtree vs per-stable-file — is the [`EffectTarget`]
+/// sum. Every cross-cutting concern ([`key`](Effect::key), [`target_path`](Effect::target_path),
+/// [`resource`](Effect::resource), [`file`](Effect::file), [`relative`](Effect::relative),
+/// [`diff`](Effect::diff)) is a derived method, never a stored field, so a stored projection cannot
+/// drift from the shape.
 ///
 /// `program` / `anchor_path` / `exclude` are `Arc`-shared so the Effects of one emit call reuse one
 /// allocation each.
@@ -36,9 +36,6 @@ use std::sync::Arc;
 pub struct Effect {
     pub sub: SubId,
     pub profile: ProfileId,
-    /// The Profile's anchor slot. Not derivable from [`Effect::key`] — `EffectKey::Subtree` does
-    /// not carry it — so it is an irreducible identity scalar.
-    pub anchor: ResourceId,
     /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the run that
     /// emitted it to count.
     pub correlation: CorrelationId,
@@ -81,21 +78,6 @@ impl Effect {
         }
     }
 
-    /// Total order for Effects: Subtree keys on the anchor resource, `PerFile` on the file resource.
-    /// Replay determinism depends on this being stable.
-    ///
-    /// No `ProfileId` in the tuple: a Sub fires on one Profile, so adding it cannot refine the
-    /// partition. [`EffectKey::PerFile`] carries it for an unrelated reason — that key routes a
-    /// completion to its Profile.
-    #[must_use]
-    pub const fn sort_key(&self) -> (SubId, ResourceId) {
-        let resource = match &self.target {
-            EffectTarget::Subtree { .. } => self.anchor,
-            EffectTarget::PerFile { resource, .. } => *resource,
-        };
-        (self.sub, resource)
-    }
-
     /// Spawn `target_path`. Subtree borrows `anchor_path` (no alloc); `PerFile` joins the segment
     /// at call time, keeping the `PathBuf` allocation at the resolve boundary.
     #[must_use]
@@ -105,6 +87,16 @@ impl Effect {
             EffectTarget::PerFile { relative, .. } => {
                 Cow::Owned(self.anchor_path.join(relative.as_str()))
             }
+        }
+    }
+
+    /// A per-file Effect's file, by its slot: one fire's Effects leave in their slots' order. `None`
+    /// for a subtree Effect, which is alone in its step.
+    #[must_use]
+    pub const fn resource(&self) -> Option<ResourceId> {
+        match &self.target {
+            EffectTarget::Subtree { .. } => None,
+            EffectTarget::PerFile { resource, .. } => Some(*resource),
         }
     }
 

@@ -187,7 +187,7 @@ pub(crate) fn release_view(
 /// The slots are made in the diff's order, the created entries before those renamed to. No order is
 /// promised by it: a slot's number is its place in the Tree's allocation history, a reaped number
 /// is handed out again, and a per-file run starts its Effects by that number
-/// ([`specter_core::Effect::sort_key`]).
+/// ([`specter_core::Effect::resource`]).
 fn claim_created(
     diff: &Diff, profile: &Profile, id: ProfileId, base: ResourceId, answer: &DirSnapshot,
     tree: &mut Tree, out: &mut StepOutput,

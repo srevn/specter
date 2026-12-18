@@ -262,8 +262,8 @@ mod tests {
     use crate::SubprocessActuator;
     use crate::env::EnvSnapshot;
     use crate::testkit::{
-        EngineIn, MockSpawner, SignalRecord, SpawnRecord, actuator, per_file_effect, pipe_program,
-        steps_program, subtree_effect,
+        EngineIn, MockSpawner, SignalRecord, SpawnRecord, actuator, file_effect, per_file_effect,
+        pipe_program, steps_program, subtree_effect,
     };
     use compact_str::CompactString;
     use crossbeam::channel::{Receiver, Sender, bounded, unbounded};
@@ -272,8 +272,8 @@ mod tests {
         non_zero, predicate_then_program, single_exec_program, true_program,
     };
     use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
-        EffectTarget, ExecAction, Termination,
+        ActionProgram, ArgPart, ArgTemplate, Effect, EffectCompletion, EffectOutcome, ExecAction,
+        Termination,
     };
     use std::num::NonZeroUsize;
     use std::path::Path;
@@ -724,24 +724,8 @@ mod tests {
 
     #[test]
     fn effect_with_diff_passes_specter_diff_path() {
-        use compact_str::CompactString;
-        use smallvec::smallvec;
-        use specter_core::{EntryKind, EntryRef, FsIdentity};
-
         let mut harness = Harness::new(non_zero(4));
-        let diff = Arc::new(Diff {
-            created: smallvec![EntryRef {
-                relative: CompactString::from("a.rs"),
-                kind: EntryKind::File,
-                fs_id: FsIdentity::synthetic(1, 0),
-            }],
-            ..Default::default()
-        });
-        let mut effect = per_file_effect(1, 1, 1, 7, true_program(), Path::new("/"));
-        let resource = effect.sort_key().1;
-        let relative = CompactString::from(effect.relative());
-        effect.target = EffectTarget::PerFile { resource, relative, diff: Arc::clone(&diff) };
-        harness.submit(effect);
+        harness.submit(file_effect("a.rs", &[("a.rs", 1)], 7, true_program(), Path::new("/")));
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let env = &spawns[0].env;
         let path = env
@@ -784,29 +768,13 @@ mod tests {
     /// of the override, failing the prefix check below.
     #[test]
     fn diff_temp_path_lives_under_actuator_state_temp_dir() {
-        use compact_str::CompactString;
-        use smallvec::smallvec;
-        use specter_core::{EntryKind, EntryRef, FsIdentity};
-
         let custom = tempfile::tempdir().expect("custom tempdir");
 
         let mut harness = Harness::over(SubprocessActuator {
             temp_dir: custom.path().to_path_buf(),
             ..actuator(non_zero(4))
         });
-        let diff = Arc::new(Diff {
-            created: smallvec![EntryRef {
-                relative: CompactString::from("a.rs"),
-                kind: EntryKind::File,
-                fs_id: FsIdentity::synthetic(1, 0),
-            }],
-            ..Default::default()
-        });
-        let mut effect = per_file_effect(1, 1, 1, 7, true_program(), Path::new("/"));
-        let resource = effect.sort_key().1;
-        let relative = CompactString::from(effect.relative());
-        effect.target = EffectTarget::PerFile { resource, relative, diff: Arc::clone(&diff) };
-        harness.submit(effect);
+        harness.submit(file_effect("a.rs", &[("a.rs", 1)], 7, true_program(), Path::new("/")));
 
         let spawns = harness.wait_for_spawns(1, Duration::from_secs(1));
         let path = spawns[0]
@@ -886,25 +854,9 @@ mod tests {
     /// the same `SPECTER_DIFF_PATH`, the file is cleaned exactly once after the terminal step.
     #[test]
     fn multi_step_plan_shares_temp_diff_path_and_cleans_at_terminus() {
-        use compact_str::CompactString;
-        use smallvec::smallvec;
-        use specter_core::{EntryKind, EntryRef, FsIdentity};
-
         let mut harness = Harness::new(non_zero(4));
-        let diff = Arc::new(Diff {
-            created: smallvec![EntryRef {
-                relative: CompactString::from("a.rs"),
-                kind: EntryKind::File,
-                fs_id: FsIdentity::synthetic(1, 0),
-            }],
-            ..Default::default()
-        });
         let plan = steps_program([["/bin/true"]; 2]);
-        let mut effect = per_file_effect(3, 3, 3, 7, plan, Path::new("/"));
-        let resource = effect.sort_key().1;
-        let relative = CompactString::from(effect.relative());
-        effect.target = EffectTarget::PerFile { resource, relative, diff: Arc::clone(&diff) };
-        harness.submit(effect);
+        harness.submit(file_effect("a.rs", &[("a.rs", 1)], 7, plan, Path::new("/")));
 
         let spawns0 = harness.wait_for_spawns(1, Duration::from_secs(1));
         let path0 = spawns0[0]

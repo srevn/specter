@@ -13,8 +13,8 @@ use crossbeam::channel::{Receiver, Sender, bounded};
 use specter_core::program::{BranchTarget, MultiStage, ProgramBuilder, SpawnBody};
 use specter_core::testkit::{effect, key};
 use specter_core::{
-    ActionProgram, ArgPart, ArgTemplate, Effect, EffectCompletion, EffectOutcome, EffectTarget,
-    ExecAction,
+    ActionProgram, ArgPart, ArgTemplate, Diff, Effect, EffectCompletion, EffectOutcome,
+    EffectTarget, EntryKind, EntryRef, ExecAction, FsIdentity, ResourceId,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -258,8 +258,7 @@ where
 /// The per-file Effect of Sub `sub` on Profile `profile`, for the file at slot `resource`, correlated
 /// `correlation`: `program` run in `cwd`.
 ///
-/// Each id is the [`key`] of the slot its argument names, and the file's segment and diff are empty,
-/// for a test that reads either to write over.
+/// Each id is the [`key`] of the slot its argument names, and the file's segment and diff are empty.
 #[must_use]
 pub fn per_file_effect(
     sub: u64, profile: u64, resource: u64, correlation: u64, program: Arc<ActionProgram>,
@@ -275,6 +274,32 @@ pub fn per_file_effect(
             resource: key(resource),
             relative: CompactString::default(),
             diff: Arc::default(),
+        },
+        ..effect()
+    }
+}
+
+/// The per-file Effect for the file at `relative`, of a fire that created `created`, each a file at
+/// its path under the anchor and its inode: `program` run in `cwd`, correlated `correlation`, its
+/// ids the null keys.
+#[must_use]
+pub fn file_effect(
+    relative: &str, created: &[(&str, u64)], correlation: u64, program: Arc<ActionProgram>,
+    cwd: &Path,
+) -> Effect {
+    let entries = created.iter().map(|&(path, inode)| EntryRef {
+        relative: path.into(),
+        kind: EntryKind::File,
+        fs_id: FsIdentity::synthetic(inode, 0),
+    });
+    Effect {
+        correlation: correlation.into(),
+        program,
+        anchor_path: Arc::from(cwd),
+        target: EffectTarget::PerFile {
+            resource: ResourceId::default(),
+            relative: relative.into(),
+            diff: Arc::new(Diff { created: entries.collect(), ..Diff::default() }),
         },
         ..effect()
     }

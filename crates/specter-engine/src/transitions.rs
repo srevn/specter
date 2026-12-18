@@ -1366,21 +1366,6 @@ mod tests {
         assert!(stale);
     }
 
-    // ---- a run's Effect carries the slot its sort reads ----
-
-    /// A subtree Effect carries its anchor's slot, captured where the fire makes it: a step's Effects
-    /// are sorted by it, with no lookup of the engine.
-    #[test]
-    fn subtree_effect_target_is_anchor_at_emission() {
-        let mut harness = reading();
-        let fired = harness.conclude("test-sub");
-        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-        let profile = harness.watch("test-sub").profile();
-        let anchor = harness.engine().profiles.get(profile).expect("its run awaited").resource();
-        assert_eq!(effect.key(), EffectKey::Subtree { sub: effect.sub, profile });
-        assert_eq!(effect.sort_key(), (effect.sub, anchor));
-    }
-
     // ---------- An anchor's loss, at each origin ----------
     //
     // Per-origin assertions that every dispatch path that says an anchor lost or refused reaches

@@ -2,26 +2,20 @@
 
 use super::{Harness, next_correlation};
 use compact_str::CompactString;
-use smallvec::smallvec;
-use specter_actuator::testkit::{per_file_effect, steps_program, subtree_effect};
+use specter_actuator::testkit::{file_effect, per_file_effect, steps_program, subtree_effect};
 use specter_core::testkit::non_zero;
-use specter_core::{
-    CorrelationId, Diff, Effect, EffectOutcome, EffectTarget, EntryKind, EntryRef, FsIdentity,
-};
+use specter_core::{CorrelationId, Effect, EffectOutcome, EffectTarget};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
-/// Build a `setup` closure that rewrites a `PerFile` [`Effect`]'s segment so the resolver-derived
-/// `relative()` / `target_path()` reflect `relative`. `relative()` is the [`EffectTarget::PerFile`]
-/// segment, so the closure rebuilds the target in place, preserving the fixture's resource and
-/// (empty) diff.
+/// Build a `setup` closure that writes `relative` over a `PerFile` [`Effect`]'s segment, so the
+/// resolver-derived `relative()` / `target_path()` reflect it.
 fn set_relative(relative: &'static str) -> impl FnOnce(&mut Effect) {
     move |effect: &mut Effect| {
-        let resource = effect.sort_key().1;
-        let diff = Arc::clone(effect.diff().expect("per_file_effect carries a diff"));
-        effect.target =
-            EffectTarget::PerFile { resource, relative: CompactString::from(relative), diff };
+        let EffectTarget::PerFile { relative: segment, .. } = &mut effect.target else {
+            unreachable!("per_file_effect builds a per-file Effect");
+        };
+        *segment = CompactString::from(relative);
     }
 }
 
@@ -121,35 +115,13 @@ fn child_receives_specter_created_newline_separated() {
     let out_path = dir.path().join("out");
     let script = format!("printf '%s' \"$SPECTER_CREATED\" > {out}", out = out_path.display());
     let mut harness = Harness::new(non_zero(2));
-    let diff = Arc::new(Diff {
-        created: smallvec![
-            EntryRef {
-                relative: CompactString::from("a.rs"),
-                kind: EntryKind::File,
-                fs_id: FsIdentity::synthetic(1, 0),
-            },
-            EntryRef {
-                relative: CompactString::from("src/b.rs"),
-                kind: EntryKind::File,
-                fs_id: FsIdentity::synthetic(2, 0),
-            },
-        ],
-        ..Default::default()
-    });
-    let mut effect = per_file_effect(
-        1,
-        1,
-        1,
+    harness.submit(file_effect(
+        "a.rs",
+        &[("a.rs", 1), ("src/b.rs", 2)],
         next_correlation(),
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
-    );
-    effect.target = EffectTarget::PerFile {
-        resource: effect.sort_key().1,
-        relative: CompactString::from(effect.relative()),
-        diff,
-    };
-    harness.submit(effect);
+    ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
@@ -171,30 +143,15 @@ fn child_receives_specter_diff_path_when_diff_present() {
         out = out_path.display(),
     );
     let mut harness = Harness::new(non_zero(2));
-    let diff = Arc::new(Diff {
-        created: smallvec![EntryRef {
-            relative: CompactString::from("a.rs"),
-            kind: EntryKind::File,
-            fs_id: FsIdentity::synthetic(7, 0),
-        }],
-        ..Default::default()
-    });
     // Use a per-test unique correlation to avoid colliding on the tmp file path with parallel-running
     // tests in the same binary (path = `specter-{pid}-{corr}.diff`; pid is shared per-binary).
-    let mut effect = per_file_effect(
-        1,
-        1,
-        1,
+    harness.submit(file_effect(
+        "a.rs",
+        &[("a.rs", 7)],
         next_correlation(),
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
-    );
-    effect.target = EffectTarget::PerFile {
-        resource: effect.sort_key().1,
-        relative: CompactString::from(effect.relative()),
-        diff,
-    };
-    harness.submit(effect);
+    ));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     let debug_content =
         std::fs::read_to_string(&debug_path).unwrap_or_else(|e| format!("read dbg: {e}"));
@@ -231,28 +188,13 @@ fn temp_diff_file_cleaned_up_after_completion() {
     // Echo the path so we can read it post-completion.
     let script = format!("printf '%s' \"$SPECTER_DIFF_PATH\" > {p}", p = path_record.display());
     let mut harness = Harness::new(non_zero(2));
-    let diff = Arc::new(Diff {
-        created: smallvec![EntryRef {
-            relative: CompactString::from("a"),
-            kind: EntryKind::File,
-            fs_id: FsIdentity::synthetic(1, 0),
-        }],
-        ..Default::default()
-    });
-    let mut effect = per_file_effect(
-        1,
-        1,
-        1,
+    harness.submit(file_effect(
+        "a",
+        &[("a", 1)],
         next_correlation(),
         steps_program([["/bin/sh", "-c", script.as_str()]]),
         dir.path(),
-    );
-    effect.target = EffectTarget::PerFile {
-        resource: effect.sort_key().1,
-        relative: CompactString::from(effect.relative()),
-        diff,
-    };
-    harness.submit(effect);
+    ));
     harness.wait_for_effect_completes(1, Duration::from_secs(5));
     harness.shutdown();
     let recorded_path = std::fs::read_to_string(&path_record).expect("read path");
