@@ -363,11 +363,9 @@ pub(crate) struct PreFireBurst {
 /// Pre-fire phase discriminator.
 ///
 /// `Batching` holds the read the burst rests for and the timer it rests on, `Verifying` the walk in
-/// flight — a [`ProbeSlot`] with what the walk was sent for and when — so a verify in flight without
-/// a correlation or a target is unconstructable and at most one outstanding probe is a
-/// representability property of the single slot. `Draining` holds nothing: its exit is a fresh query
-/// over the live tree ([`crate::model::Profile::holds_ancestors`]), asked where a hold can drop
-/// ([`crate::Engine::sweep_draining`]).
+/// flight — a [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds nothing: its
+/// exit is a fresh query over the live tree ([`crate::model::Profile::holds_ancestors`]), asked where
+/// a hold can drop ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {
     /// No walk in flight: the burst rests for a read of `reach` until `timer`, its
@@ -450,10 +448,9 @@ pub(crate) struct PostFireBurst {
 /// own deadline, where it runs.
 ///
 /// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
-/// what it was sent for and when — so a rebase in flight without its correlation or its root is
-/// unconstructable. An answer that read all it was sent for moves the baseline to the view, but for
-/// what the run failed and what the residual holds; one that could not commits nothing and parks
-/// what the run absorbed. Either ends the burst.
+/// what it was sent for and when. An answer that read all it was sent for moves the baseline to the
+/// view, but for what the run failed and what the residual holds; one that could not commits nothing
+/// and parks what the run absorbed. Either ends the burst.
 #[derive(Debug)]
 pub(crate) enum PostFirePhase {
     Awaiting(Run),
