@@ -285,8 +285,8 @@ impl Sub {
 ///   read [`Sub::minted_by`] on the resolved Sub, as [`Self::requested`] and [`Self::find_requested`]
 ///   do.
 /// - `by_template` holds each template's minted set ([`Self::minted`]), keyed on the `minted_by`
-///   every minted Sub carries. An entry leaves with its last member, or with its template, whose
-///   removal hands the members back ([`RemovedSub::orphans`]).
+///   every minted Sub carries. An entry leaves with its last member, and a template after what it
+///   minted ([`Self::remove`]), so a minted Sub's template is one the registry holds.
 ///
 /// A second Sub under one Profile or one name is loud in dev — `insert`'s `debug_assert!`s — and
 /// unreachable in correct operation: a founding makes one Sub for the Profile it makes; a set of
@@ -305,16 +305,6 @@ pub(crate) struct SubRegistry {
     by_profile: BTreeMap<ProfileId, SubId>,
     by_name: BTreeMap<CompactString, SubId>,
     by_template: BTreeMap<SubId, BTreeSet<SubId>>,
-}
-
-/// What [`SubRegistry::remove`] took out: the Sub, and what it minted.
-#[derive(Debug)]
-#[must_use = "a removed template hands back the Subs it minted; the caller owes their detach"]
-pub(crate) struct RemovedSub {
-    pub(crate) sub: Sub,
-    /// The Subs that name `sub` their template ([`Sub::minted_by`]), in id order — still registered,
-    /// their template gone. Empty for any Sub that minted nothing.
-    pub(crate) orphans: BTreeSet<SubId>,
 }
 
 impl SubRegistry {
@@ -336,16 +326,24 @@ impl SubRegistry {
         );
         self.by_name.insert(name, id);
         if let Some(template) = template {
+            debug_assert!(
+                self.subs.contains_key(template),
+                "a Sub minted by a template the registry lacks: {template:?}",
+            );
             self.by_template.entry(template).or_default().insert(id);
         }
         id
     }
 
-    /// Remove a Sub by id and clear it from every index; `None` for a stale id. A template leaves
-    /// with its minted set: the members stay registered and come back as [`RemovedSub::orphans`],
-    /// whose detach the caller owes.
+    /// Take `id` out of every index and hand it back; `None` where the registry lacks it or keeps
+    /// it. A template leaves after what it minted: one whose minted set holds a Sub is kept, a breach
+    /// of the detach's order ([`crate::Engine::detach_sub`]), loud in a debug build.
     #[must_use]
-    pub(crate) fn remove(&mut self, id: SubId) -> Option<RemovedSub> {
+    pub(crate) fn remove(&mut self, id: SubId) -> Option<Sub> {
+        if self.by_template.contains_key(&id) {
+            debug_assert!(false, "a template leaves after what it minted (sub = {id:?})");
+            return None;
+        }
         let sub = self.subs.remove(id)?;
         if self.by_profile.get(&sub.profile) == Some(&id) {
             self.by_profile.remove(&sub.profile);
@@ -353,7 +351,6 @@ impl SubRegistry {
         if self.by_name.get(&sub.name) == Some(&id) {
             self.by_name.remove(&sub.name);
         }
-        // No entry is an orphan's: its template's removal already took the set it was filed in.
         if let Some(template) = sub.minted_by()
             && let Some(minted) = self.by_template.get_mut(&template)
         {
@@ -362,8 +359,7 @@ impl SubRegistry {
                 self.by_template.remove(&template);
             }
         }
-        let orphans = self.by_template.remove(&id).unwrap_or_default();
-        Some(RemovedSub { sub, orphans })
+        Some(sub)
     }
 
     #[must_use]
@@ -702,7 +698,8 @@ mod tests {
     fn by_name_indexes_declared_and_minted_subs() {
         let mut reg = SubRegistry::default();
         let declared = reg.insert(declared(key(1), "foo"));
-        let minted = reg.insert(minted(key(2), "p@/tmp/x", SubId::default()));
+        let template = reg.insert(template(key(2), "p"));
+        let minted = reg.insert(minted(key(3), "p@/tmp/x", template));
 
         assert_eq!(reg.find_by_name("foo"), Some(declared), "a declared name resolves");
         assert_eq!(
@@ -735,7 +732,8 @@ mod tests {
     fn remove_clears_by_name_for_minted_sub() {
         let mut reg = SubRegistry::default();
         let profile = ProfileId::default();
-        let minted = reg.insert(minted(profile, "p@/tmp/x", SubId::default()));
+        let template = reg.insert(template(key(1), "p"));
+        let minted = reg.insert(minted(profile, "p@/tmp/x", template));
         assert_eq!(reg.find_by_name("p@/tmp/x"), Some(minted));
 
         let _ = reg.remove(minted).expect("minted removed");
@@ -773,10 +771,9 @@ mod tests {
     }
 
     /// The minted set follows the two edges: `insert` files a minted Sub under its template and
-    /// `remove` takes it out; a template's removal hands back what it still minted — registered until
-    /// its detach — and no entry outlives the Subs it holds.
+    /// `remove` takes it out, the set leaving with its last member; the template leaves after it.
     #[test]
-    fn minted_set_follows_insert_and_remove_and_leaves_with_its_template() {
+    fn minted_set_follows_insert_and_remove_and_leaves_with_its_last_member() {
         let mut reg = SubRegistry::default();
         let template = reg.insert(template(key(1), "disc"));
         let a = reg.insert(minted(key(2), "disc@/a", template));
@@ -784,21 +781,12 @@ mod tests {
         let _ = reg.insert(declared(key(4), "build"));
         assert_eq!(reg.minted(template).collect::<Vec<_>>(), [a, b]);
 
-        let removed = reg.remove(a).expect("live");
-        assert!(removed.orphans.is_empty(), "a minted Sub mints nothing");
+        let _ = reg.remove(a).expect("live");
         assert_eq!(reg.minted(template).collect::<Vec<_>>(), [b]);
-
-        let removed = reg.remove(template).expect("live");
-        assert_eq!(
-            removed.orphans.into_iter().collect::<Vec<_>>(),
-            [b],
-            "the template leaves with what it still minted",
-        );
-        assert_eq!(reg.minted(template).len(), 0);
-        assert!(reg.get(b).is_some(), "an orphan stays registered until its detach");
-
         let _ = reg.remove(b).expect("live");
         assert!(reg.by_template.is_empty(), "no entry outlives the Subs it holds");
+
+        assert!(reg.remove(template).is_some(), "the template leaves after what it minted");
     }
 
     /// The spawn program is reference-counted: cloning it bumps the strong count without copying

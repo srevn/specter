@@ -4,9 +4,9 @@
 //! A discovery Profile's Sub is a template, carrying a [`crate::model::MintSpec`]. It fires
 //! attachments and detachments, never Effects, so nothing here writes burst state or meets the
 //! Draining gate: the burst leaves through the ordinary silent seal. A template's lifecycle is here:
-//! what it mints comes and goes through [`Engine::reconcile_matches`] as the tree moves and
-//! [`Engine::reap_orphans`] when it leaves, and its enumeration is closed where its prefix was seen
-//! absent ([`Engine::close_enumeration`]).
+//! what it mints comes and goes through [`Engine::reconcile_matches`] as the tree moves, and its
+//! enumeration is closed where its prefix was seen absent ([`Engine::close_enumeration`]); what it
+//! minted leaves before it does ([`Engine::detach_sub`]).
 //!
 //! A pass reads the post-graft view once, beside the Tree and the baseline, into a [`MatchSet`] —
 //! the matches `T`, each at its slot — and holds it against the template's minted set `M`
@@ -296,15 +296,6 @@ impl Engine {
             out.diagnostics.push(Diagnostic::DiscoveryFanoutThreshold { template, count });
         }
         self.subs.close_enumeration(template);
-    }
-
-    /// A template left the registry: what it minted follows, whatever removed it, each under
-    /// [`DetachReason::TemplateDetached`]. Depth one — a minted Sub mints nothing, so no detach here
-    /// hands back orphans of its own.
-    pub(crate) fn reap_orphans(&mut self, orphans: BTreeSet<SubId>, out: &mut StepOutput) {
-        for orphan in orphans {
-            self.detach_sub(orphan, DetachReason::TemplateDetached, out);
-        }
     }
 
     /// `profile`'s anchor was seen absent before it went live: where its Sub is a template, it holds

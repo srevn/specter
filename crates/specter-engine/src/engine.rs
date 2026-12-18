@@ -12,6 +12,7 @@ use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::watch::release_watch;
 use compact_str::format_compact;
+use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
     ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath, SubAttachRequest, SubAttachTarget,
@@ -250,22 +251,34 @@ impl Engine {
     /// Its caller rests what the removal no longer holds once its removals are done
     /// ([`Self::sweep_draining`]): a watch that drained for this one, or through it.
     ///
-    /// **A template's minted set follows it**, whatever `reason` removed the template:
-    /// [`SubRegistry::remove`] hands back what it minted and [`Self::reap_orphans`] detaches each.
-    /// No other Sub leaves, so a caller may collect the Subs it detaches before the first.
+    /// **A template's minted set leaves first**, whatever `reason` removed the template: each Sub
+    /// it minted is detached, under [`DetachReason::TemplateDetached`], while the template stands
+    /// ([`SubRegistry::remove`]). No other Sub leaves, so a caller may collect the Subs it detaches
+    /// before the first.
     pub(crate) fn detach_sub(&mut self, sub: SubId, reason: DetachReason, out: &mut StepOutput) {
-        let Some(removed) = self.subs.remove(sub) else {
+        let Some(held) = self.subs.get(sub) else {
             debug_assert!(false, "a detach is handed a Sub the registry holds (sub = {sub:?})");
             return;
         };
-        let profile = removed.sub.profile();
-        // By value: its line takes a copy, and the run kept past it, where one is, the reference.
-        let detached =
-            SubRef { id: sub, minted_by: removed.sub.minted_by(), name: removed.sub.name };
+        let profile = held.profile();
         // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
         // lines and the watch's own `ProfileReaped` read as what its detach caused.
-        out.diagnostics.push(Diagnostic::SubDetached { sub: detached.clone(), profile, reason });
-        self.reap_orphans(removed.orphans, out);
+        out.diagnostics.push(Diagnostic::SubDetached {
+            sub: SubRef { id: sub, name: held.name.clone(), minted_by: held.minted_by() },
+            profile,
+            reason,
+        });
+        // Collected before the first detach, which writes the set it is read from.
+        let matches: SmallVec<[SubId; 4]> = self.subs.minted(sub).collect();
+        for minted in matches {
+            self.detach_sub(minted, DetachReason::TemplateDetached, out);
+        }
+        // Out of its registry before anything of its Profile is let go: where the registry refuses
+        // it, a template that still holds a match, the watch stands whole.
+        let Some(removed) = self.subs.remove(sub) else {
+            return;
+        };
+        let detached = SubRef { id: sub, minted_by: removed.minted_by(), name: removed.name };
 
         let Some((anchor, prefix)) = self.profiles.get(profile).map(|p| (p.resource(), p.prefix()))
         else {
