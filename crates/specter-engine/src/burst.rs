@@ -744,7 +744,8 @@ impl Engine {
 
     /// Rest each draining watch that nothing holds ([`crate::coverage::has_holding_descendant`]):
     /// its window has closed, so its timer is due, and its reconfirm read is taken where that pops,
-    /// in this tick or the next.
+    /// in this tick or the next. The query is the judge, so a call where no hold dropped rests
+    /// nothing.
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain.

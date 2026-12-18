@@ -1,15 +1,18 @@
 //! What every step leaves true of the engine, asserted after each step a testkit driver takes.
 
 use crate::Engine;
+use crate::coverage::has_holding_descendant;
 use crate::model::ContribKey;
-use specter_core::listing_at;
+use specter_core::{ScanPath, listing_at};
 
-/// Panics, naming the claim and its slot, where a claim on a slot's watch is not where its watch
-/// says, as a step left `engine`:
-/// - any claim, under a number the map lacks: it outlives its watch;
-/// - an anchor's, on a slot other than its Profile's anchor, or on one its Profile does not hold;
-/// - the one above an anchor, on a directory other than its Profile's prefix;
-/// - a descendant's, on an entry its Profile's view does not list.
+/// Panics, naming the breach and its slot, as a step left `engine` with:
+/// - a claim on a slot's watch that is not where its watch says:
+///   - any claim, under a number the map lacks: it outlives its watch;
+///   - an anchor's, on a slot other than its Profile's anchor, or on one its Profile does not hold;
+///   - the one above an anchor, on a directory other than its Profile's prefix;
+///   - a descendant's, on an entry its Profile's view does not list;
+/// - a draining watch that nothing holds (`has_holding_descendant`): each edge at which a hold drops
+///   rests what drained for it.
 ///
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
@@ -44,6 +47,15 @@ pub fn assert_invariants(engine: &Engine) {
             );
         }
     }
+    let mut scratch = ScanPath::default();
+    for (id, profile) in profiles.iter().filter(|(_, profile)| profile.state().is_draining()) {
+        let anchor = tree.get(profile.resource()).expect("a draining watch's anchor is live");
+        assert!(
+            has_holding_descendant(tree, profiles, profile, &mut scratch),
+            "a watch drains, held by nothing: {id:?} on {}",
+            anchor.path().display()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -52,8 +64,10 @@ mod tests {
 
     use super::assert_invariants;
     use crate::Engine;
-    use crate::model::{ContribKey, Profile, ProfileIdentity};
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS};
+    use crate::model::{
+        ActiveBurst, BurstFinish, ContribKey, PreFirePhase, Profile, ProfileIdentity, ProfileState,
+    };
+    use crate::testkit::{MAX_SETTLE, NO_EVENTS, timer, unit_pre};
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
         ClassSet, DescentWitness, EntryKind, ProfileId, ResourceId, ResourceKind, SubtreeScan,
@@ -123,6 +137,21 @@ mod tests {
         watch.install_view_dir(dir_snapshot(&[("a", EntryKind::File, 1)]));
         let b = engine.tree.ensure_child(w, "b").expect("a live /d/w");
         let _ = engine.tree.claim(b, ContribKey::Descendant(profile), NO_EVENTS);
+        assert_invariants(&engine);
+    }
+
+    /// A watch that holds its anchor, `/d/w`, draining with nothing nested in its tree.
+    #[test]
+    #[should_panic(expected = "a watch drains, held by nothing: ")]
+    fn a_draining_watch_held_by_nothing() {
+        let (mut engine, profile, _, _) = watch_at_d_w();
+        let watch = engine.profiles.get_mut(profile).expect("an attached watch");
+        let _ = watch.materialize_anchor(ResourceKind::Dir);
+        let draining = unit_pre(PreFirePhase::Draining, timer(1));
+        let _ = watch.transition_state(ProfileState::Active(
+            ActiveBurst::PreFire(Box::new(draining)),
+            BurstFinish::ReturnToIdle,
+        ));
         assert_invariants(&engine);
     }
 }
