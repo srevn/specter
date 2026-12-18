@@ -678,17 +678,9 @@ impl Engine {
     /// `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that all callers satisfy
     /// it lives at the assert.
     ///
-    /// **Draining-exit driver.** After the focal Profile is Idle, sweep *every* currently-`Draining`
-    /// Profile and re-evaluate the pure query [`crate::coverage::has_holding_descendant`]; rest each
-    /// whose query is now false ([`Self::transition_to_batching`]): its window has closed, so its
-    /// timer is due, and the reconfirm read is taken where it pops, in this tick or the next — this
-    /// helper reads no clock. A hold drops where its burst finishes, so re-checking all Draining
-    /// Profiles at every finish releases each — and, unlike walking the finishing Profile's covering
-    /// chain, it cannot strand a Draining ancestor that a mid-burst topology move took off that
-    /// chain; a hold that drops earlier waits for its burst's finish ([`Profile::holds_ancestors`]).
-    /// The exit is then bounded-latency (it waits for the gating descendant's own guaranteed,
-    /// deadline-bounded finish), never a permanent strand. The reconfirm read's answer is folded on
-    /// its own, so the verdict does not depend on the splice-mutated `Profile::view`.
+    /// **Draining-exit driver.** A hold drops where its burst finishes, so the draining watches are
+    /// swept once the Profile is Idle ([`Self::sweep_draining`]); a hold that drops earlier waits
+    /// for its burst's finish ([`Profile::holds_ancestors`]).
     ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
     /// (its Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after the
@@ -740,30 +732,7 @@ impl Engine {
             return;
         };
 
-        // Draining sweep. Rather than walk the finishing Profile's (possibly topology-moved) covering
-        // chain, re-evaluate the pure query `has_holding_descendant(A)` for *every*
-        // currently-Draining Profile. The focal Profile is already Idle (above), so it is correctly
-        // excluded from its own predicate. Pass 1 is pure reads (`&Tree` + `&ProfileMap`, all shared
-        // — borrow-clean against the inner `&self.profiles` re-borrow); Draining is a rare, tiny
-        // phase (typically 0–1 Profiles). Pass 2 takes `&mut self` to rest each released burst; its
-        // due timer takes the reconfirm read.
-        let reconfirm: SmallVec<[ProfileId; 4]> = self
-            .profiles
-            .iter()
-            .filter_map(|(ancestor, candidate)| {
-                (candidate.state().is_draining()
-                    && !crate::coverage::has_holding_descendant(
-                        &self.tree,
-                        &self.profiles,
-                        candidate,
-                        &mut self.coverage_scratch,
-                    ))
-                .then_some(ancestor)
-            })
-            .collect();
-        for ancestor in reconfirm {
-            self.transition_to_batching(ancestor, out);
-        }
+        self.sweep_draining(out);
 
         // Honour the burst-finish directive captured from the prior state. `Reap` is set by
         // `detach_sub` (its Sub detached mid-burst); we defer the reap to here so the Profile's burst
@@ -772,6 +741,33 @@ impl Engine {
         // installed it).
         if matches!(finish, BurstFinish::Reap { .. }) {
             self.reap_profile(id, ReapTrigger::DeferredFromBurst, out);
+        }
+    }
+
+    /// Rest each draining watch that nothing holds ([`crate::coverage::has_holding_descendant`]):
+    /// its window has closed, so its timer is due, and its reconfirm read is taken where that pops,
+    /// in this tick or the next.
+    ///
+    /// The query is asked of every draining watch, not of the chain above the watch whose hold
+    /// dropped: the removal of a watch between them takes a draining watch off that chain while it
+    /// waits.
+    fn sweep_draining(&mut self, out: &mut StepOutput) {
+        let reconfirm: SmallVec<[ProfileId; 4]> = self
+            .profiles
+            .iter()
+            .filter_map(|(id, profile)| {
+                (profile.state().is_draining()
+                    && !crate::coverage::has_holding_descendant(
+                        &self.tree,
+                        &self.profiles,
+                        profile,
+                        &mut self.coverage_scratch,
+                    ))
+                .then_some(id)
+            })
+            .collect();
+        for id in reconfirm {
+            self.transition_to_batching(id, out);
         }
     }
 
