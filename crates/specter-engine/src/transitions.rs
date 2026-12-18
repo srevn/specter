@@ -15,9 +15,10 @@ use crate::probe::ProfileProbeRoute;
 use crate::watch::{reask_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
-    AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectKey,
-    EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProfileId,
-    ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, TimerId, WindowTrigger, diff_leaf,
+    AbsorbMode, ClassSet, CorrelationId, Denial, DescentWitness, Diagnostic, EffectCompletion,
+    EffectKey, EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse,
+    ProfileId, ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, TimerId, WindowTrigger,
+    diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -517,7 +518,7 @@ impl Engine {
             )),
         };
         let Some(profile) = self.profiles.get_mut(id) else {
-            self.narrate_unawaited(completion, out);
+            self.narrate_unawaited(key, correlation, outcome, out);
             return;
         };
         match profile.note_effect_completion(correlation, failure) {
@@ -546,16 +547,18 @@ impl Engine {
             }
             // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor ended
             // mid-run, the Profile perhaps having fired again since.
-            AwaitVerdict::Unawaited => self.narrate_unawaited(completion, out),
+            AwaitVerdict::Unawaited => self.narrate_unawaited(key, correlation, outcome, out),
         }
     }
 
-    /// A completion no run awaits, said with its Effect and how its command ended, which nothing
-    /// else says: by the Sub the registry holds ([`Diagnostic::EffectCompleteUnawaited`]), or by
-    /// its number where the registry no longer holds it
-    /// ([`Diagnostic::EffectCompleteForUnknownSub`]).
-    fn narrate_unawaited(&self, completion: EffectCompletion, out: &mut StepOutput) {
-        let EffectCompletion { key, correlation, outcome } = completion;
+    /// A completion no run awaits, of `key`'s Effect minted `correlation`, whose command ended as
+    /// `outcome`: a line says all three, which nothing else says, by the Sub the registry holds
+    /// ([`Diagnostic::EffectCompleteUnawaited`]), or by its number where the registry no longer holds
+    /// it ([`Diagnostic::EffectCompleteForUnknownSub`]).
+    fn narrate_unawaited(
+        &self, key: EffectKey, correlation: CorrelationId, outcome: EffectOutcome,
+        out: &mut StepOutput,
+    ) {
         let sub = key.sub();
         out.diagnostics.push(match self.subs.get(sub) {
             None => Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome },
