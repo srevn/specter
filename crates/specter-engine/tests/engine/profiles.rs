@@ -5,11 +5,14 @@
 
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
-    ClassSet, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, GlobPattern, ProbeFailure,
-    ProbeOutcome, ReapTrigger, StateLabel, SubAttachRequest, SubtreeScan, Termination, WatchState,
+    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, GlobPattern, Holder,
+    ProbeFailure, ProbeOutcome, ReapTrigger, Sample, StateLabel, SubAttachRequest, SubtreeScan,
+    Termination, WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE};
+use specter_engine::testkit::{
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, discovery_request,
+};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
@@ -217,6 +220,46 @@ fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
     assert_eq!(read_ms(&harness, "a"), 0, "p's end releases a, off its chain");
 }
 
+/// A watch draining for a nested watch through a match between them is released by the pass that
+/// reaps the match: the pass runs in its dynamic watch's burst, whose end releases every draining
+/// watch nothing holds. The match's loss alone releases nothing, its watch waiting for its anchor a
+/// hop still. `outer` lists two levels, so it covers `inner` through the match alone, and hears its
+/// files' content alone, so neither the departure nor the listing wakes it.
+#[test]
+fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
+    let mut harness = Harness::new(["/p/f", "/p/m/in/src/a"]);
+    let two_levels = SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build();
+    harness
+        .attach(SubAttachRequest { scan: two_levels, ..request("outer", "/p", ClassSet::CONTENT) });
+    harness.read("outer");
+    harness.attach(request("inner", "/p/m/in/src", ClassSet::CONTENT));
+    harness.read("inner");
+    harness.attach(discovery_request("dyn", "/p/*/in"));
+    harness.read("dyn");
+    harness.read("dyn@/p/m/in");
+    harness.disk_mut().write("/p/m/in/src/a", 1);
+    harness.inject("/p/m/in/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    harness.conclude("inner");
+    harness.disk_mut().write("/p/f", 1);
+    harness.inject("/p/f", FsEvent::Changed(ClassSet::CONTENT));
+    harness.conclude("outer");
+
+    harness.disk_mut().remove("/p/m/in");
+    harness.inject("/p/m/in", FsEvent::Gone(Departure::Removed));
+    let WatchState::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
+        panic!("the match's loss releases nothing: {:?}", harness.watch("outer").label())
+    };
+    let inner = Sample { count: 1, first: vec![Holder::Watch("inner".into())] };
+    assert_eq!(held_by, inner, "inner holds it through the waiting match");
+
+    harness.inject("/p/m", FsEvent::Changed(ClassSet::STRUCTURE));
+    harness.conclude("dyn");
+
+    assert!(harness.engine().watch("dyn@/p/m/in").is_none(), "the pass reaps the match");
+    harness.advance(Duration::ZERO);
+    assert_eq!(read_ms(&harness, "outer"), 0, "dyn's end releases outer");
+}
+
 /// The child runs, and is removed while its command runs; its anchor's watch is then refused at an
 /// overflow's re-ask, which ends the burst its tree stood on: the tree is reaped while the command
 /// runs, and the parent, which drained for it, is released. The command's end, failed, is said by
@@ -284,6 +327,41 @@ fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read()
 
         assert_eq!(harness.watch("outer").label(), StateLabel::Draining, "middle {middle:?}");
         assert!(concluded.effects().is_empty(), "its run waits for inner's");
+    }
+}
+
+/// A watch on a file, removed while its command runs, holds back an outer watch whose `pattern` takes
+/// the file, and none whose `pattern` refuses it: the run holds as the file its watch held, where
+/// read as a directory `notes.txt` would pass the pattern and hold. `outer` hears its files' metadata
+/// alone and `inner` its file's content, so each change wakes one of them.
+#[test]
+fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
+    for (file, taken) in [("/p/a.rs", true), ("/p/notes.txt", false)] {
+        let mut harness = Harness::new(["/p/f.rs", file]);
+        let rust = SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
+        harness.attach(SubAttachRequest {
+            scan: rust.build(),
+            ..request("outer", "/p", ClassSet::METADATA)
+        });
+        harness.read("outer");
+        harness.attach(request("inner", file, ClassSet::CONTENT));
+        harness.read("inner");
+        harness.disk_mut().write(file, 1);
+        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+        harness.conclude("inner");
+        assert_eq!(harness.watch("inner").label(), StateLabel::Awaiting, "fixture: inner runs");
+        harness.detach("inner");
+
+        harness.disk_mut().write("/p/f.rs", 1);
+        harness.inject("/p/f.rs", FsEvent::Changed(ClassSet::METADATA));
+        harness.conclude("outer");
+
+        let removed = Sample { count: 1, first: vec![Holder::Removed("inner".into())] };
+        match (taken, harness.watch("outer").state(harness.now())) {
+            (true, WatchState::Draining { held_by, .. }) => assert_eq!(held_by, removed, "{file}"),
+            (false, WatchState::Awaiting { .. }) => {}
+            (_, other) => panic!("{file}: {other:?}"),
+        }
     }
 }
 
