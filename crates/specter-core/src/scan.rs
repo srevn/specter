@@ -9,6 +9,7 @@ use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use globset::{Glob, GlobMatcher};
 use std::cmp::Ordering;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 ///
 /// `source` is the sole identity axis across `PartialEq`/`Eq`/`Ord`. `matcher` is a transient
 /// compiled artifact derived from `source` — never key any of those three on it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GlobPattern {
     source: CompactString,
     matcher: GlobMatcher,
@@ -77,6 +78,13 @@ impl Ord for GlobPattern {
 impl PartialOrd for GlobPattern {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+impl fmt::Debug for GlobPattern {
+    /// The glob as written: a derive prints its compiled matcher.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("GlobPattern").field(&self.source).finish()
     }
 }
 
