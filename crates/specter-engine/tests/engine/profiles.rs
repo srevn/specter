@@ -1,7 +1,8 @@
 //! Several watches over one tree. A watch whose tree holds another's anchor drains, its run held
 //! back, while the nested watch's burst may run a command, or its commands run on past its removal,
-//! and its own deadline runs it past the hold. Two trees on one anchor share its watch, and each
-//! reads a change there itself.
+//! and its own deadline runs it past the hold; one attached under a removed watch's name drains alike
+//! while that watch's commands run. Two trees on one anchor share its watch, and each reads a change
+//! there itself.
 
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
@@ -421,6 +422,45 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
             (false, WatchState::Awaiting { .. }) => {}
             (_, other) => panic!("{file}: {other:?}"),
         }
+    }
+}
+
+/// `w` on `/p/w` runs, and is removed while its command runs. A watch attached then under its name
+/// waits for that command, held by its run, said removed, through the sweep of its set stepped again,
+/// and released at the run's end: at `w`'s place, and at `/p`, whose scan covers it, where the run
+/// holds it once, by its name and by its place. One of another name at `w`'s place runs beside it.
+/// Each hears its files' content.
+#[test]
+fn a_watch_attached_under_the_name_of_a_run_still_out_waits_for_it() {
+    for (name, anchor, held) in [("w", "/p/w", true), ("v", "/p/w", false), ("w", "/p", true)] {
+        let mut harness = Harness::new(["/p/w/f", "/p/w/g"]);
+        harness.attach(request("w", "/p/w", ClassSet::CONTENT));
+        harness.read("w");
+        harness.disk_mut().write("/p/w/f", 1);
+        harness.inject("/p/w/f", FsEvent::Changed(ClassSet::CONTENT));
+        let fired = harness.conclude("w");
+        let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
+        harness.detach("w");
+        harness.attach(request(name, anchor, ClassSet::CONTENT));
+        harness.read(name);
+
+        harness.disk_mut().write("/p/w/g", 1);
+        harness.inject("/p/w/g", FsEvent::Changed(ClassSet::CONTENT));
+        harness.conclude(name);
+
+        let removed = Sample { count: 1, first: vec![Holder::Removed("w".into())] };
+        match (held, harness.watch(name).state(harness.now())) {
+            (true, WatchState::Draining { held_by, .. }) => {
+                assert_eq!(held_by, removed, "{name} on {anchor}");
+            }
+            (false, WatchState::Awaiting { .. }) => continue,
+            (_, other) => panic!("{name} on {anchor}: {other:?}"),
+        }
+        harness.step(watches([request(name, anchor, ClassSet::CONTENT)]));
+        assert_eq!(harness.watch(name).label(), StateLabel::Draining, "a sweep keeps {name} held");
+        harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+        harness.advance(Duration::ZERO);
+        assert_eq!(read_ms(&harness, name), 0, "the run's end releases {name} on {anchor}");
     }
 }
 

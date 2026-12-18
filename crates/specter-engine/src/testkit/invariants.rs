@@ -17,7 +17,7 @@ use specter_core::{ScanPath, listing_at};
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
 pub fn assert_invariants(engine: &Engine) {
-    let Engine { tree, profiles, .. } = engine;
+    let Engine { tree, profiles, subs, .. } = engine;
     for id in tree.bound().chain(tree.unbound()) {
         let resource = tree.get(id).expect("a claimed slot is live");
         for &key in resource.contributions().keys() {
@@ -50,8 +50,9 @@ pub fn assert_invariants(engine: &Engine) {
     let mut scratch = ScanPath::default();
     for (id, profile) in profiles.iter().filter(|(_, profile)| profile.state().is_draining()) {
         let anchor = tree.get(profile.resource()).expect("a draining watch's anchor is live");
+        let (_, sub) = subs.at(id).expect("a draining watch holds its Sub");
         assert!(
-            is_held(tree, profiles, profile, &mut scratch),
+            is_held(tree, profiles, profile, &sub.name, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
             anchor.path().display()
         );
@@ -65,16 +66,16 @@ mod tests {
     use super::assert_invariants;
     use crate::Engine;
     use crate::model::{
-        ActiveBurst, ContribKey, PreFirePhase, Profile, ProfileIdentity, ProfileState,
+        ActiveBurst, ContribKey, PreFirePhase, Profile, ProfileIdentity, ProfileState, Sub,
     };
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS, removed, timer, unit_pre};
+    use crate::testkit::{MAX_SETTLE, NO_EVENTS, anchor_request, removed, timer, unit_pre};
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
         ClassSet, DescentWitness, EntryKind, ProfileId, ResourceId, ResourceKind, SubtreeScan,
     };
 
-    /// An engine whose one watch, anchored at `/d/w`, holds no anchor and no claim: the engine, the
-    /// watch, and the slots of `/d` and `/d/w`.
+    /// An engine whose one watch, `w`, anchored at `/d/w`, holds no anchor and no claim: the engine,
+    /// the watch, and the slots of `/d` and `/d/w`.
     fn watch_at_d_w() -> (Engine, ProfileId, ResourceId, ResourceId) {
         let mut engine = Engine::new();
         let root = engine.tree.ensure_root();
@@ -83,6 +84,8 @@ mod tests {
         let identity = ProfileIdentity::new(SubtreeScan::builder().build(), MAX_SETTLE, NO_EVENTS);
         let watch = Profile::new(w, identity, DescentWitness::Unobserved);
         let profile = engine.profiles.attach(&mut engine.tree, watch);
+        let parameters = anchor_request("w", "/d/w").parameters;
+        engine.subs.insert(Sub::declared(profile, "w".into(), parameters));
         (engine, profile, d, w)
     }
 

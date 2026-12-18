@@ -981,7 +981,8 @@ fn a_watch_detached_mid_run_and_another_of_its_mask_attached() {
 
 /// `w`: `trig` made at 1000; `w` detached at 2100, while its four-second command runs, and attached
 /// again at 2200, a watch that reads its own tree. The command makes `out` a second in, a change to
-/// the new watch, which runs beside the old command; the old watch is gone at its run's end.
+/// the new watch, which waits for the old command: the old watch is gone at its run's end, and the
+/// new one runs then.
 #[test]
 fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
     on(Watch::at("w").detached(2100))
@@ -995,9 +996,9 @@ fn a_watch_detached_mid_run_and_attached_again_before_its_command_writes() {
             2 idle
             2004 #1 held {trig=1} diff c:[trig]
             2202 idle
-            4008 #2 held {out=1 trig=1} diff c:[out]
-            4308 idle
             6004 gone
+            6007 #2 held {out=1 trig=1} diff c:[out]
+            6307 idle
             end: idle; view = disk; reference = disk
             ",
         );

@@ -263,7 +263,7 @@ impl<'e> Watch<'e> {
         let Engine { tree, profiles, subs, .. } = self.engine;
         let watches = holding_descendants(tree, profiles, self.profile, ScanPath::default())
             .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, &subs.at(holder)?.1.name)));
-        let runs = holding_runs(tree, profiles, self.profile, ScanPath::default())
+        let runs = holding_runs(tree, profiles, self.profile, &self.sub.name, ScanPath::default())
             .map(|run| (Holder::Removed as fn(_) -> _, &run.sub.name));
         // Each holder borrowed beside its kind: a name is cloned where the sample names it.
         Sample::new(watches.chain(runs), |(holder, name)| holder(name.clone()))

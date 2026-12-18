@@ -28,8 +28,9 @@ impl Engine {
     ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
     ///   that would have run;
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
-    ///   one, holds it in `Draining` ([`crate::coverage::is_held`]), whose end rests it for the
-    ///   closing read that concludes it again;
+    ///   one or past a watch of its Sub's name, holds it in `Draining`
+    ///   ([`crate::coverage::is_held`]), whose end rests it for the closing read that concludes it
+    ///   again;
     /// - otherwise its Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
     ///   pins where none started.
     ///
@@ -58,14 +59,15 @@ impl Engine {
                     profile.note_absorb_fold();
                     None
                 } else if !self.is_deadline_reached(id)
-                    && self.profiles.get(id).is_some_and(|ancestor| {
-                        crate::coverage::is_held(
-                            &self.tree,
-                            &self.profiles,
-                            ancestor,
-                            &mut self.coverage_scratch,
-                        )
-                    })
+                    && let Some(ancestor) = self.profiles.get(id)
+                    && let Some((_, sub)) = self.subs.at(id)
+                    && crate::coverage::is_held(
+                        &self.tree,
+                        &self.profiles,
+                        ancestor,
+                        &sub.name,
+                        &mut self.coverage_scratch,
+                    )
                 {
                     self.transition_to_draining(id, out);
                     return;

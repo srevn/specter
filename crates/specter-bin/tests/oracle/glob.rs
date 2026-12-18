@@ -103,8 +103,8 @@ fn a_match_made_where_a_watch_already_stands() {
 
 /// `w/*` over `w/m`: `m/trig` made at 1000; `w/*` detached at 2100, while its match's four-second
 /// command runs, and attached again at 2200, whose pass mints the match a watch that reads its own
-/// tree. The command makes `m/out` a second in, a change to the new match's watch, which runs beside
-/// the old command; the old match's watch is gone at its run's end.
+/// tree. The command makes `m/out` a second in, a change to the new match's watch, which waits for
+/// the old command: the old match's watch is gone at its run's end, and the new one runs then.
 #[test]
 fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
     Scenario::new()
@@ -124,9 +124,9 @@ fn a_glob_detached_mid_run_and_attached_again_before_its_command_writes() {
             2100 w/* gone
             2202 w/* idle
             2204 w/*@w/m idle
-            4008 w/*@w/m #2 held {out=1 trig=1} diff c:[out]
-            4308 w/*@w/m idle
             6004 w/*@w/m gone
+            6007 w/*@w/m #2 held {out=1 trig=1} diff c:[out]
+            6307 w/*@w/m idle
             end w/*: idle; view = disk; reference = disk
             end w/*@w/m: idle; view = disk; reference = disk
             ",

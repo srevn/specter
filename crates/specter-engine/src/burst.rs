@@ -706,19 +706,23 @@ impl Engine {
     /// or the next. The query is the judge, so a call where no hold dropped rests nothing.
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
-    /// dropped: the removal of a watch between them takes a draining watch off that chain.
+    /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
+    /// run kept past a watch holds a watch of its name wherever that one stands.
     pub(crate) fn sweep_draining(&mut self, out: &mut StepOutput) {
         let reconfirm: SmallVec<[ProfileId; 4]> = self
             .profiles
             .iter()
             .filter_map(|(id, profile)| {
                 (profile.state().is_draining()
-                    && !crate::coverage::is_held(
-                        &self.tree,
-                        &self.profiles,
-                        profile,
-                        &mut self.coverage_scratch,
-                    ))
+                    && !self.subs.at(id).is_some_and(|(_, sub)| {
+                        crate::coverage::is_held(
+                            &self.tree,
+                            &self.profiles,
+                            profile,
+                            &sub.name,
+                            &mut self.coverage_scratch,
+                        )
+                    }))
                 .then_some(id)
             })
             .collect();

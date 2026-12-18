@@ -1,4 +1,4 @@
-//! The coverage relation, its proof-object refinement, and the reconfirm query derived from it.
+//! The coverage relation, its proof-object refinement, and the reconfirm query built on it.
 //!
 //! [`classify`] folds the scope predicate over the names from an anchor down to a target —
 //! [`specter_core::ScanConfig::accepts`] at each, the single source of the predicate, shared with
@@ -190,26 +190,32 @@ pub(crate) fn holding_descendants<'a>(
     })
 }
 
-/// Each run kept past its watch that holds `ancestor`'s fire back as its watch's burst did: it stands
-/// strictly below `ancestor`, as the kind its watch held of its anchor, with `ancestor` on its chain
-/// ([`chain_reaches`]). `scratch` is as [`holding_descendants`]' is.
+/// Each run kept past its watch that holds `ancestor`'s fire back: one of `name`, the name of
+/// `ancestor`'s watch, wherever it stands, for one watch's commands never run two at once; or one
+/// that holds it as its watch's burst did, standing strictly below `ancestor`, as the kind its watch
+/// held of its anchor, with `ancestor` on its chain ([`chain_reaches`]). A run that is both is one
+/// holder. `scratch` is as [`holding_descendants`]' is.
 pub(crate) fn holding_runs<'a>(
-    tree: &'a Tree, profiles: &'a ProfileMap, ancestor: &'a Profile,
+    tree: &'a Tree, profiles: &'a ProfileMap, ancestor: &'a Profile, name: &'a str,
     mut scratch: impl BorrowMut<ScanPath>,
 ) -> impl Iterator<Item = &'a OrphanRun> {
     profiles.orphan_runs().filter(move |run| {
+        if run.sub.name == name {
+            return true;
+        }
         tree.ancestors(run.anchor).any(|above| above == ancestor.resource())
             && chain_reaches(tree, profiles, run.anchor, run.kind, ancestor, scratch.borrow_mut())
     })
 }
 
-/// Whether anything holds `ancestor`'s fire back: a watch below it ([`holding_descendants`]), or a
-/// run kept past one ([`holding_runs`]). A `Draining` burst is released once it goes false.
+/// Whether anything holds `ancestor`'s fire back, its watch named `name`: a watch below it
+/// ([`holding_descendants`]), or a run kept past one or past a watch of its name ([`holding_runs`]).
+/// A `Draining` burst is released once it goes false.
 pub(crate) fn is_held(
-    tree: &Tree, profiles: &ProfileMap, ancestor: &Profile, scratch: &mut ScanPath,
+    tree: &Tree, profiles: &ProfileMap, ancestor: &Profile, name: &str, scratch: &mut ScanPath,
 ) -> bool {
     holding_descendants(tree, profiles, ancestor, &mut *scratch).next().is_some()
-        || holding_runs(tree, profiles, ancestor, scratch).next().is_some()
+        || holding_runs(tree, profiles, ancestor, name, scratch).next().is_some()
 }
 
 /// Whether `ancestor` is on the chain of a holder that stands at `anchor`, which it holds as `kind`:
@@ -592,10 +598,10 @@ mod tests {
             profiles.attach(tree, profile)
         }
 
-        /// Whether anything holds the watch `ancestor`'s run back.
+        /// Whether a watch below the watch `ancestor` holds its run back.
         fn held(tree: &Tree, profiles: &ProfileMap, ancestor: ProfileId) -> bool {
             let ancestor = profiles.get(ancestor).expect("an attached watch");
-            is_held(tree, profiles, ancestor, &mut ScanPath::default())
+            holding_descendants(tree, profiles, ancestor, ScanPath::default()).next().is_some()
         }
 
         #[test]
