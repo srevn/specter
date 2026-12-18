@@ -80,7 +80,8 @@ socket              /run/user/1000/specter.sock
 holds: each static watch, each dynamic watch, and each of its matches.
 `profiles … active` counts the watched trees at work — settling, reading
 or running, or waiting for a path not there yet — each watch's own, the
-daemon's on its config file among them.
+daemon's on its config file among them; a watch removed, disabled or
+replaced while its commands ran is counted until they end.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds, the two on its config file among them.
 On macOS and FreeBSD each holds a file descriptor, and the share is what
@@ -375,8 +376,7 @@ it `show` says what the watch waits for.
 - **`draining`** — the tree settled and changed, but a watch on a path
   inside it is running its commands, or may soon: this one waits, then
   reads and runs. `show` says `held by inner`, three named and `and 12
-  more`, a removed one `(removed; its commands still run)`; where none
-  holds it any longer, `waits for a nested watch to settle`. A change it
+  more`, a removed one `(removed; its commands still run)`. A change it
   hears returns it to `batching`, and `max_settle` reads and runs past the
   hold.
 - **`awaiting`** — its commands are handed out and not all ended: running,
@@ -441,7 +441,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `probe_vanished` | warn | A watch's path is gone; it looks for it at once, and waits where it is not back. |
 | `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), or at the directory above it where it hears its path come and go (`prefix`). |
 | `profile_parked` | warn | A watch stopped at a refusal: its path's read was denied, a kernel watch on its path refused, or a lookup on its way failed. It starts again at a change in `recovery`, at an overflow, or when attached again. |
-| `profile_reaped` | info | A watched tree was let go, its watch gone (`via`: at once, or once the read or the run it was in ended). |
+| `profile_reaped` | info | A removed watch is gone: `via=immediate` at its removal, or `via=deferred_from_burst` once the commands it was running ended. |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
