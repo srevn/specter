@@ -373,12 +373,13 @@ it `show` says what the watch waits for.
   (`batching`, `draining`), or, its path gone or refused, in `pending` or
   `parked`. A long one is a large tree, a slow disk, or the reads already
   running (`--probe-concurrency`).
-- **`draining`** — the tree settled and changed, but a watch on a path
-  inside it is running its commands, or may soon: this one waits, then
-  reads and runs. `show` says `held by inner`, three named and `and 12
-  more`, a removed one `(removed; its commands still run)`. A change it
-  hears returns it to `batching`, and `max_settle` reads and runs past the
-  hold.
+- **`draining`** — the tree settled and changed, but this watch waits
+  before it reads and runs: a watch on a path inside it is running its
+  commands, or may soon; or commands it started itself, before an edit
+  replaced it or it was disabled and enabled again, still run. `show`
+  says `held by inner`, three named and `and 12 more`, a removed one
+  `(removed; its commands still run)`. A change it hears returns it to
+  `batching`, and `max_settle` reads and runs past the hold.
 - **`awaiting`** — its commands are handed out and not all ended: running,
   waiting their turn behind the watch's earlier ones, or waiting for a
   place among `--concurrency`'s. `show` says `2 of 5 commands ended`.

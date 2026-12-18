@@ -600,11 +600,11 @@ impl Engine {
     ///
     /// - **`Active(_)`, past its conclusion** ([`ProfileState::has_concluded`]) — it keeps its place
     ///   and owes the whole subtree ([`Engine::owe_whole_subtree`]). A draining burst holds its fire
-    ///   back until its covered descendants settle, and the closing read its release takes reads
-    ///   the whole subtree. A run in flight is the run's to end: an overflow is stepped after the
-    ///   notes it stands for, so one stepped while the command runs lost only what the run takes,
-    ///   which then absorbs the whole subtree, the read an overflow asks for. A rebase in flight
-    ///   may have read before the loss, so the burst it restarts reads the whole subtree.
+    ///   back until nothing holds it, and the closing read its release takes reads the whole subtree.
+    ///   A run in flight is the run's to end: an overflow is stepped after the notes it stands for,
+    ///   so one stepped while the command runs lost only what the run takes, which then absorbs the
+    ///   whole subtree, the read an overflow asks for. A rebase in flight may have read before the
+    ///   loss, so the burst it restarts reads the whole subtree.
     /// - **`Active(_)`, still proving its quiet** — reseeded in place ([`Engine::reseed_burst`]):
     ///   it reads the whole subtree at once, over a walk in flight that may have read before the
     ///   loss, and its window and its deadline stand, so its settle is waited out whole.

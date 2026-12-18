@@ -241,7 +241,7 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   (`discovery_sub_reaped`); one replaced at its path keeps its watch, as a
   static watch keeps its own across a replace. Commands a vanished match
   was running run to their end, and a match made again at its path
-  meanwhile can start its command beside them. Past 1000 matches the
+  meanwhile waits for them before its first run. Past 1000 matches the
   watch warns, once (`discovery_fanout_threshold`).
 - **The control surface** lists each match as `<name>@<path>`. `disable` and
   `absorb` take the watch's own name and reach every match it holds; a
@@ -424,8 +424,11 @@ entry stays in the file.
 
 A watch removed or edited while its commands run lets them run to their
 end, each stopped at its own timeout; `list` no longer shows a removed
-one meanwhile, and a watch replaced by an edit, or disabled and enabled
-again, can start its command beside them.
+one meanwhile. A watch replaced by an edit, or disabled and enabled
+again, starts from the tree it finds and holds its first run until
+those commands end, or until its own `max_settle`: `show` says
+`held by <name> (removed; its commands still run)`. It then runs on
+what they changed since it started.
 
 `[log] level` applies at the reload; a new `destination` or `path` waits
 for the next start, and the log says so. Each reload opens the log file

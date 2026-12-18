@@ -61,7 +61,7 @@ pub enum WatchState {
         burst: BurstAccount,
         read_ms: u64,
     },
-    /// Settled, its run held back by the nested watches `held_by`.
+    /// Settled, its run held back by the watches `held_by`.
     Draining {
         #[serde(flatten)]
         burst: BurstAccount,
@@ -119,7 +119,7 @@ pub enum ScopeAccount {
     Paths(Sample<LossyPath>),
 }
 
-/// A watch that holds an outer one's run back, by name: one the daemon holds, or one removed while
+/// A watch that holds a draining one's run back, by name: one the daemon holds, or one removed while
 /// its commands run.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1145,8 +1145,8 @@ impl Profile {
 
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
 /// claim and no view, so nothing said of its tree reaches it. Its completions count it down
-/// ([`ProfileMap::note_orphan_completion`]), and it holds back what its watch's run held
-/// ([`crate::coverage::holding_runs`]).
+/// ([`ProfileMap::note_orphan_completion`]), and it holds back what its watch's run held, and a watch
+/// of its name ([`crate::coverage::holding_runs`]).
 #[derive(Debug)]
 pub(crate) struct OrphanRun {
     /// The watch as a line says it: `run_failed`, and `held by … (removed; its commands still run)`.
