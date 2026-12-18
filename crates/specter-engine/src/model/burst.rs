@@ -366,8 +366,8 @@ pub(crate) struct PreFireBurst {
 /// flight — a [`ProbeSlot`] with what the walk was sent for and when — so a verify in flight without
 /// a correlation or a target is unconstructable and at most one outstanding probe is a
 /// representability property of the single slot. `Draining` holds nothing: its exit is a fresh query
-/// over the live tree ([`crate::model::Profile::holds_ancestors`]), swept at every
-/// `finish_burst_to_idle`.
+/// over the live tree ([`crate::model::Profile::holds_ancestors`]), asked where a hold can drop
+/// ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {
     /// No walk in flight: the burst rests for a read of `reach` until `timer`, its

@@ -1,7 +1,6 @@
 //! Several watches over one tree. A watch whose tree holds another's anchor drains, its run held
-//! back, while the nested watch's burst may run a command; that burst's end releases it at once,
-//! whatever comes and goes between them, and its own deadline runs it past the hold. Two trees on
-//! one anchor share its watch, and each reads a change there itself.
+//! back, while the nested watch's burst may run a command, and its own deadline runs it past the
+//! hold. Two trees on one anchor share its watch, and each reads a change there itself.
 
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
@@ -84,30 +83,25 @@ fn parent_stays_gated_across_child_run_restart() {
     assert_eq!(read_ms(&harness, "parent"), 0, "the restarted burst's end releases the parent");
 }
 
-/// `absorb` armed on the child while its burst settles, the parent draining for it: the parent drains
-/// on, held by no nested watch, until that burst folds, whose end releases it.
+/// `absorb` armed on the child while its burst settles, the parent draining for it: the child's burst
+/// will fold and run nothing, so the arm releases the parent, whose read goes at once while the child
+/// still reads.
 #[test]
 fn a_child_burst_met_by_an_absorb_while_its_parent_drains() {
     let mut harness = draining();
 
     harness.step(Input::ArmAbsorb { sub: harness.watch("child").id(), duration: None });
 
-    let WatchState::Draining { held_by, .. } = harness.watch("parent").state(harness.now()) else {
-        panic!("the arm releases nothing: {:?}", harness.watch("parent").label())
-    };
-    assert_eq!(held_by.count, 0, "no nested watch holds it");
-    let concluded = harness.conclude("child");
-    let folded = Diagnostic::QuiescenceAbsorbed { profile: harness.watch("child").profile() };
-    assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
     harness.advance(Duration::ZERO);
-    assert_eq!(read_ms(&harness, "parent"), 0, "the folded burst's end releases the parent");
+    assert_eq!(read_ms(&harness, "parent"), 0, "the arm releases the parent");
+    assert!(harness.watch("child").is_probing(), "while the child still reads");
 }
 
 /// `absorb` armed on the child while its command runs, the parent draining for it, and a write said
 /// while the read after the run is in flight: that read restarts the child's burst in place, born
-/// under the window, and the parent drains on, held by no nested watch, until the restarted burst
-/// folds, whose end releases it. The parent hears its files' metadata alone and the child their
-/// content, as in `parent_stays_gated_across_child_run_restart`.
+/// under the window to fold, which releases the parent, whose read goes at once while the restarted
+/// burst rests. The parent hears its files' metadata alone and the child their content, as in
+/// `parent_stays_gated_across_child_run_restart`.
 #[test]
 fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
     let mut harness = Harness::new(["/src/foo/bar"]);
@@ -135,15 +129,9 @@ fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
     harness.read("child");
 
     assert_eq!(harness.watch("child").label(), StateLabel::Batching, "the read restarts the burst");
-    let WatchState::Draining { held_by, .. } = harness.watch("parent").state(harness.now()) else {
-        panic!("the restart releases nothing: {:?}", harness.watch("parent").label())
-    };
-    assert_eq!(held_by.count, 0, "no nested watch holds it");
-    let concluded = harness.conclude("child");
-    let folded = Diagnostic::QuiescenceAbsorbed { profile: harness.watch("child").profile() };
-    assert!(concluded.diagnostics.contains(&folded), "{:?}", concluded.diagnostics);
     harness.advance(Duration::ZERO);
-    assert_eq!(read_ms(&harness, "parent"), 0, "the folded burst's end releases the parent");
+    assert_eq!(read_ms(&harness, "parent"), 0, "the restart releases the parent");
+    assert_eq!(harness.watch("child").label(), StateLabel::Batching, "while the restart rests");
 }
 
 /// A watch draining for a nested watch whose read is in flight reads once its deadline is reached,

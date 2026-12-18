@@ -550,10 +550,8 @@ impl Engine {
         walk(profile, burst.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
     }
 
-    /// Phase: `Verifying` → `Draining`. Phase swap only — the `finish_burst_to_idle` sweep rests
-    /// the burst ([`Self::transition_to_batching`]) once this Profile's fresh
-    /// `has_holding_descendant` query has gone false (no covered descendant holds it), and its timer,
-    /// already due, takes the reconfirm read.
+    /// Phase: `Verifying` → `Draining`. Phase swap only — a sweep rests the burst once nothing holds
+    /// it ([`Self::sweep_draining`]), and its timer, already due, takes the reconfirm read.
     ///
     /// `Draining` is a unit variant: the stable snapshot lives on `Profile::view`, where the
     /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
@@ -679,8 +677,7 @@ impl Engine {
     /// it lives at the assert.
     ///
     /// **Draining-exit driver.** A hold drops where its burst finishes, so the draining watches are
-    /// swept once the Profile is Idle ([`Self::sweep_draining`]); a hold that drops earlier waits
-    /// for its burst's finish ([`Profile::holds_ancestors`]).
+    /// swept once the Profile is Idle ([`Self::sweep_draining`]).
     ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
     /// (its Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after the
@@ -751,7 +748,7 @@ impl Engine {
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain while it
     /// waits.
-    fn sweep_draining(&mut self, out: &mut StepOutput) {
+    pub(crate) fn sweep_draining(&mut self, out: &mut StepOutput) {
         let reconfirm: SmallVec<[ProfileId; 4]> = self
             .profiles
             .iter()
@@ -780,10 +777,10 @@ impl Engine {
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
     /// run absorbed. The move is in place — the burst, on either side of the fire, replaced by a
-    /// pre-fire one, its [`BurstFinish`] riding across — so no claim is released or installed, and
-    /// no `finish_burst_to_idle` sweep releases a draining ancestor the burst holds. The restart
-    /// rests for its first read, settle-debounced and deadline-bounded as any burst, so it cannot
-    /// livelock.
+    /// pre-fire one, its [`BurstFinish`] riding across — so no claim is released or installed. A
+    /// restart born under `absorb` holds nothing back ([`Profile::holds_ancestors`]): the draining
+    /// watches are swept once it stands ([`Self::sweep_draining`]). The restart rests for its first
+    /// read, settle-debounced and deadline-bounded as any burst, so it cannot livelock.
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
@@ -841,6 +838,7 @@ impl Engine {
                 (other, ())
             }
         });
+        self.sweep_draining(out);
     }
 
     /// The burst ends over a walk that read nothing into the view: what it owes a read is parked,

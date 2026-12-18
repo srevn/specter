@@ -14,12 +14,12 @@
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
 //! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`has_holding_descendant`]
-//! on **every natural fire**, not only the rarer `finish_burst_to_idle` Draining sweep). Engine
-//! callers pass `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and
-//! is not hot, a fresh one ([`crate::Watch::state`]); tests hold a local. The same economy drives
-//! the walk shape: the upward-walking queries collect the target's names once and classify every
-//! candidate Profile against the names below its anchor ([`classify`]), rather than walking from
-//! the target to each candidate's anchor again.
+//! on **every natural fire**, where the sweep asks it of the draining watches alone). Engine callers
+//! pass `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and is not
+//! hot, a fresh one ([`crate::Watch::state`]); tests hold a local. The same economy drives the walk
+//! shape: the upward-walking queries collect the target's names once and classify every candidate
+//! Profile against the names below its anchor ([`classify`]), rather than walking from the target
+//! to each candidate's anchor again.
 
 use crate::model::{Profile, ProfileMap, Resource, Tree};
 use smallvec::SmallVec;

@@ -664,10 +664,11 @@ impl Engine {
     ///
     /// [`Profile::arm_absorb`] sets the window **and** retro-latches any in-flight pre-fire burst
     /// in one operation (the reverse race — the replication's events opened a burst before the signal
-    /// arrived — so a burst already batching folds too). A stale `sub`, or a template that holds no
-    /// match, arms nothing. Each window narrates [`Diagnostic::AbsorbArmed`], in `firing_profiles`'
-    /// order, so a `tail` sees every arm, not only the eventual [`Diagnostic::QuiescenceAbsorbed`]
-    /// fold.
+    /// arrived — so a burst already batching folds too). A burst it latches holds nothing back
+    /// ([`Profile::holds_ancestors`]): the draining watches are swept once the arms are done
+    /// ([`Self::sweep_draining`]). A stale `sub`, or a template that holds no match, arms nothing.
+    /// Each window narrates [`Diagnostic::AbsorbArmed`], in `firing_profiles`' order, so a `tail`
+    /// sees every arm, not only the eventual [`Diagnostic::QuiescenceAbsorbed`] fold.
     pub(crate) fn on_arm_absorb(
         &mut self, sub: SubId, duration: Option<Duration>, now: Instant, out: &mut StepOutput,
     ) {
@@ -685,6 +686,7 @@ impl Engine {
             profile.arm_absorb(expiry, mode);
             out.diagnostics.push(Diagnostic::AbsorbArmed { profile: id, mode });
         }
+        self.sweep_draining(out);
     }
 
     /// Discard what `id` holds of its anchor — the one discard, under its two wrappers

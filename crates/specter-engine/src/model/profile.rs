@@ -242,11 +242,7 @@ impl ProfileState {
         }
     }
 
-    /// True iff the state is `Active(PreFire(Draining))`. The reconfirm cascade (the `Draining →
-    /// Verifying` re-probe) keys off this predicate: at every `finish_burst_to_idle` the engine
-    /// sweeps the Draining Profiles and reconfirms each whose covered-descendant query has gone
-    /// false. `Idle` and `Pending` are structurally not-Draining; the post-fire arm and the other
-    /// pre-fire phases (Batching, Verifying) also return `false`.
+    /// True iff the state is `Active(PreFire(Draining))`.
     #[must_use]
     pub(crate) const fn is_draining(&self) -> bool {
         match self {
@@ -881,15 +877,14 @@ impl Profile {
     }
 
     /// Whether this Profile holds its covering ancestors' fire back: its burst runs a command, or
-    /// may. Past its fire it does, whatever fired it, until the burst ends; a restart is in place,
-    /// so the hold carries into it. Before its fire it does where something asked it for quiet
-    /// ([`PreFireBurst::opened`]) and what it concludes can run one: its scan is a subtree's
-    /// ([`ScanConfig::subtree`]), its Sub is still on it ([`BurstFinish::ReturnToIdle`]), and it
-    /// was not born under `absorb` to fold ([`ProfileState::is_fold_latched`]).
+    /// may. Past its fire it does, whatever fired it, until the burst ends. Before its fire it does
+    /// where something asked it for quiet ([`PreFireBurst::opened`]) and what it concludes can run
+    /// one: its scan is a subtree's ([`ScanConfig::subtree`]), its Sub is still on it
+    /// ([`BurstFinish::ReturnToIdle`]), and it is not latched to fold, born under `absorb` or met
+    /// by one while it settles ([`ProfileState::is_fold_latched`]).
     ///
-    /// A hold that drops before its burst ends — its Sub detached, or `absorb` armed while it settles
-    /// — is swept by nothing: an ancestor already draining for it is released at that burst's end,
-    /// as while it held.
+    /// A hold that drops before its burst ends, its Sub detached, is swept by nothing: an ancestor
+    /// already draining for it is released at that burst's end, as while it held.
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
