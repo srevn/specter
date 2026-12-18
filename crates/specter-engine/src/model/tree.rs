@@ -273,7 +273,7 @@ impl Tree {
     }
 
     /// The Profiles anchored at `id`, in attach order.
-    pub(crate) fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
+    pub(super) fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
         self.resources.get(id).into_iter().flat_map(|resource| resource.profiles.iter().copied())
     }
 

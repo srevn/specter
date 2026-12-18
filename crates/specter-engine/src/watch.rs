@@ -168,9 +168,10 @@ impl Engine {
     /// its holder among them.
     fn anchored_without_claim(&self, resource: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
         let claims = self.tree.get(resource).map(Resource::contributions);
-        self.tree.profiles(resource).filter(move |&profile| {
-            !claims.is_some_and(|c| c.contains_key(&ContribKey::Anchor(profile)))
-                && self.profiles.get(profile).is_some_and(|p| !p.state().holds_anchor())
+        self.profiles.anchored_at(&self.tree, resource).filter_map(move |(id, profile)| {
+            (!profile.state().holds_anchor()
+                && !claims.is_some_and(|c| c.contains_key(&ContribKey::Anchor(id))))
+            .then_some(id)
         })
     }
 

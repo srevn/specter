@@ -238,7 +238,7 @@ impl Engine {
         };
         // What `template` minted here is anchored at this slot, whatever it holds of it: a match's
         // watch that waits for its anchor, or rests on a refusal, is anchored there still.
-        if self.tree.profiles(matched.resource).any(|profile| {
+        if self.profiles.anchored_at(&self.tree, matched.resource).any(|(profile, _)| {
             self.subs.at(profile).is_some_and(|(_, sub)| sub.minted_by() == Some(template))
         }) {
             return;

@@ -1,8 +1,9 @@
 //! `Profile`, `ProfileMap`, and the state machine a Profile runs.
 //!
 //! A Profile is founded at its anchor's slot, by one attach or one mint, under the
-//! [`ProfileIdentity`] it holds for its lifetime; the slot records it ([`Tree::profiles`]), and
-//! `ProfileMap::attach` and `ProfileMap::detach` are that record's only writers.
+//! [`ProfileIdentity`] it holds for its lifetime; the slot records it ([`Tree::profiles`]):
+//! [`ProfileMap::attach`] and [`ProfileMap::detach`] are that record's only writers, and
+//! [`ProfileMap::anchored_at`] its one reader.
 
 use crate::model::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
@@ -1267,6 +1268,13 @@ impl ProfileMap {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ProfileId, &Profile)> {
         self.profiles.iter()
+    }
+
+    /// The Profiles anchored at `resource`, in attach order.
+    pub(crate) fn anchored_at(
+        &self, tree: &Tree, resource: ResourceId,
+    ) -> impl Iterator<Item = (ProfileId, &Profile)> {
+        tree.profiles(resource).filter_map(|id| Some((id, self.profiles.get(id)?)))
     }
 
     #[must_use]

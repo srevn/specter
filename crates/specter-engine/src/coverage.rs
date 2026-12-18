@@ -129,10 +129,7 @@ pub(crate) fn covering_profiles(
     let mut names: SmallVec<[&str; 8]> = SmallVec::new();
     let mut anchor = target;
     loop {
-        for id in tree.profiles(anchor) {
-            let Some(profile) = profiles.get(id) else {
-                continue;
-            };
+        for (id, profile) in profiles.anchored_at(tree, anchor) {
             if !profile.state().holds_anchor() {
                 continue;
             }
@@ -233,7 +230,7 @@ fn chain_reaches(
         }
         // A watch that waits for its anchor makes a hop too: its scan says where its tree would
         // reach.
-        if tree.profiles(above).filter_map(|id| profiles.get(id)).any(|anchored| {
+        if profiles.anchored_at(tree, above).any(|(_, anchored)| {
             !matches!(classify(anchored.config(), &names, kind, scratch), CoverageClass::Outside)
         }) {
             // A hop has a slot below it, so it is a directory, whatever is anchored there.
