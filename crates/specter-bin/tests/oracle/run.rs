@@ -923,7 +923,7 @@ fn a_per_file_target_whose_slot_another_watch_reaped() {
             2004 w #1 held {a=1 t=1} per-file[t]
             2004 w2 #1 held {a=1 t=1} diff c:[t]
             2304 w2 idle
-            3506 w2 gone
+            3004 w2 gone
             5006 w idle
             7004 w #2 held {a=2 c=1 t=1} per-file[a,c]
             7606 w idle

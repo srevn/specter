@@ -8,20 +8,21 @@
 //!
 //! [`holding_descendants`] is the pure query answering, fresh at each consult point, "which Profiles
 //! below this one, holding their covering ancestors, have it on their chain?" ([`chain_reaches`],
-//! where any class but `Outside` is a cover) — whether there is a first ([`has_holding_descendant`])
-//! is the condition a `Draining` burst is released on.
+//! where any class but `Outside` is a cover), and [`holding_runs`] its sibling over the runs kept
+//! past their watches — whether either has a first ([`is_held`]) is the condition a `Draining` burst
+//! is released on.
 //!
 //! Two consults are hot, which is why every entry point threads a caller-owned [`ScanPath`] scratch
 //! instead of allocating per call: per-event routing ([`covering_profiles`], once per delivered
-//! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`has_holding_descendant`]
-//! on **every natural fire**, where the sweep asks it of the draining watches alone). Engine callers
-//! pass `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and is not
-//! hot, a fresh one ([`crate::Watch::state`]); tests hold a local. The same economy drives the walk
-//! shape: the upward-walking queries collect the target's names once and classify every candidate
-//! Profile against the names below its anchor ([`classify`]), rather than walking from the target
-//! to each candidate's anchor again.
+//! `FsEvent`) and the per-fire Draining gate (`Engine::conclude` consults [`is_held`] on **every
+//! natural fire**, where the sweep asks it of the draining watches alone). Engine callers pass
+//! `Engine.coverage_scratch`, but a watch's account, which holds the engine shared and is not hot,
+//! a fresh one ([`crate::Watch::state`]); tests hold a local. The same economy drives the walk shape:
+//! the upward-walking queries collect the target's names once and classify every candidate Profile
+//! against the names below its anchor ([`classify`]), rather than walking from the target to each
+//! candidate's anchor again.
 
-use crate::model::{Profile, ProfileMap, Resource, Tree};
+use crate::model::{OrphanRun, Profile, ProfileMap, Resource, Tree};
 use smallvec::SmallVec;
 use specter_core::{ProfileId, ResourceId, ResourceKind, ScanConfig, ScanPath};
 use std::borrow::BorrowMut;
@@ -189,12 +190,26 @@ pub(crate) fn holding_descendants<'a>(
     })
 }
 
-/// Whether anything holds `ancestor`'s fire back: the first of [`holding_descendants`], the condition
-/// a `Draining` burst is released on once it goes false.
-pub(crate) fn has_holding_descendant(
+/// Each run kept past its watch that holds `ancestor`'s fire back as its watch's burst did: it stands
+/// strictly below `ancestor`, as the kind its watch held of its anchor, with `ancestor` on its chain
+/// ([`chain_reaches`]). `scratch` is as [`holding_descendants`]' is.
+pub(crate) fn holding_runs<'a>(
+    tree: &'a Tree, profiles: &'a ProfileMap, ancestor: &'a Profile,
+    mut scratch: impl BorrowMut<ScanPath>,
+) -> impl Iterator<Item = &'a OrphanRun> {
+    profiles.orphan_runs().filter(move |run| {
+        tree.ancestors(run.anchor).any(|above| above == ancestor.resource())
+            && chain_reaches(tree, profiles, run.anchor, run.kind, ancestor, scratch.borrow_mut())
+    })
+}
+
+/// Whether anything holds `ancestor`'s fire back: a watch below it ([`holding_descendants`]), or a
+/// run kept past one ([`holding_runs`]). A `Draining` burst is released once it goes false.
+pub(crate) fn is_held(
     tree: &Tree, profiles: &ProfileMap, ancestor: &Profile, scratch: &mut ScanPath,
 ) -> bool {
-    holding_descendants(tree, profiles, ancestor, scratch).next().is_some()
+    holding_descendants(tree, profiles, ancestor, &mut *scratch).next().is_some()
+        || holding_runs(tree, profiles, ancestor, scratch).next().is_some()
 }
 
 /// Whether `ancestor` is on the chain of a holder that stands at `anchor`, which it holds as `kind`:
@@ -579,10 +594,10 @@ mod tests {
             profiles.attach(tree, profile)
         }
 
-        /// Whether a burst below the watch `ancestor` holds its run back.
-        fn is_held(tree: &Tree, profiles: &ProfileMap, ancestor: ProfileId) -> bool {
+        /// Whether anything holds the watch `ancestor`'s run back.
+        fn held(tree: &Tree, profiles: &ProfileMap, ancestor: ProfileId) -> bool {
             let ancestor = profiles.get(ancestor).expect("an attached watch");
-            has_holding_descendant(tree, profiles, ancestor, &mut ScanPath::default())
+            is_held(tree, profiles, ancestor, &mut ScanPath::default())
         }
 
         #[test]
@@ -621,7 +636,7 @@ mod tests {
                 "premise: `a` does not cover `deep` (depth 2 > max_depth 1)",
             );
             assert!(
-                is_held(&tree, &profiles, profile_a),
+                held(&tree, &profiles, profile_a),
                 "true via the transitive chain deep → p_mid → p_a",
             );
             // Sanity: with the deep Profile Idle the predicate is false.
@@ -639,7 +654,7 @@ mod tests {
             );
             let _ = attach_idle(&mut tree2, &mut profiles_idle, mid2, SubtreeScan::builder());
             let _ = attach_idle(&mut tree2, &mut profiles_idle, deep2, SubtreeScan::builder());
-            assert!(!is_held(&tree2, &profiles_idle, profile_a2));
+            assert!(!held(&tree2, &profiles_idle, profile_a2));
         }
 
         #[test]
@@ -660,7 +675,7 @@ mod tests {
                 Some(asked()),
             );
             assert!(
-                !is_held(&tree, &profiles, profile_a),
+                !held(&tree, &profiles, profile_a),
                 "a co-anchor Profile is not a strict descendant",
             );
         }
@@ -686,7 +701,7 @@ mod tests {
             let holders: Vec<ProfileId> =
                 holding_descendants(&tree, &profiles, ancestor, ScanPath::default()).collect();
             assert_eq!(holders, [profile_c2, profile_c3], "in the map's order");
-            assert!(is_held(&tree, &profiles, root_profile));
+            assert!(held(&tree, &profiles, root_profile));
         }
 
         #[test]
@@ -702,7 +717,7 @@ mod tests {
                 let root_profile =
                     attach_idle(&mut tree, &mut profiles, root, SubtreeScan::builder());
                 let _ = attach_active(&mut tree, &mut profiles, c, SubtreeScan::builder(), opened);
-                is_held(&tree, &profiles, root_profile)
+                held(&tree, &profiles, root_profile)
             };
             assert!(!topo(None), "a cold descendant holds no one");
             assert!(topo(Some(asked())), "the same descendant asked for quiet holds its ancestor");

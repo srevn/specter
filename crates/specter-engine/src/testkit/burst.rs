@@ -1,5 +1,5 @@
-//! Bursts built by hand in a chosen phase, with the runs and paths they carry, for tests of the
-//! carriers themselves.
+//! Bursts built by hand in a chosen phase, with the runs and paths they carry and the reference a
+//! run kept past its watch holds, for tests of the carriers themselves.
 
 use crate::model::{
     EntryNotes, PathScope, PathSet, PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Run,
@@ -17,12 +17,17 @@ pub(crate) fn timer(number: u64) -> TimerId {
     TimerId::from(number)
 }
 
-/// The declared watch `w`'s run of the `len` Effects whose correlations follow on from `first`.
+/// The run of the `len` Effects whose correlations follow on from `first`.
 #[must_use]
 pub(crate) fn run(first: u64, len: u32) -> Run {
     let len = NonZeroU32::new(len).expect("a run holds an Effect");
-    let sub = SubRef { id: key(1), name: "w".into(), minted_by: None };
-    Run::new(sub, CorrelationId::from(first), len)
+    Run::new(CorrelationId::from(first), len)
+}
+
+/// The declared watch `w`, as its removal says it.
+#[must_use]
+pub(crate) fn removed() -> SubRef {
+    SubRef { id: key(1), name: "w".into(), minted_by: None }
 }
 
 /// What `set` holds, in its order.

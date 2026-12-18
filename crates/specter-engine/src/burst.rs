@@ -11,7 +11,7 @@ use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
     BurstHelper, ClassSet, Diagnostic, DirSnapshot, NonEmptyPathSet, ProfileId,
-    ProfileStateDiscriminant, ProofObligation, ReapTrigger, ResourceId, WindowTrigger,
+    ProfileStateDiscriminant, ProofObligation, ResourceId, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -158,8 +158,6 @@ impl Engine {
                 settle,
                 |at| self.timers.schedule(at, id, TimerKind::Settle),
             ))),
-            // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
-            // `mark_deferred_reap`.
             BurstFinish::ReturnToIdle,
         ));
 
@@ -172,8 +170,8 @@ impl Engine {
     /// the trigger is a listing's or a departure, its window's close otherwise. No walk is sent here:
     /// a look starts by its timer, popped after the drain that named it, so it covers every listing
     /// that drain named. No ancestor bookkeeping: what releases a `Draining` ancestor is a fresh
-    /// query ([`crate::coverage::has_holding_descendant`]) over the live tree, so a burst start
-    /// contributes nothing to maintain.
+    /// query ([`crate::coverage::is_held`]) over the live tree, so a burst start contributes nothing
+    /// to maintain.
     pub(crate) fn start_standard_burst(
         &mut self, id: ProfileId, trigger: EntryNote, now: Instant, out: &mut StepOutput,
     ) {
@@ -211,8 +209,6 @@ impl Engine {
                 settle,
                 |at| self.timers.schedule(at, id, TimerKind::Settle),
             ))),
-            // Fresh burst — directive starts at `ReturnToIdle`. Flips to `Reap` only on mid-burst
-            // `mark_deferred_reap`.
             BurstFinish::ReturnToIdle,
         ));
     }
@@ -595,10 +591,9 @@ impl Engine {
         // Typed fire move PreFire → PostFire. `into_post_fire` consumes the pre-fire burst by value,
         // so the transform primitive `map_state` extracts the prior and installs the post-fire result
         // in one move — no swap-to-Idle-then-reinstall dance. `finish` rides across the fire boundary
-        // unchanged (a Reap set mid-batching survives the fire, honoured by `finish_burst_to_idle`
-        // at PostFire end). The non-PreFire arm is post-gate-impossible: it `debug_assert`s loudly
-        // and degrades by reinstalling the prior unchanged, never panicking a release daemon — the
-        // same should-never discipline as the timer handlers.
+        // unchanged. The non-PreFire arm is post-gate-impossible: it `debug_assert`s loudly and
+        // degrades by reinstalling the prior unchanged, never panicking a release daemon — the same
+        // should-never discipline as the timer handlers.
         profile.map_state(|prior| match prior {
             ProfileState::Active(ActiveBurst::PreFire(burst), finish) => (
                 ProfileState::Active(
@@ -667,34 +662,26 @@ impl Engine {
         self.emit_owner_probe(profile, out);
     }
 
-    /// Active → Idle. The active burst's timers are not explicitly cancelled — lazy invalidation in
-    /// `pop_expired` drops them when they fire. Idempotent: silent no-op on already-Idle Profiles.
+    /// Active → Idle: the burst ends, and the draining watches are swept, a hold dropping where its
+    /// burst finishes ([`Self::sweep_draining`]). The active burst's timers are not explicitly
+    /// cancelled — lazy invalidation in `pop_expired` drops them when they fire. Idempotent: a
+    /// Profile at rest or without its anchor finishes nothing and sweeps nothing.
     ///
     /// **Cancel-first entry precondition.** No caller may reach here with `profile`'s `ProbeSlot`
-    /// still armed — the burst-end `map_state` consumes the prior burst (its Active arm discards
-    /// the burst payload), and an armed Verifying/Rebasing slot reaching that drop trips
-    /// `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that all callers satisfy
-    /// it lives at the assert.
-    ///
-    /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
-    /// (its Sub was detached mid-burst), `Engine::reap_profile` runs in the same step — `via =
-    /// DeferredFromBurst` distinguishes this path from the immediate reap in `detach_sub`. Otherwise
-    /// the Profile rests at [`ProfileState::Idle`].
-    ///
-    /// **Draining-exit driver.** A hold drops where its burst finishes, and where the reap takes a
-    /// watch that stood between a draining watch and what holds it, so the draining watches are swept
-    /// last ([`Self::sweep_draining`]).
+    /// still armed — the burst it ends is dropped, and an armed Verifying/Rebasing slot reaching
+    /// that drop trips `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that
+    /// all callers satisfy it lives at the assert.
     pub(crate) fn finish_burst_to_idle(&mut self, id: ProfileId, out: &mut StepOutput) {
-        // Cancel-first entry precondition (debug). The `map_state` below consumes the prior burst;
-        // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
-        // Every production caller consumes the slot first by structural category — the categories
-        // are mutually exclusive and each call site satisfies exactly one:
+        // Cancel-first entry precondition (debug). The swap below drops the prior burst; an armed
+        // Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire. Every
+        // production caller consumes the slot first by structural category — the categories are
+        // mutually exclusive and each call site satisfies exactly one:
         //  - Response-path dispatchers (every arm reached through `on_probe_response`) run only after
         //    it disarmed the slot via take_owner_probe; nothing between that disarm and the call
         //    re-arms.
-        //  - The Awaiting-phase caller (on_effect_complete, at a zombie's last completion and,
-        //    through restart_or_finish, at one of a run that left nothing to read) is guarded to
-        //    Active(PostFire(Awaiting)) — Awaiting holds no slot.
+        //  - The Awaiting-phase caller (on_effect_complete, through restart_or_finish, at the last
+        //    completion of a run that left nothing to read) is guarded to Active(PostFire(Awaiting))
+        //    — Awaiting holds no slot.
         //  - The anchor's discard (discard_anchor) disarms first, by cancel_owner_probe. Named at
         //    this boundary, not left solely to the far-end ProbeSlot::drop tripwire — that fires
         //    frames downstream and is structurally bypassed by every test that pre-consumes the slot.
@@ -708,44 +695,22 @@ impl Engine {
              must consume it first (cancel_owner_probe on an anchor's loss; \
              take_owner_probe on a response path); profile = {id:?}",
         );
-        let Some(profile) = self.profiles.get_mut(id) else {
+        let Some(profile) = self
+            .profiles
+            .get_mut(id)
+            .filter(|profile| matches!(profile.state(), ProfileState::Active(..)))
+        else {
             return;
         };
-        // Consume the prior burst via `map_state` and read its `BurstFinish` directive out.
-        //
-        // The Active arm installs `Idle` *inside* the transform, so the focal Profile is `Idle` for
-        // the rest of the helper — the load-bearing exclusion from its own `has_holding_descendant`
-        // query (an Idle Profile holds no one) holds structurally, not by post-swap sequencing.
-        // `finish` is captured here, not re-read after the swap, so the reap decision is locked in
-        // at burst-end entry; the consumed burst (whose `ProbeSlot` the cancel-first precondition
-        // guarantees disarmed) drops as the closure's `_` discards it. The Idle / Pending arm
-        // reinstalls the prior unchanged in the same move — no Idle-swap-then-restore — yielding
-        // `None`: nothing to reap or sweep.
-        let Some(finish) = profile.map_state(|prior| match prior {
-            ProfileState::Active(ActiveBurst::PreFire(_) | ActiveBurst::PostFire(_), finish) => {
-                (ProfileState::Idle, Some(finish))
-            }
-            other => (other, None),
-        }) else {
-            return;
-        };
-
-        // Honour the burst-finish directive captured from the prior state. `Reap` is set by
-        // `detach_sub` (its Sub detached mid-burst); we defer the reap to here so the Profile's burst
-        // doesn't fire Effects against a Sub registry that no longer holds the reference.
-        // `ReturnToIdle` leaves the Profile resting at Idle (the `map_state` Active arm above
-        // installed it).
-        if matches!(finish, BurstFinish::Reap { .. }) {
-            self.reap_profile(id, ReapTrigger::DeferredFromBurst, out);
-        }
-
+        // At rest before the sweep, whose query it leaves: a Profile at rest holds no one. Its burst
+        // drops here, the slot disarmed.
+        profile.transition_state(ProfileState::Idle);
         self.sweep_draining(out);
     }
 
-    /// Rest each draining watch that nothing holds ([`crate::coverage::has_holding_descendant`]):
-    /// its window has closed, so its timer is due, and its reconfirm read is taken where that pops,
-    /// in this tick or the next. The query is the judge, so a call where no hold dropped rests
-    /// nothing.
+    /// Rest each draining watch that nothing holds ([`crate::coverage::is_held`]): its window has
+    /// closed, so its timer is due, and its reconfirm read is taken where that pops, in this tick
+    /// or the next. The query is the judge, so a call where no hold dropped rests nothing.
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
     /// dropped: the removal of a watch between them takes a draining watch off that chain.
@@ -755,7 +720,7 @@ impl Engine {
             .iter()
             .filter_map(|(id, profile)| {
                 (profile.state().is_draining()
-                    && !crate::coverage::has_holding_descendant(
+                    && !crate::coverage::is_held(
                         &self.tree,
                         &self.profiles,
                         profile,
@@ -771,9 +736,8 @@ impl Engine {
 
     /// The burst ends where a walk's answer, a conclusion that started no run, or a run that left
     /// nothing to read ended it — never a teardown, whose world changed under it. What it leaves
-    /// the next ([`Profile::take_burst_residual`]) restarts a burst in place, where it holds anything
-    /// and the burst is no zombie; otherwise the burst finishes ([`Self::finish_burst_to_idle`]),
-    /// and a zombie's reap takes what was parked with its Profile.
+    /// the next ([`Profile::take_burst_residual`]) restarts a burst in place, where it holds
+    /// anything; otherwise the burst finishes ([`Self::finish_burst_to_idle`]).
     ///
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
@@ -795,14 +759,12 @@ impl Engine {
             return;
         };
         let residual = profile.take_burst_residual();
-        if residual.is_empty()
-            || !matches!(profile.state().burst_finish(), Some(BurstFinish::ReturnToIdle))
-        {
+        if residual.is_empty() {
             self.finish_burst_to_idle(id, out);
             return;
         }
-        // A burst that returns to idle is one whose Sub is still on its Profile, which `settle`
-        // asserts: a breach has no settle to rest a restart on, and the burst finishes.
+        // A burst's Profile holds its Sub, which `settle` asserts: a breach has no settle to rest a
+        // restart on, and the burst finishes.
         let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
             self.finish_burst_to_idle(id, out);
             return;

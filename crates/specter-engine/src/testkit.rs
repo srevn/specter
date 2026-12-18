@@ -17,7 +17,7 @@ pub mod harness;
 pub mod invariants;
 
 #[cfg(test)]
-pub(crate) use burst::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
+pub(crate) use burst::{batching_burst, held, path_set, rebasing, removed, run, timer, unit_pre};
 #[cfg(test)]
 pub(crate) use dispatch::{
     answer_probe, asks, conclude_with, deadline_timer, drain_due, first_probe_correlation,

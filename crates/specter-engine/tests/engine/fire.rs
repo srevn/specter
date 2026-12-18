@@ -13,7 +13,7 @@ use specter_core::{
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
 };
-use specter_engine::{Baseline, Input, RunEnd, StepOutput, TreeSnapshot, WatchReaction};
+use specter_engine::{Baseline, Input, ProbeOp, RunEnd, StepOutput, TreeSnapshot, WatchReaction};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -522,9 +522,9 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
 }
 
-/// A watch detached while its command runs leaves its Profile to the run: no watch is found by its
-/// name while the Profile is counted at work, and the run's last completion ends the burst, says
-/// the run's end under the detached watch's name, and reaps the Profile, where a watch's burst would
+/// A watch detached while its command runs is gone at its removal, each kernel watch its tree held
+/// let go, and the run it started is kept, counted at work while it is out: its last completion says
+/// the run's end under the detached watch's name, then the watch gone, where a watch's burst would
 /// read after its run what the command wrote.
 #[test]
 fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
@@ -534,9 +534,8 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 
     harness.detach("test");
     assert!(harness.engine().watch("test").is_none(), "detached");
-    assert_eq!(harness.engine().active_profile_count(), 1, "its Profile awaits the run");
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    assert!(harness.watcher().held().is_empty(), "its tree let go: {:?}", harness.watcher().held());
+    assert_eq!(harness.engine().active_profile_count(), 1, "its run is at work");
 
     let stopped = EffectOutcome::Failed(Termination::Stopped);
     let reaped = harness.step(Input::EffectComplete(EffectCompletion::new(effect, stopped)));
@@ -564,25 +563,19 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     assert_eq!(harness.engine().active_profile_count(), 0, "reaped at the run's end");
 }
 
-/// A burst whose last watch detached while the read after its run is in flight ends at that read's
-/// answer, as any burst does, and its Profile is reaped there, though a change was said while it
-/// read and the answer could not read a directory: no burst restarts, no read follows, and no timer
-/// wakes it.
+/// A watch detached while the read after its run is in flight is gone at its removal, that read
+/// cancelled: nothing of it is at work, and no timer wakes it.
 #[test]
-fn fire_cycle_zombie_rebase_unread_reaps_its_profile() {
+fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let mut harness = rebasing();
     let profile = harness.watch("test").profile();
-    let rebase = harness.request("test").clone();
 
-    harness.detach("test");
-    assert!(harness.engine().watch("test").is_none(), "detached");
-    harness.disk_mut().write("/src/a.rs", 1);
-    harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
+    let removal = harness.detach("test");
 
-    let outcome = undischarged(&harness, &rebase, ["/src/locked"]);
-    let end = harness.step(probe_response(&rebase, outcome));
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
-    assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    assert!(removal.diagnostics.contains(&reaped), "{:?}", removal.diagnostics);
+    let cancel = removal.probe_ops().get(&profile);
+    assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert_eq!(harness.engine().active_profile_count(), 0);
 
     harness.advance(Duration::from_hours(1));

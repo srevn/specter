@@ -123,8 +123,8 @@ impl DispatchLedger {
     /// observed (property tests / fuzzers that attach and reap repeatedly). Correctness-preserving:
     /// a re-attach at the same `SlotMap` slot bumps the generation, so the re-formed generational
     /// id is distinct and starts a fresh high-water regardless of this remove; the engine-wide
-    /// monotone mint preserves the strictly-greater invariant either way. Sole caller:
-    /// `reap_profile`, immediately after the cancel that disarms the owner's slot for the last time.
+    /// monotone mint preserves the strictly-greater invariant either way. For an owner that leaves
+    /// the map, after the cancel that disarms its slot for the last time.
     pub(crate) fn forget(&mut self, owner: ProfileId) {
         self.high_water.remove(&owner);
     }
@@ -224,9 +224,9 @@ impl Engine {
     /// Consume the owner's in-flight probe and emit [`ProbeOp::Cancel`] iff one was in flight. The
     /// disarm *is* the consume, atomic with the Cancel emission within this one `&mut self` window.
     ///
-    /// Sole "consume + emit Cancel" choke point used at every cancel site — the anchor's discard
-    /// and `reap_profile`. Idempotent when no probe is in flight. Inlining at each site loses the
-    /// named contract that "you must Cancel if-and-only-if a probe was outstanding".
+    /// The one "consume + emit Cancel" choke point every cancel site uses. Idempotent when no probe
+    /// is in flight. Inlining at each site loses the named contract that "you must Cancel
+    /// if-and-only-if a probe was outstanding".
     pub(crate) fn cancel_owner_probe(&mut self, owner: ProfileId, out: &mut StepOutput) {
         if self.take_owner_probe(owner).is_some() {
             out.push_probe_op(ProbeOp::Cancel { owner });

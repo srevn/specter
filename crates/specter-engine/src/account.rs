@@ -1,7 +1,7 @@
 //! The engine's read door: a watch, found by its name, and what it says of itself when asked.
 
 use crate::burst::UnwatchedEntries;
-use crate::coverage::holding_descendants;
+use crate::coverage::{holding_descendants, holding_runs};
 use crate::engine::Engine;
 use crate::model::{
     AbsorbWindow, ActiveBurst, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
@@ -29,7 +29,8 @@ impl Engine {
         self.subs.iter().filter_map(|(id, _)| Watch::new(self, id))
     }
 
-    /// How many Profiles are at work: in a burst, or waiting for a name of their path.
+    /// How many Profiles are at work — in a burst, or waiting for a name of their path — and how
+    /// many runs are kept past their watches, whose commands are still out.
     #[must_use]
     pub fn active_profile_count(&self) -> usize {
         self.profiles.active_count()
@@ -256,20 +257,16 @@ impl<'e> Watch<'e> {
         }
     }
 
-    /// The watches that hold its run back ([`holding_descendants`]), one name a holder: its watch's,
-    /// or, where its watch left while its commands still run, the run's, removed. One whose watch
-    /// left while it reads after its run is named by no one: it holds for that read alone.
+    /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a
+    /// watch left while its commands still run, the run's, said removed ([`holding_runs`]).
     fn held_by(self) -> Sample<Holder> {
         let Engine { tree, profiles, subs, .. } = self.engine;
-        let holders = holding_descendants(tree, profiles, self.profile, ScanPath::default());
-        let names = holders.filter_map(|holder| match subs.at(holder) {
-            Some((_, sub)) => Some(Holder::Watch(sub.name.clone())),
-            None => match &profiles.get(holder)?.post_fire_burst()?.phase {
-                PostFirePhase::Awaiting(run) => Some(Holder::Removed(run.sub().name.clone())),
-                PostFirePhase::Rebasing { .. } => None,
-            },
-        });
-        Sample::new(names, std::convert::identity)
+        let watches = holding_descendants(tree, profiles, self.profile, ScanPath::default())
+            .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, &subs.at(holder)?.1.name)));
+        let runs = holding_runs(tree, profiles, self.profile, ScanPath::default())
+            .map(|run| (Holder::Removed as fn(_) -> _, &run.sub.name));
+        // Each holder borrowed beside its kind: a name is cloned where the sample names it.
+        Sample::new(watches.chain(runs), |(holder, name)| holder(name.clone()))
     }
 }
 

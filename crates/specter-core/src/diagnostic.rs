@@ -118,13 +118,12 @@ crate::words!(DetachReason {
     TemplateDetached: "template_detached"
 });
 
-/// When a Profile was reaped, as [`Diagnostic::ProfileReaped`] says it. A flood of
-/// `DeferredFromBurst` reaps is churn on watches mid-burst; `Immediate` is a detach's steady state.
+/// When a removed watch is gone, as [`Diagnostic::ProfileReaped`] says it.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ReapTrigger {
-    /// At its Sub's detach: no burst was in flight.
+    /// At its removal: it was running no command.
     Immediate,
-    /// At the end of the burst its Sub's detach found in flight.
+    /// At the end of the run its removal found out.
     DeferredFromBurst,
 }
 
@@ -371,8 +370,9 @@ pub enum Diagnostic {
         prior: StateLabel,
         witness: DescentWitness,
     },
-    /// A Profile was reaped: it is gone, and every claim it held on a watch let go. `via` says when
-    /// ([`ReapTrigger`]). Informational — not an error.
+    /// A removed watch is gone, every trace of it: each claim it held on a watch was let go at its
+    /// removal, and a run it started, where one was, has ended. `via` says when ([`ReapTrigger`]).
+    /// Informational — not an error.
     ProfileReaped { profile: ProfileId, via: ReapTrigger },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the

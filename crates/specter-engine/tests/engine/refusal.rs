@@ -233,37 +233,6 @@ fn an_anchor_that_refuses_its_watch_is_said_at_its_start_and_never_after() {
     }
 }
 
-/// A Profile reaped inside a step's round lets go of the stand it awaited. Its last watch gone
-/// mid-burst, an overflow's asks find its directory refusing, so it claims the one above, and then
-/// its anchor refusing, whose discard ends its burst and reaps it before that claim is answered.
-#[test]
-fn a_profile_reaped_while_it_awaits_a_stand_lets_it_go() {
-    let mut harness = Harness::new(["/x/", "/y/", "/z/", "/g/p/a/"]);
-    for name in ["x", "y", "z"] {
-        harness.attach(anchor_request(name, &format!("/{name}")));
-        harness.read(name);
-    }
-    // Freed in this order, their slots are taken again by `/g`, `/g/p` and `/g/p/a` so that `p`'s
-    // number is the least and `g`'s the greatest: the anchor's turn comes before `g`'s.
-    for name in ["y", "x", "z"] {
-        harness.detach(name);
-    }
-    harness.attach(request("a", "/g/p/a", DEFAULT_EVENTS));
-    let profile = harness.watch("a").profile();
-    // Its Seed reads: the burst runs on with no watch, to be reaped at its end.
-    harness.detach("a");
-    harness.watcher_mut().refuse("/g/p", PRESSURE);
-    harness.watcher_mut().refuse("/g/p/a", PRESSURE);
-    let asked = harness.watcher().asks().len();
-
-    let overflow = harness.step(Input::SensorOverflow);
-
-    assert_eq!(harness.watcher().asks()[asked..], ["/g/p", "/g/p/a"], "`g` awaited, never asked");
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
-    assert!(overflow.diagnostics.contains(&reaped), "{:?}", overflow.diagnostics);
-    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
-}
-
 /// A refusal unbinds its slot and keeps a view's claim on it: the anchor's purge asks no narrowed
 /// union of the refused watch, the outer watch's entry stays claimed, so no let-go reaches the
 /// kernel, and the next claim to arrive asks.

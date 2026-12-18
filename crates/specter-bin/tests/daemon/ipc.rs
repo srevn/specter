@@ -1049,9 +1049,9 @@ fn disable_suppresses_fires_enable_restores_them() {
 // ---------- IPC disable emission order: SubDetached then ProfileReaped ----------
 
 /// IPC `disable` of a single-Sub Profile drives two diagnostics in causal order:
-/// `SubDetached(Removed)` first, then `ProfileReaped`. The engine emits them at adjacent sites
-/// (`detach_sub` → `reap_profile`) and the broker's dispatch loop preserves insertion order; the
-/// contract holds end-to-end at the streamed subscriber.
+/// `SubDetached(Removed)` first, then `ProfileReaped`. The engine emits them in that order, in one
+/// edge (`detach_sub`), and the broker's dispatch loop preserves insertion order; the contract holds
+/// end-to-end at the streamed subscriber.
 ///
 /// Distinct from the unit-level emission-order assertions in `engine`: this pin closes the wire
 /// boundary, so a future refactor that reordered the engine emissions, or one that re-sorted

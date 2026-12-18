@@ -371,8 +371,8 @@ impl SubRegistry {
         self.subs.get(id)
     }
 
-    /// The Sub on `profile`, under its number; `None` for a number no Sub names: a stale one, or a
-    /// Profile whose Sub left while its burst ran.
+    /// The Sub on `profile`, under its number; `None` for a number no Sub names, the Profile gone
+    /// with its Sub.
     #[must_use]
     pub(crate) fn at(&self, profile: ProfileId) -> Option<(SubId, &Sub)> {
         self.by_profile.get(&profile).map(|&id| {

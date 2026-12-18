@@ -534,7 +534,7 @@ fn a_change_under_two_watches_of_one_mask_settling_apart() {
 }
 
 /// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch
-/// detached at 1200, while its burst is under way.
+/// detached at 1200, while its burst is under way: it is gone then.
 #[test]
 fn an_inner_watch_detached_mid_burst_under_an_outer() {
     Scenario::new()
@@ -550,7 +550,7 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
             "
             2 in idle
             2 w idle
-            2004 in gone
+            1200 in gone
             2004 w #1 held {a=1 in/{b=1 x=1}} diff c:[in/x]
             2304 w idle
             end w: idle; view = disk; reference = disk
@@ -560,8 +560,7 @@ fn an_inner_watch_detached_mid_burst_under_an_outer() {
 
 /// An outer watch at `w` and an inner one at `w/in`: `in/x` made at 1000, and the inner watch's
 /// command lasting two seconds; the outer watch, draining for it, detached half a second into it.
-/// It drains to the inner run's end, and its own timer then sends one read for no one, whose answer
-/// reaps it.
+/// It is gone at its removal, and no read is taken for it.
 #[test]
 fn an_outer_watch_detached_while_it_drains_for_an_inner() {
     Scenario::new()
@@ -579,8 +578,8 @@ fn an_outer_watch_detached_while_it_drains_for_an_inner() {
             2 in idle
             2 w idle
             2004 in #1 held {b=1 x=1} diff c:[x]
+            2504 w gone
             4004 in idle
-            4007 w gone
             end in: idle; view = disk; reference = disk
             ",
         );

@@ -5,28 +5,13 @@
 use super::{chains, path, request};
 use specter_core::{
     ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, ProbeFailure,
-    ProbeOutcome, ProbeRequest, ReapTrigger, StateLabel, SubAttachRequest, SubtreeScan, WatchState,
+    ProbeOutcome, ReapTrigger, StateLabel, SubAttachRequest, SubtreeScan, WatchState,
 };
 use specter_engine::Input;
-use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, SETTLE, probe_response};
+use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
-
-/// `build` on `/src`, which holds `subdir` and `a`, hearing content alone: a write at `a` heard,
-/// its burst's closing read sent, and the watch detached with that read in flight. Hands back the
-/// harness and the read, kept before the detach: no name finds it after.
-fn detached_mid_read() -> (Harness, ProbeRequest) {
-    let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
-    harness.read("build");
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.advance_to_read("build");
-    let read = harness.request("build").clone();
-    harness.detach("build");
-    (harness, read)
-}
 
 /// A mask that hears a file's content watches each file its first read lists, under the mask, beside
 /// the anchor and its parent.
@@ -276,88 +261,6 @@ fn seed_failed_releases_anchor_watch() {
     assert_eq!(harness.watcher().held(), ["/p"]);
 }
 
-/// A burst whose last watch detached while its read is in flight ends at that read, as any burst
-/// does: a read that finds the anchor gone ends it, and its Profile is reaped, letting go of every
-/// watch it held — its anchor's, its parent's and each its view held.
-#[test]
-fn standard_vanished_after_detach_reaps_and_lets_every_watch_go() {
-    let (mut harness, read) = detached_mid_read();
-    harness.disk_mut().remove("/src");
-
-    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
-
-    let reaped =
-        Diagnostic::ProfileReaped { profile: read.owner(), via: ReapTrigger::DeferredFromBurst };
-    assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
-    assert_eq!(harness.engine().active_profile_count(), 0);
-    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
-}
-
-/// A burst whose last watch detached while its read is in flight ends at a read that could not read
-/// its anchor, and its Profile is reaped, letting go of every watch it held.
-#[test]
-fn standard_failed_after_detach_reaps_and_lets_every_watch_go() {
-    let (mut harness, read) = detached_mid_read();
-
-    let outcome = ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 });
-    let end = harness.step(probe_response(&read, outcome));
-
-    let reaped =
-        Diagnostic::ProfileReaped { profile: read.owner(), via: ReapTrigger::DeferredFromBurst };
-    assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
-    assert_eq!(harness.engine().active_profile_count(), 0);
-    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
-}
-
-/// A burst whose last watch detached while it rests runs on past its window's close, by the settle
-/// the watch left it, and ends at its anchor's removal: its Profile is reaped, letting go of every
-/// watch it held.
-#[test]
-fn anchor_removed_after_detach_reaps_and_lets_every_watch_go() {
-    let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    harness.attach(request("build", "/src", ClassSet::CONTENT));
-    harness.read("build");
-    let profile = harness.watch("build").profile();
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.detach("build");
-    harness.advance(SETTLE);
-    harness.disk_mut().remove("/src");
-
-    let removed = harness.inject("/src", FsEvent::Gone(Departure::Removed));
-
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
-    assert!(removed.diagnostics.contains(&reaped), "{:?}", removed.diagnostics);
-    assert_eq!(harness.engine().active_profile_count(), 0);
-    assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
-}
-
-/// Two watches on one anchor, both reading when the anchor's removal is heard: the first, detached
-/// while it rested, is reaped at it, and the second waits for its anchor under `/`. The anchor's
-/// watch is let go with each the views held, and `/` stays watched for the second.
-#[test]
-fn anchor_removed_reaps_the_detached_profile_and_the_other_descends() {
-    let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
-    for name in ["P", "Q"] {
-        harness.attach(request(name, "/src", ClassSet::CONTENT));
-        harness.read(name);
-    }
-    let p = harness.watch("P").profile();
-    harness.disk_mut().write("/src/a", 1);
-    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
-    harness.detach("P");
-    harness.advance_to_read("Q");
-    harness.disk_mut().remove("/src");
-
-    let removed = harness.inject("/src", FsEvent::Gone(Departure::Removed));
-
-    let reaped = Diagnostic::ProfileReaped { profile: p, via: ReapTrigger::DeferredFromBurst };
-    assert!(removed.diagnostics.contains(&reaped), "{:?}", removed.diagnostics);
-    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
-    assert_eq!(harness.watch("Q").state(harness.now()), waiting);
-    assert_eq!(harness.watcher().held(), ["/"]);
-}
-
 /// A watch at rest that detaches is reaped at once, letting go of every watch it held: its anchor's,
 /// its parent's, and each its view held, a directory's and a file's alike.
 #[test]
@@ -399,9 +302,8 @@ fn rebase_vanished_lets_its_views_watches_go() {
 }
 
 /// Two watches on one anchor, whose claims share each watch of the tree. The first, detached while
-/// both read, is reaped where its read finds the anchor gone, and leaves each watch held for the
-/// second, asked for nothing again; the second's own read, which finds the anchor gone too, lets
-/// each of the tree's go.
+/// both read, is reaped at its removal, and leaves each watch held for the second, asked for nothing
+/// again; the second's own read, which finds the anchor gone, lets each of the tree's go.
 #[test]
 fn one_profiles_reap_leaves_the_other_its_watches() {
     let mut harness = Harness::new(["/src/subdir/", "/src/a"]);
@@ -412,19 +314,17 @@ fn one_profiles_reap_leaves_the_other_its_watches() {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("P");
-    let read = harness.request("P").clone();
-    harness.detach("P");
-    harness.disk_mut().remove("/src");
+    let profile = harness.watch("P").profile();
     let asked = harness.watcher().asks().len();
 
-    let end = harness.step(probe_response(&read, harness.disk().probe(&read)));
+    let removal = harness.detach("P");
 
-    let reaped =
-        Diagnostic::ProfileReaped { profile: read.owner(), via: ReapTrigger::DeferredFromBurst };
-    assert!(end.diagnostics.contains(&reaped), "{:?}", end.diagnostics);
+    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    assert!(removal.diagnostics.contains(&reaped), "{:?}", removal.diagnostics);
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a", "/src/subdir"], "Q's, each");
     assert_eq!(harness.watcher().asks().len(), asked, "and asked for nothing again");
 
+    harness.disk_mut().remove("/src");
     harness.read("Q");
     let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("Q").state(harness.now()), waiting);

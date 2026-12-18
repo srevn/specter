@@ -6,7 +6,7 @@ use crate::coverage::CoverageClass;
 use crate::engine::is_timer_referenced;
 use crate::graft::{Commit, PriorView, claim_departed, graft, release_view};
 use crate::model::{
-    ActiveBurst, AwaitVerdict, BurstFinish, ContribKey, Deadline, DescentFinding, EntryNote,
+    ActiveBurst, AwaitVerdict, ContribKey, Deadline, DescentFinding, EntryNote, OrphanVerdict,
     PathScope, PathSet, PostFirePhase, PreFirePhase, Profile, ProfileState, QuiescenceVerdict,
     Reach, TimerKind, TreeSnapshot, WindowReopening, quiescence_verdict, reopens,
 };
@@ -17,8 +17,8 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, Denial, DescentWitness, Diagnostic, EffectCompletion,
     EffectKey, EffectOutcome, FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse,
-    ProfileId, ProofAuthority, ResourceId, ResourceKind, SubId, SubRef, TimerId, WindowTrigger,
-    diff_leaf,
+    ProfileId, ProofAuthority, ReapTrigger, ResourceId, ResourceKind, SubId, SubRef, TimerId,
+    WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -474,80 +474,99 @@ impl Engine {
 
     /// Dispatch a [`crate::Input::EffectComplete`].
     ///
-    /// The Profile is resolved from the completion's key ([`EffectKey::profile`] is O(1)), never
-    /// from the Sub registry, which keeps how a run ended and names a completion no run awaits.
+    /// The completion's key names its run's Profile ([`EffectKey::profile`] is O(1)): a watch the
+    /// map holds counts it in the run its burst awaits, and a number the map lacks is a run kept
+    /// past its watch, where one is ([`crate::model::ProfileMap::note_orphan_completion`]).
     ///
-    /// A failed completion goes down with how it ended, and what it was handed, which joins what
-    /// the run failed (`PostFireBurst::failed`) where its run counts it, the baseline moving over
-    /// none of it: the whole subtree where a subtree Effect failed, and a failed per-file Effect's
-    /// file, the path of the slot its key names.
-    ///
-    /// The awaited run owns its count and its zero-edge
+    /// A watch's run is told how the command ended and what it was handed, which joins what the run
+    /// failed (`PostFireBurst::failed`) where its run counts it, the baseline moving over none of
+    /// it: the whole subtree where a subtree Effect failed, and a failed per-file Effect's file,
+    /// the path of the slot its key names. The awaited run owns its count and its zero-edge
     /// ([`crate::model::Profile::note_effect_completion`]); this routes the verdict, matched by
     /// value:
-    /// - `Ended` ⇒ the run ended ([`Engine::end_run`]), then a zombie's ([`BurstFinish::Reap`]) burst
-    ///   finishes; any other moves the baseline over the run's input, but for what failed
-    ///   ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that input consumed.
-    ///   Then the run's one read is sent at once ([`Engine::rebase_walk`],
+    /// - `Ended` ⇒ the run ended ([`Engine::end_run`]), and the baseline moves over the run's input,
+    ///   but for what failed ([`Engine::rebase_baseline`]), so a rebase that cannot read leaves that
+    ///   input consumed. Then the run's one read is sent at once ([`Engine::rebase_walk`],
     ///   [`Engine::transition_to_rebasing`]) — probe-first, no driving FS event to debounce — or,
     ///   where the run left nothing to read, the burst ends at `now` ([`Engine::restart_or_finish`]),
     ///   restarting on what its residual names.
     /// - `Decremented` ⇒ stay Awaiting.
-    /// - `Unawaited`, or no Profile ⇒ a completion no run awaits ([`Engine::narrate_unawaited`]).
+    /// - `Unawaited` ⇒ a completion no run awaits ([`Engine::narrate_unawaited`]).
+    ///
+    /// A run kept past its watch has no baseline, and is told how the command ended alone. Its last
+    /// completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and the watch
+    /// gone ([`Diagnostic::ProfileReaped`]), and rests what it held ([`Engine::sweep_draining`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
         let EffectCompletion { key, correlation, outcome } = completion;
-        // The key resolves the Profile, never the Sub registry: a Sub detached mid-Awaiting (the
-        // reap-pending case) is gone from the registry by the time its Effects' completions arrive,
-        // but the Profile is still alive and waiting for its run to drain — the run would never end
-        // were the completion dropped here.
         let id = key.profile();
-        let failure = match (outcome, key) {
-            (EffectOutcome::Ok, _) => None,
-            (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => {
-                Some((ended, PathScope::Whole))
-            }
-            // A slot another watch's release reaped while the run was in flight resolves no path:
-            // the whole subtree, so the baseline moves less, never more.
-            (EffectOutcome::Failed(ended), EffectKey::PerFile { resource, .. }) => Some((
-                ended,
-                self.tree.path_of(resource).map_or(PathScope::Whole, |file| {
-                    PathScope::Paths(std::iter::once(file).collect())
-                }),
-            )),
-        };
-        let Some(profile) = self.profiles.get_mut(id) else {
-            self.narrate_unawaited(key, correlation, outcome, out);
-            return;
-        };
-        match profile.note_effect_completion(correlation, failure) {
-            AwaitVerdict::Decremented => {}
-            // Its Sub left while the run was out, so no Sub is left to rebase for;
-            // finish_burst_to_idle runs the deferred reap, then the sweep (a direct reap_profile
-            // would skip the sweep).
-            AwaitVerdict::Ended(end)
-                if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
-            {
-                self.end_run(id, end, now, out);
-                self.finish_burst_to_idle(id, out);
-            }
-            // `Awaiting` commits nothing, so the view is still the tree the fire was decided on,
-            // and the baseline moves to it here, once: a run that left nothing to read ends on this
-            // move, the residual's paths holding their fire-time state there.
-            AwaitVerdict::Ended(end) => {
-                self.end_run(id, end, now, out);
-                self.rebase_baseline(id);
-                match self.rebase_walk(id) {
-                    Some((target, obligation)) => {
-                        self.transition_to_rebasing(id, target, obligation, now, out);
+        match self.profiles.get_mut(id) {
+            Some(profile) => {
+                let failure = match (outcome, key) {
+                    (EffectOutcome::Ok, _) => None,
+                    (EffectOutcome::Failed(ended), EffectKey::Subtree { .. }) => {
+                        Some((ended, PathScope::Whole))
                     }
-                    None => self.restart_or_finish(id, now, out),
+                    // A slot another watch's release reaped while the run was in flight resolves no
+                    // path: the whole subtree, so the baseline moves less, never more.
+                    (EffectOutcome::Failed(ended), EffectKey::PerFile { resource, .. }) => Some((
+                        ended,
+                        self.tree.path_of(resource).map_or(PathScope::Whole, |file| {
+                            PathScope::Paths(std::iter::once(file).collect())
+                        }),
+                    )),
+                };
+                match profile.note_effect_completion(correlation, failure) {
+                    AwaitVerdict::Decremented => {}
+                    // `Awaiting` commits nothing, so the view is still the tree the fire was decided
+                    // on, and the baseline moves to it here, once: a run that left nothing to read
+                    // ends on this move, the residual's paths holding their fire-time state there.
+                    AwaitVerdict::Ended(end) => {
+                        self.end_run(id, end, now, out);
+                        self.rebase_baseline(id);
+                        match self.rebase_walk(id) {
+                            Some((target, obligation)) => {
+                                self.transition_to_rebasing(id, target, obligation, now, out);
+                            }
+                            None => self.restart_or_finish(id, now, out),
+                        }
+                    }
+                    // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor
+                    // ended mid-run, the Profile perhaps having fired again since.
+                    AwaitVerdict::Unawaited => {
+                        self.narrate_unawaited(key, correlation, outcome, out);
+                    }
                 }
             }
-            // An Effect no run awaits: an earlier run's, whose burst a refusal of its anchor ended
-            // mid-run, the Profile perhaps having fired again since.
-            AwaitVerdict::Unawaited => self.narrate_unawaited(key, correlation, outcome, out),
+            None => {
+                let failure = match outcome {
+                    EffectOutcome::Ok => None,
+                    EffectOutcome::Failed(ended) => Some(ended),
+                };
+                match self.profiles.note_orphan_completion(&mut self.tree, id, correlation, failure)
+                {
+                    OrphanVerdict::Decremented => {}
+                    OrphanVerdict::Ended(sub, end) => {
+                        if let Some(failures) = end.failures {
+                            out.diagnostics.push(Diagnostic::RunFailed {
+                                sub,
+                                profile: id,
+                                commands: end.commands,
+                                failures,
+                            });
+                        }
+                        out.diagnostics.push(Diagnostic::ProfileReaped {
+                            profile: id,
+                            via: ReapTrigger::DeferredFromBurst,
+                        });
+                        self.sweep_draining(out);
+                    }
+                    OrphanVerdict::Unawaited => {
+                        self.narrate_unawaited(key, correlation, outcome, out);
+                    }
+                }
+            }
         }
     }
 
@@ -699,13 +718,11 @@ impl Engine {
     /// ([`Profile::discard_anchor`]). The baseline stands, for the anchor's return to be measured
     /// against, and so does its claim above its anchor: the watch stands where it stood.
     ///
-    /// Returns whether a Profile is left to find its anchor again: not where it held none to discard
-    /// — a second loss said of one anchor in a step changes nothing — nor where the burst's end
-    /// honoured a deferred reap ([`BurstFinish::Reap`]), which took the Profile.
+    /// Returns whether it held an anchor to discard: a second loss said of one anchor in a step
+    /// changes nothing.
     ///
-    /// The claims go before the burst ends, so a reap that end runs finds nothing of the anchor to
-    /// let go. A walk's answer reaches this with its slot disarmed already, so the cancel sends
-    /// nothing there; an event's and a refusal's cancels a walk in flight.
+    /// A walk's answer reaches this with its slot disarmed already, so the cancel sends nothing
+    /// there; an event's and a refusal's cancels a walk in flight.
     #[must_use]
     fn discard_anchor(
         &mut self, id: ProfileId, witness: DescentWitness, out: &mut StepOutput,
@@ -722,10 +739,9 @@ impl Engine {
         release_view(id, &mut self.tree, &mut self.profiles, out);
         release_watch(&mut self.tree, anchor, ContribKey::Anchor(id), out);
         self.finish_burst_to_idle(id, out);
-        let Some(profile) = self.profiles.get_mut(id) else {
-            return false;
-        };
-        profile.discard_anchor(witness);
+        if let Some(profile) = self.profiles.get_mut(id) {
+            profile.discard_anchor(witness);
+        }
         true
     }
 
@@ -1145,18 +1161,18 @@ mod tests {
 
     use crate::Engine;
     use crate::input::Input;
-    use crate::model::{Baseline, BurstFinish, ProfileState, Resource, TreeSnapshot};
+    use crate::model::{Baseline, ProfileState, Resource, TreeSnapshot};
     use crate::output::StepOutput;
     use crate::probe::ProbeOp;
     use crate::testkit::{
         DEFAULT_EVENTS, Harness, SETTLE, anchor_request, answer_probe, asks,
-        first_probe_correlation, probe_requests, probes, seed_to_idle,
+        first_probe_correlation, probe_requests, seed_to_idle,
     };
     use specter_core::testkit::{dir_snapshot, proven};
     use specter_core::{
         ClassSet, CorrelationId, Departure, Diagnostic, Effect, EffectCompletion, EffectKey,
         EffectOutcome, EntryKind, FsEvent, ProbeFailure, ProbeOutcome, ProbeResponse,
-        ProofAuthority, ResourceId, ResourceKind, StateLabel, SubAttachRequest, SubParameters,
+        ProofAuthority, ResourceId, ResourceKind, StateLabel, SubAttachRequest,
     };
     use std::time::{Duration, Instant};
 
@@ -1351,78 +1367,6 @@ mod tests {
         );
         let stale = out.diagnostics.iter().any(|d| matches!(d, Diagnostic::StaleTimer { .. }));
         assert!(stale);
-    }
-
-    // ---- an overflow meets a zombie's burst ----
-
-    /// A zombie's burst — its Sub detached while its walk is in flight — is reseeded in place as
-    /// any burst an overflow meets: its walk replaced by one read and no wire `Cancel`, and its reap
-    /// left to the burst's end.
-    #[test]
-    fn sensor_overflow_reseeds_a_zombies_burst_in_place() {
-        let mut harness = seeding();
-        let profile = harness.watch("test-sub").profile();
-        harness.detach("test-sub");
-        let mut engine = harness.into_engine();
-        let walk = engine
-            .probe_correlation(profile)
-            .expect("fixture: a Seed's walk is in flight from its birth");
-        assert!(
-            matches!(
-                engine.profiles.get(profile).unwrap().state().burst_finish(),
-                Some(BurstFinish::Reap { .. })
-            ),
-            "fixture: burst marked Reap by detaching its Sub",
-        );
-
-        let out = engine.dispatch(Input::SensorOverflow, Instant::now());
-
-        assert!(probes(&out, profile), "one read and no Cancel; got {:?}", out.probe_ops());
-        assert!(
-            engine.probe_correlation(profile).is_some_and(|read| read != walk),
-            "the walk is replaced"
-        );
-        assert!(
-            matches!(
-                engine.profiles.get(profile).map(|p| p.state().burst_finish()),
-                Some(Some(BurstFinish::Reap { .. }))
-            ),
-            "the zombie is kept, to be reaped at its burst's end",
-        );
-        let _ = engine.cancel_all_probes();
-    }
-
-    // ---- a burst outlives its watch ----
-
-    /// A watch detached while its first read is out leaves its burst the settle it set: the burst
-    /// opens its windows for it, no Sub being left on the Profile to read one from.
-    #[test]
-    fn zombie_burst_opens_its_windows_for_its_subs_settle() {
-        let mut harness = Harness::new(["/anchor/"]);
-        let request = anchor_request("w", "/anchor");
-        let parameters = SubParameters { settle: Duration::from_millis(50), ..request.parameters };
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, parameters, ..request });
-        let profile = harness.watch("w").profile();
-        let resource = harness.engine().profiles.get(profile).expect("attached").resource();
-        harness.detach("w");
-        let mut engine = harness.into_engine();
-        assert_eq!(
-            engine.profiles.get(profile).unwrap().state().burst_finish(),
-            Some(BurstFinish::Reap { settle: Duration::from_millis(50) }),
-        );
-
-        // The listing's change meets the Seed's walk, whose answer rests the burst for the look it
-        // owes, and the look's for the window's close.
-        let now = Instant::now();
-        let _ = engine.dispatch(
-            Input::FsEvent { resource, event: FsEvent::Changed(ClassSet::STRUCTURE) },
-            now,
-        );
-        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-        crate::testkit::drain_due(&mut engine, now);
-        let _ = answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), now);
-        assert_eq!(engine.next_deadline(), Some(now + Duration::from_millis(50)));
-        let _ = engine.cancel_all_probes();
     }
 
     // ---- a run's Effect carries the slot its sort reads ----

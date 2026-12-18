@@ -246,7 +246,7 @@ impl Tracked {
 #[derive(PartialEq, Eq)]
 enum Hold {
     Held,
-    /// Detached, its Profile not reaped yet: a burst of its runs on.
+    /// Detached, its Profile not reaped yet: a run it started is still out.
     Leaving(ProfileId),
     Gone,
 }
@@ -750,8 +750,8 @@ impl World {
             .filter_map(|tracked| match tracked.hold {
                 Hold::Held => Some(self.end(tracked)),
                 Hold::Leaving(_) => panic!(
-                    "{} ends leaving its Profile: a burst of its runs on, which the answer has no \
-                     word for",
+                    "{} ends leaving its Profile: a run it started is still out, which the answer \
+                     has no word for",
                     tracked.name,
                 ),
                 Hold::Gone => None,

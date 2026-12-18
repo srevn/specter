@@ -255,8 +255,8 @@ impl Tree {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
-    /// Record `profile`, founded at `id`, after every Profile anchored there. Panics where `id` is
-    /// no live slot.
+    /// Record `profile`, founded at `id`, after every number listed there. Panics where `id` is no
+    /// live slot.
     pub(super) fn attach_profile(&mut self, id: ResourceId, profile: ProfileId) {
         self.resources
             .get_mut(id)
@@ -272,7 +272,8 @@ impl Tree {
         }
     }
 
-    /// The Profiles anchored at `id`, in attach order.
+    /// The numbers listed at `id`, in attach order: each Profile anchored there, and each run kept
+    /// past its watch there until it ends.
     pub(super) fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
         self.resources.get(id).into_iter().flat_map(|resource| resource.profiles.iter().copied())
     }

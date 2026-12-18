@@ -5,15 +5,13 @@ use crate::counter::MonotonicCounter;
 use crate::graft::release_view;
 use crate::input::Input;
 use crate::model::{
-    BurstFinish, ContribKey, DetachLifecycle, MintSpec, Profile, ProfileIdentity, ProfileMap, Sub,
-    SubRegistry, TimerKind, Tree,
+    ContribKey, MintSpec, Profile, ProfileIdentity, ProfileMap, Sub, SubRegistry, TimerKind, Tree,
 };
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use crate::timer::{TimerEntry, TimerHeap};
 use crate::watch::release_watch;
 use compact_str::format_compact;
-use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
     ProfileId, ReapTrigger, ResourceId, ResourceKind, ScanPath, SubAttachRequest, SubAttachTarget,
@@ -232,30 +230,25 @@ impl Engine {
         })
     }
 
-    /// The settle `id`'s windows open for: its Sub's, or, its Sub gone mid-burst, the one it left
-    /// ([`BurstFinish::Reap`]). Read where a timer or a window is armed, so a rebind moves the next
-    /// one and leaves an armed one as it is. `None` for a stale id; a live Profile with neither is
-    /// a breach of the attach and detach edges, loud in debug.
+    /// The settle `id`'s windows open for: its Sub's. Read where a timer or a window is armed, so a
+    /// rebind moves the next one and leaves an armed one as it is. `None` for a stale id; a live
+    /// Profile without its Sub is a breach of the attach and detach edges, loud in debug.
     #[must_use]
     pub(crate) fn settle(&self, id: ProfileId) -> Option<Duration> {
-        let profile = self.profiles.get(id)?;
-        if let Some(BurstFinish::Reap { settle }) = profile.state().burst_finish() {
-            return Some(settle);
-        }
+        self.profiles.get(id)?;
         let settle = self.subs.at(id).map(|(_, sub)| sub.settle());
-        debug_assert!(
-            settle.is_some(),
-            "a live Profile holds its Sub, or its burst outlives it (profile = {id:?})",
-        );
+        debug_assert!(settle.is_some(), "a live Profile holds its Sub (profile = {id:?})");
         settle
     }
 
-    /// Detach `sub`, a Sub the registry holds: its Profile is reaped with it, at once or at its
-    /// burst's end ([`DetachLifecycle`]); `reason` rides its [`Diagnostic::SubDetached`]. A number
-    /// the registry does not hold is a breach, loud in a debug build, and detaches nothing.
+    /// Detach `sub`, a Sub the registry holds: it is gone here, whatever its Profile is doing. The
+    /// read its Profile has in flight is cancelled, each claim it holds is let go by its key — its
+    /// view's, its anchor's, and the one above its anchor, on its prefix — and nothing of it is kept
+    /// but a run it started ([`ProfileMap::detach`]). `reason` rides its [`Diagnostic::SubDetached`];
+    /// a number the registry does not hold is a breach, loud in a debug build, and detaches nothing.
     ///
-    /// Takes no `now`: nothing here schedules a timer or moves a burst, and a burst on a detached
-    /// Profile runs on under its own schedule.
+    /// Its caller rests what the removal no longer holds once its removals are done
+    /// ([`Self::sweep_draining`]): a watch that drained for this one, or through it.
     ///
     /// **A template's minted set follows it**, whatever `reason` removed the template:
     /// [`SubRegistry::remove`] hands back what it minted and [`Self::reap_orphans`] detaches each.
@@ -266,83 +259,34 @@ impl Engine {
             return;
         };
         let profile = removed.sub.profile();
-        // Narrated before the cascade and the reap below: `sort_for_emission` leaves diagnostics in
-        // insertion order, so emitting in causal order is what makes a reaped Profile read as the
-        // consequence of its Sub's detach.
-        out.diagnostics.push(Diagnostic::SubDetached {
-            sub: SubRef {
-                id: sub,
-                name: removed.sub.name.clone(),
-                minted_by: removed.sub.minted_by(),
-            },
-            profile,
-            reason,
-        });
-
-        // A template's orphans detach before its own Profile bookkeeping: each minted Sub's detach
-        // fully resolves (its Profile reaps) while causally downstream of the template's
-        // `SubDetached` above.
+        // By value: its line takes a copy, and the run kept past it, where one is, the reference.
+        let detached =
+            SubRef { id: sub, minted_by: removed.sub.minted_by(), name: removed.sub.name };
+        // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
+        // lines and the watch's own `ProfileReaped` read as what its detach caused.
+        out.diagnostics.push(Diagnostic::SubDetached { sub: detached.clone(), profile, reason });
         self.reap_orphans(removed.orphans, out);
 
-        match self.profiles.get(profile).map(|p| p.state().detach_lifecycle()) {
-            Some(DetachLifecycle::ReapNow) => {
-                self.reap_profile(profile, ReapTrigger::Immediate, out);
-            }
-            Some(DetachLifecycle::DeferToBurstEnd) => {
-                // The burst runs on with no Sub to read a settle from: it keeps this Sub's.
-                let settle = removed.sub.settle();
-                let marked =
-                    self.profiles.get_mut(profile).is_some_and(|p| p.mark_deferred_reap(settle));
-                debug_assert!(
-                    marked,
-                    "detach_sub: DetachLifecycle::DeferToBurstEnd requires \
-                     ProfileState::Active(_, _) (profile = {profile:?})",
-                );
-            }
-            // A live Sub's Profile is live by the attach invariant.
-            None => {}
-        }
-    }
-
-    /// Reap a Profile: the read it has in flight is cancelled, every claim it holds is let go by
-    /// its key, and it leaves the map, its anchor's slot reaped where nothing else holds it
-    /// ([`Tree::try_reap`], which climbs its path). The claims are its view's, its anchor's, and
-    /// the one above its anchor on every directory of its path: that reaches a claim that awaits an
-    /// answer, which only a reap inside the round can meet — at a burst's end an answer brought
-    /// about, on a Profile whose Sub had left. No state is written on the way out.
-    ///
-    /// `via` says when, for [`Diagnostic::ProfileReaped`], said last: the caller knows it, at a
-    /// detach that found no burst ([`Self::detach_sub`]) or at the end of the burst one found in
-    /// flight ([`Self::finish_burst_to_idle`]).
-    ///
-    /// The claims go while the map holds the Profile, whose view names those under it, and the
-    /// Profile before its anchor's slot is reaped: a slot a Profile is anchored at stands.
-    pub(crate) fn reap_profile(&mut self, id: ProfileId, via: ReapTrigger, out: &mut StepOutput) {
-        let Some(anchor) = self.profiles.get(id).map(Profile::resource) else {
+        let Some((anchor, prefix)) = self.profiles.get(profile).map(|p| (p.resource(), p.prefix()))
+        else {
+            debug_assert!(false, "a held Sub's Profile is live (profile = {profile:?})");
             return;
         };
-        // A burst never reaches its end with a read in flight, so only a caller that reaps mid-read
-        // would send a cancel here; none does.
-        self.cancel_owner_probe(id, out);
-
-        // Reap is the only "done with this owner forever" edge; drop its `DispatchLedger` high-water
-        // so the debug-only `BTreeMap` doesn't grow with the cumulative count of ever-attached
-        // Profiles. Correctness-preserving (the next attach at the same SlotMap slot bumps the
-        // generation, producing a distinct `ProfileId`); release-only the call compiles out.
+        // A read in flight panics where its state is dropped.
+        self.cancel_owner_probe(profile, out);
         #[cfg(debug_assertions)]
-        self.dispatch_ledger.forget(id);
-
-        release_view(id, &mut self.tree, &mut self.profiles, out);
-        release_watch(&mut self.tree, anchor, ContribKey::Anchor(id), out);
-        let dirs: SmallVec<[ResourceId; 8]> = self.tree.ancestors(anchor).collect();
-        for dir in dirs {
-            release_watch(&mut self.tree, dir, ContribKey::Prefix(id), out);
+        self.dispatch_ledger.forget(profile);
+        // While the map holds the Profile, whose view names the claims under it. No detach runs
+        // inside a step's round, so the claim above its anchor is on its prefix, or there is none.
+        release_view(profile, &mut self.tree, &mut self.profiles, out);
+        release_watch(&mut self.tree, anchor, ContribKey::Anchor(profile), out);
+        if let Some(prefix) = prefix {
+            release_watch(&mut self.tree, prefix, ContribKey::Prefix(profile), out);
         }
-
-        let _detached = self.profiles.detach(&mut self.tree, id);
-        self.tree.try_reap(anchor);
-
-        out.diagnostics.push(Diagnostic::ProfileReaped { profile: id, via });
+        if self.profiles.detach(&mut self.tree, profile, detached) {
+            out.diagnostics
+                .push(Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate });
+        }
     }
 
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's

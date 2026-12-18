@@ -84,10 +84,10 @@ pub(crate) struct Resource {
     /// ⇒ iteration is lexicographic by segment — deterministic and local to this directory, with no
     /// dependency on global Tree attach history.
     pub(super) children: BTreeMap<CompactString, ResourceId>,
-    /// The Profiles anchored at this slot, in attach order: each watch founds its own. Written by
-    /// the Tree's edges alone ([`crate::model::Tree::attach_profile`],
-    /// [`crate::model::Tree::detach_profile`]). Inline cap 1 covers the typical case: most Resources
-    /// have at most one watch anchored at them.
+    /// The Profiles anchored at this slot, in attach order, each watch founding its own, and the
+    /// number of each run kept past its watch here until it ends. Written by the Tree's edges alone
+    /// ([`crate::model::Tree::attach_profile`], [`crate::model::Tree::detach_profile`]). Inline cap
+    /// 1 covers the typical case: most Resources have at most one watch anchored at them.
     pub(super) profiles: SmallVec<[ProfileId; 1]>,
     /// Probed kind of this slot. `ResourceKind::Unknown` is the pre-classification placeholder —
     /// fresh slots created by `Tree::ensure_root` / `Tree::ensure_child` start here. The engine
@@ -121,9 +121,10 @@ impl Resource {
         }
     }
 
-    /// Whether anything holds this slot: a child, a Profile anchored at it, or a claim on its watch.
-    /// [`crate::model::Tree::try_reap`] removes a slot below `/` iff this is `false`, and nothing
-    /// else removes one: a slot nothing holds stands until a reap reaches it.
+    /// Whether anything holds this slot: a child, a Profile anchored at it or a run kept past its
+    /// watch there, or a claim on its watch. [`crate::model::Tree::try_reap`] removes a slot below
+    /// `/` iff this is `false`, and nothing else removes one: a slot nothing holds stands until a
+    /// reap reaches it.
     ///
     /// No one of the three stands for the others: a Pending Profile's anchor is held by the Profile
     /// alone until its path is on disk, and a slot between that anchor and its prefix by its child

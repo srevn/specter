@@ -5,7 +5,7 @@ use crate::model::probe::ProbeSlot;
 use crate::model::snapshot::TreeSnapshot;
 use specter_core::{
     ChildEntry, ClassSet, CorrelationId, Diff, EntryKind, EntryRef, Failures, FsEvent, LeafEntry,
-    ProofAuthority, ProofObligation, ResourceId, SubRef, Termination, TimerId, WindowTrigger,
+    ProofAuthority, ProofObligation, ResourceId, Termination, TimerId, WindowTrigger,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -443,9 +443,8 @@ pub(crate) struct PostFireBurst {
 /// Post-fire phase discriminator: each phase holds the one thing it waits on, the run or the read.
 ///
 /// `Awaiting`: the fire's Effects are out, and each completion of one counts its [`Run`] down; the
-/// last sends the rebase, or ends the burst where the run left nothing to read or the burst carries
-/// [`crate::model::BurstFinish::Reap`]. No timer bounds the wait: each command is bounded by its
-/// own deadline, where it runs.
+/// last sends the rebase, or ends the burst where the run left nothing to read. No timer bounds the
+/// wait: each command is bounded by its own deadline, where it runs.
 ///
 /// `Rebasing` holds the walk in flight as `Verifying` does — a [`ProbeSlot`] with the walk's root,
 /// what it was sent for and when. An answer that read all it was sent for moves the baseline to the
@@ -481,15 +480,14 @@ pub(crate) struct Residual {
     pub(crate) opened: Option<WindowOpening>,
 }
 
-/// The Effects one fire emitted, still in flight: the watch that ran them, their consecutive
-/// correlations, how many are out, and how those that failed ended.
+/// The Effects one fire emitted, still in flight: their consecutive correlations, how many are out,
+/// and how those that failed ended.
 ///
 /// A completion counts once, toward the run that minted its correlation. The run counts down rather
 /// than ticking Effects off, so a completion delivered twice while it is in flight would end it
 /// early; one delivered once it has ended counts nothing.
 #[derive(Debug)]
 pub(crate) struct Run {
-    sub: SubRef,
     first: CorrelationId,
     len: NonZeroU32,
     outstanding: u32,
@@ -504,11 +502,11 @@ pub struct RunEnd {
 }
 
 impl Run {
-    /// `sub`'s run of the `len` Effects whose correlations follow on from `first`, none of them
+    /// The run of the `len` Effects whose correlations follow on from `first`, none of them
     /// completed.
     #[must_use]
-    pub(crate) const fn new(sub: SubRef, first: CorrelationId, len: NonZeroU32) -> Self {
-        Self { sub, first, len, outstanding: len.get(), failures: None }
+    pub(crate) const fn new(first: CorrelationId, len: NonZeroU32) -> Self {
+        Self { first, len, outstanding: len.get(), failures: None }
     }
 
     /// How many Effects the fire emitted.
@@ -524,17 +522,12 @@ impl Run {
         self.outstanding
     }
 
-    /// The watch that ran it, as its fire named it: the registry may hold it no longer, where it
-    /// was removed while its commands ran.
-    #[must_use]
-    pub(crate) const fn sub(&self) -> &SubRef {
-        &self.sub
-    }
-
     /// Counts the completion of the Effect minted `correlation`, which failed as `failure` says or
     /// exited Ok: [`AwaitVerdict::Unawaited`] where the run did not mint it or has ended; its end
     /// where it was the last.
-    fn note(&mut self, correlation: CorrelationId, failure: Option<Termination>) -> AwaitVerdict {
+    pub(super) fn note(
+        &mut self, correlation: CorrelationId, failure: Option<Termination>,
+    ) -> AwaitVerdict {
         let minted = correlation
             .as_u64()
             .checked_sub(self.first.as_u64())

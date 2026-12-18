@@ -1,7 +1,7 @@
 //! What every step leaves true of the engine, asserted after each step a testkit driver takes.
 
 use crate::Engine;
-use crate::coverage::has_holding_descendant;
+use crate::coverage::is_held;
 use crate::model::ContribKey;
 use specter_core::{ScanPath, listing_at};
 
@@ -11,8 +11,8 @@ use specter_core::{ScanPath, listing_at};
 ///   - an anchor's, on a slot other than its Profile's anchor, or on one its Profile does not hold;
 ///   - the one above an anchor, on a directory other than its Profile's prefix;
 ///   - a descendant's, on an entry its Profile's view does not list;
-/// - a draining watch that nothing holds (`has_holding_descendant`): each edge at which a hold drops
-///   rests what drained for it.
+/// - a draining watch that nothing holds (`is_held`): each edge at which a hold drops rests what
+///   drained for it.
 ///
 /// It holds after [`Engine::step`], whose round answers every ask; not after `Engine::dispatch`
 /// alone, where an anchor's claim and the one above an anchor may await their answers.
@@ -51,7 +51,7 @@ pub fn assert_invariants(engine: &Engine) {
     for (id, profile) in profiles.iter().filter(|(_, profile)| profile.state().is_draining()) {
         let anchor = tree.get(profile.resource()).expect("a draining watch's anchor is live");
         assert!(
-            has_holding_descendant(tree, profiles, profile, &mut scratch),
+            is_held(tree, profiles, profile, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
             anchor.path().display()
         );
@@ -67,7 +67,7 @@ mod tests {
     use crate::model::{
         ActiveBurst, BurstFinish, ContribKey, PreFirePhase, Profile, ProfileIdentity, ProfileState,
     };
-    use crate::testkit::{MAX_SETTLE, NO_EVENTS, timer, unit_pre};
+    use crate::testkit::{MAX_SETTLE, NO_EVENTS, removed, timer, unit_pre};
     use specter_core::testkit::dir_snapshot;
     use specter_core::{
         ClassSet, DescentWitness, EntryKind, ProfileId, ResourceId, ResourceKind, SubtreeScan,
@@ -92,7 +92,7 @@ mod tests {
     fn a_claim_that_outlives_its_watch() {
         let (mut engine, profile, d, _) = watch_at_d_w();
         let _ = engine.tree.claim(d, ContribKey::Prefix(profile), ClassSet::STRUCTURE);
-        let _ = engine.profiles.detach(&mut engine.tree, profile);
+        let _ = engine.profiles.detach(&mut engine.tree, profile, removed());
         assert_invariants(&engine);
     }
 

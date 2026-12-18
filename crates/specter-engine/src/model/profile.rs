@@ -1,13 +1,14 @@
 //! `Profile`, `ProfileMap`, and the state machine a Profile runs.
 //!
 //! A Profile is founded at its anchor's slot, by one attach or one mint, under the
-//! [`ProfileIdentity`] it holds for its lifetime; the slot records it ([`Tree::profiles`]):
-//! [`ProfileMap::attach`] and [`ProfileMap::detach`] are that record's only writers, and
-//! [`ProfileMap::anchored_at`] its one reader.
+//! [`ProfileIdentity`] it holds for its lifetime; the slot records it ([`Tree::profiles`]), and goes
+//! on recording its number for a run kept past its watch until that run ends ([`OrphanRun`]). The
+//! registry alone writes the record — [`ProfileMap::attach`], [`ProfileMap::detach`] and
+//! [`ProfileMap::note_orphan_completion`] — and [`ProfileMap::anchored_at`] is its one reader.
 
 use crate::model::burst::{
     ActiveBurst, AwaitVerdict, PathScope, PostFireBurst, PostFirePhase, PreFireBurst, PreFirePhase,
-    Residual, TimerKind,
+    Residual, Run, RunEnd, TimerKind,
 };
 use crate::model::identity::ProfileIdentity;
 use crate::model::snapshot::TreeSnapshot;
@@ -16,10 +17,12 @@ use compact_str::CompactString;
 use slotmap::SlotMap;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, ProbeCorrelation, ProbeFailure,
-    ProfileId, ProfileStateDiscriminant, ResourceId, ResourceKind, ScanConfig, StateLabel,
+    ProfileId, ProfileStateDiscriminant, ResourceId, ResourceKind, ScanConfig, StateLabel, SubRef,
     Termination, TimerId, UnwatchableKind,
 };
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,31 +36,6 @@ use std::time::{Duration, Instant};
 pub(crate) enum BurstFinish {
     /// The Profile rests at [`ProfileState::Idle`].
     ReturnToIdle,
-    /// The burst's Sub left while it ran: the burst runs to its end, and the Profile is then reaped.
-    /// `settle` is the departed Sub's, which the burst's windows open for, with no Sub on the Profile
-    /// to read one from.
-    Reap { settle: Duration },
-}
-
-/// Where should a Profile land when its Sub detaches?
-///
-/// Computed by [`ProfileState::detach_lifecycle`] at the moment its Sub is removed:
-///
-/// - [`Self::ReapNow`]: the Profile is [`ProfileState::Idle`] or [`ProfileState::Pending`] — there
-///   is no burst, and `reap_profile` runs at once.
-/// - [`Self::DeferToBurstEnd`]: the Profile is [`ProfileState::Active`] — a burst is in flight, and
-///   runs to its end. The caller flips [`BurstFinish::Reap`] (via
-///   [`ProfileState::mark_deferred_reap`]) so `finish_burst_to_idle` routes through `reap_profile`
-///   once the burst converges.
-///
-/// Declared beside [`ProfileState`] because the classification is a projection over it — the state
-/// knows what its Sub's detach must leave of it.
-#[derive(Debug)]
-pub(crate) enum DetachLifecycle {
-    /// Profile has no burst — reap synchronously.
-    ReapNow,
-    /// Profile has an Active burst — mark for reap, the burst runs first.
-    DeferToBurstEnd,
 }
 
 /// Profile state machine: three states, mutually exclusive by construction.
@@ -65,9 +43,8 @@ pub(crate) enum DetachLifecycle {
 /// - `Idle`: it holds its anchor and rests, with no burst and no read in flight.
 /// - `Pending(DescentState)`: it holds no anchor. Between steps it rests where its path stopped;
 ///   inside a step's round it may hold a claim on its anchor that awaits its answer.
-/// - `Active(ActiveBurst, BurstFinish)`: it holds its anchor and a burst runs. The second payload
-///   is what the Profile does at the burst's end ([`BurstFinish`]): carried here, no Profile at rest
-///   holds a reap directive.
+/// - `Active(ActiveBurst, BurstFinish)`: it holds its anchor and a burst runs, with what the Profile
+///   does at the burst's end ([`BurstFinish`]).
 ///
 /// At most one read is in flight a Profile, by representation: its correlation lives in the one
 /// [`ProbeSlot`] of the phase that sent it, `Active(PreFire(Verifying))` or
@@ -81,9 +58,6 @@ pub(crate) enum ProfileState {
     Idle,
     /// The watch holds no anchor.
     Pending(DescentState),
-    /// A burst runs, with what the Profile does at its end: a burst launches with
-    /// [`BurstFinish::ReturnToIdle`], and [`Self::mark_deferred_reap`] flips it where the Profile
-    /// loses its Sub mid-burst.
     Active(ActiveBurst, BurstFinish),
 }
 
@@ -93,12 +67,8 @@ impl ProfileState {
     /// classes burst helpers care about: `Idle` (pre-burst), `Pending` (no anchor), `ActivePreFire`
     /// (batching / verifying / draining), `ActivePostFire` (awaiting / rebasing). The fire transition
     /// (`PreFire → PostFire`) is the only edge that crosses the pre-vs-post-fire discriminator, which
-    /// is exactly the same boundary the [`ActiveBurst`] type split enforces.
-    ///
-    /// [`BurstFinish`] is intentionally collapsed at this projection — zombie and live bursts share
-    /// routing class because every burst-helper that consults the discriminant routes identically
-    /// for both. Readers that need to distinguish call [`Self::burst_finish`]; readers that need
-    /// the *phase* (operator display vs routing) call [`Self::label`].
+    /// is exactly the same boundary the [`ActiveBurst`] type split enforces. Readers that need the
+    /// *phase* (operator display vs routing) call [`Self::label`].
     #[must_use]
     pub(crate) const fn discriminant(&self) -> ProfileStateDiscriminant {
         match self {
@@ -115,9 +85,6 @@ impl ProfileState {
     /// to `ActivePostFire`), whereas this projection names the eight *phases* an operator reads on
     /// `list` and `show` — every leaf of the [`PreFirePhase`] / [`PostFirePhase`] split, plus `Idle`
     /// and the two words of a watch without its anchor ([`DescentState::label`]).
-    ///
-    /// [`BurstFinish`] is collapsed (a zombie burst displays the same label as a live one — the
-    /// directive is operationally irrelevant to the phase name).
     #[must_use]
     pub(crate) const fn label(&self) -> StateLabel {
         match self {
@@ -132,42 +99,6 @@ impl ProfileState {
                 PostFirePhase::Awaiting { .. } => StateLabel::Awaiting,
                 PostFirePhase::Rebasing { .. } => StateLabel::Rebasing,
             },
-        }
-    }
-
-    /// Read the burst-finish directive. `Some(_)` only when the Profile is in an Active burst; `None`
-    /// for Idle and Pending (where the directive is structurally meaningless).
-    #[must_use]
-    pub(crate) const fn burst_finish(&self) -> Option<BurstFinish> {
-        match self {
-            Self::Active(_, finish) => Some(*finish),
-            Self::Idle | Self::Pending(_) => None,
-        }
-    }
-
-    /// Classify the reap path when a Profile's Sub detaches: immediate `reap_profile`, or
-    /// deferred-to-burst-end via [`Self::mark_deferred_reap`].
-    ///
-    /// Lives on [`ProfileState`] because the choice is a pure projection over the variant — the
-    /// engine has no other input that influences the decision.
-    #[must_use]
-    pub(crate) const fn detach_lifecycle(&self) -> DetachLifecycle {
-        match self {
-            Self::Idle | Self::Pending(_) => DetachLifecycle::ReapNow,
-            Self::Active(_, _) => DetachLifecycle::DeferToBurstEnd,
-        }
-    }
-
-    /// Mark the Active burst its Sub left, `settle` being that Sub's ([`BurstFinish::Reap`]). Returns
-    /// `true` iff the state was [`Self::Active`]: the caller has established that it is (via
-    /// [`Self::detach_lifecycle`]), and the `bool` lets it `debug_assert!` against a routing breach.
-    #[must_use]
-    const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
-        if let Self::Active(_, finish) = self {
-            *finish = BurstFinish::Reap { settle };
-            true
-        } else {
-            false
         }
     }
 
@@ -877,21 +808,18 @@ impl Profile {
     /// Whether this Profile holds its covering ancestors' fire back: its burst runs a command, or
     /// may. Past its fire it does, whatever fired it, until the burst ends. Before its fire it does
     /// where something asked it for quiet ([`PreFireBurst::opened`]) and what it concludes can run
-    /// one: its scan is a subtree's ([`ScanConfig::subtree`]), its Sub is still on it
-    /// ([`BurstFinish::ReturnToIdle`]), and it is not latched to fold, born under `absorb` or met
-    /// by one while it settles ([`ProfileState::is_fold_latched`]).
+    /// one: its scan is a subtree's ([`ScanConfig::subtree`]), and it is not latched to fold, born
+    /// under `absorb` or met by one while it settles ([`ProfileState::is_fold_latched`]).
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
             ProfileState::Active(ActiveBurst::PostFire(_), _) => true,
-            ProfileState::Active(ActiveBurst::PreFire(burst), BurstFinish::ReturnToIdle) => {
+            ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
                 burst.opened.is_some()
                     && !burst.fold_latched.is_latched()
                     && self.config().subtree().is_some()
             }
-            ProfileState::Active(ActiveBurst::PreFire(_), BurstFinish::Reap { .. })
-            | ProfileState::Idle
-            | ProfileState::Pending(_) => false,
+            ProfileState::Idle | ProfileState::Pending(_) => false,
         }
     }
 
@@ -1075,18 +1003,10 @@ impl Profile {
     }
 
     /// Disarm this Profile's in-flight probe and return its prior correlation — thin delegator to
-    /// [`ProfileState::take_probe`], joining the in-place state-mutator family beside
-    /// [`Self::mark_deferred_reap`].
+    /// [`ProfileState::take_probe`].
     #[must_use]
     pub(crate) const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         self.state.take_probe()
-    }
-
-    /// Mark the Active burst its Sub left, `settle` being that Sub's. `true` iff the mark landed
-    /// (Active). Delegates to [`ProfileState::mark_deferred_reap`].
-    #[must_use]
-    pub(crate) const fn mark_deferred_reap(&mut self, settle: Duration) -> bool {
-        self.state.mark_deferred_reap(settle)
     }
 
     /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
@@ -1218,11 +1138,60 @@ impl Profile {
             AnchorClassification::Unclassified => None,
         }
     }
+
+    /// What is kept of the watch as it leaves, said as `sub`: the run it awaits, at its anchor and
+    /// as the kind it holds of it. Nothing where it awaits none.
+    fn into_orphan_run(self, sub: SubRef) -> Option<OrphanRun> {
+        // A watch that awaits a run holds its anchor, so it has a kind; a directory is the side that
+        // holds, a `pattern` passing what it would refuse as a file.
+        let kind = self.kind().unwrap_or(ResourceKind::Dir);
+        match self.state {
+            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match burst.phase {
+                PostFirePhase::Awaiting(run) => {
+                    Some(OrphanRun { sub, anchor: self.resource, kind, run })
+                }
+                PostFirePhase::Rebasing { .. } => None,
+            },
+            ProfileState::Active(ActiveBurst::PreFire(_), _)
+            | ProfileState::Idle
+            | ProfileState::Pending(_) => None,
+        }
+    }
+}
+
+/// A run whose watch left while its commands ran: what the engine still answers for. It holds no
+/// claim and no view, so nothing said of its tree reaches it. Its completions count it down
+/// ([`ProfileMap::note_orphan_completion`]), and it holds back what its watch's run held
+/// ([`crate::coverage::holding_runs`]).
+#[derive(Debug)]
+pub(crate) struct OrphanRun {
+    /// The watch as a line says it: `run_failed`, and `held by … (removed; its commands still run)`.
+    pub(crate) sub: SubRef,
+    /// Where the watch stood: the slot that lists the run's number until it ends, and the place the
+    /// hold climbs from.
+    pub(crate) anchor: ResourceId,
+    /// The kind the watch held of its anchor, the holder's place read as it.
+    pub(crate) kind: ResourceKind,
+    run: Run,
+}
+
+/// Verdict of one `EffectComplete` against a run kept past its watch.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum OrphanVerdict {
+    /// Counted; the run has more in flight.
+    Decremented,
+    /// Its last completion: the watch it was, and how its commands ended. The run is gone.
+    Ended(SubRef, RunEnd),
+    /// No run is kept under the number, or the one kept did not mint the Effect.
+    Unawaited,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ProfileMap {
     profiles: SlotMap<ProfileId, Profile>,
+    /// The runs kept past their watches, each under its watch's number, which its anchor's slot lists
+    /// until the run ends: the slot stands for the hold to climb from.
+    orphan_runs: BTreeMap<ProfileId, OrphanRun>,
 }
 
 impl ProfileMap {
@@ -1238,13 +1207,30 @@ impl ProfileMap {
         id
     }
 
-    /// Remove a Profile and its anchor slot's record of it ([`Tree::detach_profile`]). The caller
-    /// is responsible for any subsequent `tree.try_reap(resource)` once it confirms no other anchors
-    /// remain.
-    pub(crate) fn detach(&mut self, tree: &mut Tree, id: ProfileId) -> Option<Profile> {
-        let profile = self.profiles.remove(id)?;
-        tree.detach_profile(profile.resource, id);
-        Some(profile)
+    /// `id` leaves the map, said as `sub`. A run it awaits is kept under its number at its anchor,
+    /// whose slot goes on listing the number; anything else of it is dropped, and its slot forgets
+    /// it and is reaped where nothing else holds it ([`Tree::try_reap`]). Returns whether it went
+    /// whole: `false` where a run is kept, or the map lacks `id`.
+    ///
+    /// The caller cancels its read and lets go of its claims first: a read in flight panics where
+    /// it is dropped, and a claim under a number the map lacks is a kernel watch nothing lets go.
+    #[must_use]
+    pub(crate) fn detach(&mut self, tree: &mut Tree, id: ProfileId, sub: SubRef) -> bool {
+        let Some(profile) = self.profiles.remove(id) else {
+            return false;
+        };
+        let anchor = profile.resource;
+        match profile.into_orphan_run(sub) {
+            Some(run) => {
+                self.orphan_runs.insert(id, run);
+                false
+            }
+            None => {
+                tree.detach_profile(anchor, id);
+                tree.try_reap(anchor);
+                true
+            }
+        }
     }
 
     #[must_use]
@@ -1260,11 +1246,39 @@ impl ProfileMap {
         self.profiles.iter()
     }
 
-    /// The Profiles anchored at `resource`, in attach order.
+    /// The Profiles anchored at `resource`, in attach order: no run kept past its watch among them.
     pub(crate) fn anchored_at(
         &self, tree: &Tree, resource: ResourceId,
     ) -> impl Iterator<Item = (ProfileId, &Profile)> {
         tree.profiles(resource).filter_map(|id| Some((id, self.profiles.get(id)?)))
+    }
+
+    /// The runs kept past their watches, in their numbers' order.
+    pub(crate) fn orphan_runs(&self) -> impl Iterator<Item = &OrphanRun> {
+        self.orphan_runs.values()
+    }
+
+    /// Count the completion of the Effect minted `correlation`, which failed as `failure` says or
+    /// exited Ok, toward the run kept under `id`. Its last takes the run out of the map and its
+    /// number off its anchor's slot, which is reaped where nothing else holds it.
+    #[must_use]
+    pub(crate) fn note_orphan_completion(
+        &mut self, tree: &mut Tree, id: ProfileId, correlation: CorrelationId,
+        failure: Option<Termination>,
+    ) -> OrphanVerdict {
+        let Entry::Occupied(mut orphan) = self.orphan_runs.entry(id) else {
+            return OrphanVerdict::Unawaited;
+        };
+        match orphan.get_mut().run.note(correlation, failure) {
+            AwaitVerdict::Decremented => OrphanVerdict::Decremented,
+            AwaitVerdict::Ended(end) => {
+                let OrphanRun { sub, anchor, .. } = orphan.remove();
+                tree.detach_profile(anchor, id);
+                tree.try_reap(anchor);
+                OrphanVerdict::Ended(sub, end)
+            }
+            AwaitVerdict::Unawaited => OrphanVerdict::Unawaited,
+        }
     }
 
     #[must_use]
@@ -1272,9 +1286,10 @@ impl ProfileMap {
         self.profiles.len()
     }
 
-    /// Count of Profiles at work, by the word each reads: every one but those that read `idle` or
-    /// `parked` — what `status` says is active, distinct from [`Self::len`] (the total). A watch
-    /// that waits for a name of its path is counted, though nothing of it is in flight.
+    /// Count of what is at work, as `status` says it: each Profile but those that read `idle` or
+    /// `parked`, and each run kept past its watch, whose commands are still out — distinct from
+    /// [`Self::len`], the Profiles' total. A watch that waits for a name of its path is counted,
+    /// though nothing of it is in flight.
     ///
     /// O(N) over [`Self::iter`], which `specter status` can afford: it is operator-paced (single
     /// request, human latency tolerance).
@@ -1285,23 +1300,24 @@ impl ProfileMap {
                 !matches!(profile.state().label(), StateLabel::Idle | StateLabel::Parked)
             })
             .count()
+            + self.orphan_runs.len()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        AnchorClassification, Baseline, ClassSet, DescentFinding, DescentState, Profile,
-        ProfileIdentity, ProfileMap, ProfileState,
+        AnchorClassification, Baseline, ClassSet, DescentFinding, DescentState, OrphanVerdict,
+        Profile, ProfileIdentity, ProfileMap, ProfileState,
     };
     use crate::model::probe::ProbeSlot;
     use crate::model::snapshot::TreeSnapshot;
     use crate::model::tree::Tree;
     use compact_str::CompactString;
     use specter_core::{
-        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EntryKind, FsIdentity, GlobPattern,
-        LeafEntry, PatternSpec, ProbeFailure, ResourceId, ResourceKind, StateLabel, SubtreeScan,
-        UnwatchableKind,
+        ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EntryKind, Failures, FsIdentity,
+        GlobPattern, LeafEntry, PatternSpec, ProbeFailure, ResourceId, ResourceKind, StateLabel,
+        SubtreeScan, Termination, UnwatchableKind,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1416,31 +1432,75 @@ mod tests {
         assert!(!tree.try_reap(resource), "Profile-anchored resource must not reap");
     }
 
+    /// A detach that keeps no run takes its number off its slot, and reaps the slot once nothing
+    /// else holds it: not while another watch is anchored there.
     #[test]
-    fn detach_clears_back_references() {
-        let mut tree = Tree::default();
-        let mut profiles = ProfileMap::default();
-        let resource = tree.ensure_root();
-        let profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
-
-        let detached = profiles.detach(&mut tree, profile);
-        assert!(detached.is_some(), "detach yields the removed Profile");
-        assert_eq!(tree.profiles(resource).next(), None);
-    }
-
-    #[test]
-    fn detach_then_reap_succeeds_when_no_other_anchors() {
+    fn a_detach_that_keeps_no_run_unlists_it_and_reaps_its_slot() {
         let mut tree = Tree::default();
         let mut profiles = ProfileMap::default();
         let root = tree.ensure_root();
         let resource = tree.ensure_child(root, "a").expect("a live /");
-        let profile =
-            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS));
+        let [first, second] = [(); 2].map(|()| {
+            profiles.attach(&mut tree, make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS))
+        });
 
-        profiles.detach(&mut tree, profile);
-        assert!(tree.try_reap(resource));
-        assert!(tree.get(resource).is_none());
+        assert!(profiles.detach(&mut tree, first, removed()), "nothing of it is kept");
+        assert!(tree.profiles(resource).eq([second]), "the other stays listed");
+        assert!(profiles.detach(&mut tree, second, removed()));
+        assert!(tree.get(resource).is_none(), "the slot nothing holds is reaped");
+    }
+
+    /// A detach that keeps the run its watch awaits leaves the run's number listed at the anchor
+    /// and the slot standing, though no watch is anchored there, and keeps the kind the watch held:
+    /// a file's, where a directory would pass what a `pattern` refuses.
+    #[test]
+    fn a_detach_that_keeps_a_run_leaves_its_number_listed_and_keeps_its_kind() {
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
+        let root = tree.ensure_root();
+        let resource = tree.ensure_child(root, "a.rs").expect("a live /");
+        let mut watch = at_rest(resource, ResourceKind::File);
+        watch.transition_state(awaiting(run(1, 1)));
+        let profile = profiles.attach(&mut tree, watch);
+
+        assert!(!profiles.detach(&mut tree, profile, removed()), "its run is kept");
+        assert!(tree.profiles(resource).eq([profile]), "its number stays listed");
+        assert_eq!(profiles.anchored_at(&tree, resource).count(), 0, "no watch is anchored there");
+        assert!(!tree.try_reap(resource), "the slot stands");
+        let [orphan] = profiles.orphan_runs().collect::<Vec<_>>()[..] else {
+            panic!("one run kept")
+        };
+        assert_eq!(
+            (&orphan.sub, orphan.anchor, orphan.kind),
+            (&removed(), resource, ResourceKind::File)
+        );
+    }
+
+    /// A run kept past its watch counts the completions it minted and none another run minted; its
+    /// last hands back the watch it was and how its commands ended, takes its number off its slot,
+    /// and lets the slot be reaped.
+    #[test]
+    fn an_orphan_run_counts_its_own_completions_and_its_last_lets_its_slot_go() {
+        let mut tree = Tree::default();
+        let mut profiles = ProfileMap::default();
+        let root = tree.ensure_root();
+        let resource = tree.ensure_child(root, "a").expect("a live /");
+        let mut watch = at_rest(resource, ResourceKind::Dir);
+        watch.transition_state(awaiting(run(5, 2)));
+        let profile = profiles.attach(&mut tree, watch);
+        assert!(!profiles.detach(&mut tree, profile, removed()), "fixture: its run is kept");
+        let mut complete = |correlation, failure| {
+            let correlation = CorrelationId::from(correlation);
+            profiles.note_orphan_completion(&mut tree, profile, correlation, failure)
+        };
+
+        assert_eq!(complete(4, None), OrphanVerdict::Unawaited, "another run's");
+        assert_eq!(complete(5, Some(Termination::Stopped)), OrphanVerdict::Decremented);
+        let failures = Some(Failures { count: NonZeroU32::MIN, last: Termination::Stopped });
+        let end = RunEnd { commands: NonZeroU32::new(2).expect("two"), failures };
+        assert_eq!(complete(6, None), OrphanVerdict::Ended(removed(), end));
+        assert_eq!(profiles.orphan_runs().count(), 0, "the run is gone");
+        assert!(tree.get(resource).is_none(), "and its slot with it");
     }
 
     #[test]
@@ -1758,9 +1818,10 @@ mod tests {
     use super::{AbsorbMode, AbsorbWindow, BurstFinish};
     use crate::model::burst::{
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
-        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, TimerKind, WindowOpening,
+        PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, RunEnd, TimerKind,
+        WindowOpening,
     };
-    use crate::testkit::{batching_burst, held, path_set, rebasing, run, timer, unit_pre};
+    use crate::testkit::{batching_burst, held, path_set, rebasing, removed, run, timer, unit_pre};
     use specter_core::{CorrelationId, ProbeCorrelation, ProofObligation, WindowTrigger};
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1806,13 +1867,6 @@ mod tests {
         );
         assert!(draining.is_draining());
 
-        // BurstFinish doesn't influence the predicate.
-        let draining_reap = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, timer(1)))),
-            BurstFinish::Reap { settle: SETTLE },
-        );
-        assert!(draining_reap.is_draining());
-
         // Every other shape — false.
         for state in [
             ProfileState::Idle,
@@ -1855,8 +1909,8 @@ mod tests {
     }
 
     /// [`Profile::holds_ancestors`], an arm a row: a burst past its fire holds, whatever it is; one
-    /// before its fire holds where something asked it for quiet, but for a zombie's, one born to
-    /// fold and a pattern's; a Profile at rest holds no one.
+    /// before its fire holds where something asked it for quiet, but for one born to fold and a
+    /// pattern's; a Profile at rest holds no one.
     #[test]
     fn holds_ancestors_where_its_burst_runs_a_command_or_may() {
         let resource = ResourceId::default();
@@ -1881,33 +1935,22 @@ mod tests {
             burst.latch_fold();
             burst
         };
-        let pre_fire = |burst: PreFireBurst, finish| {
-            ProfileState::Active(ActiveBurst::PreFire(Box::new(burst)), finish)
+        let pre_fire = |burst: PreFireBurst| {
+            ProfileState::Active(ActiveBurst::PreFire(Box::new(burst)), BurstFinish::ReturnToIdle)
         };
-        let post_fire = |finish| {
-            let awaiting = PostFirePhase::Awaiting(run(1, 1));
-            let burst = PostFireBurst::new(awaiting, Residual::default());
-            ProfileState::Active(ActiveBurst::PostFire(Box::new(burst)), finish)
-        };
-        let (live, zombie) = (BurstFinish::ReturnToIdle, BurstFinish::Reap { settle: SETTLE });
         let holds = |mut profile: Profile, state| {
             profile.transition_state(state);
             profile.holds_ancestors()
         };
 
-        assert!(holds(subtree(), post_fire(live)), "a run in flight holds");
+        assert!(holds(subtree(), awaiting(run(1, 1))), "a run in flight holds");
+        assert!(holds(subtree(), pre_fire(asked())), "a burst asked for quiet holds");
         assert!(
-            holds(subtree(), post_fire(zombie)),
-            "a zombie's run in flight holds: its command runs"
-        );
-        assert!(holds(subtree(), pre_fire(asked(), live)), "a burst asked for quiet holds");
-        assert!(
-            !holds(subtree(), pre_fire(batching_burst(timer(1), timer(2)), live)),
+            !holds(subtree(), pre_fire(batching_burst(timer(1), timer(2)))),
             "a cold one does not"
         );
-        assert!(!holds(subtree(), pre_fire(asked(), zombie)), "a zombie's burst runs nothing");
-        assert!(!holds(subtree(), pre_fire(folding(), live)), "a burst born to fold runs nothing");
-        assert!(!holds(chain(), pre_fire(asked(), live)), "a pattern's burst runs no command");
+        assert!(!holds(subtree(), pre_fire(folding())), "a burst born to fold runs nothing");
+        assert!(!holds(chain(), pre_fire(asked())), "a pattern's burst runs no command");
         assert!(!subtree().holds_ancestors(), "a Profile at rest holds no one");
     }
 
@@ -2028,6 +2071,14 @@ mod tests {
         )
     }
 
+    /// A burst past its fire that awaits `run`.
+    fn awaiting(run: Run) -> ProfileState {
+        ProfileState::Active(
+            ActiveBurst::PostFire(Box::new(batching_burst(timer(1), timer(1)).into_post_fire(run))),
+            BurstFinish::ReturnToIdle,
+        )
+    }
+
     /// `Profile` delegates through the state machine: `Unawaited` for every non-Awaiting state, the
     /// run's verdict on `Active(Awaiting)`.
     #[test]
@@ -2042,12 +2093,7 @@ mod tests {
         profile.transition_state(active_pre_fire());
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Unawaited);
 
-        profile.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(
-                batching_burst(timer(1), timer(1)).into_post_fire(run(1, 2)),
-            )),
-            BurstFinish::ReturnToIdle,
-        ));
+        profile.transition_state(awaiting(run(1, 2)));
         assert_eq!(profile.note_effect_completion(correlation(1), None), AwaitVerdict::Decremented);
         assert!(matches!(
             profile.note_effect_completion(correlation(2), None),
@@ -2469,15 +2515,15 @@ mod tests {
         );
     }
 
+    /// [`Profile::take_probe`] delegates to [`ProfileState::take_probe`]: taking the slot of the
+    /// read after a run idles it, the take being the linear consume, so the slot is never dropped
+    /// armed.
     #[test]
-    fn delegators_route_to_profile_state() {
+    fn take_probe_takes_the_read_after_a_run_once() {
         let resource = ResourceId::default();
-
-        // take_probe delegates to ProfileState::take_probe: taking the slot of a walk in flight idles
-        // the machine state (the take is the linear consume, so the slot is never dropped armed).
-        let mut first = at_rest(resource, ResourceKind::Dir);
+        let mut profile = at_rest(resource, ResourceKind::Dir);
         let correlation = ProbeCorrelation::from(7);
-        first.transition_state(ProfileState::Active(
+        profile.transition_state(ProfileState::Active(
             ActiveBurst::PostFire(Box::new(PostFireBurst::new(
                 PostFirePhase::Rebasing {
                     slot: ProbeSlot::armed(correlation),
@@ -2489,19 +2535,8 @@ mod tests {
             ))),
             BurstFinish::ReturnToIdle,
         ));
-        assert_eq!(first.take_probe(), Some(correlation));
-        assert_eq!(first.take_probe(), None, "delegate idled the slot");
-
-        // mark_deferred_reap delegates the bool semantics; the mark carries the departed settle.
-        let mut second = at_rest(resource, ResourceKind::Dir);
-        assert!(!second.mark_deferred_reap(SETTLE), "Idle cannot be marked");
-        second.transition_state(active_pre_fire());
-        assert!(second.mark_deferred_reap(SETTLE), "Active flips to Reap");
-        assert_eq!(
-            second.state().burst_finish(),
-            Some(BurstFinish::Reap { settle: SETTLE }),
-            "the zombie carries its departed Sub's settle",
-        );
+        assert_eq!(profile.take_probe(), Some(correlation));
+        assert_eq!(profile.take_probe(), None, "delegate idled the slot");
     }
 
     #[test]

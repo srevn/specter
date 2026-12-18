@@ -3,7 +3,7 @@
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
-use crate::model::{PostFirePhase, Profile, Run, RunEnd, StableReason, Tree};
+use crate::model::{Run, RunEnd, StableReason, Tree};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
@@ -18,8 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl Engine {
-    /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to. A
-    /// burst no watch is left on concludes on nothing, whatever its shape: it pins. Otherwise its
+    /// `id`'s burst concluded `Stable(reason)` over the view its closing read was committed to. Its
     /// scan's shape decides what it does. A chain Profile reconciles its match set
     /// ([`Self::reconcile_matches`]), and pins. Over a subtree, its baseline decides:
     ///
@@ -28,8 +27,8 @@ impl Engine {
     /// - a burst born under an `absorb` window ([`crate::model::ProfileState::is_fold_latched`])
     ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
     ///   that would have run;
-    /// - before its deadline, a covered descendant that may still run a command holds it in
-    ///   `Draining` ([`crate::coverage::has_holding_descendant`]), whose finish rests it for the
+    /// - before its deadline, a covered descendant that may still run a command, or a run kept past
+    ///   one, holds it in `Draining` ([`crate::coverage::is_held`]), whose end rests it for the
     ///   closing read that concludes it again;
     /// - otherwise its Sub is handed the difference ([`Self::emit`]): the burst awaits its run, or
     ///   pins where none started.
@@ -45,9 +44,6 @@ impl Engine {
             return;
         };
         let run = match profile.config() {
-            // Asked of the registry, whose Sub every arm below hands its conclusion to: with none
-            // left, a burst would run, fold, hold or reconcile for no one.
-            _ if self.subs.at(id).is_none() => None,
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             ScanConfig::MatchChain(_) => {
                 self.reconcile_matches(id, out);
@@ -63,7 +59,7 @@ impl Engine {
                     None
                 } else if !self.is_deadline_reached(id)
                     && self.profiles.get(id).is_some_and(|ancestor| {
-                        crate::coverage::has_holding_descendant(
+                        crate::coverage::is_held(
                             &self.tree,
                             &self.profiles,
                             ancestor,
@@ -177,40 +173,36 @@ impl Engine {
             "every correlation a fire mints is one of its Effects",
         );
         let len = NonZeroU32::new(pushed)?;
-        let fired = SubRef { id: sub, name: name.clone(), minted_by };
         out.diagnostics.push(Diagnostic::SubFired {
-            sub: fired.clone(),
+            sub: SubRef { id: sub, name: name.clone(), minted_by },
             profile: id,
             count: len,
             forced,
         });
         self.subs.record_fired(sub, len, now);
-        Some(Run::new(fired, first, len))
+        Some(Run::new(first, len))
     }
 
-    /// `id`'s run ended as `end`, at `now`, read where it rests: its Sub keeps it
+    /// `id`'s run ended as `end`, at `now`: its Sub keeps it
     /// ([`crate::model::SubRegistry::record_ended`]), and a run in which a command failed is a line,
-    /// [`Diagnostic::RunFailed`], naming the watch as the fire captured it — the registry may no
-    /// longer hold a watch removed while its commands ran. Asked at the run's last completion, where
-    /// the burst still awaits it: a miss there is a broken state machine.
+    /// [`Diagnostic::RunFailed`]. A Profile holds its Sub while it awaits a run: a breach keeps
+    /// nothing and says nothing, loud in a debug build.
     pub(crate) fn end_run(
         &mut self, id: ProfileId, end: RunEnd, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(PostFirePhase::Awaiting(run)) =
-            self.profiles.get(id).and_then(Profile::post_fire_burst).map(|burst| &burst.phase)
-        else {
-            unreachable!("end_run: Profile {id:?} not Awaiting at its run's last completion");
+        let Some((sub, held)) = self.subs.at(id) else {
+            debug_assert!(false, "a Profile that awaits a run holds its Sub (profile = {id:?})");
+            return;
         };
-        let sub = run.sub();
-        self.subs.record_ended(sub.id, end, now);
         if let Some(failures) = end.failures {
             out.diagnostics.push(Diagnostic::RunFailed {
-                sub: sub.clone(),
+                sub: SubRef { id: sub, name: held.name.clone(), minted_by: held.minted_by() },
                 profile: id,
                 commands: end.commands,
                 failures,
             });
         }
+        self.subs.record_ended(sub, end, now);
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps
