@@ -12,7 +12,8 @@ use specter_core::{
 impl Engine {
     /// Bring the Subs requests made to `wanted`: what is held and is not wanted as it sits leaves,
     /// then each request is held as asked or attaches. A match follows its dynamic watch and is no
-    /// part of either pass.
+    /// part of either pass. Once the set stands, what a leaver held back or stood between is rested
+    /// ([`Self::sweep_draining`]).
     ///
     /// Each leaver's `sub_detached`, with what follows from it, is said in the names' order; then
     /// each `sub_rebound` or `sub_attached`, in the names' order. A replaced watch's two lines are
@@ -51,6 +52,9 @@ impl Engine {
                 None => self.attach_sub(request, out),
             }
         }
+        // After the arrivals, which drop no hold: one standing where a leaver stood keeps what
+        // drained through it held.
+        self.sweep_draining(out);
     }
 
     /// Whether `sub`, a Sub a request made, sits where `request` asks: at its path, as its kind of

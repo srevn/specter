@@ -251,7 +251,9 @@ impl Engine {
     }
 
     /// Detach each Sub `template` minted that `matches` certifies absent, in slot order, each after
-    /// its line: diagnostics keep their order, so the reap reads before the detach it causes.
+    /// its line: diagnostics keep their order, so the reap reads before the detach it causes. A hold
+    /// a detach here drops is swept once the pass is done, where the conclusion that runs it ends
+    /// its burst or restarts it ([`Engine::restart_or_finish`]).
     fn reap_vanished(&mut self, template: SubId, matches: &MatchSet, out: &mut StepOutput) {
         // Collected before the first detach, which writes the set it is read from.
         let mut vanished: SmallVec<[(ResourceId, SubId); 4]> = self

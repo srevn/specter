@@ -523,8 +523,8 @@ impl Engine {
         match profile.note_effect_completion(correlation, failure) {
             AwaitVerdict::Decremented => {}
             // Its Sub left while the run was out, so no Sub is left to rebase for;
-            // finish_burst_to_idle runs the burst-end Draining-sweep reconfirm then the deferred
-            // reap (a direct reap_profile would skip the sweep).
+            // finish_burst_to_idle runs the deferred reap, then the sweep (a direct reap_profile
+            // would skip the sweep).
             AwaitVerdict::Ended(end)
                 if matches!(profile.state().burst_finish(), Some(BurstFinish::Reap { .. })) =>
             {

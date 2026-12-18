@@ -10,7 +10,8 @@ use specter_core::{
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, discovery_request,
+    DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, discovery_request, probe_response,
+    watches,
 };
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -35,6 +36,36 @@ fn draining() -> Harness {
     harness.advance_to_read("parent");
     harness.read("parent");
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: the parent drains");
+    harness
+}
+
+/// `a` on `/src`, listing its anchor alone, `b` on `/src/mid`, hearing `events`, and `p` on
+/// `/src/mid/foo`, each hearing its files' content: `a` covers `p` through `b` alone.
+fn between(events: ClassSet) -> [SubAttachRequest; 3] {
+    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
+    [
+        SubAttachRequest { scan: one_level, ..request("a", "/src", ClassSet::CONTENT) },
+        request("b", "/src/mid", events),
+        request("p", "/src/mid/foo", ClassSet::CONTENT),
+    ]
+}
+
+/// The watches [`between`] gives, `a` draining for `p` through `b`: a write in `a`'s tree and one
+/// in `p`'s, which `b` hears where its events take content, and `a`'s closing read concluding on a
+/// run owed while `p`'s, sent with it, is in flight.
+fn draining_through(events: ClassSet) -> Harness {
+    let mut harness = Harness::new(["/src/f", "/src/mid/foo/g"]);
+    harness.step(watches(between(events)));
+    for name in ["a", "b", "p"] {
+        harness.read(name);
+    }
+    for file in ["/src/f", "/src/mid/foo/g"] {
+        harness.disk_mut().write(file, 1);
+        harness.inject(file, FsEvent::Changed(ClassSet::CONTENT));
+    }
+    harness.advance_to_read("a");
+    harness.read("a");
+    assert_eq!(harness.watch("a").label(), StateLabel::Draining, "fixture: a drains");
     harness
 }
 
@@ -168,44 +199,61 @@ fn interposing_covering_watch_mid_burst_does_not_strand_draining_ancestor() {
     assert_eq!(chains(&harness, "parent"), [Path::new("/src/mid/foo")], "what it was told");
 }
 
-/// A watch draining for a nested watch is released at that watch's burst end though the watch between
-/// them, through which alone it covered the nested one, is removed while it drains: a burst's end
-/// releases every draining watch no nested burst holds, not only those on its own chain. `a`'s scan
-/// reads its anchor's listing alone, and `b`, on `/src/mid`, hears nothing.
+/// A watch draining for a nested watch through the watch between them, through which alone it covers
+/// the nested one, is released at once where that watch is removed at rest, the nested watch still
+/// reading.
 #[test]
-fn sweep_reconfirms_draining_ancestor_off_the_finishers_chain() {
-    let mut harness = Harness::new(["/src/mid/foo/"]);
-    let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-    harness.attach(SubAttachRequest { scan: one_level, ..request("a", "/src", DEFAULT_EVENTS) });
-    harness.attach(request("b", "/src/mid", NO_EVENTS));
-    harness.attach(request("p", "/src/mid/foo", DEFAULT_EVENTS));
-    for name in ["a", "b", "p"] {
-        harness.read(name);
-    }
-    // An entry made in `a`'s anchor and in `p`'s: `b` drops the second, and `a` does not reach it.
-    for anchor in ["/src", "/src/mid/foo"] {
-        harness.disk_mut().create(&format!("{anchor}/new"));
-        harness.inject(anchor, FsEvent::Changed(ClassSet::STRUCTURE));
-    }
+fn a_watch_between_two_nested_ones_removed_at_rest_releases_the_outer() {
+    let mut harness = draining_through(NO_EVENTS);
+    let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
+        panic!("fixture: a drains")
+    };
+    let p = Sample { count: 1, first: vec![Holder::Watch("p".into())] };
+    assert_eq!(held_by, p, "p holds a, through b");
+
+    harness.detach("b");
+
     harness.advance(Duration::ZERO);
-    for name in ["a", "p"] {
-        harness.read(name);
-    }
-    harness.advance_to_read("a");
-    harness.read("a");
-    assert_eq!(harness.watch("a").label(), StateLabel::Draining, "p holds a, through b");
+    assert_eq!(read_ms(&harness, "a"), 0, "b's removal releases a");
+    assert!(harness.watch("p").is_probing(), "while p still reads");
+}
+
+/// A watch between two nested ones replaced in place by an edit, while the outer drains through it:
+/// its successor stands where it stood, so the outer stays held and reads nothing.
+#[test]
+fn a_watch_between_two_nested_ones_replaced_at_rest_keeps_the_outer_held() {
+    let mut harness = draining_through(NO_EVENTS);
+
+    harness.step(watches(between(ClassSet::METADATA)));
+
+    harness.advance(Duration::ZERO);
+    let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
+        panic!("b's edit releases a: {:?}", harness.watch("a").label())
+    };
+    let p = Sample { count: 1, first: vec![Holder::Watch("p".into())] };
+    assert_eq!(held_by, p, "p holds a, through b's successor");
+}
+
+/// A watch draining for a nested watch through the watch between them, through which alone it covers
+/// the nested one, removed while its read is in flight: that watch stands between them until the
+/// read's answer reaps it, which releases the outer, the nested watch still reading.
+#[test]
+fn a_watch_between_two_nested_ones_removed_mid_read_releases_the_outer() {
+    let mut harness = draining_through(ClassSet::CONTENT);
+    let read = harness.request("b").clone();
 
     harness.detach("b");
     let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
-        panic!("b's removal releases nothing: {:?}", harness.watch("a").label())
+        panic!("b's removal releases a: {:?}", harness.watch("a").label())
     };
-    assert_eq!(held_by.count, 0, "and takes a off p's chain: no nested watch holds it");
+    let p = Sample { count: 1, first: vec![Holder::Watch("p".into())] };
+    assert_eq!(held_by, p, "p holds a, through b, which reads on");
 
-    let fired = harness.read("p");
-    let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
+    harness.step(probe_response(&read, harness.disk().probe(&read)));
+
     harness.advance(Duration::ZERO);
-    assert_eq!(read_ms(&harness, "a"), 0, "p's end releases a, off its chain");
+    assert_eq!(read_ms(&harness, "a"), 0, "b's reap releases a");
+    assert!(harness.watch("p").is_probing(), "while p still reads");
 }
 
 /// A watch draining for a nested watch through a match between them is released by the pass that

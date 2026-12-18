@@ -676,13 +676,14 @@ impl Engine {
     /// `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that all callers satisfy
     /// it lives at the assert.
     ///
-    /// **Draining-exit driver.** A hold drops where its burst finishes, so the draining watches are
-    /// swept once the Profile is Idle ([`Self::sweep_draining`]).
-    ///
     /// **Burst-finish directive.** If the prior state's [`BurstFinish`] is [`BurstFinish::Reap`]
-    /// (its Sub was detached mid-burst), `Engine::reap_profile` runs in the same step after the
-    /// Draining sweep — `via = DeferredFromBurst` distinguishes this path from the immediate reap
-    /// in `detach_sub`. Otherwise the Profile rests at [`ProfileState::Idle`].
+    /// (its Sub was detached mid-burst), `Engine::reap_profile` runs in the same step — `via =
+    /// DeferredFromBurst` distinguishes this path from the immediate reap in `detach_sub`. Otherwise
+    /// the Profile rests at [`ProfileState::Idle`].
+    ///
+    /// **Draining-exit driver.** A hold drops where its burst finishes, and where the reap takes a
+    /// watch that stood between a draining watch and what holds it, so the draining watches are swept
+    /// last ([`Self::sweep_draining`]).
     pub(crate) fn finish_burst_to_idle(&mut self, id: ProfileId, out: &mut StepOutput) {
         // Cancel-first entry precondition (debug). The `map_state` below consumes the prior burst;
         // an armed Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire.
@@ -729,8 +730,6 @@ impl Engine {
             return;
         };
 
-        self.sweep_draining(out);
-
         // Honour the burst-finish directive captured from the prior state. `Reap` is set by
         // `detach_sub` (its Sub detached mid-burst); we defer the reap to here so the Profile's burst
         // doesn't fire Effects against a Sub registry that no longer holds the reference.
@@ -739,6 +738,8 @@ impl Engine {
         if matches!(finish, BurstFinish::Reap { .. }) {
             self.reap_profile(id, ReapTrigger::DeferredFromBurst, out);
         }
+
+        self.sweep_draining(out);
     }
 
     /// Rest each draining watch that nothing holds ([`crate::coverage::has_holding_descendant`]):
@@ -746,8 +747,7 @@ impl Engine {
     /// in this tick or the next.
     ///
     /// The query is asked of every draining watch, not of the chain above the watch whose hold
-    /// dropped: the removal of a watch between them takes a draining watch off that chain while it
-    /// waits.
+    /// dropped: the removal of a watch between them takes a draining watch off that chain.
     pub(crate) fn sweep_draining(&mut self, out: &mut StepOutput) {
         let reconfirm: SmallVec<[ProfileId; 4]> = self
             .profiles

@@ -33,24 +33,22 @@ use std::time::{Duration, Instant};
 pub(crate) enum BurstFinish {
     /// The Profile rests at [`ProfileState::Idle`].
     ReturnToIdle,
-    /// The burst's Sub left while it ran: the burst runs to its end, so the Draining sweep at its
-    /// finish runs before the Profile leaves the map, and the Profile is then reaped. `settle` is
-    /// the departed Sub's, which the burst's windows open for, with no Sub on the Profile to read
-    /// one from.
+    /// The burst's Sub left while it ran: the burst runs to its end, and the Profile is then reaped.
+    /// `settle` is the departed Sub's, which the burst's windows open for, with no Sub on the Profile
+    /// to read one from.
     Reap { settle: Duration },
 }
 
 /// Where should a Profile land when its Sub detaches?
 ///
-/// Computed by [`ProfileState::detach_lifecycle`] at the moment its Sub is removed. The two arms
-/// encode the only paths that preserve the burst-end drain ordering:
+/// Computed by [`ProfileState::detach_lifecycle`] at the moment its Sub is removed:
 ///
 /// - [`Self::ReapNow`]: the Profile is [`ProfileState::Idle`] or [`ProfileState::Pending`] — there
-///   is no burst to drain, and `reap_profile` runs at once.
-/// - [`Self::DeferToBurstEnd`]: the Profile is [`ProfileState::Active`] — a burst is in flight whose
-///   burst-end Draining-sweep reconfirm must run before reap. The caller flips [`BurstFinish::Reap`]
-///   (via [`ProfileState::mark_deferred_reap`]) so `finish_burst_to_idle` routes through
-///   `reap_profile` once the burst converges.
+///   is no burst, and `reap_profile` runs at once.
+/// - [`Self::DeferToBurstEnd`]: the Profile is [`ProfileState::Active`] — a burst is in flight, and
+///   runs to its end. The caller flips [`BurstFinish::Reap`] (via
+///   [`ProfileState::mark_deferred_reap`]) so `finish_burst_to_idle` routes through `reap_profile`
+///   once the burst converges.
 ///
 /// Declared beside [`ProfileState`] because the classification is a projection over it — the state
 /// knows what its Sub's detach must leave of it.
@@ -58,7 +56,7 @@ pub(crate) enum BurstFinish {
 pub(crate) enum DetachLifecycle {
     /// Profile has no burst — reap synchronously.
     ReapNow,
-    /// Profile has an Active burst — mark for reap, drain runs first.
+    /// Profile has an Active burst — mark for reap, the burst runs first.
     DeferToBurstEnd,
 }
 
@@ -882,9 +880,6 @@ impl Profile {
     /// one: its scan is a subtree's ([`ScanConfig::subtree`]), its Sub is still on it
     /// ([`BurstFinish::ReturnToIdle`]), and it is not latched to fold, born under `absorb` or met
     /// by one while it settles ([`ProfileState::is_fold_latched`]).
-    ///
-    /// A hold that drops before its burst ends, its Sub detached, is swept by nothing: an ancestor
-    /// already draining for it is released at that burst's end, as while it held.
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
