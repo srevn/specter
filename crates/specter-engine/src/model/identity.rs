@@ -52,9 +52,9 @@ impl ProfileIdentity {
         }
     }
 
-    /// The frozen [`ScanConfig`] axis. Borrow for the shape predicates (`match_chain`,
-    /// `exclude_globs`, the witness classes); consumers never take ownership through this. Not
-    /// `const`: the read derefs through the `Arc`.
+    /// The frozen [`ScanConfig`] axis. Borrow for the shape predicates (`match_chain`, `subtree`,
+    /// the witness classes); consumers never take ownership through this. Not `const`: the read
+    /// derefs through the `Arc`.
     #[must_use]
     pub(super) fn config(&self) -> &ScanConfig {
         &self.config

@@ -391,8 +391,8 @@ fn has_multivalue(arg: &ArgTemplate) -> bool {
 fn for_each_multivalue(placeholder: Placeholder, effect: &Effect, mut emit: impl FnMut(&str)) {
     match (placeholder, effect.diff()) {
         (Placeholder::Excluded, _) => {
-            for pattern in effect.exclude.iter() {
-                emit(pattern.as_str());
+            for glob in effect.exclude.iter() {
+                emit(glob.source());
             }
         }
         (Placeholder::Created, Some(diff)) => {
@@ -594,7 +594,7 @@ mod tests {
     use specter_core::testkit::{effect, single_exec_program};
     use specter_core::{
         ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind,
-        EntryRef, ExecAction, FsIdentity, Placeholder, Rename, ResourceId,
+        EntryRef, ExecAction, FsIdentity, GlobPattern, Placeholder, Rename, ResourceId,
     };
     use std::borrow::Cow;
     use std::path::Path;
@@ -761,19 +761,16 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        effect.exclude = vec![
-            CompactString::from("*.tmp"),
-            CompactString::from("cache/"),
-            CompactString::from("**/.git/"),
-        ]
-        .into();
+        effect.exclude = ["*.tmp", "cache/**", "**/.git/**"]
+            .map(|source| GlobPattern::compile(source).expect("a glob"))
+            .into();
         assert_eq!(
             argv(&resolve(&effect)),
             vec![
                 "rsync".to_string(),
                 "--exclude=*.tmp".to_string(),
-                "--exclude=cache/".to_string(),
-                "--exclude=**/.git/".to_string(),
+                "--exclude=cache/**".to_string(),
+                "--exclude=**/.git/**".to_string(),
                 "/src/".to_string(),
             ]
         );
@@ -819,16 +816,13 @@ mod tests {
             CorrelationId::from(1),
             None,
         );
-        effect.exclude = vec![
-            CompactString::from("*.tmp"),
-            CompactString::from("cache/"),
-            CompactString::from("**/.git/"),
-        ]
-        .into();
+        effect.exclude = ["*.tmp", "cache/**", "**/.git/**"]
+            .map(|source| GlobPattern::compile(source).expect("a glob"))
+            .into();
         let env = resolve(&effect).env;
         assert_eq!(
             env.iter().find(|e| e.key == "SPECTER_EXCLUDED").unwrap().value,
-            "*.tmp\ncache/\n**/.git/",
+            "*.tmp\ncache/**\n**/.git/**",
             "no trailing newline; entries joined by single \\n",
         );
     }

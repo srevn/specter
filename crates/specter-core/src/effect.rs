@@ -11,6 +11,7 @@
 use crate::diff::Diff;
 use crate::ids::{CorrelationId, ProfileId, ResourceId, SubId};
 use crate::program::ActionProgram;
+use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,8 @@ pub struct Effect {
     pub program: Arc<ActionProgram>,
     pub anchor_path: Arc<Path>,
     pub anchor_kind: ResourceKind,
-    pub exclude: Arc<[CompactString]>,
+    /// The globs its watch's scan excludes: `${specter.excluded}` lists their sources.
+    pub exclude: Arc<[GlobPattern]>,
     pub target: EffectTarget,
 }
 

@@ -13,7 +13,6 @@ use crate::model::burst::{
 use crate::model::identity::ProfileIdentity;
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::tree::Tree;
-use compact_str::CompactString;
 use slotmap::SlotMap;
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, ProbeCorrelation, ProbeFailure,
@@ -419,34 +418,6 @@ enum AnchorClassification {
     },
 }
 
-/// Frozen config identity plus the cache that is a *total function* of it. Private fields and a sole
-/// constructor make "derived once from a frozen identity, never independently writable" a structural
-/// property rather than a documented convention.
-///
-/// `identity` ([`ProfileIdentity`] = `{config, max_settle, events}`) is what the Profile is founded
-/// under; `exclude_strings` is a pure projection of it, materialised once at [`Self::new`].
-#[derive(Debug)]
-struct ProfileConfig {
-    identity: ProfileIdentity,
-    exclude_strings: Arc<[CompactString]>,
-}
-
-impl ProfileConfig {
-    /// Derive the cache from a frozen [`ProfileIdentity`]: `exclude_strings` projects
-    /// [`ScanConfig::exclude_globs`](specter_core::ScanConfig::exclude_globs) in the
-    /// builder-canonical order (already sorted by source, so no re-sort; the empty slice for shapes
-    /// that carry no excludes).
-    fn new(identity: ProfileIdentity) -> Self {
-        let exclude_strings: Arc<[CompactString]> = identity
-            .config()
-            .exclude_globs()
-            .iter()
-            .map(|g| CompactString::from(g.source()))
-            .collect();
-        Self { identity, exclude_strings }
-    }
-}
-
 /// Operator `absorb` window — the per-Profile record of intent that *outlives* individual bursts (a
 /// long replication transfer can outlast many settle windows).
 ///
@@ -464,16 +435,15 @@ pub struct AbsorbWindow {
 /// single-concern substructures.
 ///
 /// Every concern is module-private, exposing a typed accessor / transition API — the engine writes
-/// through `Profile`'s methods, never a field assignment. The substructures that own a cross-field
-/// invariant: `ProfileConfig` (frozen identity ⇒ its derived cache) and `AnchorClassification` (the
-/// kind ⊕ the view). The burst state machine needs no such wrapper: it is the plain module-private
-/// [`ProfileState`] field `state`, read via [`Self::state`] and transitioned via
-/// [`Self::transition_state`], [`Self::map_state`] and the typed-move accessors — its variants and
-/// their payloads (`DescentState`, the `ActiveBurst` split) are themselves the single source of every
-/// burst invariant. What releases a `Draining` burst is a *fresh query* ([`Self::holds_ancestors`]
-/// over the live tree), not a cached counter. A Sub's runs are counted on the Sub
-/// ([`crate::model::FireHistory`]); what its burst decides with no run — a fold, a conclusion that
-/// owed none — is counted here.
+/// through `Profile`'s methods, never a field assignment. The substructure that owns a cross-field
+/// invariant is `AnchorClassification` (the kind ⊕ the view). The burst state machine needs no such
+/// wrapper: it is the plain module-private [`ProfileState`] field `state`, read via [`Self::state`]
+/// and transitioned via [`Self::transition_state`], [`Self::map_state`] and the typed-move accessors
+/// — its variants and their payloads (`DescentState`, the `ActiveBurst` split) are themselves the
+/// single source of every burst invariant. What releases a `Draining` burst is a *fresh query*
+/// ([`Self::holds_ancestors`] over the live tree), not a cached counter. A Sub's runs are counted
+/// on the Sub ([`crate::model::FireHistory`]); what its burst decides with no run — a fold, a
+/// conclusion that owed none — is counted here.
 #[derive(Debug)]
 pub(crate) struct Profile {
     /// The Tree slot this Profile's stability machine anchors at, where it was founded.
@@ -483,9 +453,9 @@ pub(crate) struct Profile {
     /// invariant is held by encapsulation — module-private with no setter — matching the discipline
     /// on [`Self::config`], frozen the same way.
     resource: ResourceId,
-    /// Frozen config identity and its derived cache, never independently writable (sole constructor
-    /// [`ProfileConfig::new`]).
-    config: ProfileConfig,
+    /// The scan, the ceiling and the mask it is founded under, frozen: written at [`Profile::new`]
+    /// alone.
+    identity: ProfileIdentity,
     /// The anchor's kind and its view as one sum; the discriminant *is* the kind, and "no view while
     /// unclassified" holds by construction. `Resource.kind` is a separate Tree-side parallel cache
     /// the engine never consults for the anchor's own kind in any post-attach path.
@@ -548,16 +518,13 @@ impl Profile {
     /// Found a Profile at `resource`: it holds no anchor and has not looked for it, having seen
     /// `witness` of its path — nothing, for a watch a request asks, and its listing's word for a
     /// match. No view, a baseline never set, no prefix.
-    ///
-    /// `identity` ([`ProfileIdentity`] = `{config, max_settle, events}`) is taken by value, and
-    /// `ProfileConfig::new` derives the `exclude_strings` projection from it.
     #[must_use]
     pub(crate) fn new(
         resource: ResourceId, identity: ProfileIdentity, witness: DescentWitness,
     ) -> Self {
         Self {
             resource,
-            config: ProfileConfig::new(identity),
+            identity,
             anchor: AnchorClassification::Unclassified,
             baseline: Baseline::Unset,
             state: ProfileState::Pending(DescentState::new(witness)),
@@ -822,13 +789,13 @@ impl Profile {
     /// read seam over the frozen identity.
     #[must_use]
     pub(crate) const fn events(&self) -> ClassSet {
-        self.config.identity.events()
+        self.identity.events()
     }
 
-    /// The frozen identity, whole: the scan, the ceiling and the mask the Profile is keyed under.
+    /// The frozen identity, whole: the scan, the ceiling and the mask the Profile is founded under.
     #[must_use]
     pub(crate) const fn identity(&self) -> &ProfileIdentity {
-        &self.config.identity
+        &self.identity
     }
 
     /// The frozen [`ScanConfig`] half of the Profile identity. Borrow for the named scope predicates
@@ -837,7 +804,7 @@ impl Profile {
     /// wire takes the sharing handle via [`Self::config_shared`] instead.
     #[must_use]
     pub(crate) fn config(&self) -> &ScanConfig {
-        self.config.identity.config()
+        self.identity.config()
     }
 
     /// The same frozen [`ScanConfig`] behind its sharing handle — for the probe-emission choke, which
@@ -845,7 +812,7 @@ impl Profile {
     /// reader borrows through [`Self::config`] instead.
     #[must_use]
     pub(crate) const fn config_shared(&self) -> &Arc<ScanConfig> {
-        self.config.identity.config_shared()
+        self.identity.config_shared()
     }
 
     /// The Tree slot this Profile anchors at, where it was founded. Write-once at [`Self::new`];
@@ -859,7 +826,7 @@ impl Profile {
     /// Profile's lifetime, in deliberate contrast to the mutable `settle`).
     #[must_use]
     pub(crate) const fn max_settle(&self) -> Duration {
-        self.config.identity.max_settle()
+        self.identity.max_settle()
     }
 
     /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
@@ -870,13 +837,6 @@ impl Profile {
     #[must_use]
     pub(crate) fn unannounced(&self) -> ClassSet {
         self.config().proof_classes() - self.events()
-    }
-
-    /// The substitution-side projection of `ScanConfig.exclude` (source strings, builder-canonical
-    /// order). Returned by reference so the effect emitter `Arc::clone`s it rather than rebuilding.
-    #[must_use]
-    pub(crate) const fn exclude_strings(&self) -> &Arc<[CompactString]> {
-        &self.config.exclude_strings
     }
 
     /// The baseline ([`Baseline`]).
@@ -1300,8 +1260,8 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::{
         ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EntryKind, Failures, FsIdentity,
-        GlobPattern, LeafEntry, PatternSpec, ProbeFailure, ResourceId, ResourceKind, StateLabel,
-        SubtreeScan, Termination, UnwatchableKind,
+        LeafEntry, PatternSpec, ProbeFailure, ResourceId, ResourceKind, StateLabel, SubtreeScan,
+        Termination, UnwatchableKind,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1313,10 +1273,6 @@ mod tests {
 
     fn scan() -> SubtreeScan {
         SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()
-    }
-
-    fn glob(source: &str) -> GlobPattern {
-        GlobPattern::compile(source).expect("test glob compiles")
     }
 
     /// A Profile at `resource` as it is founded, holding no anchor, its identity folded from `(scan,
@@ -1757,39 +1713,6 @@ mod tests {
         let resource = ResourceId::default();
         let mut profile = at_rest(resource, ResourceKind::Dir);
         profile.install_view_file(empty_leaf_entry());
-    }
-
-    // -----------------------------------------------------------------------
-    // exclude_strings projection
-    // -----------------------------------------------------------------------
-
-    /// `Profile.exclude_strings` mirrors `ScanConfig.exclude` in source-string form, sorted
-    /// lexicographically. The builder sorts at `build()`, so the projection inherits the canonical
-    /// order regardless of insertion order.
-    #[test]
-    fn profile_new_projects_exclude_strings_in_canonical_order() {
-        let resource = ResourceId::default();
-        let scan = SubtreeScan::builder()
-            .exclude(glob("z"))
-            .exclude(glob("a"))
-            .exclude(glob("m"))
-            .max_depth(NonZeroU32::new(1))
-            .build();
-
-        let profile = make_profile(resource, scan, MAX_SETTLE, NO_EVENTS);
-
-        let actual: Vec<&str> =
-            profile.exclude_strings().iter().map(CompactString::as_str).collect();
-        assert_eq!(actual, vec!["a", "m", "z"]);
-    }
-
-    /// `Profile.exclude_strings` is empty (zero-length slice) when the `ScanConfig` has no excludes
-    /// — pin so consumers can rely on the projection always being populated.
-    #[test]
-    fn profile_new_exclude_strings_empty_for_no_excludes() {
-        let resource = ResourceId::default();
-        let profile = make_profile(resource, scan(), MAX_SETTLE, NO_EVENTS);
-        assert!(profile.exclude_strings().is_empty());
     }
 
     // -----------------------------------------------------------------------

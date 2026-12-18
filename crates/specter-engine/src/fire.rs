@@ -126,8 +126,9 @@ impl Engine {
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
         let anchor_kind = profile.kind().unwrap_or(ResourceKind::Dir);
-        // The exclude list's build-time canonical form, which `Profile::new` copies out verbatim.
-        let exclude_strings = Arc::clone(profile.exclude_strings());
+        // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
+        let exclude =
+            profile.config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
         let anchor_path: Arc<Path> = self.tree.path_of(anchor).unwrap_or_else(empty_path);
         let diff = LazyCell::new(|| Arc::new(profile.net_diff()));
         // Each Effect takes the next correlation: the run is the `pushed` that follow from here.
@@ -142,7 +143,7 @@ impl Engine {
             program: Arc::clone(spec.program()),
             anchor_path: Arc::clone(&anchor_path),
             anchor_kind,
-            exclude: Arc::clone(&exclude_strings),
+            exclude: Arc::clone(&exclude),
             target,
         };
         let pushed: u32 = match spec.scope() {

@@ -96,7 +96,8 @@ impl fmt::Debug for GlobPattern {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubtreeScan {
     hidden: bool,
-    exclude: Vec<GlobPattern>,
+    /// Shared: a request's list is its watch's scan's and each of its Effects', a count's bump each.
+    exclude: Arc<[GlobPattern]>,
     pattern: Option<GlobPattern>,
     /// How deep the walk lists, the anchor's own entries being depth one; `None` is unbounded.
     max_depth: Option<NonZeroU32>,
@@ -106,6 +107,12 @@ impl SubtreeScan {
     #[must_use]
     pub fn builder() -> SubtreeScanBuilder {
         SubtreeScanBuilder::default()
+    }
+
+    /// The globs it excludes, in their canonical order, behind their sharing handle.
+    #[must_use]
+    pub const fn exclude_globs(&self) -> &Arc<[GlobPattern]> {
+        &self.exclude
     }
 }
 
@@ -164,7 +171,7 @@ impl SubtreeScanBuilder {
         self.exclude.dedup();
         SubtreeScan {
             hidden: self.hidden,
-            exclude: self.exclude,
+            exclude: self.exclude.into(),
             pattern: self.pattern,
             max_depth: self.max_depth,
         }
@@ -181,10 +188,10 @@ impl From<SubtreeScan> for ScanConfig {
 ///
 /// A consumer reads a shape's fields through the named predicates ([`Self::accepts`],
 /// [`Self::accepts_structural`], [`Self::accepts_kinded`], [`Self::descends_into`],
-/// [`Self::exclude_globs`], [`Self::proof_classes`], [`Self::denial`], [`Self::subtree`],
-/// [`Self::match_chain`]), never a destructure, so a field a shape gains is a compile error here
-/// and nowhere else. It may match the variants to decide by the shape what it does, binding no field:
-/// a new shape is then a compile error at that match too.
+/// [`Self::proof_classes`], [`Self::denial`], [`Self::subtree`], [`Self::match_chain`]), never a
+/// destructure, so a field a shape gains is a compile error here and nowhere else. It may match the
+/// variants to decide by the shape what it does, binding no field: a new shape is then a compile
+/// error at that match too.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScanConfig {
     /// One walk of a subtree under a `[[watch]]`'s knobs.
@@ -304,16 +311,6 @@ impl ScanConfig {
                 max_depth.is_none_or(|max| child_depth < max.get()) && same_device
             }
             Self::MatchChain(chain) => child_depth < chain.terminus_depth(),
-        }
-    }
-
-    /// The exclude globs this scan shape filters with — `Subtree`'s `exclude` list; the empty slice
-    /// for shapes that carry none — so no reader destructures the shape for them.
-    #[must_use]
-    pub fn exclude_globs(&self) -> &[GlobPattern] {
-        match self {
-            Self::Subtree(SubtreeScan { exclude, .. }) => exclude,
-            Self::MatchChain(_) => &[],
         }
     }
 
@@ -484,6 +481,7 @@ mod tests {
     use crate::pattern::PatternSpec;
     use std::num::NonZeroU32;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn glob(source: &str) -> GlobPattern {
         GlobPattern::compile(source).expect("test glob compiles")
@@ -538,7 +536,7 @@ mod tests {
     fn empty_builder_yields_default_shaped_config() {
         let SubtreeScan { hidden, exclude, pattern, max_depth } = SubtreeScan::builder().build();
         assert!(!hidden);
-        assert_eq!(exclude.as_slice(), []);
+        assert!(exclude.is_empty());
         assert!(pattern.is_none());
         assert!(max_depth.is_none());
     }
@@ -648,7 +646,7 @@ mod tests {
         };
 
         assert!(shifted(|scan| scan.hidden = false), "hidden must discriminate");
-        assert!(shifted(|scan| scan.exclude.clear()), "exclude must discriminate");
+        assert!(shifted(|scan| scan.exclude = Arc::default()), "exclude must discriminate");
         assert!(shifted(|scan| scan.pattern = None), "pattern must discriminate");
         assert!(shifted(|scan| scan.max_depth = NonZeroU32::new(6)), "max_depth must discriminate");
     }

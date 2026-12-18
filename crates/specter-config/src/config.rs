@@ -1064,8 +1064,8 @@ mod tests {
     use crate::error::{ConfigError, IssueKind};
     use specter_core::program::SpawnBody;
     use specter_core::{
-        ArgPart, ClassSet, EffectScope, GlobPattern, PatternSpec, Placeholder, ScanConfig,
-        SubAttachRequest, SubtreeScan,
+        ArgPart, ClassSet, EffectScope, GlobPattern, PatternSpec, Placeholder, SubAttachRequest,
+        SubtreeScan,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1507,8 +1507,8 @@ mod tests {
     #[test]
     fn excludes_sorted_by_source_after_validate() {
         let request = lowered(&minimal_toml("exclude = [\"z/**\", \"a/**\", \"m/**\"]\n"));
-        let scan = ScanConfig::from(request.scan.clone());
-        let sources: Vec<&str> = scan.exclude_globs().iter().map(GlobPattern::source).collect();
+        let sources: Vec<&str> =
+            request.scan.exclude_globs().iter().map(GlobPattern::source).collect();
         assert_eq!(sources, vec!["a/**", "m/**", "z/**"]);
     }
 
