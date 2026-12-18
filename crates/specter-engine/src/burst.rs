@@ -720,7 +720,7 @@ impl Engine {
         // at burst-end entry; the consumed burst (whose `ProbeSlot` the cancel-first precondition
         // guarantees disarmed) drops as the closure's `_` discards it. The Idle / Pending arm
         // reinstalls the prior unchanged in the same move — no Idle-swap-then-restore — yielding
-        // `None`: nothing to drain or reap.
+        // `None`: nothing to reap or sweep.
         let Some(finish) = profile.map_state(|prior| match prior {
             ProfileState::Active(ActiveBurst::PreFire(_) | ActiveBurst::PostFire(_), finish) => {
                 (ProfileState::Idle, Some(finish))
