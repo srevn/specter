@@ -65,7 +65,7 @@ mod tests {
     use super::assert_invariants;
     use crate::Engine;
     use crate::model::{
-        ActiveBurst, BurstFinish, ContribKey, PreFirePhase, Profile, ProfileIdentity, ProfileState,
+        ActiveBurst, ContribKey, PreFirePhase, Profile, ProfileIdentity, ProfileState,
     };
     use crate::testkit::{MAX_SETTLE, NO_EVENTS, removed, timer, unit_pre};
     use specter_core::testkit::dir_snapshot;
@@ -148,10 +148,7 @@ mod tests {
         let watch = engine.profiles.get_mut(profile).expect("an attached watch");
         let _ = watch.materialize_anchor(ResourceKind::Dir);
         let draining = unit_pre(PreFirePhase::Draining, timer(1));
-        let _ = watch.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(draining)),
-            BurstFinish::ReturnToIdle,
-        ));
+        watch.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(draining))));
         assert_invariants(&engine);
     }
 }

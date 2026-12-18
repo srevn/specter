@@ -27,24 +27,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// What the Profile does when its burst finishes.
-///
-/// It means something only while a burst runs, so it rides beside the burst in
-/// [`ProfileState::Active`], where no idle Profile can carry one, and holds across every phase of
-/// the burst and its fire.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) enum BurstFinish {
-    /// The Profile rests at [`ProfileState::Idle`].
-    ReturnToIdle,
-}
-
-/// Profile state machine: three states, mutually exclusive by construction.
-///
-/// - `Idle`: it holds its anchor and rests, with no burst and no read in flight.
-/// - `Pending(DescentState)`: it holds no anchor. Between steps it rests where its path stopped;
-///   inside a step's round it may hold a claim on its anchor that awaits its answer.
-/// - `Active(ActiveBurst, BurstFinish)`: it holds its anchor and a burst runs, with what the Profile
-///   does at the burst's end ([`BurstFinish`]).
+/// Profile state machine.
 ///
 /// At most one read is in flight a Profile, by representation: its correlation lives in the one
 /// [`ProbeSlot`] of the phase that sent it, `Active(PreFire(Verifying))` or
@@ -55,27 +38,28 @@ pub(crate) enum BurstFinish {
 /// [`ProbeSlot`]: crate::model::ProbeSlot
 #[derive(Debug)]
 pub(crate) enum ProfileState {
+    /// It holds its anchor and rests, with no burst and no read in flight.
     Idle,
-    /// The watch holds no anchor.
+    /// It holds no anchor. Between steps it rests where its path stopped; inside a step's round it
+    /// may hold a claim on its anchor that awaits its answer.
     Pending(DescentState),
-    Active(ActiveBurst, BurstFinish),
+    /// It holds its anchor and a burst runs.
+    Active(ActiveBurst),
 }
 
 impl ProfileState {
     /// Variant-tag projection used by diagnostics that need to name "what state was the Profile
     /// actually in" without copying the payload. The four discriminants line up with the routing
     /// classes burst helpers care about: `Idle` (pre-burst), `Pending` (no anchor), `ActivePreFire`
-    /// (batching / verifying / draining), `ActivePostFire` (awaiting / rebasing). The fire transition
-    /// (`PreFire → PostFire`) is the only edge that crosses the pre-vs-post-fire discriminator, which
-    /// is exactly the same boundary the [`ActiveBurst`] type split enforces. Readers that need the
-    /// *phase* (operator display vs routing) call [`Self::label`].
+    /// (batching / verifying / draining), `ActivePostFire` (awaiting / rebasing). Readers that need
+    /// the *phase* (operator display vs routing) call [`Self::label`].
     #[must_use]
     pub(crate) const fn discriminant(&self) -> ProfileStateDiscriminant {
         match self {
             Self::Idle => ProfileStateDiscriminant::Idle,
             Self::Pending(_) => ProfileStateDiscriminant::Pending,
-            Self::Active(ActiveBurst::PreFire(_), _) => ProfileStateDiscriminant::ActivePreFire,
-            Self::Active(ActiveBurst::PostFire(_), _) => ProfileStateDiscriminant::ActivePostFire,
+            Self::Active(ActiveBurst::PreFire(_)) => ProfileStateDiscriminant::ActivePreFire,
+            Self::Active(ActiveBurst::PostFire(_)) => ProfileStateDiscriminant::ActivePostFire,
         }
     }
 
@@ -90,12 +74,12 @@ impl ProfileState {
         match self {
             Self::Idle => StateLabel::Idle,
             Self::Pending(descent) => descent.label(),
-            Self::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
+            Self::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
                 PreFirePhase::Batching { .. } => StateLabel::Batching,
                 PreFirePhase::Verifying { .. } => StateLabel::Verifying,
                 PreFirePhase::Draining => StateLabel::Draining,
             },
-            Self::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
+            Self::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
                 PostFirePhase::Awaiting { .. } => StateLabel::Awaiting,
                 PostFirePhase::Rebasing { .. } => StateLabel::Rebasing,
             },
@@ -118,7 +102,7 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn timer_token(&self, kind: TimerKind) -> Option<TimerId> {
         match self {
-            Self::Active(burst, _) => burst.timer_token(kind),
+            Self::Active(burst) => burst.timer_token(kind),
             Self::Idle | Self::Pending(_) => None,
         }
     }
@@ -130,7 +114,7 @@ impl ProfileState {
         &mut self, correlation: CorrelationId, failure: Option<(Termination, PathScope)>,
     ) -> AwaitVerdict {
         match self {
-            Self::Active(burst, _) => burst.note_effect_completion(correlation, failure),
+            Self::Active(burst) => burst.note_effect_completion(correlation, failure),
             Self::Idle | Self::Pending(_) => AwaitVerdict::Unawaited,
         }
     }
@@ -142,7 +126,7 @@ impl ProfileState {
     #[must_use]
     fn take_burst_evidence(&mut self) -> PathScope {
         match self {
-            Self::Active(burst, _) => burst.take_evidence(),
+            Self::Active(burst) => burst.take_evidence(),
             Self::Idle | Self::Pending(_) => PathScope::default(),
         }
     }
@@ -153,7 +137,7 @@ impl ProfileState {
     #[must_use]
     fn take_burst_residual(&mut self) -> Residual {
         match self {
-            Self::Active(burst, _) => burst.take_residual(),
+            Self::Active(burst) => burst.take_residual(),
             Self::Idle | Self::Pending(_) => Residual::default(),
         }
     }
@@ -166,7 +150,7 @@ impl ProfileState {
     /// shape as [`Self::note_effect_completion`].
     const fn latch_fold(&mut self) {
         match self {
-            Self::Active(burst, _) => burst.latch_fold(),
+            Self::Active(burst) => burst.latch_fold(),
             Self::Idle | Self::Pending(_) => {}
         }
     }
@@ -175,10 +159,10 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn is_draining(&self) -> bool {
         match self {
-            Self::Active(ActiveBurst::PreFire(burst), _) => {
+            Self::Active(ActiveBurst::PreFire(burst)) => {
                 matches!(burst.phase, PreFirePhase::Draining)
             }
-            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_), _) => false,
+            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_)) => false,
         }
     }
 
@@ -187,10 +171,10 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn has_concluded(&self) -> bool {
         match self {
-            Self::Active(ActiveBurst::PreFire(burst), _) => {
+            Self::Active(ActiveBurst::PreFire(burst)) => {
                 matches!(burst.phase, PreFirePhase::Draining)
             }
-            Self::Active(ActiveBurst::PostFire(_), _) => true,
+            Self::Active(ActiveBurst::PostFire(_)) => true,
             Self::Idle | Self::Pending(_) => false,
         }
     }
@@ -207,8 +191,8 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn is_fold_latched(&self) -> bool {
         match self {
-            Self::Active(ActiveBurst::PreFire(burst), _) => burst.fold_latched.is_latched(),
-            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_), _) => false,
+            Self::Active(ActiveBurst::PreFire(burst)) => burst.fold_latched.is_latched(),
+            Self::Idle | Self::Pending(_) | Self::Active(ActiveBurst::PostFire(_)) => false,
         }
     }
 
@@ -216,7 +200,7 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn holds_anchor(&self) -> bool {
         match self {
-            Self::Idle | Self::Active(_, _) => true,
+            Self::Idle | Self::Active(_) => true,
             Self::Pending(_) => false,
         }
     }
@@ -226,7 +210,7 @@ impl ProfileState {
     const fn descent_state_mut(&mut self) -> Option<&mut DescentState> {
         match self {
             Self::Pending(descent) => Some(descent),
-            Self::Idle | Self::Active(_, _) => None,
+            Self::Idle | Self::Active(_) => None,
         }
     }
 
@@ -236,7 +220,7 @@ impl ProfileState {
     pub(crate) const fn finding(&self) -> Option<DescentFinding> {
         match self {
             Self::Pending(descent) => descent.finding,
-            Self::Idle | Self::Active(_, _) => None,
+            Self::Idle | Self::Active(_) => None,
         }
     }
 
@@ -247,11 +231,11 @@ impl ProfileState {
     #[must_use]
     pub(crate) const fn probe_correlation(&self) -> Option<ProbeCorrelation> {
         match self {
-            Self::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
+            Self::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
                 PreFirePhase::Verifying { slot, .. } => slot.correlation(),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
-            Self::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
+            Self::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
                 PostFirePhase::Rebasing { slot, .. } => slot.correlation(),
                 PostFirePhase::Awaiting { .. } => None,
             },
@@ -266,11 +250,11 @@ impl ProfileState {
     #[must_use]
     const fn take_probe(&mut self) -> Option<ProbeCorrelation> {
         match self {
-            Self::Active(ActiveBurst::PreFire(burst), _) => match &mut burst.phase {
+            Self::Active(ActiveBurst::PreFire(burst)) => match &mut burst.phase {
                 PreFirePhase::Verifying { slot, .. } => slot.disarm(),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
-            Self::Active(ActiveBurst::PostFire(burst), _) => match &mut burst.phase {
+            Self::Active(ActiveBurst::PostFire(burst)) => match &mut burst.phase {
                 PostFirePhase::Rebasing { slot, .. } => slot.disarm(),
                 PostFirePhase::Awaiting { .. } => None,
             },
@@ -629,8 +613,8 @@ impl Profile {
     /// anchor's return keeps what it is measured against until a burst concludes.
     pub(crate) fn rebase_baseline(&mut self, base: &Path) {
         let kept = match &self.state {
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => burst.kept(),
-            ProfileState::Active(ActiveBurst::PreFire(_), _)
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => burst.kept(),
+            ProfileState::Active(ActiveBurst::PreFire(_))
             | ProfileState::Idle
             | ProfileState::Pending(_) => Cow::Owned(PathScope::default()),
         };
@@ -658,7 +642,7 @@ impl Profile {
     pub(crate) fn materialize_anchor(&mut self, kind: ResourceKind) -> Option<DescentState> {
         let Some(descent) = self.map_state(|prior| match prior {
             ProfileState::Pending(descent) => (ProfileState::Idle, Some(descent)),
-            held @ (ProfileState::Idle | ProfileState::Active(_, _)) => (held, None),
+            held @ (ProfileState::Idle | ProfileState::Active(_)) => (held, None),
         }) else {
             debug_assert!(
                 false,
@@ -757,36 +741,36 @@ impl Profile {
         auxiliary
     }
 
-    /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — the `&self` mirror
-    /// of [`Self::pre_fire_burst_mut`]. A read of the state's structural shape, never a transition;
+    /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_))` — the `&self` mirror of
+    /// [`Self::pre_fire_burst_mut`]. A read of the state's structural shape, never a transition;
     /// the engine's pre-fire dispatch reads (the [`PreFirePhase::Verifying`] target, the window a
     /// conclusion counts by) route through this instead of re-matching `state()` inline.
     #[must_use]
     pub(crate) const fn pre_fire_burst(&self) -> Option<&PreFireBurst> {
         match &self.state {
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => Some(burst),
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => Some(burst),
             _ => None,
         }
     }
 
-    /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_), _)` — a read of the state's
+    /// Borrow the pre-fire burst payload iff `state == Active(PreFire(_))` — a read of the state's
     /// structural shape, *not* a variant transition (the variant-level move is
     /// [`Self::transition_state`]'s). Sole production caller surface: `burst.rs` named helpers —
     /// the single-source-of-mutation rule for `Active(_)` phase fields, inherited by the symmetric
     /// [`Self::post_fire_burst_mut`].
     pub(crate) const fn pre_fire_burst_mut(&mut self) -> Option<&mut PreFireBurst> {
         match &mut self.state {
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => Some(burst),
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => Some(burst),
             _ => None,
         }
     }
 
-    /// Borrow the post-fire burst payload iff `state == Active(PostFire(_), _)` — the `&self` mirror
+    /// Borrow the post-fire burst payload iff `state == Active(PostFire(_))` — the `&self` mirror
     /// of [`Self::post_fire_burst_mut`], symmetric with [`Self::pre_fire_burst`].
     #[must_use]
     pub(crate) const fn post_fire_burst(&self) -> Option<&PostFireBurst> {
         match &self.state {
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => Some(burst),
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => Some(burst),
             _ => None,
         }
     }
@@ -794,7 +778,7 @@ impl Profile {
     /// Symmetric with [`Self::pre_fire_burst_mut`] for the post-fire payload.
     pub(crate) const fn post_fire_burst_mut(&mut self) -> Option<&mut PostFireBurst> {
         match &mut self.state {
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => Some(burst),
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => Some(burst),
             _ => None,
         }
     }
@@ -813,8 +797,8 @@ impl Profile {
     #[must_use]
     pub(crate) fn holds_ancestors(&self) -> bool {
         match &self.state {
-            ProfileState::Active(ActiveBurst::PostFire(_), _) => true,
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
+            ProfileState::Active(ActiveBurst::PostFire(_)) => true,
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => {
                 burst.opened.is_some()
                     && !burst.fold_latched.is_latched()
                     && self.config().subtree().is_some()
@@ -1146,13 +1130,13 @@ impl Profile {
         // holds, a `pattern` passing what it would refuse as a file.
         let kind = self.kind().unwrap_or(ResourceKind::Dir);
         match self.state {
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match burst.phase {
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => match burst.phase {
                 PostFirePhase::Awaiting(run) => {
                     Some(OrphanRun { sub, anchor: self.resource, kind, run })
                 }
                 PostFirePhase::Rebasing { .. } => None,
             },
-            ProfileState::Active(ActiveBurst::PreFire(_), _)
+            ProfileState::Active(ActiveBurst::PreFire(_))
             | ProfileState::Idle
             | ProfileState::Pending(_) => None,
         }
@@ -1625,10 +1609,7 @@ mod tests {
     fn run_failed(profile: &mut Profile, failed: PathScope) {
         let mut burst = batching_burst(timer(1), timer(1)).into_post_fire(run(1, 1));
         burst.failed = failed;
-        profile.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(burst)),
-            BurstFinish::ReturnToIdle,
-        ));
+        profile.transition_state(ProfileState::Active(ActiveBurst::PostFire(Box::new(burst))));
     }
 
     /// A run that failed whole leaves the baseline as it is; one that failed for a file keeps that
@@ -1815,7 +1796,7 @@ mod tests {
     // ProfileState projections: timer_token / is_draining / the read in flight
     // -----------------------------------------------------------------------
 
-    use super::{AbsorbMode, AbsorbWindow, BurstFinish};
+    use super::{AbsorbMode, AbsorbWindow};
     use crate::model::burst::{
         ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PostFireBurst,
         PostFirePhase, PreFireBurst, PreFirePhase, Reach, Residual, Run, RunEnd, TimerKind,
@@ -1847,62 +1828,53 @@ mod tests {
     /// `ProfileState::Active` delegates to the held `ActiveBurst`.
     #[test]
     fn profile_state_timer_token_active_delegates_to_burst() {
-        let state = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(timer(11), timer(12)))),
-            BurstFinish::ReturnToIdle,
-        );
+        let state = ProfileState::Active(ActiveBurst::PreFire(Box::new(batching_burst(
+            timer(11),
+            timer(12),
+        ))));
         assert_eq!(state.timer_token(TimerKind::Settle), Some(timer(11)));
         assert_eq!(state.timer_token(TimerKind::BurstDeadline), Some(timer(12)));
     }
 
-    /// `is_draining` is true exactly on `Active(PreFire(Draining), _)`.
+    /// `is_draining` is true exactly on `Active(PreFire(Draining))`.
     #[test]
     fn is_draining_is_true_only_on_active_pre_fire_draining() {
         let resource = ResourceId::default();
 
         // Active PreFire Draining — true.
-        let draining = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(unit_pre(PreFirePhase::Draining, timer(1)))),
-            BurstFinish::ReturnToIdle,
-        );
+        let draining = ProfileState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
+            PreFirePhase::Draining,
+            timer(1),
+        ))));
         assert!(draining.is_draining());
 
         // Every other shape — false.
         for state in [
             ProfileState::Idle,
             pending(),
-            ProfileState::Active(
-                ActiveBurst::PreFire(Box::new(unit_pre(
-                    PreFirePhase::Verifying {
-                        reach: Reach::Close,
-                        slot: ProbeSlot::default(),
-                        target: resource,
-                        covers: EntryNotes::default(),
-                        obligation: ProofObligation::WholeSubtree,
-                        sent: Instant::now(),
-                    },
-                    timer(1),
-                ))),
-                BurstFinish::ReturnToIdle,
-            ),
-            ProfileState::Active(
-                ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
-                BurstFinish::ReturnToIdle,
-            ),
-            ProfileState::Active(
-                ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    PostFirePhase::Awaiting(run(1, 1)),
-                    Residual::default(),
-                ))),
-                BurstFinish::ReturnToIdle,
-            ),
-            ProfileState::Active(
-                ActiveBurst::PostFire(Box::new(PostFireBurst::new(
-                    rebasing(),
-                    Residual::default(),
-                ))),
-                BurstFinish::ReturnToIdle,
-            ),
+            ProfileState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
+                PreFirePhase::Verifying {
+                    reach: Reach::Close,
+                    slot: ProbeSlot::default(),
+                    target: resource,
+                    covers: EntryNotes::default(),
+                    obligation: ProofObligation::WholeSubtree,
+                    sent: Instant::now(),
+                },
+                timer(1),
+            )))),
+            ProfileState::Active(ActiveBurst::PreFire(Box::new(batching_burst(
+                timer(1),
+                timer(2),
+            )))),
+            ProfileState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
+                PostFirePhase::Awaiting(run(1, 1)),
+                Residual::default(),
+            )))),
+            ProfileState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
+                rebasing(),
+                Residual::default(),
+            )))),
         ] {
             assert!(!state.is_draining(), "expected !is_draining for {state:?}");
         }
@@ -1935,9 +1907,8 @@ mod tests {
             burst.latch_fold();
             burst
         };
-        let pre_fire = |burst: PreFireBurst| {
-            ProfileState::Active(ActiveBurst::PreFire(Box::new(burst)), BurstFinish::ReturnToIdle)
-        };
+        let pre_fire =
+            |burst: PreFireBurst| ProfileState::Active(ActiveBurst::PreFire(Box::new(burst)));
         let holds = |mut profile: Profile, state| {
             profile.transition_state(state);
             profile.holds_ancestors()
@@ -1961,20 +1932,17 @@ mod tests {
     fn probe_correlation_and_take_probe_track_the_slot_of_the_phase_that_reads() {
         let resource = ResourceId::default();
         let correlation = ProbeCorrelation::from(42);
-        let mut reading = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(unit_pre(
-                PreFirePhase::Verifying {
-                    reach: Reach::Close,
-                    slot: ProbeSlot::armed(correlation),
-                    target: resource,
-                    covers: EntryNotes::default(),
-                    obligation: ProofObligation::WholeSubtree,
-                    sent: Instant::now(),
-                },
-                timer(1),
-            ))),
-            BurstFinish::ReturnToIdle,
-        );
+        let mut reading = ProfileState::Active(ActiveBurst::PreFire(Box::new(unit_pre(
+            PreFirePhase::Verifying {
+                reach: Reach::Close,
+                slot: ProbeSlot::armed(correlation),
+                target: resource,
+                covers: EntryNotes::default(),
+                obligation: ProofObligation::WholeSubtree,
+                sent: Instant::now(),
+            },
+            timer(1),
+        ))));
         assert_eq!(reading.probe_correlation(), Some(correlation));
 
         // take_probe consumes exactly once and idles the slot.
@@ -2058,25 +2026,21 @@ mod tests {
     }
 
     fn active_pre_fire() -> ProfileState {
-        ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
-            BurstFinish::ReturnToIdle,
-        )
+        ProfileState::Active(ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))))
     }
 
     fn active_post_fire() -> ProfileState {
-        ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(PostFireBurst::new(rebasing(), Residual::default()))),
-            BurstFinish::ReturnToIdle,
-        )
+        ProfileState::Active(ActiveBurst::PostFire(Box::new(PostFireBurst::new(
+            rebasing(),
+            Residual::default(),
+        ))))
     }
 
     /// A burst past its fire that awaits `run`.
     fn awaiting(run: Run) -> ProfileState {
-        ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(batching_burst(timer(1), timer(1)).into_post_fire(run))),
-            BurstFinish::ReturnToIdle,
-        )
+        ProfileState::Active(ActiveBurst::PostFire(Box::new(
+            batching_burst(timer(1), timer(1)).into_post_fire(run),
+        )))
     }
 
     /// `Profile` delegates through the state machine: `Unawaited` for every non-Awaiting state, the
@@ -2133,10 +2097,7 @@ mod tests {
         );
         burst.named.note(EntryNote::Gone(at("/w/d/x")));
         burst.owed = PathScope::Paths(path_set(&["/w/c0"]));
-        let _ = profile.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(burst)),
-            BurstFinish::ReturnToIdle,
-        ));
+        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(burst))));
         profile.park_burst_evidence();
         let parked = profile.pre_fire_burst().expect("still PreFire");
         assert!(parked.named.is_empty() && parked.owed.is_empty(), "the park empties the burst");
@@ -2144,10 +2105,7 @@ mod tests {
         // A second pre-fire park unions onto the first.
         let mut told = batching_burst(timer(1), timer(2));
         told.named.note(EntryNote::File(at("/w/c4")));
-        let _ = profile.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(told)),
-            BurstFinish::ReturnToIdle,
-        ));
+        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(told))));
         profile.park_burst_evidence();
         let drained = profile.take_standing_obligation();
         assert!(
@@ -2164,19 +2122,13 @@ mod tests {
         // Post-fire: what the run absorbed, beside what is parked already; the residual stays.
         let mut owing = batching_burst(timer(1), timer(2));
         owing.owed = PathScope::Paths(path_set(&["/w/c5"]));
-        let _ = profile.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(owing)),
-            BurstFinish::ReturnToIdle,
-        ));
+        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(owing))));
         profile.park_burst_evidence();
         let mut residual = EntryNotes::default();
         residual.note(EntryNote::File(at("/w/c2")));
         let mut burst = rebasing_post(residual);
         burst.absorb(&EntryNote::File(at("/w/c6")));
-        let _ = profile.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(burst)),
-            BurstFinish::ReturnToIdle,
-        ));
+        profile.transition_state(ProfileState::Active(ActiveBurst::PostFire(Box::new(burst))));
         profile.park_burst_evidence();
         assert!(
             profile
@@ -2215,19 +2167,18 @@ mod tests {
     #[test]
     fn latch_fold_cascade_reaches_only_active_pre_fire() {
         // Active(PreFire): latch flips the read.
-        let mut pre_fire = ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(batching_burst(timer(1), timer(2)))),
-            BurstFinish::ReturnToIdle,
-        );
+        let mut pre_fire = ProfileState::Active(ActiveBurst::PreFire(Box::new(batching_burst(
+            timer(1),
+            timer(2),
+        ))));
         assert!(!pre_fire.is_fold_latched(), "fresh PreFire reads unlatched");
         pre_fire.latch_fold();
         assert!(pre_fire.is_fold_latched(), "latch flips the PreFire read");
 
         // Active(PostFire): no latch field — latch is a no-op.
-        let mut post_fire = ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(rebasing_post(EntryNotes::default()))),
-            BurstFinish::ReturnToIdle,
-        );
+        let mut post_fire = ProfileState::Active(ActiveBurst::PostFire(Box::new(rebasing_post(
+            EntryNotes::default(),
+        ))));
         post_fire.latch_fold();
         assert!(!post_fire.is_fold_latched(), "PostFire has no latch — the cascade no-ops");
 
@@ -2387,10 +2338,10 @@ mod tests {
 
         let prior = profile.transition_state(active_pre_fire());
         assert!(matches!(prior, ProfileState::Idle));
-        assert!(matches!(profile.state(), ProfileState::Active(..)));
+        assert!(matches!(profile.state(), ProfileState::Active(_)));
 
         let prior = profile.transition_state(ProfileState::Idle);
-        assert!(matches!(prior, ProfileState::Active(..)));
+        assert!(matches!(prior, ProfileState::Active(_)));
         assert!(matches!(profile.state(), ProfileState::Idle));
     }
 
@@ -2523,8 +2474,8 @@ mod tests {
         let resource = ResourceId::default();
         let mut profile = at_rest(resource, ResourceKind::Dir);
         let correlation = ProbeCorrelation::from(7);
-        profile.transition_state(ProfileState::Active(
-            ActiveBurst::PostFire(Box::new(PostFireBurst::new(
+        profile.transition_state(ProfileState::Active(ActiveBurst::PostFire(Box::new(
+            PostFireBurst::new(
                 PostFirePhase::Rebasing {
                     slot: ProbeSlot::armed(correlation),
                     target: resource,
@@ -2532,9 +2483,8 @@ mod tests {
                     sent: Instant::now(),
                 },
                 Residual::default(),
-            ))),
-            BurstFinish::ReturnToIdle,
-        ));
+            ),
+        ))));
         assert_eq!(profile.take_probe(), Some(correlation));
         assert_eq!(profile.take_probe(), None, "delegate idled the slot");
     }

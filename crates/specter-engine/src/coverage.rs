@@ -548,8 +548,7 @@ mod tests {
     mod holding_descendants {
         use super::*;
         use crate::model::{
-            ActiveBurst, BurstFinish, EntryNotes, PathScope, PreFireBurst, ProfileState,
-            WindowOpening,
+            ActiveBurst, EntryNotes, PathScope, PreFireBurst, ProfileState, WindowOpening,
         };
         use specter_core::{TimerId, WindowTrigger};
         use std::time::Instant;
@@ -578,8 +577,8 @@ mod tests {
         ) -> ProfileId {
             let kind = tree.get(resource).and_then(Resource::kind).expect("a slot `child` made");
             let mut profile = profile_with(resource, kind, builder.build(), MAX_SETTLE);
-            profile.transition_state(ProfileState::Active(
-                ActiveBurst::PreFire(Box::new(PreFireBurst::new(
+            profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+                PreFireBurst::new(
                     TimerId::from(1),
                     EntryNotes::default(),
                     PathScope::default(),
@@ -588,9 +587,8 @@ mod tests {
                     false,
                     Duration::ZERO,
                     |_| TimerId::from(2),
-                ))),
-                BurstFinish::ReturnToIdle,
-            ));
+                ),
+            ))));
             profiles.attach(tree, profile)
         }
 

@@ -631,10 +631,10 @@ impl Engine {
                 continue;
             };
             match profile.state() {
-                ProfileState::Active(..) if profile.state().has_concluded() => {
+                ProfileState::Active(_) if profile.state().has_concluded() => {
                     self.owe_whole_subtree(id);
                 }
-                ProfileState::Active(..) => self.reseed_burst(id, now, out),
+                ProfileState::Active(_) => self.reseed_burst(id, now, out),
                 ProfileState::Idle => self.start_seed_burst(id, None, now, out),
                 ProfileState::Pending(_) => {
                     out.descents.insert(id);
@@ -669,7 +669,7 @@ impl Engine {
             // A burst is told it. No caller hands over a watch without its anchor: an event's
             // dispatch filters it at the source, and a bind compares a view, which a held anchor
             // alone has. The gate says such a breach.
-            ProfileState::Active(_, _) | ProfileState::Pending(_) => {
+            ProfileState::Active(_) | ProfileState::Pending(_) => {
                 self.note(id, note, origin, now, out)
             }
         }
@@ -756,7 +756,7 @@ impl Engine {
         &mut self, profile: ProfileId, out: &mut StepOutput,
     ) -> DriveOutcome {
         match self.profiles.get(profile).map(Profile::state) {
-            Some(ProfileState::Active(ActiveBurst::PostFire(burst), _))
+            Some(ProfileState::Active(ActiveBurst::PostFire(burst)))
                 if matches!(burst.phase, PostFirePhase::Awaiting(_)) =>
             {
                 self.owe_whole_subtree(profile);
@@ -1281,10 +1281,7 @@ mod tests {
             Input::FsEvent { resource: root, event: FsEvent::Changed(ClassSet::STRUCTURE) },
             now,
         );
-        assert!(matches!(
-            engine.profiles.get(profile).unwrap().state(),
-            ProfileState::Active(_, _)
-        ));
+        assert!(matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_)));
         // Now Removed at anchor → its loss.
         let out = engine.dispatch(
             Input::FsEvent { resource: root, event: FsEvent::Gone(Departure::Removed) },
@@ -1472,7 +1469,7 @@ mod tests {
         let profile = harness.watch("test-sub").profile();
         let mut engine = harness.into_engine();
         assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_, _)),
+            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Active(_)),
             "harness pre-condition: Profile is Active",
         );
 

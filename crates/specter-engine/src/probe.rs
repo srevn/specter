@@ -171,7 +171,7 @@ impl Engine {
         let profile = self.profiles.get(id)?;
         let correlation = profile.state().probe_correlation()?;
         let route = match profile.state() {
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
                 PreFirePhase::Verifying { reach, target, sent, .. } => {
                     Some(ProfileProbeRoute::Verifying {
                         reach: *reach,
@@ -181,7 +181,7 @@ impl Engine {
                 }
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => None,
             },
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
                 PostFirePhase::Rebasing { target, .. } => {
                     Some(ProfileProbeRoute::Rebasing { target: *target })
                 }
@@ -316,11 +316,11 @@ impl Engine {
         // they fold to `None` exactly as the response gate's twin arms do.
         let correlation = profile.state().probe_correlation()?;
         let (target, obligation) = match profile.state() {
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => match &burst.phase {
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => match &burst.phase {
                 PreFirePhase::Verifying { target, obligation, .. } => (*target, obligation),
                 PreFirePhase::Batching { .. } | PreFirePhase::Draining => return None,
             },
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
                 PostFirePhase::Rebasing { target, obligation, .. } => (*target, obligation),
                 PostFirePhase::Awaiting(_) => return None,
             },

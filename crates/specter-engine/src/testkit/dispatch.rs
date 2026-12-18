@@ -164,7 +164,7 @@ pub(crate) fn conclude_with(
         let out = answer_probe(engine, profile, make_outcome(), at);
         let rested = matches!(
             engine.profiles.get(profile).map(crate::model::Profile::state),
-            Some(ProfileState::Active(ActiveBurst::PreFire(burst), _))
+            Some(ProfileState::Active(ActiveBurst::PreFire(burst)))
                 if matches!(burst.phase, PreFirePhase::Batching { .. })
         );
         if !rested {

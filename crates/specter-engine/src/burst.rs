@@ -2,9 +2,9 @@
 
 use crate::Engine;
 use crate::model::{
-    ActiveBurst, BurstFinish, ContribKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet,
-    PostFirePhase, PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileState, Reach, Run,
-    StableReason, TimerKind, Tree, WindowOpening, WindowReopening,
+    ActiveBurst, ContribKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
+    PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileState, Reach, Run, StableReason,
+    TimerKind, Tree, WindowOpening, WindowReopening,
 };
 use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
@@ -147,8 +147,8 @@ impl Engine {
             named.note(trigger);
         }
 
-        profile.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(PreFireBurst::new(
+        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+            PreFireBurst::new(
                 deadline,
                 named,
                 PathScope::Whole,
@@ -157,9 +157,8 @@ impl Engine {
                 fold_latched,
                 settle,
                 |at| self.timers.schedule(at, id, TimerKind::Settle),
-            ))),
-            BurstFinish::ReturnToIdle,
-        ));
+            ),
+        ))));
 
         // Its closing read goes at once, over the rest it was born to, whose timer drops unread.
         self.transition_to_verifying(id, Reach::Close, now, out);
@@ -198,8 +197,8 @@ impl Engine {
         let mut named = EntryNotes::default();
         named.note(trigger);
 
-        profile.transition_state(ProfileState::Active(
-            ActiveBurst::PreFire(Box::new(PreFireBurst::new(
+        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+            PreFireBurst::new(
                 deadline,
                 named,
                 parked,
@@ -208,9 +207,8 @@ impl Engine {
                 fold_latched,
                 settle,
                 |at| self.timers.schedule(at, id, TimerKind::Settle),
-            ))),
-            BurstFinish::ReturnToIdle,
-        ));
+            ),
+        ))));
     }
 
     /// `note` was said, from `origin`, while `profile`'s burst is in flight.
@@ -588,18 +586,13 @@ impl Engine {
         let Some(profile) = self.profiles.get_mut(id) else {
             return;
         };
-        // Typed fire move PreFire → PostFire. `into_post_fire` consumes the pre-fire burst by value,
-        // so the transform primitive `map_state` extracts the prior and installs the post-fire result
-        // in one move — no swap-to-Idle-then-reinstall dance. `finish` rides across the fire boundary
-        // unchanged. The non-PreFire arm is post-gate-impossible: it `debug_assert`s loudly and
-        // degrades by reinstalling the prior unchanged, never panicking a release daemon — the same
-        // should-never discipline as the timer handlers.
+        // The fire's typed move: `into_post_fire` consumes the pre-fire burst by value, so
+        // `map_state` extracts the prior and installs the post-fire burst in one move. Any other
+        // state is impossible past the gate: its arm `debug_assert`s and reinstalls the prior, never
+        // panicking a release daemon.
         profile.map_state(|prior| match prior {
-            ProfileState::Active(ActiveBurst::PreFire(burst), finish) => (
-                ProfileState::Active(
-                    ActiveBurst::PostFire(Box::new(burst.into_post_fire(run))),
-                    finish,
-                ),
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => (
+                ProfileState::Active(ActiveBurst::PostFire(Box::new(burst.into_post_fire(run)))),
                 (),
             ),
             other => {
@@ -698,7 +691,7 @@ impl Engine {
         let Some(profile) = self
             .profiles
             .get_mut(id)
-            .filter(|profile| matches!(profile.state(), ProfileState::Active(..)))
+            .filter(|profile| matches!(profile.state(), ProfileState::Active(_)))
         else {
             return;
         };
@@ -742,10 +735,10 @@ impl Engine {
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
     /// run absorbed. The move is in place — the burst, on either side of the fire, replaced by a
-    /// pre-fire one, its [`BurstFinish`] riding across — so no claim is released or installed. A
-    /// restart born under `absorb` holds nothing back ([`Profile::holds_ancestors`]): the draining
-    /// watches are swept once it stands ([`Self::sweep_draining`]). The restart rests for its first
-    /// read, settle-debounced and deadline-bounded as any burst, so it cannot livelock.
+    /// pre-fire one — so no claim is released or installed. A restart born under `absorb` holds
+    /// nothing back ([`Profile::holds_ancestors`]): the draining watches are swept once it stands
+    /// ([`Self::sweep_draining`]). The restart rests for its first read, settle-debounced and
+    /// deadline-bounded as any burst, so it cannot livelock.
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
@@ -774,33 +767,12 @@ impl Engine {
         let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
         let parked = profile.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
-        // `map_state` extracts the prior and installs the restart in one move. The non-Active arm
-        // is impossible past the test above: it `debug_assert`s and reinstalls the prior, never
-        // panicking a release daemon.
-        profile.map_state(|prior| match prior {
-            ProfileState::Active(_, finish) => (
-                ProfileState::Active(
-                    ActiveBurst::PreFire(Box::new(residual.into_pre_fire(
-                        parked,
-                        deadline,
-                        now,
-                        fold_latched,
-                        settle,
-                        |at| self.timers.schedule(at, id, TimerKind::Settle),
-                    ))),
-                    finish,
-                ),
-                (),
-            ),
-            other => {
-                debug_assert!(
-                    false,
-                    "restart_or_finish: a burst that leaves something is Active; map_state saw {:?}",
-                    other.discriminant(),
-                );
-                (other, ())
-            }
-        });
+        // A residual that holds anything is a burst's, which drops here.
+        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+            residual.into_pre_fire(parked, deadline, now, fold_latched, settle, |at| {
+                self.timers.schedule(at, id, TimerKind::Settle)
+            }),
+        ))));
         self.sweep_draining(out);
     }
 

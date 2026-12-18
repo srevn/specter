@@ -112,7 +112,7 @@ impl<'e> Watch<'e> {
                 // anchor.
                 None => awaiting(self.profile.resource(), None),
             },
-            ProfileState::Active(ActiveBurst::PreFire(burst), _) => {
+            ProfileState::Active(ActiveBurst::PreFire(burst)) => {
                 // The door finds a watch the registry holds, so its tree's burst opens for its own
                 // settle.
                 let settle = self.settle();
@@ -138,7 +138,7 @@ impl<'e> Watch<'e> {
                     }
                 }
             }
-            ProfileState::Active(ActiveBurst::PostFire(burst), _) => match &burst.phase {
+            ProfileState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
                 PostFirePhase::Awaiting(run) => WatchState::Awaiting {
                     commands: run.len(),
                     ended: run.len().get().saturating_sub(run.outstanding()),

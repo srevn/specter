@@ -23,7 +23,7 @@ pub(crate) use identity::ProfileIdentity;
 pub(crate) use probe::ProbeSlot;
 pub use profile::{AbsorbWindow, Baseline};
 pub(crate) use profile::{
-    BurstFinish, DescentFinding, OrphanRun, OrphanVerdict, Profile, ProfileMap, ProfileState,
+    DescentFinding, OrphanRun, OrphanVerdict, Profile, ProfileMap, ProfileState,
 };
 pub use snapshot::TreeSnapshot;
 pub use sub::FireHistory;
