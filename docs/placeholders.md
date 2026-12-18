@@ -50,7 +50,7 @@ Example — `rsync` with one `--exclude=` per pattern:
 
 ```toml
 actions = [{ exec = ["rsync", "-av", "--exclude=${specter.excluded}", "${specter.anchor}/", "/backup/"] }]
-# argv = ["rsync", "-av", "--exclude=*.tmp", "--exclude=cache/", "/srv/repo/", "/backup/"]
+# argv = ["rsync", "-av", "--exclude=*.tmp", "--exclude=cache/**", "/srv/repo/", "/backup/"]
 ```
 
 A literal **after** a multi-value placeholder (e.g.
