@@ -273,11 +273,7 @@ fn state_lines(out: &mut String, state: &WatchState, styler: Styler) {
             burst_lines(out, styler, burst);
         }
         WatchState::Draining { burst, held_by } => {
-            if held_by.count == 0 {
-                reason(out, "waits for a nested watch to settle");
-            } else {
-                reason(out, format_args!("held by {}", holders(held_by)));
-            }
+            reason(out, format_args!("held by {}", holders(held_by)));
             burst_lines(out, styler, burst);
         }
         WatchState::Awaiting { commands, ended } => {
@@ -798,14 +794,6 @@ mod tests {
                  c and 997 more\n\
                  \x20                   deadline in 9s\n\
                  last                changes were announced",
-            ),
-            (
-                WatchState::Draining {
-                    burst: burst(None, 200, 9_000, sample(0, &[])),
-                    held_by: Sample { count: 0, first: vec![] },
-                },
-                "state               draining   waits for a nested watch to settle\n\
-                 \x20                   deadline in 9s",
             ),
             (
                 WatchState::Awaiting { commands: NonZeroU32::new(5).expect("five"), ended: 2 },
