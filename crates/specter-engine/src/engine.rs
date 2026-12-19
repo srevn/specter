@@ -224,7 +224,8 @@ impl Engine {
         });
         let (anchor, prefix) = (watch.anchor(), watch.prefix());
         // Collected before the first detach, which writes the set it is read from.
-        let matches: SmallVec<[WatchId; 4]> = self.watches.minted(id).collect();
+        let matches: SmallVec<[WatchId; 4]> =
+            self.watches.minted(id).map(|(_, watch)| watch).collect();
         for minted in matches {
             self.detach(minted, DetachReason::TemplateDetached, out);
         }

@@ -226,13 +226,9 @@ impl Engine {
         else {
             return;
         };
-        // What `template` minted here is anchored at this slot, whatever it holds of it: a match
-        // that waits for its anchor, or rests on a refusal, is anchored there still.
-        if self
-            .watches
-            .anchored_at(&self.tree, matched.resource)
-            .any(|(_, watch)| watch.minted_by() == Some(template))
-        {
+        // What `template` minted here is held at this slot, whatever it holds of it: a match that
+        // waits for its anchor, or rests on a refusal, is held there still.
+        if self.watches.minted_at(template, matched.resource).is_some() {
             return;
         }
         let entry = match matched.branch {
@@ -248,15 +244,11 @@ impl Engine {
     /// its burst or restarts it ([`Engine::restart_or_finish`]).
     fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
         // Collected before the first detach, which writes the set it is read from.
-        let mut vanished: SmallVec<[(ResourceId, WatchId); 4]> = self
+        let vanished: SmallVec<[(ResourceId, WatchId); 4]> = self
             .watches
             .minted(template)
-            .filter_map(|watch| {
-                let anchor = self.watches.get(watch)?.anchor();
-                matches.certifies_absent(&self.tree, anchor).then_some((anchor, watch))
-            })
+            .filter(|&(anchor, _)| matches.certifies_absent(&self.tree, anchor))
             .collect();
-        vanished.sort_unstable();
         for (anchor, watch) in vanished {
             out.diagnostics.push(Diagnostic::DiscoverySubReaped {
                 template,

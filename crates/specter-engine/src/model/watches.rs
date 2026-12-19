@@ -16,8 +16,8 @@ use specter_core::{
     CorrelationId, ResourceId, ResourceKind, StateLabel, SubRef, Termination, WatchId,
     WatchParameters,
 };
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
@@ -56,23 +56,25 @@ pub(crate) enum OrphanVerdict {
 ///   always does — the two populations are disjoint by construction, and their union is unique.
 ///   Readers that tell them apart read [`Watch::minted_by`], as [`Self::requested`] and
 ///   [`Self::find_requested`] do.
-/// - `minted` holds each dynamic watch's matches ([`Self::minted`]). An entry leaves with its last
-///   member, and a dynamic watch after its matches, so a match's dynamic watch is one the registry
-///   holds.
+/// - `minted` holds each dynamic watch's matches, each at its slot ([`Self::minted`]): a pass is
+///   two differences over slots, and the key says it. An entry leaves with its last member, and a
+///   dynamic watch after its matches, so a match's dynamic watch is one the registry holds.
 ///
-/// A second watch under one name is loud in a debug build — `insert`'s assert — and unreachable in
-/// correct operation: a set of watches holds one request a name, attached only where no watch a
-/// request made holds it, a pass's dedup does the same for a dynamic watch's matches, and the `@`
-/// keeps the two apart. A release build's breach is contained by `remove`'s number-checked clear:
-/// the index is last-writer-wins, so the name resolves to the later number, and the check refuses
-/// to clear that mapping when the earlier is removed. The shadowed watch is not inert: filed under
-/// its number, it runs on its verdicts until it is removed.
+/// A second watch under one name, or a second match of one dynamic watch at a slot, is loud in a
+/// debug build — `insert`'s asserts — and unreachable in correct operation: a set of watches holds
+/// one request a name, attached only where no watch a request made holds it, a pass's dedup reads
+/// the slot's match before it mints one ([`Self::minted_at`]), and the `@` keeps the two names apart.
+/// A release build's breach is contained by `remove`'s number-checked clears: each index is
+/// last-writer-wins, so a name or a slot resolves to the later number, and the check refuses to clear
+/// that mapping when the earlier is removed. The shadowed watch is not inert: filed under its number,
+/// it runs on its verdicts until it is removed; a shadowed match is in no set, so its dynamic watch
+/// can leave before it, and its next read through it is the registry's panic.
 #[derive(Debug, Default)]
 pub(crate) struct Watches {
     /// Every watch, under its number: the store the two indices find a watch in.
     by_number: SlotMap<WatchId, Watch>,
     by_name: BTreeMap<CompactString, WatchId>,
-    minted: BTreeMap<WatchId, BTreeSet<WatchId>>,
+    minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
     /// The runs kept past their watches, each under its watch's number, which its anchor's slot lists
     /// until the run ends: the slot stands for the hold to climb from.
     orphan_runs: BTreeMap<WatchId, OrphanRun>,
@@ -101,7 +103,11 @@ impl Watches {
                     .is_some_and(|dynamic| matches!(dynamic.reaction(), Reaction::Mint { .. })),
                 "a match of no dynamic watch the registry holds (template = {template:?})",
             );
-            self.minted.entry(template).or_default().insert(id);
+            let shadowed = self.minted.entry(template).or_default().insert(watch.anchor(), id);
+            debug_assert!(
+                shadowed.is_none(),
+                "a second match of one dynamic watch at a slot (template = {template:?})",
+            );
         }
         tree.attach_watch(watch.anchor(), id);
         id
@@ -133,7 +139,9 @@ impl Watches {
         if let Some(template) = watch.minted_by()
             && let Entry::Occupied(mut minted) = self.minted.entry(template)
         {
-            minted.get_mut().remove(&id);
+            if minted.get().get(&watch.anchor()) == Some(&id) {
+                minted.get_mut().remove(&watch.anchor());
+            }
             if minted.get().is_empty() {
                 minted.remove();
             }
@@ -188,20 +196,29 @@ impl Watches {
         self.by_name.get(name).copied()
     }
 
-    /// The matches `template` holds, in their numbers' order; none for any other watch.
-    pub(crate) fn minted(&self, template: WatchId) -> impl ExactSizeIterator<Item = WatchId> {
-        self.minted.get(&template).map_or_default(BTreeSet::iter).copied()
+    /// The matches `template` holds, each at its slot, in their slots' order; none for any other
+    /// watch.
+    pub(crate) fn minted(
+        &self, template: WatchId,
+    ) -> impl ExactSizeIterator<Item = (ResourceId, WatchId)> {
+        self.minted.get(&template).map_or_default(BTreeMap::iter).map(|(&slot, &id)| (slot, id))
     }
 
-    /// The watches `id` runs on, in its matches' order: its own, or, a dynamic watch's, which runs
-    /// nothing, each of its matches. None for a number the registry lacks.
+    /// The match `template` holds at `slot`.
+    #[must_use]
+    pub(crate) fn minted_at(&self, template: WatchId, slot: ResourceId) -> Option<WatchId> {
+        self.minted.get(&template)?.get(&slot).copied()
+    }
+
+    /// The watches `id` runs on, its matches in their slots' order: its own, or, a dynamic watch's,
+    /// which runs nothing, each of its matches. None for a number the registry lacks.
     pub(crate) fn firing(&self, id: WatchId) -> impl Iterator<Item = WatchId> {
         let own = self
             .by_number
             .get(id)
             .is_some_and(|watch| matches!(watch.reaction(), Reaction::Spawn { .. }))
             .then_some(id);
-        own.into_iter().chain(self.minted(id))
+        own.into_iter().chain(self.minted(id).map(|(_, watch)| watch))
     }
 
     /// What a watch of `origin` runs: its own parameters, or, a match's, those its dynamic watch
@@ -562,16 +579,17 @@ mod tests {
     #[test]
     fn a_dynamic_watchs_matches_follow_insert_and_remove_and_it_leaves_after_them() {
         let (mut tree, resource) = tree_with("srv");
-        let [a, b] = ["a", "b"].map(|name| tree.ensure_child(resource, name).expect("a live /srv"));
+        let [at_a, at_b] =
+            ["a", "b"].map(|name| tree.ensure_child(resource, name).expect("a live /srv"));
         let mut watches = Watches::default();
         let disc = watches.insert(&mut tree, dynamic("disc", resource));
-        let a = watches.insert(&mut tree, minted(&watches, disc, a, "/srv/a"));
-        let b = watches.insert(&mut tree, minted(&watches, disc, b, "/srv/b"));
+        let a = watches.insert(&mut tree, minted(&watches, disc, at_a, "/srv/a"));
+        let b = watches.insert(&mut tree, minted(&watches, disc, at_b, "/srv/b"));
         let _ = watches.insert(&mut tree, declared("build", resource));
-        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [a, b]);
+        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [(at_a, a), (at_b, b)]);
 
         assert!(watches.remove(&mut tree, a));
-        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [b]);
+        assert_eq!(watches.minted(disc).collect::<Vec<_>>(), [(at_b, b)]);
         assert!(watches.remove(&mut tree, b));
         assert!(watches.minted.is_empty(), "no entry outlives the matches it holds");
 

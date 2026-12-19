@@ -176,7 +176,7 @@ impl<'e> WatchAccount<'e> {
     }
 
     /// The `absorb` windows live at `now` on the trees it fires on: its own, or, a dynamic watch's,
-    /// each of its matches', in their ids' order.
+    /// each of its matches', in their slots' order.
     pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
         let watches = &self.engine.watches;
         watches
