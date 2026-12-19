@@ -57,8 +57,8 @@ pub(crate) fn render(out: &mut String, response: &StatusResponse, styler: Styler
         label_cell(styler, "discovery"),
         counted(response.discovery_attached, "template", "templates"),
     );
-    // The kernel's watches go under `kernel`, as templates under `discovery`: a `watches` label would
-    // count the operator's.
+    // The kernel's watches go under `kernel`, as templates under `discovery`: `watches` counts the
+    // operator's.
     let _ = write!(
         out,
         "{}{}",

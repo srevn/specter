@@ -78,10 +78,10 @@ socket              /run/user/1000/specter.sock
 
 `watches … attached` counts every watch the config declares that the daemon
 holds: each static watch, each dynamic watch, and each of its matches.
-`active` counts the watched trees at work — settling, reading
-or running, or waiting for a path not there yet — each watch's own, the
-daemon's on its config file among them; a watch removed, disabled or
-replaced while its commands ran is counted until they end.
+`active` counts the watched trees at work — settling, reading or running,
+or waiting for a path not there yet — each watch's own, the daemon's on
+its config file among them; a watch removed, disabled or replaced while
+its commands ran is counted until they end.
 `discovery` counts the dynamic watches attached. `kernel` counts the
 kernel watches the daemon holds, the two on its config file among them.
 On macOS and FreeBSD each holds a file descriptor, and the share is what

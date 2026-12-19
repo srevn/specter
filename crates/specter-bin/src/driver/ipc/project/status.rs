@@ -213,7 +213,7 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(response.discovery_attached, 2, "one per template");
-        assert_eq!(response.attached_count, 3, "templates count in the registry total too");
+        assert_eq!(response.attached_count, 3, "templates count among the attached too");
     }
 
     /// The `config` line says why the daemon holds no watch on its config file, or how the one it

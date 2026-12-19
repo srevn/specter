@@ -1150,25 +1150,25 @@ mod tests {
     };
     use std::time::{Duration, Instant};
 
-    /// `test-sub` on `/`, hearing both classes of its tree's proof, its Seed's read in flight: the
-    /// engine handed over for the pure step, the watch's number, its anchor's slot, and the instant
-    /// it attached at. The pure step takes no look, so a loss of `/` leaves the watch without its
-    /// anchor for the rest of the test.
+    /// `w` on `/`, hearing both classes of its tree's proof, its Seed's read in flight: the engine
+    /// handed over for the pure step, the watch's number, its anchor's slot, and the instant it
+    /// attached at. The pure step takes no look, so a loss of `/` leaves the watch without its anchor
+    /// for the rest of the test.
     fn engine_with_root_watch() -> (Engine, specter_core::WatchId, ResourceId, Instant) {
         let mut harness = Harness::new([]);
-        let request = anchor_request("test-sub", "/");
+        let request = anchor_request("w", "/");
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request });
-        let (watch, now) = (harness.watch("test-sub").id(), harness.now());
+        let (watch, now) = (harness.watch("w").id(), harness.now());
         let engine = harness.into_engine();
         let resource = engine.watches.get(watch).expect("attached").anchor();
         (engine, watch, resource, now)
     }
 
-    /// `test-sub` on `/anchor`, which holds `a`, hearing both classes of its tree's proof, its Seed's
-    /// read in flight.
+    /// `w` on `/anchor`, which holds `a`, hearing both classes of its tree's proof, its Seed's read
+    /// in flight.
     fn seeding() -> Harness {
         let mut harness = Harness::new(["/anchor/a"]);
-        let request = anchor_request("test-sub", "/anchor");
+        let request = anchor_request("w", "/anchor");
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request });
         harness
     }
@@ -1176,17 +1176,17 @@ mod tests {
     /// [`seeding`] at rest, a write to `a` heard, and the closing read it rests for in flight.
     fn reading() -> Harness {
         let mut harness = seeding();
-        harness.read("test-sub");
+        harness.read("w");
         harness.disk_mut().write("/anchor/a", 1);
         harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        harness.advance_to_read("test-sub");
+        harness.advance_to_read("w");
         harness
     }
 
     /// [`reading`]'s run, its command having written `a` again: the read after it in flight.
     fn rebasing() -> Harness {
         let mut harness = reading();
-        let fired = harness.conclude("test-sub");
+        let fired = harness.conclude("w");
         let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
         harness.disk_mut().write("/anchor/a", 2);
         harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
@@ -1205,13 +1205,13 @@ mod tests {
     #[should_panic(expected = "walker contract violated")]
     fn kind_mismatched_response_routes_through_lose_anchor_debug() {
         let mut harness = Harness::new(["/anchor"]);
-        let request = anchor_request("test-sub", "/anchor");
+        let request = anchor_request("w", "/anchor");
         harness.attach(WatchRequest { events: ClassSet::METADATA, ..request });
-        harness.read("test-sub");
+        harness.read("w");
         // A chmod opens a burst, whose closing read stats the file.
         harness.inject("/anchor", FsEvent::Changed(ClassSet::METADATA));
-        harness.advance_to_read("test-sub");
-        let (watch, now) = (harness.watch("test-sub").id(), harness.now());
+        harness.advance_to_read("w");
+        let (watch, now) = (harness.watch("w").id(), harness.now());
         let mut engine = harness.into_engine();
         assert_eq!(
             engine.watches.get(watch).and_then(crate::model::Watch::kind),
@@ -1347,9 +1347,9 @@ mod tests {
     // (`dispatch_rebase_{vanished,failed}`), and the anchor-terminal event — so the discard cannot
     // regress at any one of them without a test failure.
 
-    /// The kind `test-sub`'s watch holds of its anchor.
+    /// The kind `w`'s watch holds of its anchor.
     fn kind(harness: &Harness) -> Option<ResourceKind> {
-        let watch = harness.watch("test-sub").id();
+        let watch = harness.watch("w").id();
         harness.engine().watches.get(watch).and_then(crate::model::Watch::kind)
     }
 
@@ -1358,7 +1358,7 @@ mod tests {
         let mut harness = seeding();
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "the look that found it kinded it");
         harness.disk_mut().remove("/anchor");
-        harness.read("test-sub");
+        harness.read("w");
         assert_eq!(kind(&harness), None, "Seed-Vanished must clear the cached anchor kind");
     }
 
@@ -1366,7 +1366,7 @@ mod tests {
     fn dispatch_pre_fire_failed_seed_clears_watch_kind() {
         let mut harness = seeding();
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "the look that found it kinded it");
-        harness.answer("test-sub", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
+        harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
         assert_eq!(kind(&harness), None, "Seed-Failed must clear the cached anchor kind");
     }
 
@@ -1375,7 +1375,7 @@ mod tests {
         let mut harness = reading();
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "kind cached pre-dispatch");
         harness.disk_mut().remove("/anchor");
-        harness.read("test-sub");
+        harness.read("w");
         assert_eq!(kind(&harness), None, "Standard-Vanished must clear the cached anchor kind");
     }
 
@@ -1383,7 +1383,7 @@ mod tests {
     fn dispatch_pre_fire_failed_standard_clears_watch_kind() {
         let mut harness = reading();
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "kind cached pre-dispatch");
-        harness.answer("test-sub", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
+        harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
         assert_eq!(kind(&harness), None, "Standard-Failed must clear the cached anchor kind");
     }
 
@@ -1392,7 +1392,7 @@ mod tests {
         let mut harness = rebasing();
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "kind cached pre-rebase");
         harness.disk_mut().remove("/anchor");
-        harness.read("test-sub");
+        harness.read("w");
         assert_eq!(kind(&harness), None, "Rebase-Vanished must clear the cached anchor kind");
     }
 
@@ -1400,14 +1400,14 @@ mod tests {
     fn dispatch_rebase_failed_clears_watch_kind() {
         let mut harness = rebasing();
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "kind cached pre-rebase");
-        harness.answer("test-sub", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
+        harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
         assert_eq!(kind(&harness), None, "Rebase-Failed must clear the cached anchor kind");
     }
 
     #[test]
     fn lose_anchor_clears_watch_kind() {
         let mut harness = seeding();
-        harness.read("test-sub");
+        harness.read("w");
         assert_eq!(kind(&harness), Some(ResourceKind::Dir), "kind cached post-Seed-Ok");
         harness.disk_mut().remove("/anchor");
         harness.inject("/anchor", FsEvent::Gone(Departure::Removed));
@@ -1419,11 +1419,11 @@ mod tests {
     #[test]
     fn an_anchor_lost_mid_burst_ends_its_burst() {
         let mut harness = seeding();
-        harness.read("test-sub");
+        harness.read("w");
         // Re-enter Active: a write heard at `a` opens a Standard burst, resting for its read.
         harness.disk_mut().write("/anchor/a", 1);
         harness.inject("/anchor/a", FsEvent::Changed(ClassSet::CONTENT));
-        let watch = harness.watch("test-sub").id();
+        let watch = harness.watch("w").id();
         let mut engine = harness.into_engine();
         assert!(
             matches!(engine.watches.get(watch).unwrap().state(), WatchState::Active(_)),
