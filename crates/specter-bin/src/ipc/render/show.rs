@@ -86,6 +86,7 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// anchor              /srv/logs
 /// reaction            mint
 /// settle              150ms
+/// max_settle          2s
 /// unwatched           1 entry holds no kernel watch
 ///                     /srv/logs/archive
 /// minted live         3
@@ -111,7 +112,6 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
     let (program, program_header) = match &details.reaction {
         WireReaction::Spawn {
             scope,
-            max_settle_ms,
             events,
             program,
             last_fired_at,
@@ -124,8 +124,12 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
             let _ = writeln!(out, "{}{}", label_cell(styler, "scope"), effect_scope_str(*scope));
             let _ =
                 writeln!(out, "{}{}", label_cell(styler, "settle"), configured(details.settle_ms));
-            let _ =
-                writeln!(out, "{}{}", label_cell(styler, "max_settle"), configured(*max_settle_ms));
+            let _ = writeln!(
+                out,
+                "{}{}",
+                label_cell(styler, "max_settle"),
+                configured(details.max_settle_ms),
+            );
             events_line(out, styler, "events", *events);
             unwatched_lines(out, styler, &details.unwatched);
             let _ = writeln!(
@@ -174,6 +178,12 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
         } => {
             let _ =
                 writeln!(out, "{}{}", label_cell(styler, "settle"), configured(details.settle_ms));
+            let _ = writeln!(
+                out,
+                "{}{}",
+                label_cell(styler, "max_settle"),
+                configured(details.max_settle_ms),
+            );
             unwatched_lines(out, styler, &details.unwatched);
             let _ = writeln!(out, "{}{}", label_cell(styler, "minted live"), minted_live);
             let _ = writeln!(
@@ -471,10 +481,10 @@ mod tests {
                 entries: Sample { count: 0, first: vec![] },
             },
             settle_ms: 500,
+            max_settle_ms: 3_600_000,
             minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
-                max_settle_ms: 3_600_000,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
                 program,
                 last_fired_at: None,
@@ -500,6 +510,7 @@ mod tests {
                 entries: Sample { count: 0, first: vec![] },
             },
             settle_ms: 150,
+            max_settle_ms: 2_000,
             minted_by: None,
             reaction: WireReaction::Mint {
                 minted_settle_ms: 500,
@@ -809,8 +820,8 @@ mod tests {
     }
 
     /// A watch's block says its mask in the words a `[[watch]]` takes, and the entries that hold no
-    /// kernel watch, three named; `max_settle` as it is set. A dynamic watch's says those of its
-    /// walk after its own `settle`.
+    /// kernel watch, three named; `max_settle` as it is set. A dynamic watch's says its walk's
+    /// `settle`, `max_settle` and unwatched entries.
     #[test]
     fn show_human_says_a_mask_and_what_holds_no_kernel_watch() {
         let path = |p: &str| LossyPath::from(std::path::Path::new(p));
@@ -831,9 +842,9 @@ mod tests {
         let spawn = |max_settle_millis, events, unannounced, count, first: &[&str]| {
             let mut details = details("foo", vec![]);
             details.unwatched = unwatched(unannounced, count, first);
+            details.max_settle_ms = max_settle_millis;
             details.reaction = WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
-                max_settle_ms: max_settle_millis,
                 events,
                 program: vec![],
                 last_fired_at: None,
@@ -878,6 +889,7 @@ mod tests {
         assert_eq!(
             lines(mint, "settle", "minted live"),
             "settle              150ms\n\
+             max_settle          2s\n\
              unwatched           1 entry holds no kernel watch\n\
              \x20                   /srv/logs/archive",
         );

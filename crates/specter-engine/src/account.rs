@@ -10,7 +10,7 @@ use crate::model::{
 use crate::path::empty_path;
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
-    ScopeAccount, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
+    ScopeAccount, SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
     WindowAccount, millis,
 };
 use std::path::Path;
@@ -66,11 +66,11 @@ impl<'e> WatchAccount<'e> {
         self.engine.anchor_path(self.watch.anchor())
     }
 
-    /// The settle its windows open for: a match's is its dynamic watch's, and a dynamic watch's its
+    /// What its bursts are timed by: a match's is its dynamic watch's, and a dynamic watch's its
     /// walk's.
     #[must_use]
-    pub fn settle(self) -> Duration {
-        self.engine.watches.settle_spec(self.watch).settle
+    pub fn settle_spec(self) -> SettleSpec {
+        self.engine.watches.settle_spec(self.watch)
     }
 
     /// Its state by its word alone: [`Self::state`] without what it waits for.
@@ -108,7 +108,7 @@ impl<'e> WatchAccount<'e> {
             WatchState::Active(ActiveBurst::PreFire(burst)) => {
                 // The door finds a watch the registry holds, so its tree's burst opens for its
                 // settle.
-                let settle = self.settle();
+                let settle = self.settle_spec().settle;
                 let account = self.burst_account(burst, settle, now);
                 match &burst.phase {
                     PreFirePhase::Batching { timer, .. } => {

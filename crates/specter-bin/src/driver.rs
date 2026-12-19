@@ -1080,7 +1080,11 @@ actions = [{{ exec = ["true"] }}]
 
             reload_to(&mut rig, &block("w", "/srv/w", &[written, r#"settle = "2s""#]));
             let w = watch(&rig, "w");
-            assert_eq!((w.id(), w.settle()), (held, Duration::from_secs(2)), "a settle edit");
+            assert_eq!(
+                (w.id(), w.settle_spec().settle),
+                (held, Duration::from_secs(2)),
+                "a settle edit"
+            );
 
             let per_file = [written, r#"settle = "2s""#, r#"scope = "per-stable-file""#];
             reload_to(&mut rig, &block("w", "/srv/w", &per_file));
@@ -1199,7 +1203,11 @@ actions = [{{ exec = ["true"] }}]
             assert!(rig.driver.engine.watch("w").is_none(), "an edit while held off is no attach");
 
             reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "2s""#]));
-            assert_eq!(watch(&rig, "w").settle(), Duration::from_secs(2), "it attaches as edited");
+            assert_eq!(
+                watch(&rig, "w").settle_spec().settle,
+                Duration::from_secs(2),
+                "it attaches as edited"
+            );
         }
 
         /// A watch `disable` holds off is edited by no reload; `enable` attaches it as the file the
@@ -1224,7 +1232,7 @@ actions = [{{ exec = ["true"] }}]
             assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id() == held, w.settle()),
+                (w.id() == held, w.settle_spec().settle),
                 (false, Duration::from_secs(2)),
                 "enable attaches it anew, as edited"
             );

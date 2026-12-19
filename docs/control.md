@@ -140,7 +140,8 @@ One watch in detail. Three outcomes:
   fire / suppress / absorb counters, how the last run ended (`last run
   <when>  failed: 2 of 4 commands (exit 1)`, or `ok: 4 commands`), any
   live `absorb` window, and the actions as it runs them. For a dynamic
-  watch the block says which directories it looks in for matches hold no
+  watch the block says what its walk for matches is timed by (`settle`,
+  `max_settle`), which directories it looks in for matches hold no
   kernel watch (`unwatched`), what each match runs (`minted settle`,
   `minted max_settle`, `minted scope`, `minted events`, `minted
   program`), how many matches it holds (`minted live`), and while any of

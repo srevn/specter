@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use specter_core::millis;
+use specter_core::{SettleSpec, millis};
 use specter_engine::{AbsorbWindow, Engine, ReactionAccount, WatchAccount};
 
 use crate::driver::DriverState;
@@ -46,7 +46,6 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
         ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
             WireReaction::Spawn {
                 scope: parameters.spawn.scope(),
-                max_settle_ms: millis(parameters.settle.max_settle),
                 events,
                 program: program::render(parameters.spawn.program()),
                 last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
@@ -70,13 +69,15 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
             minted_absorbing: minted_absorbing(watch, driver_state, now),
         },
     };
+    let SettleSpec { settle, max_settle } = watch.settle_spec();
     SubDetails {
         name: watch.name().to_string(),
         sub: watch.id(),
         state: watch.state(now),
         anchor: watch.anchor().into(),
         unwatched: watch.unwatched(),
-        settle_ms: millis(watch.settle()),
+        settle_ms: millis(settle),
+        max_settle_ms: millis(max_settle),
         minted_by: watch.template().map(WatchAccount::id),
         reaction,
     }
@@ -130,15 +131,9 @@ mod tests {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "watched");
                 assert!(details.minted_by.is_none(), "a static watch has no minted_by");
+                assert_eq!(details.max_settle_ms, 3_600_000, "the ceiling a config leaves unsaid");
                 match details.reaction {
-                    WireReaction::Spawn {
-                        program,
-                        max_settle_ms,
-                        last_fired_at,
-                        fire_count,
-                        ..
-                    } => {
-                        assert_eq!(max_settle_ms, 3_600_000, "the ceiling a config leaves unsaid");
+                    WireReaction::Spawn { program, last_fired_at, fire_count, .. } => {
                         assert_eq!(fire_count, 0, "never fired");
                         assert!(last_fired_at.is_none(), "never fired ⇒ None");
                         assert!(!program.is_empty(), "program renders ≥1 line");
@@ -340,8 +335,8 @@ mod tests {
     }
 
     /// A discovery **template** is operator-declared (no `minted_by`), so `show` resolves it `Active`
-    /// like any static watch, with what its matches take. The fixture goes through the real config
-    /// lowering: a glob-bearing path lowers to a template.
+    /// like any static watch, with what its own walk is timed by and what its matches take. The
+    /// fixture goes through the real config lowering: a glob-bearing path lowers to a template.
     #[test]
     fn show_discovery_template_returns_active() {
         let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
@@ -357,6 +352,11 @@ mod tests {
             ShowResponse::Active(details) => {
                 assert_eq!(details.name, "disc");
                 assert!(details.minted_by.is_none(), "a template is operator-declared, not minted");
+                assert_eq!(
+                    (details.settle_ms, details.max_settle_ms),
+                    (150, 2_000),
+                    "what its own walk is timed by",
+                );
                 match details.reaction {
                     WireReaction::Mint {
                         minted_live,

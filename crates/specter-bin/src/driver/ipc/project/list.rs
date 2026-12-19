@@ -50,7 +50,7 @@ fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow 
         last_run: None,
         fire_count: None,
         dedup_suppressed_count: None,
-        settle_ms: Some(millis(watch.settle())),
+        settle_ms: Some(millis(watch.settle_spec().settle)),
         reaction: Some(WireReactionKind::Mint),
         disabled: None,
         sub: Some(watch.id()),

@@ -352,7 +352,7 @@ pub(crate) struct ListRow {
     /// Cumulative bursts that woke and owed no run, the view equal to the baseline. `None` for `mint`
     /// rows and non-attached rows.
     pub(crate) dedup_suppressed_count: Option<u64>,
-    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle`]). `None` for
+    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle_spec`]). `None` for
     /// non-attached rows.
     pub(crate) settle_ms: Option<u64>,
     /// Which reaction kind this row's watch carries — `spawn` (fires a program) or `mint` (a
@@ -423,9 +423,11 @@ pub(crate) struct SubDetails {
     /// What no kernel watch speaks for on the watch's tree. On a `mint` row the tree is the discovery
     /// walk's; each match says its own.
     pub(crate) unwatched: UnwatchedAccount,
-    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle`]); on a `mint` row,
-    /// distinct from `minted_settle_ms`, which its matches take.
+    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle_spec`]): on a `mint`
+    /// row its walk's, distinct from `minted_settle_ms`, which its matches take.
     pub(crate) settle_ms: u64,
+    /// Its own `max_settle` in milliseconds: on a `mint` row its walk's, as `settle_ms` is.
+    pub(crate) max_settle_ms: u64,
     /// The dynamic watch a match was minted by, by its number
     /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch. Top-level rather
     /// than in the `spawn` payload: it is the watch's identity, not its reaction.
@@ -445,16 +447,15 @@ pub(crate) struct SubDetails {
 /// Internally tagged `reaction` and flattened into [`SubDetails`], so every payload key lands in
 /// the same flat JSON object as the rest of the detail block. The `spawn` keys are bare (they
 /// describe *this* watch's reaction); every `mint` key carries the `minted_` prefix (they describe
-/// its *matches*) — the prefix keeps each key self-describing and keeps the template knob
-/// `minted_settle_ms` from colliding with the top-level `settle_ms` in the flattened object.
+/// its *matches*) — the prefix keeps each key self-describing and keeps the template knobs
+/// `minted_settle_ms` and `minted_max_settle_ms` from colliding with the top-level `settle_ms` and
+/// `max_settle_ms` in the flattened object.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "reaction", rename_all = "snake_case")]
 pub(crate) enum WireReaction {
     Spawn {
         /// `SpawnSpec.scope`.
         scope: EffectScope,
-        /// The watch's `max_settle`.
-        max_settle_ms: u64,
         /// The watch's mask: the classes of change that wake the watch.
         events: ClassSet,
         /// One line per `ActionProgram` instruction. Rendering rules live with the projection helper
@@ -814,10 +815,10 @@ mod tests {
             anchor: path(b"/srv/app\xff"),
             unwatched: UnwatchedAccount { unannounced: ClassSet::EMPTY, entries: paths(0, &[]) },
             settle_ms: 500,
+            max_settle_ms: 3_600_000,
             minted_by: None,
             reaction: WireReaction::Spawn {
                 scope: EffectScope::SubtreeRoot,
-                max_settle_ms: 3_600_000,
                 events: ClassSet::DEFAULT_SUBTREE_ROOT,
                 program: vec![],
                 last_fired_at: None,
@@ -1146,7 +1147,6 @@ mod tests {
                 answer(SubDetails {
                     reaction: WireReaction::Spawn {
                         scope: EffectScope::SubtreeRoot,
-                        max_settle_ms: 3_600_000,
                         events: ClassSet::DEFAULT_SUBTREE_ROOT,
                         program: vec!["[0] exec /bin/true".to_string()],
                         last_fired_at: Some(at(60)),
@@ -1183,6 +1183,7 @@ mod tests {
             (
                 answer(SubDetails {
                     settle_ms: 150,
+                    max_settle_ms: 2_000,
                     reaction: WireReaction::Mint {
                         minted_settle_ms: 500,
                         minted_max_settle_ms: 7_200_000,
@@ -1198,9 +1199,10 @@ mod tests {
                     "kind": "show", "status": "active", "name": "foo", "sub": id(1),
                     "state": "idle", "left_unread": null,
                     "anchor": "/srv/app\u{fffd}",
-                    "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 150,
-                    "minted_by": null, "reaction": "mint", "minted_settle_ms": 500,
-                    "minted_max_settle_ms": 7_200_000, "minted_scope": "per_stable_file",
+                    "unwatched": {"unannounced": [], "count": 0, "first": []},
+                    "settle_ms": 150, "max_settle_ms": 2_000, "minted_by": null, "reaction": "mint",
+                    "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
+                    "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
                     "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
                     "minted_absorbing": null,
@@ -1209,6 +1211,7 @@ mod tests {
             (
                 answer(SubDetails {
                     settle_ms: 150,
+                    max_settle_ms: 2_000,
                     reaction: WireReaction::Mint {
                         minted_settle_ms: 500,
                         minted_max_settle_ms: 7_200_000,
@@ -1230,9 +1233,10 @@ mod tests {
                     "kind": "show", "status": "active", "name": "foo", "sub": id(1),
                     "state": "idle", "left_unread": null,
                     "anchor": "/srv/app\u{fffd}",
-                    "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 150,
-                    "minted_by": null, "reaction": "mint", "minted_settle_ms": 500,
-                    "minted_max_settle_ms": 7_200_000, "minted_scope": "per_stable_file",
+                    "unwatched": {"unannounced": [], "count": 0, "first": []},
+                    "settle_ms": 150, "max_settle_ms": 2_000, "minted_by": null, "reaction": "mint",
+                    "minted_settle_ms": 500, "minted_max_settle_ms": 7_200_000,
+                    "minted_scope": "per_stable_file",
                     "minted_events": ["structure", "content", "metadata"],
                     "minted_program": ["[0] exec /bin/true"], "minted_live": 3,
                     "minted_absorbing": {
