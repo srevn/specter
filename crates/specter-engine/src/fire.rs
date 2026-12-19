@@ -131,7 +131,7 @@ impl Engine {
             watch: id,
             correlation,
             forced: forced.is_some(),
-            watch_name: watch.name().clone(),
+            watch_name: Arc::clone(watch.name()),
             program: Arc::clone(spec.program()),
             anchor_path: Arc::clone(&anchor_path),
             anchor_kind,

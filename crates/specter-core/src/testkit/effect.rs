@@ -2,7 +2,6 @@
 
 use crate::testkit::true_program;
 use crate::{CorrelationId, Effect, EffectTarget, ResourceKind, WatchId};
-use compact_str::CompactString;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +13,7 @@ pub fn effect() -> Effect {
         watch: WatchId::default(),
         correlation: CorrelationId::default(),
         forced: false,
-        watch_name: CompactString::default(),
+        watch_name: Arc::default(),
         program: true_program(),
         anchor_path: Arc::from(Path::new("/")),
         anchor_kind: ResourceKind::Dir,

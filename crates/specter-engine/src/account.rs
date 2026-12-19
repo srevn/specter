@@ -249,7 +249,7 @@ impl<'e> WatchAccount<'e> {
         let runs = holding_runs(tree, watches, self.watch, ScanPath::default())
             .map(|run| (Holder::Removed as fn(_) -> _, &run.sub.name));
         // Each holder borrowed beside its kind: a name is cloned where the sample names it.
-        Sample::new(descendants.chain(runs), |(holder, name)| holder(name.clone()))
+        Sample::new(descendants.chain(runs), |(holder, name)| holder(Arc::clone(name)))
     }
 }
 

@@ -58,7 +58,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
 
         for effect in effects {
-            if effect.watch_name == CONFIG_WATCH {
+            if &*effect.watch_name == CONFIG_WATCH {
                 // The config file settled on a change. A refusal keeps the watch's baseline, so the
                 // next change heard of the file reads it again.
                 let outcome = match self.reload(ReloadTrigger::Auto, now) {
@@ -203,7 +203,6 @@ mod tests {
     use super::diagnostic_sub;
     use crate::driver::ipc::conns::DiagnosticSub;
     use crate::testkit::{MockLog, diagnostic_lines};
-    use compact_str::CompactString;
     use specter_core::testkit::key;
     use specter_core::{
         CorrelationId, DetachReason, Diagnostic, EffectOutcome, Failures, LossyPath,
@@ -243,11 +242,7 @@ mod tests {
     fn diagnostic_sub_pairs_each_line_with_its_template() {
         let (watch, template) = (key(1), key(2));
         let about = |watch, minted_by| Some(DiagnosticSub { watch, minted_by });
-        let held = SubRef {
-            id: watch,
-            name: CompactString::const_new("t@/srv/a"),
-            minted_by: Some(template),
-        };
+        let held = SubRef { id: watch, name: "t@/srv/a".into(), minted_by: Some(template) };
         for line in [
             Diagnostic::SubAttached { sub: held.clone(), profile: watch },
             Diagnostic::SubFired {

@@ -10,7 +10,6 @@ use crate::model::burst::{AwaitVerdict, Run, RunEnd};
 use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
 use crate::model::tree::Tree;
 use crate::model::watch::Watch;
-use compact_str::CompactString;
 use slotmap::SlotMap;
 use specter_core::{
     CorrelationId, ResourceId, ResourceKind, SettleSpec, StateLabel, SubRef, Termination, WatchId,
@@ -18,6 +17,7 @@ use specter_core::{
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
 /// A run whose watch left while its commands ran: what the engine still answers for. It holds no
 /// claim and no view, so nothing said of its tree reaches it. Its completions count it down
@@ -72,7 +72,7 @@ pub(crate) enum OrphanVerdict {
 pub(crate) struct Watches {
     /// Every watch, under its number: the store the two indices find a watch in.
     by_number: SlotMap<WatchId, Watch>,
-    by_name: BTreeMap<CompactString, WatchId>,
+    by_name: BTreeMap<Arc<str>, WatchId>,
     minted: BTreeMap<WatchId, BTreeMap<ResourceId, WatchId>>,
     /// The runs kept past their watches, each under its watch's number, which its anchor's slot lists
     /// until the run ends: the slot stands for the hold to climb from.
@@ -93,7 +93,7 @@ impl Watches {
             "a duplicate name escaped its filing: {:?}",
             watch.name(),
         );
-        self.by_name.insert(watch.name().clone(), id);
+        self.by_name.insert(Arc::clone(watch.name()), id);
         if let Some(template) = watch.minted_by() {
             // Both facts a match's read stands on ([`Self::parameters`]).
             debug_assert!(

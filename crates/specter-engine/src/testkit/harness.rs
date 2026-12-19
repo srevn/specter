@@ -142,7 +142,8 @@ impl Harness {
     /// `watch`.
     pub fn detach(&mut self, watch: &str) -> StepOutput {
         assert!(self.wanted.get(watch).is_some(), "no watch named {watch} is wanted");
-        let wanted = self.wanted.iter().filter(|request| request.name != watch).cloned().collect();
+        let wanted =
+            self.wanted.iter().filter(|request| &*request.name != watch).cloned().collect();
         self.step(Input::Watches(wanted))
     }
 

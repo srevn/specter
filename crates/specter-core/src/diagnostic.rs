@@ -180,7 +180,7 @@ pub struct SubRef {
     #[serde(rename = "sub")]
     pub id: WatchId,
     /// The watch's name: a declared watch's `[[watch]].name`, a match's `<template>@<path>`.
-    pub name: CompactString,
+    pub name: Arc<str>,
     /// The dynamic watch that minted it; `None` for a declared watch.
     pub minted_by: Option<WatchId>,
 }

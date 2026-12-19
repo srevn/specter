@@ -577,7 +577,7 @@ fn build_env<'a>(
         value: env_multivalue(Placeholder::RenamedTo, effect),
     });
     env.push(EnvVar { key: "SPECTER_TIME", value: Cow::Owned(time_str) });
-    env.push(EnvVar { key: "SPECTER_WATCH", value: Cow::Borrowed(effect.watch_name.as_str()) });
+    env.push(EnvVar { key: "SPECTER_WATCH", value: Cow::Borrowed(&effect.watch_name) });
     env
 }
 
@@ -653,7 +653,7 @@ mod tests {
         Effect {
             correlation,
             forced,
-            watch_name: CompactString::from(watch_name),
+            watch_name: Arc::from(watch_name),
             program: single_exec_program(argv, Duration::MAX),
             anchor_path: Arc::from(anchor_path),
             target,

@@ -13,7 +13,6 @@ use crate::model::reaction::{
 };
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
-use compact_str::{CompactString, format_compact};
 use specter_core::{
     AbsorbMode, ClassSet, CorrelationId, DescentWitness, Diff, ProbeCorrelation, ProbeFailure,
     ResourceId, ResourceKind, ScanConfig, StateLabel, SubRef, Termination, TimerId,
@@ -424,7 +423,7 @@ enum AnchorClassification {
 #[derive(Debug)]
 pub(crate) struct Watch {
     /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
-    name: CompactString,
+    name: Arc<str>,
     /// The scan its tree is read under, behind its sharing handle: a subtree's where it runs, a
     /// chain's where it mints.
     scan_config: Arc<ScanConfig>,
@@ -492,7 +491,7 @@ impl Watch {
         let WatchRequest { name, target, scan, events, parameters } = request;
         match target {
             WatchTarget::Path(_) => Self::new(
-                name.clone(),
+                Arc::clone(name),
                 Arc::new(ScanConfig::Subtree(scan.clone())),
                 *events,
                 Reaction::Spawn {
@@ -503,7 +502,7 @@ impl Watch {
                 DescentWitness::Unobserved,
             ),
             WatchTarget::Pattern(pattern) => Self::new(
-                name.clone(),
+                Arc::clone(name),
                 Arc::new(ScanConfig::MatchChain(Arc::clone(&pattern.chain))),
                 ClassSet::MEMBERSHIP_CHANGES,
                 Reaction::Mint {
@@ -534,7 +533,7 @@ impl Watch {
         // match's, and the first `@` parts the dynamic watch's name from the path — no two matches
         // are named alike.
         Some(Self::new(
-            format_compact!("{}@{}", dynamic.name, path.display()),
+            Arc::from(format!("{}@{}", dynamic.name, path.display())),
             Arc::clone(spec.scan_config()),
             spec.events(),
             Reaction::Spawn {
@@ -549,7 +548,7 @@ impl Watch {
     /// A watch at `anchor` that holds no anchor and has not looked for it, having seen `witness` of
     /// its path: no view, a baseline never set, no prefix, nothing owed.
     fn new(
-        name: CompactString, scan_config: Arc<ScanConfig>, events: ClassSet, reaction: Reaction,
+        name: Arc<str>, scan_config: Arc<ScanConfig>, events: ClassSet, reaction: Reaction,
         anchor: ResourceId, witness: DescentWitness,
     ) -> Self {
         Self {
@@ -596,7 +595,7 @@ impl Watch {
 
     /// Its operator-facing name: a request's `[[watch]].name`, a match's `<template_name>@<path>`.
     #[must_use]
-    pub(crate) const fn name(&self) -> &CompactString {
+    pub(crate) const fn name(&self) -> &Arc<str> {
         &self.name
     }
 
@@ -642,7 +641,7 @@ impl Watch {
     /// Who a line about this watch is about, under its number `id`.
     #[must_use]
     pub(crate) fn reference(&self, id: WatchId) -> SubRef {
-        SubRef { id, name: self.name.clone(), minted_by: self.minted_by() }
+        SubRef { id, name: Arc::clone(&self.name), minted_by: self.minted_by() }
     }
 
     /// Have it run `parameters`: a watch a request declared takes them as its own, and a dynamic
@@ -2134,7 +2133,7 @@ mod tests {
         let history = state.history();
         assert_eq!(history.last_fired_at, Some(fired_at), "last_fired_at preserved");
         assert_eq!(history.fire_count, 7, "fire_count preserved across rebind");
-        assert_eq!(watch.name(), "w", "name preserved");
+        assert_eq!(&**watch.name(), "w", "name preserved");
         assert!(watch.minted_by().is_none(), "origin preserved");
         let spec = &parameters.spawn;
         assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");

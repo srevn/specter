@@ -8,7 +8,6 @@ use crate::error::{ConfigError, IssueKind, ValidationIssue};
 use crate::path::{PathError, canonicalize_lenient};
 use crate::raw::{RawAction, RawConfig, RawExec, RawLogConfig, RawWatch};
 use crate::template;
-use compact_str::CompactString;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
     ExecAction, GlobPattern, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters,
@@ -49,7 +48,7 @@ const MAX_CONDITIONAL_DEPTH: u8 = 32;
 pub struct Config {
     pub log: LogConfig,
     watches: WatchSet,
-    disabled: BTreeSet<CompactString>,
+    disabled: BTreeSet<Arc<str>>,
 }
 
 /// Engine-telemetry configuration — the operator-facing diagnostic stream's level, sink, and (for
@@ -169,7 +168,7 @@ impl Config {
 
     /// The name of each `[[watch]]` the file holds off (`enabled = false`).
     #[must_use]
-    pub const fn disabled(&self) -> &BTreeSet<CompactString> {
+    pub const fn disabled(&self) -> &BTreeSet<Arc<str>> {
         &self.disabled
     }
 
@@ -955,7 +954,7 @@ fn validate_watch(
     ) {
         (Ok(target), Ok(()), Ok(program), Ok(scope), Ok(settle), Ok(scan), Ok(events)) => {
             Ok(WatchRequest {
-                name: CompactString::new(&raw.name),
+                name: Arc::from(raw.name.as_str()),
                 target,
                 scan,
                 events,
@@ -1207,7 +1206,7 @@ mod tests {
     #[test]
     fn minimal_valid_watch_round_trips_with_defaults() {
         let request = lowered(&minimal_toml(""));
-        assert_eq!(request.name, "build");
+        assert_eq!(&*request.name, "build");
         assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
         assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
@@ -1240,10 +1239,10 @@ mod tests {
         .concat();
         let config = Config::from_str(&toml).unwrap();
         assert!(
-            config.watches().iter().map(|request| request.name.as_str()).eq(["a", "c", "f"]),
+            config.watches().iter().map(|request| &*request.name).eq(["a", "c", "f"]),
             "{config:?}",
         );
-        assert!(config.disabled().iter().eq(["b", "d", "e"]), "{config:?}");
+        assert!(config.disabled().iter().map(|name| &**name).eq(["b", "d", "e"]), "{config:?}");
         for name in ["a", "b", "c", "d", "e", "f"] {
             assert!(config.holds(name), "the file holds {name}");
         }
@@ -1803,7 +1802,7 @@ mod tests {
     fn pure_literal_path_dispatches_to_static() {
         let toml = "[[watch]]\nname = \"static\"\npath = \"/var/log/myapp\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
-        assert_eq!(request.name, "static");
+        assert_eq!(&*request.name, "static");
         assert!(matches!(request.target, WatchTarget::Path(_)));
     }
 
@@ -1813,7 +1812,7 @@ mod tests {
         let toml =
             "[[watch]]\nname = \"dyn\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
-        assert_eq!(request.name, "dyn");
+        assert_eq!(&*request.name, "dyn");
         let WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
@@ -1861,7 +1860,7 @@ mod tests {
         let kinds: Vec<(&str, bool)> = config
             .watches()
             .iter()
-            .map(|w| (w.name.as_str(), matches!(w.target, WatchTarget::Pattern(_))))
+            .map(|w| (&*w.name, matches!(w.target, WatchTarget::Pattern(_))))
             .collect();
         assert_eq!(kinds, vec![("a", false), ("b", true), ("c", false), ("d", true)]);
     }
@@ -1926,7 +1925,7 @@ mod tests {
         let toml =
             "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
-        assert_eq!(request.name, "logs");
+        assert_eq!(&*request.name, "logs");
         assert!(matches!(request.target, WatchTarget::Pattern(_)));
         assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));

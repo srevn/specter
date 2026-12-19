@@ -13,7 +13,7 @@ use std::time::Duration;
 #[test]
 fn minimal_fixture_round_trips() {
     let config = load("minimal.toml").unwrap();
-    assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["build"]));
+    assert!(config.watches().iter().map(|request| &*request.name).eq(["build"]));
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn full_fixture_round_trips_every_field() {
 fn three_watches_are_held_in_the_names_order() {
     let config = load("three-watches.toml").unwrap();
     assert!(
-        config.watches().iter().map(|request| request.name.as_str()).eq(["build", "fmt", "lint"]),
+        config.watches().iter().map(|request| &*request.name).eq(["build", "fmt", "lint"]),
         "{config:?}",
     );
     let request = |name: &str| config.watches().get(name).expect("the fixture enables each");
@@ -64,7 +64,7 @@ fn three_watches_are_held_in_the_names_order() {
 #[test]
 fn unicode_name_preserved_byte_equal() {
     let config = load("unicode-name.toml").unwrap();
-    assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["build-🚀"]));
+    assert!(config.watches().iter().map(|request| &*request.name).eq(["build-🚀"]));
 }
 
 #[test]

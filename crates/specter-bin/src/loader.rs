@@ -110,7 +110,7 @@ impl Loader {
         self.current_config
             .watches()
             .iter()
-            .filter(|request| !self.disabled_runtime.contains(request.name.as_str()))
+            .filter(|request| !self.disabled_runtime.contains(&*request.name))
             .chain(config_watch)
             .cloned()
             .collect()
@@ -156,7 +156,7 @@ impl ConfigWatch {
     pub(crate) fn resolve(path: &Path) -> Self {
         match canonicalize_lenient(path) {
             Ok(resolved) => Self::Wanted(Arc::new(WatchRequest {
-                name: CompactString::const_new(CONFIG_WATCH),
+                name: Arc::from(CONFIG_WATCH),
                 target: WatchTarget::Path(resolved),
                 // One level deep: a directory put at the file's name is listed, and not walked.
                 scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),
@@ -245,7 +245,7 @@ mod tests {
 
         let wanted = loader.wanted();
         assert!(
-            wanted.iter().map(|request| request.name.as_str()).eq(["a", "logs"]),
+            wanted.iter().map(|request| &*request.name).eq(["a", "logs"]),
             "the file holds `off` off, and `disable` holds off `held`: {wanted:?}",
         );
         let held = loader.current_config().watches().get("a").expect("the file enables `a`");
@@ -276,7 +276,7 @@ mod tests {
         let watched = |loader: &Loader| {
             let wanted = loader.wanted();
             assert!(
-                wanted.iter().map(|request| request.name.as_str()).eq([CONFIG_WATCH, "x"]),
+                wanted.iter().map(|request| &*request.name).eq([CONFIG_WATCH, "x"]),
                 "{wanted:?}"
             );
             wanted.get(CONFIG_WATCH).expect("the file's own watch").target.path().clone()
@@ -354,7 +354,7 @@ mod tests {
 
         let config = Loader::read(&config_path).expect("the file is read");
 
-        assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));
+        assert!(config.watches().iter().map(|request| &*request.name).eq(["x"]));
     }
 
     /// A file that is not there is refused, unreadable, under its name.
@@ -409,6 +409,6 @@ mod tests {
         let config = Loader::read(Path::new(&format!("/dev/fd/{}", held.as_raw_fd())))
             .expect("the file is read");
 
-        assert!(config.watches().iter().map(|request| request.name.as_str()).eq(["x"]));
+        assert!(config.watches().iter().map(|request| &*request.name).eq(["x"]));
     }
 }

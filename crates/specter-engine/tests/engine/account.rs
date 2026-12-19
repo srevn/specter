@@ -185,21 +185,18 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
         StateAccount::Draining { held_by, .. } => held_by,
         other => panic!("expected the outer draining, got {other:?}"),
     };
-    assert_eq!(
-        held_by(&harness),
-        Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
-    );
+    assert_eq!(held_by(&harness), Sample { count: 1, first: vec![Holder::Watch("inner".into())] },);
 
     harness.conclude("inner");
     assert_eq!(
         held_by(&harness),
-        Sample { count: 1, first: vec![Holder::Watch(CompactString::const_new("inner"))] },
+        Sample { count: 1, first: vec![Holder::Watch("inner".into())] },
         "a run the watch still holds names it once",
     );
     harness.detach("inner");
     assert_eq!(
         held_by(&harness),
-        Sample { count: 1, first: vec![Holder::Removed(CompactString::const_new("inner"))] },
+        Sample { count: 1, first: vec![Holder::Removed("inner".into())] },
         "its run holds the outer as it runs on",
     );
 }

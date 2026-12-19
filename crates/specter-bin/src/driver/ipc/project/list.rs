@@ -29,13 +29,11 @@ pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader)
     }
 
     for name in loader.disabled_runtime() {
-        rows.entry(name.as_str())
-            .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Runtime));
+        rows.entry(name).or_insert_with(|| disabled_row(name, DisabledSource::Runtime));
     }
 
     for name in loader.current_config().disabled() {
-        rows.entry(name.as_str())
-            .or_insert_with(|| disabled_row(name.as_str(), DisabledSource::Toml));
+        rows.entry(name).or_insert_with(|| disabled_row(name, DisabledSource::Toml));
     }
 
     ListResponse { rows: rows.into_values().collect() }

@@ -15,7 +15,6 @@ use crate::pattern::PatternSpec;
 use crate::program::ActionProgram;
 use crate::scan::SubtreeScan;
 use crate::watcher::ClassSet;
-use compact_str::CompactString;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,7 +121,7 @@ impl WatchTarget {
 /// that runs on a chain. A request cannot say "minted": it names no dynamic watch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchRequest {
-    pub name: CompactString,
+    pub name: Arc<str>,
     pub target: WatchTarget,
     pub scan: SubtreeScan,
     pub events: ClassSet,
@@ -139,8 +138,7 @@ impl WatchSet {
     /// The request of `name`, where the set holds one.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Arc<WatchRequest>> {
-        let index =
-            self.requests.binary_search_by(|request| request.name.as_str().cmp(name)).ok()?;
+        let index = self.requests.binary_search_by(|request| (*request.name).cmp(name)).ok()?;
         Some(&self.requests[index])
     }
 
@@ -242,10 +240,8 @@ mod tests {
             .into_iter()
             .map(Arc::new)
             .collect();
-        let held: Vec<(&str, Duration)> = set
-            .iter()
-            .map(|request| (request.name.as_str(), request.parameters.settle.settle))
-            .collect();
+        let held: Vec<(&str, Duration)> =
+            set.iter().map(|request| (&*request.name, request.parameters.settle.settle)).collect();
         assert_eq!(held, [("a", ms(1)), ("b", ms(2))]);
         assert_eq!(set.get("b").map(|request| request.parameters.settle.settle), Some(ms(2)));
         assert!(set.get("c").is_none());

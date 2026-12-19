@@ -6,6 +6,7 @@ use crate::watcher::ClassSet;
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A watch's state by its word alone, as `list` says it: a [`StateAccount`] without what it waits
@@ -125,8 +126,8 @@ pub enum ScopeAccount {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Holder {
-    Watch(CompactString),
-    Removed(CompactString),
+    Watch(Arc<str>),
+    Removed(Arc<str>),
 }
 
 /// What no kernel watch speaks for on a watch's tree: the classes of change no event announces at

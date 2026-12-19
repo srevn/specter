@@ -106,7 +106,7 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
         panic!("a watch runs its program")
     };
 
-    assert_eq!(effect.watch_name, "test");
+    assert_eq!(&*effect.watch_name, "test");
     assert!(Arc::ptr_eq(&effect.program, parameters.spawn.program()), "the watch's program");
     assert!(!effect.forced, "its window closed short of its deadline");
     assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);

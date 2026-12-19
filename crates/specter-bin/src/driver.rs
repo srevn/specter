@@ -2224,7 +2224,7 @@ actions   = [{{ exec = ["true"] }}]
         // Dispatch a line said at at_drop — drops (combined would overflow).
         let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
         let diagnostic = Diagnostic::SubAttached {
-            sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
+            sub: SubRef { id: sub, name: "build".into(), minted_by: None },
             profile: WatchId::default(),
         };
         let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
@@ -2765,7 +2765,7 @@ actions = [{ exec = ["true"] }]
         // into write_queue.
         let mut out = StepOutput::default();
         out.diagnostics.push(specter_core::Diagnostic::SubAttached {
-            sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
+            sub: SubRef { id: sub, name: "build".into(), minted_by: None },
             profile: WatchId::default(),
         });
         rig.driver.forward(out, Instant::now());

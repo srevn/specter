@@ -288,7 +288,7 @@ fn a_prefix_seen_absent_delivers_what_it_holds_as_appearances() {
     let template = harness.watch("disc").id();
     assert_eq!(mints(&out), [(template, path("/data/in/a"), MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/data/in/a");
-    let ran: Vec<&str> = fired.effects().iter().map(|effect| effect.watch_name.as_str()).collect();
+    let ran: Vec<&str> = fired.effects().iter().map(|effect| &*effect.watch_name).collect();
     assert_eq!(ran, ["disc@/data/in/a"], "the delivered match runs");
 }
 

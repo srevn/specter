@@ -412,7 +412,7 @@ impl<'a> ActuatorState<'a> {
             SpawnFailureCause::OsSpawn
         })?;
         let step = Arc::new(Step {
-            watch: name.clone(),
+            watch: Arc::clone(name),
             file: plan.effect.file().cloned(),
             index,
             stages: children.into_iter().map(Stage::new).collect(),

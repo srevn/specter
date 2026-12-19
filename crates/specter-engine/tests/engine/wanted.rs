@@ -396,8 +396,8 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::SubDetached { sub, .. } => Some(("detached", sub.name.as_str())),
-            Diagnostic::SubAttached { sub, .. } => Some(("attached", sub.name.as_str())),
+            Diagnostic::SubDetached { sub, .. } => Some(("detached", &*sub.name)),
+            Diagnostic::SubAttached { sub, .. } => Some(("attached", &*sub.name)),
             _ => None,
         })
         .collect();
@@ -528,7 +528,7 @@ proptest! {
             .map(WatchAccount::name)
             .collect();
         declared.sort_unstable();
-        let named: Vec<&str> = wanted.iter().map(|request| request.name.as_str()).collect();
+        let named: Vec<&str> = wanted.iter().map(|request| &*request.name).collect();
         prop_assert_eq!(declared, named);
         for request in &wanted {
             let watch = harness.watch(&request.name);

@@ -6,7 +6,7 @@ use compact_str::CompactString;
 use specter_core::{EffectOutcome, Termination};
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// How long a stage told to stop is given to end before it is killed, by its timer and by shutdown
@@ -17,7 +17,7 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
 /// and what each line about it names — its watch, a per-file Effect's file, and its op's place in
 /// the program.
 pub(crate) struct Step {
-    pub(crate) watch: CompactString,
+    pub(crate) watch: Arc<str>,
     pub(crate) file: Option<CompactString>,
     pub(crate) index: u32,
     pub(crate) stages: Box<[Stage]>,

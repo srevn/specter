@@ -224,7 +224,7 @@ struct Marks {
 /// and by the engine's, which the door finds it by.
 struct Tracked {
     name: CompactString,
-    watch_name: CompactString,
+    watch_name: Arc<str>,
     hold: Hold,
     /// Its state's label as the world last saw it, at a step's end: none before its first.
     seen: Option<StateLabel>,
@@ -534,7 +534,7 @@ impl World {
             max_settle.saturating_mul(4),
         );
         WatchRequest {
-            name: watch.name.clone(),
+            name: Arc::from(watch.name.as_str()),
             target,
             scan: watch.scan.clone(),
             events,
@@ -555,7 +555,7 @@ impl World {
     /// Detach the watch named `name`, as the reload of a config that no longer holds it steps it:
     /// the set less its request.
     fn detach(&mut self, name: &str) {
-        let wanted = self.wanted.iter().filter(|request| request.name != name).cloned().collect();
+        let wanted = self.wanted.iter().filter(|request| &*request.name != name).cloned().collect();
         self.step(&format!("detach {name}"), Input::Watches(wanted));
     }
 
@@ -676,7 +676,7 @@ impl World {
                     .partition_point(|tracked| place(&tracked.watch_name) <= place(&sub.name));
                 let tracked = Tracked {
                     name: self.root.shorten(&sub.name),
-                    watch_name: sub.name.clone(),
+                    watch_name: Arc::clone(&sub.name),
                     hold: Hold::Held,
                     seen: None,
                 };

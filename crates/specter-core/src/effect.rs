@@ -29,8 +29,7 @@ use std::sync::Arc;
 /// [`file`](Effect::file), [`relative`](Effect::relative), [`diff`](Effect::diff)) is a derived
 /// method, never a stored field, so a stored projection cannot drift from the shape.
 ///
-/// `program` / `anchor_path` / `exclude` are `Arc`-shared so the Effects of one emit call reuse one
-/// allocation each.
+/// Each `Arc` field is shared, so the Effects of one emit call reuse one allocation each.
 #[derive(Clone, Debug)]
 pub struct Effect {
     pub watch: WatchId,
@@ -38,7 +37,7 @@ pub struct Effect {
     /// emitted it to count.
     pub correlation: CorrelationId,
     pub forced: bool,
-    pub watch_name: CompactString,
+    pub watch_name: Arc<str>,
     pub program: Arc<ActionProgram>,
     pub anchor_path: Arc<Path>,
     pub anchor_kind: ResourceKind,
