@@ -49,7 +49,7 @@ pub fn assert_invariants(engine: &Engine) {
     let mut scratch = ScanPath::default();
     for (id, watch) in watches.iter().filter(|(_, watch)| watch.state().is_draining()) {
         let anchor = tree.get(watch.anchor()).expect("a draining watch's anchor is live");
-        let (_, sub) = subs.at(id).expect("a draining watch holds its Sub");
+        let sub = subs.get(id).expect("a draining watch holds its Sub");
         assert!(
             is_held(tree, watches, watch, &sub.name, &mut scratch),
             "a watch drains, held by nothing: {id:?} on {}",
@@ -84,7 +84,7 @@ mod tests {
         let watch = Watch::new(w, identity, DescentWitness::Unobserved);
         let id = engine.watches.attach(&mut engine.tree, watch);
         let parameters = anchor_request("w", "/d/w").parameters;
-        engine.subs.insert(Sub::declared(id, "w".into(), parameters));
+        engine.subs.insert(id, Sub::declared("w".into(), parameters));
         (engine, id, d, w)
     }
 

@@ -122,7 +122,7 @@ fn parent_stays_gated_across_child_run_restart() {
 fn a_child_burst_met_by_an_absorb_while_its_parent_drains() {
     let mut harness = draining();
 
-    harness.step(Input::ArmAbsorb { sub: harness.watch("child").id(), duration: None });
+    harness.step(Input::ArmAbsorb { watch: harness.watch("child").id(), duration: None });
 
     harness.advance(Duration::ZERO);
     assert_eq!(read_ms(&harness, "parent"), 0, "the arm releases the parent");
@@ -153,7 +153,7 @@ fn a_child_burst_restarted_under_an_absorb_while_its_parent_drains() {
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     harness.read("parent");
     assert_eq!(harness.watch("parent").label(), StateLabel::Draining, "fixture: the run holds it");
-    harness.step(Input::ArmAbsorb { sub: harness.watch("child").id(), duration: None });
+    harness.step(Input::ArmAbsorb { watch: harness.watch("child").id(), duration: None });
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     harness.disk_mut().write("/src/foo/bar", 2);
     harness.inject("/src/foo/bar", FsEvent::Changed(ClassSet::CONTENT));
@@ -322,7 +322,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let mut harness = draining();
     let fired = harness.conclude("child");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let (sub, watch) = (harness.watch("child").id(), harness.watch("child").profile());
+    let watch = harness.watch("child").id();
     harness.detach("child");
     // The refusal lasts, so no ask need take it: an answer set for the next ask trips the watcher
     // where none comes.
@@ -338,7 +338,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     assert_eq!(held_by, Sample { count: 1, first: vec![Holder::Removed("child".into())] });
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 1 });
     let ended = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
-    let child = SubRef { id: sub, name: "child".into(), minted_by: None };
+    let child = SubRef { id: watch, name: "child".into(), minted_by: None };
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
     let failed = Diagnostic::RunFailed { sub: child, profile: watch, commands, failures };

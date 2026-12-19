@@ -707,7 +707,7 @@ impl Engine {
             .iter()
             .filter_map(|(id, watch)| {
                 (watch.state().is_draining()
-                    && !self.subs.at(id).is_some_and(|(_, sub)| {
+                    && !self.subs.get(id).is_some_and(|sub| {
                         crate::coverage::is_held(
                             &self.tree,
                             &self.watches,
@@ -918,7 +918,7 @@ mod tests {
         let mut harness = Harness::new([anchor]);
         let path = anchor.trim_end_matches('/');
         harness.attach(WatchRequest { scan, events, ..anchor_request("w", path) });
-        let (watch, now) = (harness.watch("w").profile(), harness.now());
+        let (watch, now) = (harness.watch("w").id(), harness.now());
         let mut engine = harness.into_engine();
         let _ = seed_to_idle_with(&mut engine, watch, seed, now);
         (engine, watch)

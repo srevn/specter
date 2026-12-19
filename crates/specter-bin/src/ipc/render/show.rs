@@ -68,7 +68,6 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// last run            2026-05-23T11:43:05Z  failed: 1 of 2 commands (exit 1)
 /// absorbing           until 2026-05-23T11:50:00Z (persist)
 /// sub_id              1234
-/// profile_id          4321
 ///
 /// program (2 ops):
 ///   [0] exec /bin/build (timeout 4h)  ok→#1 fail→terminate
@@ -96,7 +95,6 @@ pub(crate) fn render(out: &mut String, response: &ShowResponse, styler: Styler) 
 /// minted events       structure, content
 /// absorbing           2 of 3 matches, until 2026-05-23T11:50:00Z (persist)
 /// sub_id              1234
-/// profile_id          4321
 ///
 /// minted program (1 op):
 ///   [0] exec /bin/rotate (timeout 4h)  ok→escape fail→terminate
@@ -211,7 +209,6 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
         let _ = writeln!(out, "{}{}", label_cell(styler, "minted_by"), template);
     }
     let _ = writeln!(out, "{}{}", label_cell(styler, "sub_id"), details.sub);
-    let _ = writeln!(out, "{}{}", label_cell(styler, "profile_id"), details.profile);
     out.push('\n');
     // The program header is a section label, painted `LABEL` like the others; the lines below it
     // stay plain — the daemon pre-renders each as an opaque string the renderer does not re-tokenize.
@@ -467,7 +464,6 @@ mod tests {
         SubDetails {
             name: name.to_string(),
             sub: key(1),
-            profile: key(2),
             state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/etc/specter")),
             unwatched: UnwatchedAccount {
@@ -497,7 +493,6 @@ mod tests {
         SubDetails {
             name: name.to_string(),
             sub: key(1),
-            profile: key(2),
             state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/srv/logs")),
             unwatched: UnwatchedAccount {

@@ -28,7 +28,7 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, StateAccount, StateLabel, SubId,
+    AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, StateAccount, StateLabel,
     UnwatchableKind, UnwatchedAccount, WatchId,
 };
 
@@ -115,10 +115,10 @@ pub(crate) enum ResponsePayload {
     Status(StatusResponse),
     List(ListResponse),
     Show(ShowResponse),
-    /// Ack for a Subscribe; `sub` carries the resolved [`SubId`] when the request named a Sub, `None`
+    /// Ack for a Subscribe; `sub` carries the resolved number when the request named a Sub, `None`
     /// for the unfiltered tail.
     SubscribeAck {
-        sub: Option<SubId>,
+        sub: Option<WatchId>,
     },
     /// Structured error: `code` is a closed-set [`WireErrorCode`] vocabulary the daemon emits —
     /// clients branch on it. `error` is the human-readable amplification.
@@ -361,13 +361,11 @@ pub(crate) struct ListRow {
     /// Disable-source discriminator. `None` for attached rows.
     pub(crate) disabled: Option<DisabledSource>,
     /// The Sub, by its number. `None` for non-attached rows.
-    pub(crate) sub: Option<SubId>,
-    /// The Sub's hosting watch. `None` for non-attached rows.
-    pub(crate) profile: Option<WatchId>,
+    pub(crate) sub: Option<WatchId>,
     /// The dynamic watch a match was minted by, by its number
     /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch and for non-attached
     /// rows.
-    pub(crate) minted_by: Option<SubId>,
+    pub(crate) minted_by: Option<WatchId>,
 }
 
 /// `specter show <name>` response — internally tagged on `status` so the three operator outcomes
@@ -414,9 +412,7 @@ pub(crate) struct SubDetails {
     /// Operator-facing name.
     pub(crate) name: String,
     /// The Sub, by its number.
-    pub(crate) sub: SubId,
-    /// The Sub's hosting watch.
-    pub(crate) profile: WatchId,
+    pub(crate) sub: WatchId,
     /// The state and what it waits for, flattened — see [`StateAccount`].
     #[serde(flatten)]
     pub(crate) state: StateAccount,
@@ -432,7 +428,7 @@ pub(crate) struct SubDetails {
     /// The dynamic watch a match was minted by, by its number
     /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch. Top-level rather
     /// than in the `spawn` payload: it is the watch's identity, not its reaction.
-    pub(crate) minted_by: Option<SubId>,
+    pub(crate) minted_by: Option<WatchId>,
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
     pub(crate) reaction: WireReaction,
@@ -813,7 +809,6 @@ mod tests {
         let details = |state| SubDetails {
             name: "foo".to_string(),
             sub: key(1),
-            profile: key(2),
             state,
             anchor: path(b"/srv/app\xff"),
             unwatched: UnwatchedAccount { unannounced: ClassSet::EMPTY, entries: paths(0, &[]) },
@@ -868,7 +863,6 @@ mod tests {
             reaction: Some(reaction),
             disabled: None,
             sub: Some(key(11)),
-            profile: Some(key(22)),
             minted_by: None,
         };
         vec![
@@ -978,7 +972,6 @@ mod tests {
                             reaction: None,
                             disabled: Some(DisabledSource::Runtime),
                             sub: None,
-                            profile: None,
                             minted_by: None,
                         },
                     ],
@@ -989,28 +982,27 @@ mod tests {
                         "last_fired_at": "1970-01-01T00:01:00Z",
                         "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
                         "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
-                        "reaction": "spawn", "disabled": null, "sub": id(11), "profile": id(22),
-                        "minted_by": null,
+                        "reaction": "spawn", "disabled": null, "sub": id(11), "minted_by": null,
                     },
                     {
                         "name": "disc", "state": "batching", "anchor": "/srv/app\u{fffd}",
                         "last_fired_at": null, "last_run": null, "fire_count": null,
                         "dedup_suppressed_count": null, "settle_ms": 150, "reaction": "mint",
-                        "disabled": null, "sub": id(11), "profile": id(22), "minted_by": null,
+                        "disabled": null, "sub": id(11), "minted_by": null,
                     },
                     {
                         "name": "disc@/srv/a", "state": "batching", "anchor": "/srv/app\u{fffd}",
                         "last_fired_at": "1970-01-01T00:01:00Z",
                         "last_run": {"at": "1970-01-01T00:01:05Z", "commands": 4},
                         "fire_count": 7, "dedup_suppressed_count": 2, "settle_ms": 500,
-                        "reaction": "spawn", "disabled": null, "sub": id(11), "profile": id(22),
+                        "reaction": "spawn", "disabled": null, "sub": id(11),
                         "minted_by": id(33),
                     },
                     {
                         "name": "off", "state": null, "anchor": null, "last_fired_at": null,
                         "last_run": null, "fire_count": null, "dedup_suppressed_count": null,
                         "settle_ms": null, "reaction": null, "disabled": "runtime", "sub": null,
-                        "profile": null, "minted_by": null,
+                        "minted_by": null,
                     },
                 ]}),
             ),
@@ -1203,7 +1195,7 @@ mod tests {
                 }),
                 json!({
                     "kind": "show", "status": "active", "name": "foo", "sub": id(1),
-                    "profile": id(2), "state": "idle", "left_unread": null,
+                    "state": "idle", "left_unread": null,
                     "anchor": "/srv/app\u{fffd}",
                     "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 150,
                     "minted_by": null, "reaction": "mint", "minted_settle_ms": 500,
@@ -1235,7 +1227,7 @@ mod tests {
                 }),
                 json!({
                     "kind": "show", "status": "active", "name": "foo", "sub": id(1),
-                    "profile": id(2), "state": "idle", "left_unread": null,
+                    "state": "idle", "left_unread": null,
                     "anchor": "/srv/app\u{fffd}",
                     "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 150,
                     "minted_by": null, "reaction": "mint", "minted_settle_ms": 500,
@@ -1298,7 +1290,7 @@ mod tests {
     fn block(keys: Value) -> Value {
         let Value::Object(keys) = keys else { panic!("a row sets its keys in an object") };
         let mut block = json!({
-            "kind": "show", "status": "active", "name": "foo", "sub": id(1), "profile": id(2),
+            "kind": "show", "status": "active", "name": "foo", "sub": id(1),
             "anchor": "/srv/app\u{fffd}",
             "unwatched": {"unannounced": [], "count": 0, "first": []}, "settle_ms": 500,
             "minted_by": null, "reaction": "spawn", "scope": "subtree_root",

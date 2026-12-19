@@ -58,7 +58,7 @@ impl<W: FsWatcher> EngineDriver<W> {
         }
 
         for effect in effects {
-            if effect.sub_name == CONFIG_WATCH {
+            if effect.watch_name == CONFIG_WATCH {
                 // The config file settled on a change. A refusal keeps the watch's baseline, so the
                 // next change heard of the file reads it again.
                 let outcome = match self.reload(ReloadTrigger::Auto, now) {
@@ -148,17 +148,17 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::SubDetached { sub, .. }
         | D::SubRebound { sub }
         | D::EffectCompleteUnawaited { sub, .. } => {
-            Some(DiagnosticSub { sub: sub.id, minted_by: sub.minted_by })
+            Some(DiagnosticSub { watch: sub.id, minted_by: sub.minted_by })
         }
 
         // A Sub the engine no longer holds names no template.
         D::EffectCompleteForUnknownSub { sub, .. } => {
-            Some(DiagnosticSub { sub: *sub, minted_by: None })
+            Some(DiagnosticSub { watch: *sub, minted_by: None })
         }
 
         // A reap is about the match, and so the template that minted it.
         D::DiscoverySubReaped { template, sub, .. } => {
-            Some(DiagnosticSub { sub: *sub, minted_by: Some(*template) })
+            Some(DiagnosticSub { watch: *sub, minted_by: Some(*template) })
         }
 
         // A pass's lines are about the template that runs it.
@@ -166,7 +166,7 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
         | D::DiscoveryUnsupportedAnchorKind { template, .. }
         | D::DiscoveryFanoutThreshold { template, .. }
         | D::DiscoveryDenied { template, .. } => {
-            Some(DiagnosticSub { sub: *template, minted_by: None })
+            Some(DiagnosticSub { watch: *template, minted_by: None })
         }
 
         D::StaleProbeResponse { .. }
@@ -241,10 +241,10 @@ mod tests {
     /// line to its template. A regression here is a `wait <name>` bug.
     #[test]
     fn diagnostic_sub_pairs_each_line_with_its_template() {
-        let (sub, template, watch) = (key(1), key(2), key(0xAA));
-        let about = |sub, minted_by| Some(DiagnosticSub { sub, minted_by });
+        let (watch, template) = (key(1), key(2));
+        let about = |watch, minted_by| Some(DiagnosticSub { watch, minted_by });
         let held = SubRef {
-            id: sub,
+            id: watch,
             name: CompactString::const_new("t@/srv/a"),
             minted_by: Some(template),
         };
@@ -275,21 +275,25 @@ mod tests {
                 outcome: EffectOutcome::Ok,
             },
         ] {
-            assert_eq!(diagnostic_sub(&line), about(sub, Some(template)), "{line:?}");
+            assert_eq!(diagnostic_sub(&line), about(watch, Some(template)), "{line:?}");
         }
         // A Sub the engine no longer holds names no template.
         assert_eq!(
             diagnostic_sub(&Diagnostic::EffectCompleteForUnknownSub {
-                sub,
+                sub: watch,
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             }),
-            about(sub, None),
+            about(watch, None),
         );
         let path = LossyPath::from(Path::new("/srv/a"));
         assert_eq!(
-            diagnostic_sub(&Diagnostic::DiscoverySubReaped { template, sub, path: path.clone() }),
-            about(sub, Some(template)),
+            diagnostic_sub(&Diagnostic::DiscoverySubReaped {
+                template,
+                sub: watch,
+                path: path.clone(),
+            }),
+            about(watch, Some(template)),
         );
         assert_eq!(
             diagnostic_sub(&Diagnostic::DiscoveryDenied { template, path }),
@@ -298,8 +302,8 @@ mod tests {
     }
 
     /// `profile`-keyed and metadata-only variants project to `None` — they reach unfiltered
-    /// subscribers, never filtered ones. Catches a future variant that carries a [`SubId`] but lands
-    /// in the wrong arm.
+    /// subscribers, never filtered ones. Catches a future variant that carries a Sub but lands in
+    /// the wrong arm.
     #[test]
     fn diagnostic_sub_profile_keyed_returns_none() {
         let watch = key(0xAA);

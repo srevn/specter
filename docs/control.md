@@ -105,8 +105,8 @@ Every attached watch, each match of a dynamic watch as its own
 `<name>@<path>` row, and every runtime-disabled and TOML-disabled watch —
 one row per name, alphabetically. `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`,
 `FIRES`, `LAST_RUN`, `REACTION`, `DISABLED` columns; `--wide` adds
-`PROFILE_ID`, `SUB_ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the
-lossless `ListRow` shape, where a match's row carries its dynamic watch's
+`SUB_ID`, `DEDUP_SUPPRESSED`, `SETTLE`. `-o json` carries the lossless
+`ListRow` shape, where a match's row carries its dynamic watch's
 number in `minted_by`. [States](#states) says what each `STATE` means.
 
 `FIRES` counts the commands the watch handed out — one a run, or one a
@@ -405,10 +405,10 @@ the same value.
 ## Lines
 
 What each line `tail` streams and the daemon logs means, by tag. A line
-about a watch names it (`watch`); a line about a watched tree carries the
-tree's number (`profile`). A watch's `sub_attached` pairs its name with
-its own number (`sub`) and its tree's, so a log read after the daemon
-stopped can be placed by it. Numbers hold until the daemon stops.
+about a watch names it (`watch`) or carries its number (`profile`): the
+number `list --wide` shows under `SUB_ID`. A watch's `sub_attached` pairs
+its name with that number, so a log read after the daemon stopped can be
+placed by it. Numbers hold until the daemon stops.
 
 `@config` is the daemon's own watch on its config file: no `[[watch]]`
 declares it, `list` does not show it and no verb takes its name. Its
@@ -451,7 +451,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |
-| `sub_attached` | info, debug for a match | A watch was attached: its name, its number (`sub`) and its tree's (`profile`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
+| `sub_attached` | info, debug for a match | A watch was attached: its name and its number (`sub`, and again as `profile`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
 | `sub_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). |
 | `sub_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `sub_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |

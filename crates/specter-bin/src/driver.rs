@@ -321,7 +321,7 @@ mod tests {
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryStat, FsEvent,
         LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId,
-        SpawnSpec, StateLabel, SubId, SubRef, WatchFailure, WatchId, WatchOutcome, WatchParameters,
+        SpawnSpec, StateLabel, SubRef, WatchFailure, WatchId, WatchOutcome, WatchParameters,
         WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
@@ -1286,7 +1286,7 @@ actions = [{{ exec = ["{exec}"] }}]
                 rig_over(["/srv/a/access.log", "/srv/b/access.log"], &runs("true"), config_path);
             let template = watch(&rig, "logs").id();
             // The template's matches, in id order.
-            let matches = |engine: &Engine| -> Vec<SubId> {
+            let matches = |engine: &Engine| -> Vec<WatchId> {
                 engine
                     .watches()
                     .filter(|watch| watch.template().is_some_and(|logs| logs.id() == template))
@@ -1396,13 +1396,13 @@ actions = [{{ exec = ["{exec}"] }}]
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let mut rig = rig_over(["/srv/w/"], &block("a", "/srv/w", &[]), config_path);
-            let stood = watch(&rig, "a").profile();
+            let stood = watch(&rig, "a").id();
 
             reload_to(&mut rig, &block("b", "/srv/w", &[]));
             assert!(rig.driver.engine.watch("a").is_none(), "the old name leaves");
             let b = watch(&rig, "b");
             assert_eq!(
-                (b.profile() == stood, b.label()),
+                (b.id() == stood, b.label()),
                 (false, StateLabel::Verifying),
                 "the new name reads a tree of its own"
             );
@@ -1434,12 +1434,12 @@ actions = [{{ exec = ["{exec}"] }}]
             let config_path = temp_dir.path().join("specter.toml");
             let traded = block("a", "/srv/x", &[]) + &block("b", "/srv/y", &[]);
             let mut rig = rig_over(["/srv/x/f", "/srv/y/g"], &traded, config_path);
-            let stood = watch(&rig, "b").profile();
+            let stood = watch(&rig, "b").id();
 
             reload_to(&mut rig, &(block("a", "/srv/y", &[]) + &block("b", "/srv/x", &[])));
             let a = watch(&rig, "a");
             assert_eq!(
-                (a.profile() == stood, a.label()),
+                (a.id() == stood, a.label()),
                 (false, StateLabel::Verifying),
                 "a takes no tree b stood on"
             );
@@ -1777,7 +1777,7 @@ actions   = [{{ exec = ["true"] }}]
         let rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
         let build = rig.driver.engine.watch("build").expect("the watch attached");
         assert!(build.is_probing(), "the start's step sends the watch's first read");
-        let watch = build.profile();
+        let watch = build.id();
 
         let TestRig { driver, prober, .. } = rig;
         drop(driver);
@@ -1801,7 +1801,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut harness = Harness::new(["/a/"]);
         harness.attach(request("a", "/a"));
         harness.read("a");
-        let watch = harness.watch("a").profile();
+        let watch = harness.watch("a").id();
         rig.driver.engine = harness.into_engine();
         let watcher = rig.driver.reactor.watcher_mut();
         watcher.answer_next_watch(WatchOutcome::Placed(UNSERVED_STAT));
@@ -1904,7 +1904,7 @@ actions   = [{{ exec = ["true"] }}]
     }
 
     /// Subscribe { name: Some("build") } against a config with a `build` watch attached resolves
-    /// the name to a `SubId` and acks carrying it.
+    /// the name to its number and acks carrying it.
     #[test]
     fn ipc_subscribe_known_name_resolves_and_acks() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -2856,11 +2856,9 @@ actions = [{ exec = ["true"] }]
 
         rig.effect_sink()
             .send(EffectCompletion {
-                key: specter_core::EffectKey::Subtree {
-                    sub: SubId::default(),
-                    profile: WatchId::default(),
-                },
+                watch: WatchId::default(),
                 correlation: specter_core::CorrelationId::default(),
+                resource: None,
                 outcome: specter_core::EffectOutcome::Ok,
             })
             .expect("send into wake'd channel");
@@ -2901,11 +2899,9 @@ actions = [{ exec = ["true"] }]
         // Queue an EffectComplete via the wake'd channel.
         rig.effect_sink()
             .send(EffectCompletion {
-                key: specter_core::EffectKey::Subtree {
-                    sub: SubId::default(),
-                    profile: WatchId::default(),
-                },
+                watch: WatchId::default(),
                 correlation: specter_core::CorrelationId::default(),
+                resource: None,
                 outcome: specter_core::EffectOutcome::Ok,
             })
             .expect("queue effect complete");
@@ -2928,7 +2924,7 @@ actions = [{ exec = ["true"] }]
         harness.attach(request("w", "/w"));
         harness.read("w");
         let w = harness.watch("w");
-        let watch = w.profile();
+        let watch = w.id();
         let Some(TreeSnapshot::Dir(listing)) = w.view() else { panic!("w read its listing") };
         // The overflow asks again for the watch the harness's watcher placed on `/w`, which the rig's
         // never did: it finds there the object `w` read.

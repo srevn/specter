@@ -2,7 +2,7 @@
 
 use crate::account::StateLabel;
 use crate::effect::{EffectOutcome, Failures};
-use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId, SubId, TimerId, WatchId};
+use crate::ids::{CorrelationId, ProbeCorrelation, ResourceId, TimerId, WatchId};
 use crate::prober::ProbeFailure;
 use crate::snapshot::{ResourceKind, UnwatchableKind};
 use crate::watcher::{FsEvent, WatchFailure};
@@ -177,11 +177,11 @@ crate::words!(MintEntry { Enumerated: "enumerated", Appeared: "appeared" });
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubRef {
     #[serde(rename = "sub")]
-    pub id: SubId,
+    pub id: WatchId,
     /// The watch's name: a declared Sub's `[[watch]].name`, a minted one's `<template>@<path>`.
     pub name: CompactString,
     /// The template that minted it; `None` for a declared Sub.
-    pub minted_by: Option<SubId>,
+    pub minted_by: Option<WatchId>,
 }
 
 /// What last asked a burst for quiet.
@@ -273,8 +273,8 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given step.
 ///
-/// A line about a Sub the engine holds carries its [`SubRef`]; a line about one it does not hold, a
-/// bare [`SubId`].
+/// A line about a Sub the engine holds carries its [`SubRef`]; a line about one it does not hold,
+/// its number alone.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
 /// a [`SubRef`]'s and a [`Failures`]' flat beside the line's own.
@@ -300,7 +300,7 @@ pub enum Diagnostic {
     },
     /// An `EffectComplete` no run awaits for a Sub the registry no longer holds, and how its command
     /// ended.
-    EffectCompleteForUnknownSub { sub: SubId, correlation: CorrelationId, outcome: EffectOutcome },
+    EffectCompleteForUnknownSub { sub: WatchId, correlation: CorrelationId, outcome: EffectOutcome },
     /// A burst's walk found nothing at the watch's anchor, which is lost: the watch looks down its
     /// path for it. A walk rooted below the anchor that finds its root gone narrates nothing: the
     /// burst, or the one a rebase restarts, reads the listing that held it.
@@ -494,27 +494,27 @@ pub enum Diagnostic {
     /// on the match's slot; `entry` is how the match entered the template's set — an enumeration
     /// pins cold, an appearance owes its first fire — so the line answers "why did / didn't this
     /// mint react".
-    DiscoveryMinted { template: SubId, path: LossyPath, kind: ResourceKind, entry: MintEntry },
+    DiscoveryMinted { template: WatchId, path: LossyPath, kind: ResourceKind, entry: MintEntry },
     /// `template`'s pass matched a terminus no watch is put on, which `kind` names, and minted
     /// nothing there. Once per template lifetime: later unsupported matches under the same template
     /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
     /// or a directory that takes the name mints.
-    DiscoveryUnsupportedAnchorKind { template: SubId, path: LossyPath, kind: UnwatchableKind },
+    DiscoveryUnsupportedAnchorKind { template: WatchId, path: LossyPath, kind: UnwatchableKind },
     /// `template`'s minted set grew past the warning threshold to `count` Subs: the pattern is
     /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
     /// Once per template lifetime.
-    DiscoveryFanoutThreshold { template: SubId, count: usize },
+    DiscoveryFanoutThreshold { template: WatchId, count: usize },
     /// The Sub `template` minted at `path` was reaped: the pass's certified match set no longer holds
-    /// its match. A match that appears again is minted afresh, under a new [`SubId`]; a *replaced*
-    /// one never reaches here — its slot survives the replace, so the dedup finds the Sub still
-    /// attached, and its own watch finds the replacement. The Sub's [`Self::SubDetached`] follows,
-    /// under [`DetachReason::MatchVanished`].
-    DiscoverySubReaped { template: SubId, sub: SubId, path: LossyPath },
+    /// its match. A match that appears again is minted afresh, under a new number; a *replaced* one
+    /// never reaches here — its slot survives the replace, so the dedup finds the Sub still attached,
+    /// and its own watch finds the replacement. The Sub's [`Self::SubDetached`] follows, under
+    /// [`DetachReason::MatchVanished`].
+    DiscoverySubReaped { template: WatchId, sub: WatchId, path: LossyPath },
     /// A discovery pass went on without the directory at `path`, which its walk had cause to read
     /// and could not: `template`'s matches there are unknown until the directory can be read, and
     /// the Subs it minted beneath it stand as they are. One per template and directory, at the
     /// discovery burst's ceiling.
-    DiscoveryDenied { template: SubId, path: LossyPath },
+    DiscoveryDenied { template: WatchId, path: LossyPath },
     /// A burst-lifecycle helper was invoked on a watch whose state did not match the helper's typed
     /// precondition (e.g., [`BurstHelper::TransitionToVerifying`] on a watch in
     /// [`WatchStateDiscriminant::ActivePostFire`]). The helper bails before mutating any state; this

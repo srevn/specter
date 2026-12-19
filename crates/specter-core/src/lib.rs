@@ -33,10 +33,8 @@ pub use diagnostic::{
     LossyPath, MintEntry, ReapTrigger, SubRef, WatchStateDiscriminant, WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
-pub use effect::{
-    Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, Failures, Termination,
-};
-pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, SubId, TimerId, WatchId};
+pub use effect::{Effect, EffectCompletion, EffectOutcome, EffectTarget, Failures, Termination};
+pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, TimerId, WatchId};
 pub use inode::FsIdentity;
 pub use path::{AttachPath, AttachPathError};
 pub use pattern::{MatchChain, PatternError, PatternSpec};

@@ -18,7 +18,6 @@ fn shutdown_sigkills_term_resistant_child() {
         1,
         1,
         1,
-        1,
         steps_program([["/bin/sh", "-c", script]]),
         dir.path(),
     ));

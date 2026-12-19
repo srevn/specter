@@ -14,7 +14,6 @@ fn non_existent_command_returns_failed() {
         1,
         1,
         1,
-        1,
         steps_program([["/no/such/binary"]]),
         &std::env::temp_dir(),
     ));
@@ -27,7 +26,6 @@ fn non_existent_command_returns_failed() {
 fn non_zero_exit_returns_failed_with_exit_code() {
     let mut harness = Harness::new(non_zero(2));
     harness.submit(per_file_effect(
-        1,
         1,
         1,
         1,
@@ -46,7 +44,6 @@ fn zero_exit_returns_ok() {
         1,
         1,
         1,
-        1,
         steps_program([["/bin/sh", "-c", "exit 0"]]),
         &std::env::temp_dir(),
     ));
@@ -62,7 +59,6 @@ fn nonexistent_cwd_returns_failed() {
         1,
         1,
         1,
-        1,
         steps_program([["/bin/sh", "-c", "exit 0"]]),
         Path::new("/this/path/does/not/exist"),
     ));
@@ -75,7 +71,6 @@ fn nonexistent_cwd_returns_failed() {
 fn empty_argv_returns_failed() {
     let mut harness = Harness::new(non_zero(2));
     harness.submit(per_file_effect(
-        1,
         1,
         1,
         1,

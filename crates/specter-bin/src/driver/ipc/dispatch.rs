@@ -38,7 +38,7 @@ use crate::ipc::framing::{InfallibleSerialize, parse_strict};
 use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRequest};
 use compact_str::CompactString;
 use mio::Token;
-use specter_core::SubId;
+use specter_core::WatchId;
 use specter_engine::{Input, WatchAccount};
 use specter_sensor::FsWatcher;
 use std::time::{Duration, Instant};
@@ -319,7 +319,7 @@ impl<W: FsWatcher> EngineDriver<W> {
     /// one — or `None` once the refusal is answered on `token`: [`WireErrorCode::UnknownSub`] for a
     /// name none of the operator's watches holds ([`project::watch`]),
     /// [`WireErrorCode::MintedSubNoOp`] naming the dynamic watch for one of its matches.
-    fn admit_watch(&mut self, token: Token, name: &str) -> Option<SubId> {
+    fn admit_watch(&mut self, token: Token, name: &str) -> Option<WatchId> {
         let (code, error) = match project::watch(&self.engine, name) {
             None => (WireErrorCode::UnknownSub, format!("no watch named {name}")),
             Some(watch) => {
@@ -431,12 +431,12 @@ impl<W: FsWatcher> EngineDriver<W> {
     ///
     /// The reply is acked after the work, as [`Self::on_disable`]'s is.
     fn on_absorb(&mut self, token: Token, name: &str, duration_millis: Option<u64>, now: Instant) {
-        let Some(sub) = self.admit_watch(token, name) else {
+        let Some(watch) = self.admit_watch(token, name) else {
             return;
         };
         let duration =
             duration_millis.map(|millis| Duration::from_millis(millis).min(MAX_ABSORB_WINDOW));
-        self.step(Input::ArmAbsorb { sub, duration }, now);
+        self.step(Input::ArmAbsorb { watch, duration }, now);
         self.respond(token, &ResponsePayload::Ok);
     }
 }

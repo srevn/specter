@@ -372,7 +372,7 @@ mod tests {
         for (name, anchor) in [("build_src", "/src"), ("build_dist", "/dist")] {
             harness.attach(anchor_request(name, anchor));
         }
-        let watches = [harness.watch("build_src").profile(), harness.watch("build_dist").profile()];
+        let watches = [harness.watch("build_src").id(), harness.watch("build_dist").id()];
         let mut engine = harness.into_engine();
 
         let out = engine.cancel_all_probes();

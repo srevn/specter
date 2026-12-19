@@ -15,7 +15,7 @@ use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
     LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ReapTrigger, ResourceKind, StateLabel,
-    SubId, SubRef, Termination, TimerId, UnwatchableKind, WatchFailure, WatchStateDiscriminant,
+    SubRef, Termination, TimerId, UnwatchableKind, WatchFailure, WatchId, WatchStateDiscriminant,
     WindowTrigger,
 };
 use specter_engine::Input;
@@ -733,7 +733,7 @@ fn at_the_epoch(mut line: Value) -> Value {
 /// The number the wire carries for slot `number`'s first key.
 #[must_use]
 pub fn id(number: u64) -> u64 {
-    key::<SubId>(number).as_u64()
+    key::<WatchId>(number).as_u64()
 }
 
 /// A pin where the platform's watcher decides it: kqueue's, or inotify's.

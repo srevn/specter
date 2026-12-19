@@ -33,7 +33,7 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, NonEmptyPathSet,
-    PriorDir, ResourceId, ResourceKind, SubId, UnwatchableKind, WatchId,
+    PriorDir, ResourceId, ResourceKind, UnwatchableKind, WatchId,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -163,23 +163,16 @@ fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
         .expect("the walk descends from a live watch's anchor, through slots it resolved")
 }
 
-impl Engine {
-    /// Name, in path order, every directory the walk of `discovery`'s template had cause to read
-    /// and could not: what a pass at its ceiling goes on without.
-    pub(crate) fn narrate_denied(
-        &self, discovery: WatchId, denied: &NonEmptyPathSet, out: &mut StepOutput,
-    ) {
-        let Some((template, _)) = self.subs.at(discovery) else {
-            return;
-        };
-        out.diagnostics.extend(
-            denied.iter().map(|path| Diagnostic::DiscoveryDenied {
-                template,
-                path: Arc::clone(path).into(),
-            }),
-        );
-    }
+/// Name, in path order, every directory the walk of the template on `discovery` had cause to read
+/// and could not: what a pass at its ceiling goes on without.
+pub(crate) fn narrate_denied(discovery: WatchId, denied: &NonEmptyPathSet, out: &mut StepOutput) {
+    out.diagnostics.extend(denied.iter().map(|path| Diagnostic::DiscoveryDenied {
+        template: discovery,
+        path: Arc::clone(path).into(),
+    }));
+}
 
+impl Engine {
     /// Reconcile the match set of the discovery watch `discovery` against its post-graft view — what
     /// a chain watch's conclusion does ([`Engine::conclude`]): one read of the snapshot
     /// ([`MatchSet::resolve`]), then its template's [`Self::mint_missing`] at each match,
@@ -201,8 +194,7 @@ impl Engine {
         let Some(watch) = self.watches.get(discovery) else {
             return;
         };
-        let (Some(chain), Some((template, _))) =
-            (watch.scan_config().match_chain(), self.subs.at(discovery))
+        let (Some(chain), Some(_)) = (watch.scan_config().match_chain(), self.subs.get(discovery))
         else {
             debug_assert!(
                 false,
@@ -223,23 +215,23 @@ impl Engine {
             chain.terminus_depth(),
         );
         for &matched in &matches.matched {
-            self.mint_missing(template, matched, out);
+            self.mint_missing(discovery, matched, out);
         }
-        self.reap_vanished(template, &matches, out);
-        self.close_pass(template, &matches, out);
+        self.reap_vanished(discovery, &matches, out);
+        self.close_pass(discovery, &matches, out);
     }
 
     /// Seat `template`'s Sub at `matched` unless it holds one there. In a branch that stood the miss
     /// enters as the template's miss; in one that opened it is an enumeration, whatever the template
     /// holds.
-    fn mint_missing(&mut self, template: SubId, matched: Match, out: &mut StepOutput) {
+    fn mint_missing(&mut self, template: WatchId, matched: Match, out: &mut StepOutput) {
         let Some(Reaction::Mint { state, .. }) = self.subs.get(template).map(Sub::reaction) else {
             return;
         };
         // What `template` minted here is anchored at this slot, whatever it holds of it: a match's
         // watch that waits for its anchor, or rests on a refusal, is anchored there still.
         if self.watches.anchored_at(&self.tree, matched.resource).any(|(watch, _)| {
-            self.subs.at(watch).is_some_and(|(_, sub)| sub.minted_by() == Some(template))
+            self.subs.get(watch).is_some_and(|sub| sub.minted_by() == Some(template))
         }) {
             return;
         }
@@ -254,30 +246,30 @@ impl Engine {
     /// its line: diagnostics keep their order, so the reap reads before the detach it causes. A hold
     /// a detach here drops is swept once the pass is done, where the conclusion that runs it ends
     /// its burst or restarts it ([`Engine::restart_or_finish`]).
-    fn reap_vanished(&mut self, template: SubId, matches: &MatchSet, out: &mut StepOutput) {
+    fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
         // Collected before the first detach, which writes the set it is read from.
-        let mut vanished: SmallVec<[(ResourceId, SubId); 4]> = self
+        let mut vanished: SmallVec<[(ResourceId, WatchId); 4]> = self
             .subs
             .minted(template)
-            .filter_map(|sub| {
-                let anchor = self.watches.get(self.subs.get(sub)?.profile())?.anchor();
-                matches.certifies_absent(&self.tree, anchor).then_some((anchor, sub))
+            .filter_map(|watch| {
+                let anchor = self.watches.get(watch)?.anchor();
+                matches.certifies_absent(&self.tree, anchor).then_some((anchor, watch))
             })
             .collect();
         vanished.sort_unstable();
-        for (anchor, sub) in vanished {
+        for (anchor, watch) in vanished {
             out.diagnostics.push(Diagnostic::DiscoverySubReaped {
                 template,
-                sub,
+                sub: watch,
                 path: self.anchor_path(anchor).into(),
             });
-            self.detach_sub(sub, DetachReason::MatchVanished, out);
+            self.detach_sub(watch, DetachReason::MatchVanished, out);
         }
     }
 
     /// Name the match the pass went on without, hold the fan-out to its threshold, and close the
     /// template's enumeration: the set the pass leaves is certified.
-    fn close_pass(&mut self, template: SubId, matches: &MatchSet, out: &mut StepOutput) {
+    fn close_pass(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
         if let Some(skipped) = &matches.unsupported
             && self.subs.narrate_once(template, MintNarration::UnsupportedAnchorKind)
         {
@@ -303,10 +295,8 @@ impl Engine {
     /// was delivered with the prefix runs. The pass could not read this off the Seed: a cold Seed
     /// an event interrupts has its window opened too. A Sub that runs a command closes nothing.
     pub(crate) fn close_enumeration(&mut self, watch: WatchId) {
-        if let Some((template, sub)) = self.subs.at(watch)
-            && sub.mint_spec().is_some()
-        {
-            self.subs.close_enumeration(template);
+        if self.subs.get(watch).is_some_and(|sub| sub.mint_spec().is_some()) {
+            self.subs.close_enumeration(watch);
         }
     }
 }
@@ -451,8 +441,7 @@ mod tests {
     fn reconcile_without_dir_view_mints_nothing() {
         let mut harness = Harness::new(["/srv/"]);
         harness.attach(discovery_request("disc", "/srv/*"));
-        let template = harness.watch("disc");
-        let (sub, watch) = (template.id(), template.profile());
+        let watch = harness.watch("disc").id();
         let mut engine = harness.into_engine();
 
         let mut out = StepOutput::default();
@@ -462,8 +451,8 @@ mod tests {
             "no termini ⇒ no mints, no narration; got {:?}",
             out.diagnostics,
         );
-        assert_eq!(engine.subs.minted(sub).len(), 0, "nothing minted");
-        let Some(Reaction::Mint { state, .. }) = engine.subs.get(sub).map(Sub::reaction) else {
+        assert_eq!(engine.subs.minted(watch).len(), 0, "nothing minted");
+        let Some(Reaction::Mint { state, .. }) = engine.subs.get(watch).map(Sub::reaction) else {
             panic!("the template is live");
         };
         assert_eq!(

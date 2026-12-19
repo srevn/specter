@@ -1,6 +1,6 @@
 //! `specter wait <name>` client handler.
 //!
-//! Subscribes to the watch's stream by name (server resolves `name → SubId` atomic with
+//! Subscribes to the watch's stream by name (server resolves the name to its number atomic with
 //! `add_subscriber`; an unknown name fails the Subscribe immediately with
 //! `WireErrorCode::UnknownSub`), then reads streamed lines until one's diagnostic matches the
 //! requested `--kind` (or the deadline fires, or the stream ends without a match).
@@ -45,7 +45,7 @@
 
 use compact_str::CompactString;
 use specter_config::{WaitArgs, WaitKind};
-use specter_core::{Diagnostic, SubId};
+use specter_core::{Diagnostic, WatchId};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -132,7 +132,7 @@ enum Match {
 ///
 /// A new per-Sub diagnostic variant reaches the `Skip` arm by default; that's the right behaviour —
 /// only Fire/Detach are wait-actionable.
-fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: SubId) -> Match {
+fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) -> Match {
     match (kind, diagnostic) {
         (WaitKind::Fire, Some(Diagnostic::SubFired { .. })) => Match::Matched,
         (WaitKind::Detach, Some(Diagnostic::SubDetached { sub, .. })) if sub.id == target => {
@@ -188,14 +188,14 @@ mod tests {
     fn sub_fired() -> Diagnostic {
         Diagnostic::SubFired {
             sub: target(),
-            profile: key(2),
+            profile: key(TARGET),
             count: NonZeroU32::MIN,
             forced: None,
         }
     }
 
     fn sub_detached(reason: DetachReason) -> Diagnostic {
-        Diagnostic::SubDetached { sub: target(), profile: key(2), reason }
+        Diagnostic::SubDetached { sub: target(), profile: key(TARGET), reason }
     }
 
     fn sub_rebound() -> Diagnostic {
@@ -240,7 +240,7 @@ mod tests {
     fn classify_skips_a_match_detach_for_both_kinds() {
         let reaped = Diagnostic::SubDetached {
             sub: SubRef { id: key(7), name: "build@/srv/a".into(), minted_by: Some(key(TARGET)) },
-            profile: key(8),
+            profile: key(7),
             reason: DetachReason::MatchVanished,
         };
         for kind in [WaitKind::Fire, WaitKind::Detach] {

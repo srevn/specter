@@ -1,21 +1,20 @@
 //! An Effect at a default a test writes the fields it reads over.
 
 use crate::testkit::true_program;
-use crate::{CorrelationId, Effect, EffectTarget, ResourceKind, SubId, WatchId};
+use crate::{CorrelationId, Effect, EffectTarget, ResourceKind, WatchId};
 use compact_str::CompactString;
 use std::path::Path;
 use std::sync::Arc;
 
 /// An Effect as no watch in particular fires it: `/bin/true` in `/` over its whole subtree, with no
-/// diff, unforced and unnamed, correlated 0, excluding nothing, its ids the null keys.
+/// diff, unforced and unnamed, correlated 0, excluding nothing, its watch the null key.
 #[must_use]
 pub fn effect() -> Effect {
     Effect {
-        sub: SubId::default(),
-        profile: WatchId::default(),
+        watch: WatchId::default(),
         correlation: CorrelationId::default(),
         forced: false,
-        sub_name: CompactString::default(),
+        watch_name: CompactString::default(),
         program: true_program(),
         anchor_path: Arc::from(Path::new("/")),
         anchor_kind: ResourceKind::Dir,

@@ -245,7 +245,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     let mut harness = Harness::new(["/watch/app.log"]);
     harness.attach(request("del-then-write", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("del-then-write");
-    let watch = harness.watch("del-then-write").profile();
+    let watch = harness.watch("del-then-write").id();
 
     harness.disk_mut().remove("/watch/app.log");
     let lost = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
@@ -342,7 +342,7 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
     }
 
     let ceiling = Diagnostic::QuiescenceCeilingUnreadable {
-        profile: harness.watch("w").profile(),
+        profile: harness.watch("w").id(),
         first_unread: root,
     };
     assert!(last.diagnostics.contains(&ceiling), "{:?}", last.diagnostics);

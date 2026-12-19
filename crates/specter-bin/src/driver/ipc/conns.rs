@@ -20,7 +20,7 @@
 
 use crate::ipc::framing::encode_line;
 use crate::ipc::wire::{WireLine, WireTime};
-use specter_core::SubId;
+use specter_core::WatchId;
 use std::collections::VecDeque;
 
 /// Per-conn write-queue hard ceiling. No byte path ever pushes past this point — the queue's memory
@@ -69,15 +69,15 @@ pub(in crate::driver) const ACCEPT_CAP: usize = WRITE_QUEUE_HIGH_WATER - RESPONS
 /// What a line is about, as a filtered stream reads it: a Sub, and the template that minted it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::driver) struct DiagnosticSub {
-    pub(in crate::driver) sub: SubId,
-    pub(in crate::driver) minted_by: Option<SubId>,
+    pub(in crate::driver) watch: WatchId,
+    pub(in crate::driver) minted_by: Option<WatchId>,
 }
 
 impl DiagnosticSub {
     /// Whether a stream filtered on `filter` takes the line: the line is about that Sub, or about
     /// one it minted.
-    fn reaches(self, filter: SubId) -> bool {
-        self.sub == filter || self.minted_by == Some(filter)
+    fn reaches(self, filter: WatchId) -> bool {
+        self.watch == filter || self.minted_by == Some(filter)
     }
 }
 
@@ -141,7 +141,7 @@ pub(in crate::driver) enum ConnRole {
         /// `Some(sub)` ⇒ deliver only the lines a stream filtered on `sub` takes
         /// ([`DiagnosticSub::reaches`]): a watch's stream, `wait`'s. `None` ⇒ unfiltered (`tail`).
         /// Resolved server-side at Subscribe time so a typo never reaches the fan-out path.
-        filter: Option<SubId>,
+        filter: Option<WatchId>,
         /// Back-pressure marker window — count + start-of-window timestamp pair, or the closed state.
         /// Flushed lazily as the stream's marker ([`WireLine::missed`]) before the next dispatched
         /// diagnostic so causal order is preserved on the wire. Written by
@@ -256,7 +256,7 @@ impl ConnState {
     /// [`crate::ipc::protocol::WireErrorCode::AlreadySubscribed`] before reaching this method. The
     /// `debug_assert!` here is the contract witness: any future caller that bypasses the handler
     /// gate fails loudly in debug builds.
-    pub(in crate::driver) fn transition_to_sub(&mut self, filter: Option<SubId>) {
+    pub(in crate::driver) fn transition_to_sub(&mut self, filter: Option<WatchId>) {
         debug_assert!(
             matches!(self.role, ConnRole::Requests),
             "transition_to_sub on non-Requests role — the Subscribe handler gate is bypassed",
@@ -502,7 +502,7 @@ mod tests {
         let want = key(0x42);
         conn.transition_to_sub(Some(want));
         let line = b"{\"diag\":\"placeholder\"}\n";
-        let other = DiagnosticSub { sub: key(0x99), minted_by: None };
+        let other = DiagnosticSub { watch: key(0x99), minted_by: None };
         let outcome = conn.try_dispatch_diagnostic(line, Some(other), &at(0));
         assert_eq!(outcome, DispatchOutcome::Skipped);
         assert!(conn.write_queue.is_empty());
@@ -516,12 +516,12 @@ mod tests {
         let template = key(0x42);
         conn.transition_to_sub(Some(template));
         let line: &[u8] = b"{\"diag\":\"placeholder\"}\n";
-        let minted = DiagnosticSub { sub: key(0x43), minted_by: Some(template) };
+        let minted = DiagnosticSub { watch: key(0x43), minted_by: Some(template) };
         assert_eq!(
             conn.try_dispatch_diagnostic(line, Some(minted), &at(0)),
             DispatchOutcome::Accepted,
         );
-        let foreign = DiagnosticSub { sub: key(0x44), minted_by: Some(key(0x99)) };
+        let foreign = DiagnosticSub { watch: key(0x44), minted_by: Some(key(0x99)) };
         assert_eq!(
             conn.try_dispatch_diagnostic(line, Some(foreign), &at(0)),
             DispatchOutcome::Skipped,

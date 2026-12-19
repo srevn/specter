@@ -8,8 +8,8 @@ use specter_core::testkit::{target_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
-    ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, SubId,
-    SubRef, UnwatchableKind, WatchId, WatchRequest,
+    ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, SubRef,
+    UnwatchableKind, WatchId, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
 use specter_engine::{Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -32,7 +32,7 @@ fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
 
 /// What each `DiscoveryMinted` line `out` says: the dynamic watch, the match's path, and how the
 /// match entered.
-fn mints(out: &StepOutput) -> Vec<(SubId, LossyPath, MintEntry)> {
+fn mints(out: &StepOutput) -> Vec<(WatchId, LossyPath, MintEntry)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
@@ -46,7 +46,7 @@ fn mints(out: &StepOutput) -> Vec<(SubId, LossyPath, MintEntry)> {
 
 /// What each `DiscoveryUnsupportedAnchorKind` line `out` says: the dynamic watch, the match's path,
 /// and what holds its name.
-fn unsupported(out: &StepOutput) -> Vec<(SubId, LossyPath, UnwatchableKind)> {
+fn unsupported(out: &StepOutput) -> Vec<(WatchId, LossyPath, UnwatchableKind)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
@@ -202,7 +202,7 @@ fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
 }
 
 /// Two engines driven alike mint alike: the same lines in the same order, and each watch under the
-/// same number, on a tree of the same number.
+/// same number.
 #[test]
 fn identically_driven_engines_mint_identically() {
     let drive = || {
@@ -212,11 +212,8 @@ fn identically_driven_engines_mint_identically() {
         }
         let minted: Vec<_> =
             ["alpha", "beta"].iter().flat_map(|name| mints(&harness.read(name))).collect();
-        let watches: Vec<(String, SubId, WatchId)> = harness
-            .engine()
-            .watches()
-            .map(|watch| (watch.name().to_owned(), watch.id(), watch.profile()))
-            .collect();
+        let watches: Vec<(String, WatchId)> =
+            harness.engine().watches().map(|watch| (watch.name().to_owned(), watch.id())).collect();
         (minted, watches)
     };
     assert_eq!(drive(), drive());
@@ -291,7 +288,7 @@ fn a_prefix_seen_absent_delivers_what_it_holds_as_appearances() {
     let template = harness.watch("disc").id();
     assert_eq!(mints(&out), [(template, path("/data/in/a"), MintEntry::Appeared)]);
     let fired = harness.conclude("disc@/data/in/a");
-    let ran: Vec<&str> = fired.effects().iter().map(|effect| effect.sub_name.as_str()).collect();
+    let ran: Vec<&str> = fired.effects().iter().map(|effect| effect.watch_name.as_str()).collect();
     assert_eq!(ran, ["disc@/data/in/a"], "the delivered match runs");
 }
 
@@ -554,7 +551,7 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
     let ceiling = conclude_denied(&mut harness, "disc", ["/srv/x", "/srv/y"]);
 
     let template = harness.watch("disc").id();
-    let named: Vec<(SubId, LossyPath)> = ceiling
+    let named: Vec<(WatchId, LossyPath)> = ceiling
         .diagnostics
         .iter()
         .filter_map(|line| match line {
@@ -684,12 +681,12 @@ fn two_dynamic_watches_on_one_pattern_each_walk_it_and_mint_their_own() {
     for name in ["disc1", "disc2"] {
         harness.attach(discovery_request(name, "/data/*"));
     }
-    assert_ne!(harness.watch("disc2").profile(), harness.watch("disc1").profile(), "two walks");
+    assert_ne!(harness.watch("disc2").id(), harness.watch("disc1").id(), "two walks");
 
     let (disc1, disc2) = (harness.watch("disc1").id(), harness.watch("disc2").id());
     assert_eq!(mints(&harness.read("disc1")), [(disc1, path("/data/x"), MintEntry::Enumerated)]);
     assert_eq!(mints(&harness.read("disc2")), [(disc2, path("/data/x"), MintEntry::Enumerated)]);
-    let tree = |name| harness.watch(name).profile();
+    let tree = |name| harness.watch(name).id();
     assert_ne!(tree("disc1@/data/x"), tree("disc2@/data/x"), "a tree for each match's watch");
 
     harness.disk_mut().create("/data/y/");
@@ -708,7 +705,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     harness.read("alpha");
     harness.read("alpha@/data/a");
     harness.attach(discovery_request("beta", "/data/*"));
-    let alpha_tree = harness.watch("alpha@/data/a").profile();
+    let alpha_tree = harness.watch("alpha@/data/a").id();
     let detach = harness.detach("alpha");
     let reaped = Diagnostic::ProfileReaped { profile: alpha_tree, via: ReapTrigger::Immediate };
     assert!(
@@ -747,7 +744,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     harness.disk_mut().create("/srv/a/log/f");
     let out = harness.inject("/srv/a/log", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    let walk = harness.watch("disc").profile();
+    let walk = harness.watch("disc").id();
     assert!(
         out.diagnostics.iter().any(|line| matches!(
             line,
@@ -787,27 +784,19 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     harness.inject("/data/x", FsEvent::Changed(ClassSet::STRUCTURE));
     let fired = harness.conclude("disc@/data/x");
 
-    let x = harness.watch("disc@/data/x");
-    let sub = SubRef {
-        id: x.id(),
-        name: "disc@/data/x".into(),
-        minted_by: Some(harness.watch("disc").id()),
-    };
-    let line = Diagnostic::SubFired {
-        sub: sub.clone(),
-        profile: x.profile(),
-        count: NonZeroU32::MIN,
-        forced: None,
-    };
+    let x = harness.watch("disc@/data/x").id();
+    let sub =
+        SubRef { id: x, name: "disc@/data/x".into(), minted_by: Some(harness.watch("disc").id()) };
+    let line =
+        Diagnostic::SubFired { sub: sub.clone(), profile: x, count: NonZeroU32::MIN, forced: None };
     assert!(fired.diagnostics.contains(&line), "{:?}", fired.diagnostics);
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let watch = x.profile();
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     harness.step(completion());
     let late = harness.step(completion());
     let unawaited = Diagnostic::EffectCompleteUnawaited {
         sub,
-        profile: watch,
+        profile: x,
         correlation: effect.correlation,
         outcome: EffectOutcome::Ok,
     };
@@ -829,7 +818,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
     }
 
     let duration = Some(Duration::from_mins(1));
-    let armed = harness.step(Input::ArmAbsorb { sub: harness.watch("disc").id(), duration });
+    let armed = harness.step(Input::ArmAbsorb { watch: harness.watch("disc").id(), duration });
 
     let windows: Vec<_> = armed
         .diagnostics
@@ -839,16 +828,12 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        windows,
-        matches.map(|name| harness.watch(name).profile()),
-        "a window a match's tree"
-    );
+    assert_eq!(windows, matches.map(|name| harness.watch(name).id()), "a window a match's tree");
     harness.disk_mut().create("/data/a/f");
     harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let folded = harness.conclude("disc@/data/a");
     assert!(folded.effects().is_empty(), "the match's burst folds, not runs");
-    let a = harness.watch("disc@/data/a").profile();
+    let a = harness.watch("disc@/data/a").id();
     let fold = Diagnostic::QuiescenceAbsorbed { profile: a };
     assert!(folded.diagnostics.contains(&fold), "{:?}", folded.diagnostics);
 }
@@ -929,7 +914,6 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         name: "disc@/srv/a/log".into(),
         minted_by: Some(template),
     };
-    let log_tree = harness.watch("disc@/srv/a/log").profile();
 
     harness.disk_mut().remove("/srv/a/log");
     harness.inject("/srv/a/log", FsEvent::Gone(Departure::Removed));
@@ -944,7 +928,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
 
     let reaped = Diagnostic::DiscoverySubReaped { template, sub: log.id, path: path("/srv/a/log") };
     assert!(out.diagnostics.contains(&reaped), "{:?}", out.diagnostics);
-    assert_eq!(detached(&out), [(log, DetachReason::MatchVanished)]);
+    assert_eq!(detached(&out), [(log.clone(), DetachReason::MatchVanished)]);
     assert!(
         !out.diagnostics
             .iter()
@@ -952,7 +936,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         "{:?}",
         out.diagnostics,
     );
-    let gone = Diagnostic::ProfileReaped { profile: log_tree, via: ReapTrigger::Immediate };
+    let gone = Diagnostic::ProfileReaped { profile: log.id, via: ReapTrigger::Immediate };
     assert!(out.diagnostics.contains(&gone), "its waiting tree reaped: {:?}", out.diagnostics);
     assert!(harness.engine().watch("disc@/srv/a/log").is_none());
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
@@ -973,7 +957,6 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
         name: "disc@/data/x.log".into(),
         minted_by: Some(template),
     };
-    let old_tree = harness.watch("disc@/data/x.log").profile();
 
     harness.disk_mut().remove("/data/x.log");
     let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
@@ -991,7 +974,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     assert!(gone.diagnostics.contains(&reaped), "{:?}", gone.diagnostics);
     assert_eq!(detached(&gone), [(old.clone(), DetachReason::MatchVanished)]);
     assert!(mints(&gone).is_empty(), "a match gone mints nothing: {:?}", mints(&gone));
-    let tree = Diagnostic::ProfileReaped { profile: old_tree, via: ReapTrigger::Immediate };
+    let tree = Diagnostic::ProfileReaped { profile: old.id, via: ReapTrigger::Immediate };
     assert!(gone.diagnostics.contains(&tree), "{:?}", gone.diagnostics);
     assert_eq!(harness.watcher().watched("/data/x.log"), None, "no watch is left on the name");
 

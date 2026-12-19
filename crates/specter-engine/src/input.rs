@@ -2,7 +2,7 @@
 
 use crate::model::TimerKind;
 use specter_core::{
-    EffectCompletion, FsEvent, ProbeResponse, ResourceId, SubId, TimerId, WatchId, WatchSet,
+    EffectCompletion, FsEvent, ProbeResponse, ResourceId, TimerId, WatchId, WatchSet,
 };
 use std::time::Duration;
 
@@ -30,18 +30,18 @@ pub enum Input {
     SensorOverflow,
     /// The watches the operator wants, whole: the engine brings the Subs requests made to them.
     Watches(WatchSet),
-    /// Arm the operator `absorb` window on each watch the Sub `sub` fires on, its own or, a dynamic
+    /// Arm the operator `absorb` window on each watch `watch` fires on, its own or, a dynamic
     /// watch's, each of its matches': its next fireable burst, or the one in flight, advances the
     /// baseline silently instead of firing — an expected replication folded into the settled
     /// reference, not echoed ([`specter_core::Diagnostic::AbsorbArmed`] per window,
-    /// [`specter_core::Diagnostic::QuiescenceAbsorbed`] per fold). A stale `sub` arms nothing.
+    /// [`specter_core::Diagnostic::QuiescenceAbsorbed`] per fold). A stale `watch` arms nothing.
     ///
     /// `duration` is the window length: `None` ⇒ one `settle` interval of the watch it arms,
     /// consume-on-first (a one-shot cover for a single replication); `Some(d)` ⇒ a window persisting
     /// `d` (a run of them). The engine derives each `(expiry, mode)`, so the wire carries only the
     /// raw duration.
     ArmAbsorb {
-        sub: SubId,
+        watch: WatchId,
         duration: Option<Duration>,
     },
 }

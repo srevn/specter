@@ -11,7 +11,7 @@ use std::path::Path;
 /// `key` is `&'static str` because every env-var name the resolver emits is a literal
 /// (`"SPECTER_*"`); allocating those at the trait boundary would be pure waste. `value` is `Cow<'_,
 /// str>` so the resolver can borrow from the [`specter_core::Effect`] (anchor path lossy-rendered,
-/// the per-file segment, `sub_name`, etc.) when the data is already there, and own only the strings
+/// the per-file segment, `watch_name`, etc.) when the data is already there, and own only the strings
 /// it genuinely synthesises (newline-joined diff lists, formatted timestamp, parent-dir lossy, joined
 /// target path). The trait shape thereby matches the producer's natural lifetimes instead of forcing
 /// a flatten-to-owned hop.

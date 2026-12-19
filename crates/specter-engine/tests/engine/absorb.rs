@@ -20,7 +20,7 @@ fn watching() -> Harness {
 
 /// An `absorb` of `w` for `duration`, at the clock.
 fn absorb(harness: &mut Harness, duration: Option<Duration>) -> StepOutput {
-    harness.step(Input::ArmAbsorb { sub: harness.watch("w").id(), duration })
+    harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration })
 }
 
 /// `name` made in `w`'s tree, heard at its listing, and the burst it opens concluded: the step that
@@ -33,7 +33,7 @@ fn drift(harness: &mut Harness, name: &str) -> StepOutput {
 
 /// Whether `out` says `w`'s burst folded.
 fn folded(harness: &Harness, out: &StepOutput) -> bool {
-    let watch = harness.watch("w").profile();
+    let watch = harness.watch("w").id();
     out.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile: watch })
 }
 
@@ -177,7 +177,7 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
 #[test]
 fn an_absorb_arms_a_window_of_a_settle_or_of_its_duration() {
     let mut harness = watching();
-    let (watch, armed_at) = (harness.watch("w").profile(), harness.now());
+    let (watch, armed_at) = (harness.watch("w").id(), harness.now());
 
     let once = absorb(&mut harness, None);
 

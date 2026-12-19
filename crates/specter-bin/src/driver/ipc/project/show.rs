@@ -80,7 +80,6 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
     SubDetails {
         name: watch.name().to_string(),
         sub: watch.id(),
-        profile: watch.profile(),
         state: watch.state(now),
         anchor: watch.anchor().into(),
         unwatched: watch.unwatched(),
@@ -185,9 +184,9 @@ mod tests {
     #[test]
     fn show_says_when_a_watch_fired_and_when_its_window_lapses() {
         let (mut harness, config, fired) = ran(EffectOutcome::Ok);
-        let (sub, ended) = (harness.watch("w").id(), harness.now());
+        let (watch, ended) = (harness.watch("w").id(), harness.now());
         let window = Duration::from_mins(1);
-        harness.step(Input::ArmAbsorb { sub, duration: Some(window) });
+        harness.step(Input::ArmAbsorb { watch, duration: Some(window) });
         let driver_state = fresh_state();
         let response = show(harness.engine(), &driver_state, &fresh_loader(config), "w", ended);
         let ShowResponse::Active(details) = response else {
@@ -286,8 +285,8 @@ mod tests {
             ("disc@/srv/b", Duration::from_mins(2)),
             ("disc@/srv/c", Duration::from_secs(1)),
         ] {
-            let sub = harness.watch(name).id();
-            harness.step(Input::ArmAbsorb { sub, duration: Some(window) });
+            let watch = harness.watch(name).id();
+            harness.step(Input::ArmAbsorb { watch, duration: Some(window) });
         }
         let driver_state = fresh_state();
         let loader = fresh_loader(Config::from_str("").expect("empty"));

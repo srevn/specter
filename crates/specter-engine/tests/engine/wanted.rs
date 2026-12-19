@@ -41,7 +41,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     let mut harness = Harness::new(["/src/a"]);
     harness.attach(request("A", "/src"));
     harness.read("A");
-    let (sub, watch) = (harness.watch("A").id(), harness.watch("A").profile());
+    let watch = harness.watch("A").id();
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("A");
@@ -49,7 +49,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
 
     let removal = harness.detach("A");
 
-    let sub = SubRef { id: sub, name: "A".into(), minted_by: None };
+    let sub = SubRef { id: watch, name: "A".into(), minted_by: None };
     let detached = Diagnostic::SubDetached { sub, profile: watch, reason: DetachReason::Removed };
     let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
     assert_eq!(removal.diagnostics[..], [detached, reaped]);
@@ -146,16 +146,15 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("A", "/src"));
     harness.read("A");
-    let (sub, watch) = (harness.watch("A").id(), harness.watch("A").profile());
+    let watch = harness.watch("A").id();
 
     let edit = harness.step(watches([WatchRequest { scan: one_level(), ..request("A", "/src") }]));
 
-    let a = SubRef { id: sub, name: "A".into(), minted_by: None };
+    let a = SubRef { id: watch, name: "A".into(), minted_by: None };
     assert_eq!(detached(&edit), [(a, DetachReason::Replaced)]);
     let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
     assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
-    assert_ne!(harness.watch("A").id(), sub, "another watch under the name");
-    assert_ne!(harness.watch("A").profile(), watch, "on another tree");
+    assert_ne!(harness.watch("A").id(), watch, "another watch under the name, on another tree");
     assert_eq!(harness.watch("A").label(), StateLabel::Verifying, "its Seed reads its anchor");
     assert_eq!(harness.watcher().held(), ["/", "/src"], "each let go, then asked for again");
 }
@@ -310,12 +309,12 @@ fn an_arrival_at_the_seat_a_leaver_leaves_starts_from_the_tree_it_finds() {
     let mut harness = Harness::new(["/srv/x/", "/srv/y/"]);
     harness.attach(request("b", "/srv/x"));
     harness.read("b");
-    let left = harness.watch("b").profile();
+    let left = harness.watch("b").id();
 
     harness.step(watches([request("a", "/srv/x"), request("b", "/srv/y")]));
 
     for name in ["a", "b"] {
-        assert_ne!(harness.watch(name).profile(), left, "{name} sits on the tree b left");
+        assert_ne!(harness.watch(name).id(), left, "{name} sits on the tree b left");
         assert_eq!(harness.watch(name).label(), StateLabel::Verifying, "{name}");
         assert!(harness.watch(name).view().is_none(), "{name} holds a view it never read");
     }
@@ -330,12 +329,12 @@ fn two_watches_trading_paths_at_rest_both_start_afresh() {
         harness.attach(request(name, anchor));
         harness.read(name);
     }
-    let left = ["a", "b"].map(|name| harness.watch(name).profile());
+    let left = ["a", "b"].map(|name| harness.watch(name).id());
 
     harness.step(watches([request("a", "/srv/y"), request("b", "/srv/x")]));
 
     for name in ["a", "b"] {
-        assert!(!left.contains(&harness.watch(name).profile()), "{name} sits on a tree left");
+        assert!(!left.contains(&harness.watch(name).id()), "{name} sits on a tree left");
         assert_eq!(harness.watch(name).label(), StateLabel::Verifying, "{name}");
         assert!(harness.watch(name).view().is_none(), "{name} holds a view it never read");
     }

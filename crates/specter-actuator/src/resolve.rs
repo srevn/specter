@@ -324,7 +324,7 @@ fn substitute_one(
                 Placeholder::Path => scratch.push_str(&derived.path_lossy),
                 Placeholder::Relative => scratch.push_str(effect.relative()),
                 Placeholder::Anchor => scratch.push_str(&derived.anchor_lossy),
-                Placeholder::Watch => scratch.push_str(&effect.sub_name),
+                Placeholder::Watch => scratch.push_str(&effect.watch_name),
                 Placeholder::Parent => scratch.push_str(&derived.parent_lossy),
                 Placeholder::Time => scratch.push_str(&derived.time_str),
                 Placeholder::Created
@@ -517,7 +517,7 @@ const SPECTER_ENV_BASE_COUNT: usize = 15;
 ///
 /// Values are `Cow<'a, str>` so the resolver borrows whenever the byte sequence already lives
 /// somewhere stable across the resolve call — the [`Effect`]'s file segment ([`Effect::relative`])
-/// and `sub_name`, the `diff_path` argument, the static `event_kind` / `SPECTER_FORCED` literals,
+/// and `watch_name`, the `diff_path` argument, the static `event_kind` / `SPECTER_FORCED` literals,
 /// the empty-multivalue short-circuit, and `derived`'s `path_lossy` / `anchor_lossy` / `parent_lossy`
 /// fields when [`render_target_paths`] returned `Cow::Borrowed` (Subtree fires on the UTF-8 fast
 /// path). Owned strings are emitted only when synthesising bytes that did not previously exist
@@ -577,7 +577,7 @@ fn build_env<'a>(
         value: env_multivalue(Placeholder::RenamedTo, effect),
     });
     env.push(EnvVar { key: "SPECTER_TIME", value: Cow::Owned(time_str) });
-    env.push(EnvVar { key: "SPECTER_WATCH", value: Cow::Borrowed(effect.sub_name.as_str()) });
+    env.push(EnvVar { key: "SPECTER_WATCH", value: Cow::Borrowed(effect.watch_name.as_str()) });
     env
 }
 
@@ -636,7 +636,7 @@ mod tests {
     /// `scope` selects the `EffectTarget` shape (Subtree ⇒ no per-file relative path, `PerStableFile`
     /// ⇒ per-file relative path); the resolver then derives `SPECTER_EVENT_KIND` from the shape.
     fn make_effect(
-        sub_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
+        watch_name: &str, scope: EffectScope, argv: Vec<ArgTemplate>, anchor_path: &Path,
         relative: &str, forced: bool, correlation: CorrelationId, diff: Option<Arc<Diff>>,
     ) -> Effect {
         let target = match scope {
@@ -653,7 +653,7 @@ mod tests {
         Effect {
             correlation,
             forced,
-            sub_name: CompactString::from(sub_name),
+            watch_name: CompactString::from(watch_name),
             program: single_exec_program(argv, Duration::MAX),
             anchor_path: Arc::from(anchor_path),
             target,
@@ -1031,8 +1031,8 @@ mod tests {
 
     #[test]
     fn resolve_substitutes_watch_name() {
-        // `${specter.watch}` substitutes `effect.sub_name` — mirrors `$SPECTER_WATCH` env value but
-        // in argv form.
+        // `${specter.watch}` substitutes `effect.watch_name` — mirrors `$SPECTER_WATCH` env value
+        // but in argv form.
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,
@@ -1478,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn env_specter_watch_uses_sub_name() {
+    fn env_specter_watch_uses_watch_name() {
         let effect = make_effect(
             "build",
             EffectScope::SubtreeRoot,

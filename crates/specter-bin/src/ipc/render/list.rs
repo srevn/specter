@@ -1,7 +1,7 @@
 //! `specter list -o human` renderer — column-padded table.
 //!
 //! Default columns: `NAME STATE ANCHOR LAST_FIRED FIRES LAST_RUN REACTION DISABLED`. `--wide` adds:
-//! `PROFILE_ID SUB_ID DEDUP_SUPPRESSED SETTLE`.
+//! `SUB_ID DEDUP_SUPPRESSED SETTLE`.
 //!
 //! `&[Column]` of `fn` pointers is the dispatch — no trait, no generics, no `Box`. Adding a column
 //! is one `Column { header, render }` literal. The two column sets are `const &[Column]` so the
@@ -21,7 +21,7 @@ use crate::ipc::render::style::{self, PadRight, Rule, Styler};
 
 /// Render the response as one operator-readable block into the caller's buffer.
 ///
-/// `wide = true` includes the four extra columns. Writes `no watches declared\n` for an empty
+/// `wide = true` includes the three extra columns. Writes `no watches declared\n` for an empty
 /// response so the operator sees a definite signal, not blank output. `styler` gates ANSI styling
 /// on the resolved stdout stream.
 pub(crate) fn render(out: &mut String, response: &ListResponse, wide: bool, styler: Styler) {
@@ -115,7 +115,6 @@ const ALL_COLUMNS: &[Column] = &[
     Column { header: "LAST_RUN", render: col_last_run },
     Column { header: "REACTION", render: col_reaction },
     Column { header: "DISABLED", render: col_disabled },
-    Column { header: "PROFILE_ID", render: col_profile_id },
     Column { header: "SUB_ID", render: col_sub_id },
     Column { header: "DEDUP_SUPPRESSED", render: col_dedup },
     Column { header: "SETTLE", render: col_settle },
@@ -198,10 +197,6 @@ fn col_disabled(row: &ListRow) -> Cell {
     present_or_missing(row.disabled, |source| Cell::styled(source.to_string(), style::OFF))
 }
 
-fn col_profile_id(row: &ListRow) -> Cell {
-    present_or_missing(row.profile, |id| Cell::styled(id.to_string(), style::SECONDARY))
-}
-
 fn col_sub_id(row: &ListRow) -> Cell {
     present_or_missing(row.sub, |id| Cell::styled(id.to_string(), style::SECONDARY))
 }
@@ -241,7 +236,6 @@ mod tests {
             reaction: Some(WireReactionKind::Spawn),
             disabled: None,
             sub: Some(key(11)),
-            profile: Some(key(22)),
             minted_by: None,
         }
     }
@@ -260,7 +254,6 @@ mod tests {
             reaction: Some(WireReactionKind::Mint),
             disabled: None,
             sub: Some(key(33)),
-            profile: Some(key(44)),
             minted_by: None,
         }
     }
@@ -278,7 +271,6 @@ mod tests {
             reaction: None,
             disabled: Some(source),
             sub: None,
-            profile: None,
             minted_by: None,
         }
     }
@@ -297,8 +289,8 @@ mod tests {
     }
 
     /// Default columns include `NAME`, `STATE`, `ANCHOR`, `LAST_FIRED`, `FIRES`, `LAST_RUN`,
-    /// `REACTION` and `DISABLED`, and NOT the four wide-only columns (`PROFILE_ID`, `SUB_ID`,
-    /// `DEDUP_SUPPRESSED`, `SETTLE`).
+    /// `REACTION` and `DISABLED`, and NOT the three wide-only columns (`SUB_ID`, `DEDUP_SUPPRESSED`,
+    /// `SETTLE`).
     #[test]
     fn list_table_default_columns_excludes_wide_only() {
         let response = ListResponse { rows: vec![attached_row("foo")] };
@@ -309,15 +301,15 @@ mod tests {
         {
             assert!(out.contains(label), "missing column {label}: {out}");
         }
-        for wide in ["PROFILE_ID", "SUB_ID", "DEDUP_SUPPRESSED", "SETTLE"] {
+        for wide in ["SUB_ID", "DEDUP_SUPPRESSED", "SETTLE"] {
             assert!(!out.contains(wide), "default mode must not include wide column {wide}: {out}");
         }
     }
 
-    /// `--wide` adds the four extra columns. The default columns remain present (wide is additive,
+    /// `--wide` adds the three extra columns. The default columns remain present (wide is additive,
     /// not replacing).
     #[test]
-    fn list_table_wide_adds_profile_sub_dedup_settle() {
+    fn list_table_wide_adds_sub_dedup_settle() {
         let response = ListResponse { rows: vec![attached_row("foo")] };
         let mut out = String::new();
         render(&mut out, &response, true, Styler::Plain);
@@ -329,7 +321,6 @@ mod tests {
             "FIRES",
             "REACTION",
             "DISABLED",
-            "PROFILE_ID",
             "SUB_ID",
             "DEDUP_SUPPRESSED",
             "SETTLE",

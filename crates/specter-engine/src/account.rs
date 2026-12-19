@@ -10,7 +10,7 @@ use crate::model::{
 use crate::path::empty_path;
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
-    ScopeAccount, StateAccount, StateLabel, SubId, UnwatchedAccount, WatchId, WatchParameters,
+    ScopeAccount, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
     WindowAccount, millis,
 };
 use std::path::Path;
@@ -47,19 +47,19 @@ impl Engine {
 #[derive(Clone, Copy)]
 pub struct WatchAccount<'e> {
     engine: &'e Engine,
-    id: SubId,
+    id: WatchId,
     sub: &'e Sub,
     watch: &'e Watch,
 }
 
 impl<'e> WatchAccount<'e> {
-    /// The watch the Sub `id` is, joined to its watch. `None` where the registry holds no such id,
-    /// or where the Sub's watch is gone, which the attach and detach edges forbid: a Sub in that
+    /// The watch numbered `id`, joined to its Sub. `None` where the registry holds no Sub under the
+    /// number, or where its watch is gone, which the attach and detach edges forbid: a Sub in that
     /// breach is none to every reader, and a match whose dynamic watch is in it has no
     /// [`Self::template`].
-    fn new(engine: &'e Engine, id: SubId) -> Option<Self> {
+    fn new(engine: &'e Engine, id: WatchId) -> Option<Self> {
         let sub = engine.subs.get(id)?;
-        let watch = engine.watches.get(sub.profile())?;
+        let watch = engine.watches.get(id)?;
         Some(Self { engine, id, sub, watch })
     }
 
@@ -155,8 +155,7 @@ impl<'e> WatchAccount<'e> {
     /// entries, and the entries that hold no kernel watch, counted, the first few named.
     #[must_use]
     pub fn unwatched(self) -> UnwatchedAccount {
-        let UnwatchedEntries { unannounced, entries } =
-            self.engine.unwatched_entries(self.profile());
+        let UnwatchedEntries { unannounced, entries } = self.engine.unwatched_entries(self.id);
         UnwatchedAccount {
             unannounced,
             entries: Sample::new(entries, |path| Arc::clone(path).into()),
@@ -200,16 +199,10 @@ impl<'e> WatchAccount<'e> {
         Self::new(self.engine, self.sub.minted_by()?)
     }
 
-    /// Its number, which a verb's input and a line carry.
+    /// Its number, which a verb's input, an answer and a line carry.
     #[must_use]
-    pub const fn id(self) -> SubId {
+    pub const fn id(self) -> WatchId {
         self.id
-    }
-
-    /// Its watch's number, which an answer carries beside its own.
-    #[must_use]
-    pub const fn profile(self) -> WatchId {
-        self.sub.profile()
     }
 
     /// Its tree as last read, where the engine holds one.
@@ -263,7 +256,7 @@ impl<'e> WatchAccount<'e> {
     fn held_by(self) -> Sample<Holder> {
         let Engine { tree, watches, subs, .. } = self.engine;
         let descendants = holding_descendants(tree, watches, self.watch, ScanPath::default())
-            .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, &subs.at(holder)?.1.name)));
+            .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, &subs.get(holder)?.name)));
         let runs = holding_runs(tree, watches, self.watch, &self.sub.name, ScanPath::default())
             .map(|run| (Holder::Removed as fn(_) -> _, &run.sub.name));
         // Each holder borrowed beside its kind: a name is cloned where the sample names it.

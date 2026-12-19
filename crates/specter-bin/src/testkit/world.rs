@@ -224,7 +224,7 @@ struct Marks {
 /// and by the engine's, which the door finds it by.
 struct Tracked {
     name: CompactString,
-    sub_name: CompactString,
+    watch_name: CompactString,
     hold: Hold,
     /// Its state's label as the world last saw it, at a step's end: none before its first.
     seen: Option<StateLabel>,
@@ -235,7 +235,7 @@ impl Tracked {
     fn label(&self, engine: &Engine) -> Option<StateLabel> {
         match self.hold {
             Hold::Held => Some(
-                engine.watch(&self.sub_name).expect("a held watch is found by its name").label(),
+                engine.watch(&self.watch_name).expect("a held watch is found by its name").label(),
             ),
             Hold::Leaving(_) | Hold::Gone => None,
         }
@@ -591,7 +591,7 @@ impl World {
         let mut runs: Vec<Vec<Effect>> = Vec::new();
         for effect in effects {
             match runs.last_mut() {
-                Some(run) if run[0].sub == effect.sub => run.push(effect),
+                Some(run) if run[0].watch == effect.watch => run.push(effect),
                 _ => runs.push(vec![effect]),
             }
         }
@@ -626,14 +626,14 @@ impl World {
     /// ends, its deadline from its own start.
     fn fire(&mut self, run: Vec<Effect>, notes: &mut Vec<String>) {
         let lead = &run[0];
-        let name = self.root.shorten(&lead.sub_name);
+        let name = self.root.shorten(&lead.watch_name);
         let nth =
             u32::try_from(1 + self.marks.fires.keys().filter(|(fired, _)| *fired == name).count())
                 .expect("a world fires fewer than 2^32 times");
         let held = answer::disk(&lead.anchor_path);
         let view = self
             .engine
-            .watch(&lead.sub_name)
+            .watch(&lead.watch_name)
             .expect("a watch that fires is held")
             .view()
             .map(|current| answer::tree(&current))
@@ -651,7 +651,7 @@ impl World {
         let run_event = Event::Run { name: name.clone(), nth, forced, held, view, target };
         self.events.push((self.clock.now, run_event));
         assert!(
-            !self.completions.iter().any(|completion| completion.effect.sub == lead.sub),
+            !self.completions.iter().any(|completion| completion.effect.watch == lead.watch),
             "{name} fires while its last command runs, as only a park mid-run lets it",
         );
         // The world's program is one exec, whose deadline counts from each command's own start.
@@ -674,10 +674,10 @@ impl World {
                 };
                 let at = self
                     .tracked
-                    .partition_point(|tracked| place(&tracked.sub_name) <= place(&sub.name));
+                    .partition_point(|tracked| place(&tracked.watch_name) <= place(&sub.name));
                 let tracked = Tracked {
                     name: self.root.shorten(&sub.name),
-                    sub_name: sub.name.clone(),
+                    watch_name: sub.name.clone(),
                     hold: Hold::Held,
                     seen: None,
                 };
@@ -687,7 +687,7 @@ impl World {
                 let tracked = self
                     .tracked
                     .iter_mut()
-                    .find(|tracked| tracked.hold == Hold::Held && tracked.sub_name == sub.name)
+                    .find(|tracked| tracked.hold == Hold::Held && tracked.watch_name == sub.name)
                     .expect("the daemon lets go of a watch it holds");
                 tracked.hold = Hold::Leaving(*watch);
                 notes.push(variant(diagnostic));
@@ -768,7 +768,7 @@ impl World {
 
     fn end(&self, tracked: &Tracked) -> End {
         let watch =
-            self.engine.watch(&tracked.sub_name).expect("a held watch is found by its name");
+            self.engine.watch(&tracked.watch_name).expect("a held watch is found by its name");
         let view = watch.view();
         let reference = match watch.baseline() {
             Baseline::Snapshot(tree) => Some(tree),
@@ -779,7 +779,7 @@ impl World {
             let correlation = ProbeCorrelation::from(u64::MAX);
             let request = match read {
                 TreeSnapshot::Dir(_) => ProbeRequest::Subtree {
-                    owner: watch.profile(),
+                    owner: watch.id(),
                     correlation,
                     target_path: Arc::clone(&anchor),
                     anchor_path: anchor,
@@ -787,11 +787,9 @@ impl World {
                     prior: None,
                     obligation: ProofObligation::WholeSubtree,
                 },
-                TreeSnapshot::File(_) => ProbeRequest::AnchorFile {
-                    owner: watch.profile(),
-                    correlation,
-                    target_path: anchor,
-                },
+                TreeSnapshot::File(_) => {
+                    ProbeRequest::AnchorFile { owner: watch.id(), correlation, target_path: anchor }
+                }
             };
             match self.walker.walk(request).outcome {
                 ProbeOutcome::SubtreeProven { snapshot, .. } => Some(TreeSnapshot::Dir(snapshot)),
@@ -850,8 +848,8 @@ impl World {
             .iter()
             .find(|tracked| tracked.hold == Hold::Held && tracked.name == name)?;
         let watch =
-            self.engine.watch(&tracked.sub_name).expect("a held watch is found by its name");
-        Some(watch.profile())
+            self.engine.watch(&tracked.watch_name).expect("a held watch is found by its name");
+        Some(watch.id())
     }
 
     fn slot(&self, resource: ResourceId) -> String {

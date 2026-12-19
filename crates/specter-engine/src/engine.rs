@@ -15,7 +15,7 @@ use compact_str::format_compact;
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ReapTrigger, ResourceId, ResourceKind, ScanPath, SubId, SubRef, TimerId, WatchId, WatchRequest,
+    ReapTrigger, ResourceId, ResourceKind, ScanPath, SubRef, TimerId, WatchId, WatchRequest,
     WatchTarget, Watcher,
 };
 use std::path::Path;
@@ -106,8 +106,8 @@ impl Engine {
             Input::Watches(wanted) => {
                 self.on_watches(&wanted, &mut out);
             }
-            Input::ArmAbsorb { sub, duration } => {
-                self.on_arm_absorb(sub, duration, now, &mut out);
+            Input::ArmAbsorb { watch, duration } => {
+                self.on_arm_absorb(watch, duration, now, &mut out);
             }
         }
         out.sort_for_emission();
@@ -142,7 +142,7 @@ impl Engine {
                     &mut self.tree,
                     Watch::new(anchor, identity, DescentWitness::Unobserved),
                 );
-                self.register_sub(Sub::declared(watch, name.clone(), parameters.clone()), out);
+                self.register_sub(watch, Sub::declared(name.clone(), parameters.clone()), out);
                 watch
             }
             WatchTarget::Pattern(pattern) => {
@@ -152,7 +152,7 @@ impl Engine {
                     Watch::new(anchor, identity, DescentWitness::Unobserved),
                 );
                 let spec = MintSpec::new(scan.clone(), *max_settle, *events, parameters.clone());
-                self.register_sub(Sub::template(watch, name.clone(), spec), out);
+                self.register_sub(watch, Sub::template(name.clone(), spec), out);
                 watch
             }
         };
@@ -171,7 +171,7 @@ impl Engine {
     ///
     /// Narrates [`Diagnostic::DiscoveryMinted`] last, after the Sub's own `SubAttached`.
     pub(crate) fn mint_sub(
-        &mut self, template: SubId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
+        &mut self, template: WatchId, terminus: ResourceId, kind: ResourceKind, entry: MintEntry,
         out: &mut StepOutput,
     ) {
         let path = self.anchor_path(terminus);
@@ -199,7 +199,7 @@ impl Engine {
         let watch = self
             .watches
             .attach(&mut self.tree, Watch::new(terminus, spec.identity().clone(), witness));
-        self.register_sub(Sub::minted(watch, name, template, spec), out);
+        self.register_sub(watch, Sub::minted(name, template, spec), out);
         self.claim_anchor(watch, out);
         out.diagnostics.push(Diagnostic::DiscoveryMinted {
             template,
@@ -209,13 +209,14 @@ impl Engine {
         });
     }
 
-    /// File `sub` and narrate [`Diagnostic::SubAttached`] — the one point a `SubId` enters the
-    /// registry, for either entry, and the line's sole emitter.
-    fn register_sub(&mut self, sub: Sub, out: &mut StepOutput) {
-        let (watch, name, minted_by) = (sub.profile(), sub.name.clone(), sub.minted_by());
-        let id = self.subs.insert(sub);
+    /// File `sub` under `id`, the number of the watch its founding just made, and narrate
+    /// [`Diagnostic::SubAttached`] — the one point a Sub enters the registry, for either entry, and
+    /// the line's sole emitter.
+    fn register_sub(&mut self, id: WatchId, sub: Sub, out: &mut StepOutput) {
+        let (name, minted_by) = (sub.name.clone(), sub.minted_by());
+        self.subs.insert(id, sub);
         out.diagnostics
-            .push(Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile: watch });
+            .push(Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile: id });
     }
 
     /// The path of an anchor slot — a live watch's, or the terminus a mint is about to anchor: the
@@ -237,16 +238,17 @@ impl Engine {
     #[must_use]
     pub(crate) fn settle(&self, id: WatchId) -> Option<Duration> {
         self.watches.get(id)?;
-        let settle = self.subs.at(id).map(|(_, sub)| sub.settle());
+        let settle = self.subs.get(id).map(Sub::settle);
         debug_assert!(settle.is_some(), "a live watch holds its Sub (watch = {id:?})");
         settle
     }
 
-    /// Detach `sub`, a Sub the registry holds: it is gone here, whatever its watch is doing. The
-    /// read its watch has in flight is cancelled, each claim it holds is let go by its key — its
-    /// view's, its anchor's, and the one above its anchor, on its prefix — and nothing of it is kept
-    /// but a run it started ([`Watches::detach`]). `reason` rides its [`Diagnostic::SubDetached`];
-    /// a number the registry does not hold is a breach, loud in a debug build, and detaches nothing.
+    /// Detach the Sub on `watch`, which the registry holds: it is gone here, whatever its watch is
+    /// doing. The read its watch has in flight is cancelled, each claim it holds is let go by its
+    /// key — its view's, its anchor's, and the one above its anchor, on its prefix — and nothing of
+    /// it is kept but a run it started ([`Watches::detach`]). `reason` rides its
+    /// [`Diagnostic::SubDetached`]; a number the registry does not hold is a breach, loud in a debug
+    /// build, and detaches nothing.
     ///
     /// Its caller rests what the removal no longer holds once its removals are done
     /// ([`Self::sweep_draining`]): a watch that drained for this one, or through it.
@@ -255,30 +257,31 @@ impl Engine {
     /// it minted is detached, under [`DetachReason::TemplateDetached`], while the template stands
     /// ([`SubRegistry::remove`]). No other Sub leaves, so a caller may collect the Subs it detaches
     /// before the first.
-    pub(crate) fn detach_sub(&mut self, sub: SubId, reason: DetachReason, out: &mut StepOutput) {
-        let Some(held) = self.subs.get(sub) else {
-            debug_assert!(false, "a detach is handed a Sub the registry holds (sub = {sub:?})");
+    pub(crate) fn detach_sub(
+        &mut self, watch: WatchId, reason: DetachReason, out: &mut StepOutput,
+    ) {
+        let Some(held) = self.subs.get(watch) else {
+            debug_assert!(false, "a detach is handed a Sub the registry holds (watch = {watch:?})");
             return;
         };
-        let watch = held.profile();
         // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
         // lines and the watch's own `ProfileReaped` read as what its detach caused.
         out.diagnostics.push(Diagnostic::SubDetached {
-            sub: SubRef { id: sub, name: held.name.clone(), minted_by: held.minted_by() },
+            sub: SubRef { id: watch, name: held.name.clone(), minted_by: held.minted_by() },
             profile: watch,
             reason,
         });
         // Collected before the first detach, which writes the set it is read from.
-        let matches: SmallVec<[SubId; 4]> = self.subs.minted(sub).collect();
+        let matches: SmallVec<[WatchId; 4]> = self.subs.minted(watch).collect();
         for minted in matches {
             self.detach_sub(minted, DetachReason::TemplateDetached, out);
         }
         // Out of its registry before anything of its watch is let go: where the registry refuses
         // it, a template that still holds a match, the watch stands whole.
-        let Some(removed) = self.subs.remove(sub) else {
+        let Some(removed) = self.subs.remove(watch) else {
             return;
         };
-        let detached = SubRef { id: sub, minted_by: removed.minted_by(), name: removed.name };
+        let detached = SubRef { id: watch, minted_by: removed.minted_by(), name: removed.name };
 
         let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
         else {
@@ -429,7 +432,7 @@ mod tests {
         harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
         let held = harness.now() + MAX_SETTLE;
         harness.advance_to_read("w");
-        let watch = harness.watch("w").profile();
+        let watch = harness.watch("w").id();
         let mut engine = harness.into_engine();
 
         assert_eq!(engine.pop_expired(stale), None, "the Seed's deadline, due, never pops");

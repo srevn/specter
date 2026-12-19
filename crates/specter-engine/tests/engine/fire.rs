@@ -106,7 +106,7 @@ fn a_run_carries_its_watch_its_program_and_its_anchor() {
         panic!("a watch runs its program")
     };
 
-    assert_eq!(effect.sub_name, "test");
+    assert_eq!(effect.watch_name, "test");
     assert!(Arc::ptr_eq(&effect.program, parameters.spawn.program()), "the watch's program");
     assert!(!effect.forced, "its window closed short of its deadline");
     assert!(matches!(effect.target, EffectTarget::Subtree { .. }), "{:?}", effect.target);
@@ -171,7 +171,7 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
 fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let watch = harness.watch("test").profile();
+    let watch = harness.watch("test").id();
     let awaiting = harness.watch("test").state(harness.now());
 
     harness.disk_mut().write("/src/a.rs", 1);
@@ -318,7 +318,7 @@ fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let watch = harness.watch("test").profile();
+    let watch = harness.watch("test").id();
     let view = harness.watch("test").view().expect("read");
 
     harness.disk_mut().remove("/src");
@@ -412,7 +412,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
     harness.attach(request("test", "/var/w"));
     harness.read("test");
-    let (sub, watch) = (harness.watch("test").id(), harness.watch("test").profile());
+    let watch = harness.watch("test").id();
     let found = harness.watch("test").baseline().clone();
     harness.disk_mut().write("/var/w/big.bin", 2);
     harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
@@ -431,12 +431,12 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
     let run_2 = harness.conclude("test");
     let [own] = run_2.effects() else { panic!("run 2 is one Effect: {:?}", run_2.effects()) };
-    assert_eq!(earlier.key(), own.key(), "both runs fire on one key");
+    assert_eq!(earlier.watch, own.watch, "both runs fire on one watch");
 
     let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
     let late = harness.step(Input::EffectComplete(EffectCompletion::new(earlier, failed)));
     let unawaited = Diagnostic::EffectCompleteUnawaited {
-        sub: SubRef { id: sub, name: "test".into(), minted_by: None },
+        sub: SubRef { id: watch, name: "test".into(), minted_by: None },
         profile: watch,
         correlation: earlier.correlation,
         outcome: failed,
@@ -485,7 +485,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
-    let (sub, watch) = (harness.watch("fmt").id(), harness.watch("fmt").profile());
+    let watch = harness.watch("fmt").id();
     for file in ["/src/a.txt", "/src/b.txt"] {
         harness.disk_mut().create(file);
     }
@@ -524,7 +524,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         .iter()
         .filter(|line| matches!(line, Diagnostic::RunFailed { .. }))
         .collect();
-    let fmt = SubRef { id: sub, name: "fmt".into(), minted_by: None };
+    let fmt = SubRef { id: watch, name: "fmt".into(), minted_by: None };
     let line = Diagnostic::RunFailed { sub: fmt, profile: watch, commands, failures };
     assert_eq!(lines, [&line], "one line for the run, whose last command exited Ok");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
@@ -538,7 +538,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let (sub, watch) = (harness.watch("test").id(), harness.watch("test").profile());
+    let watch = harness.watch("test").id();
 
     harness.detach("test");
     assert!(harness.engine().watch("test").is_none(), "detached");
@@ -559,7 +559,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
         ends,
         [
             &Diagnostic::RunFailed {
-                sub: SubRef { id: sub, name: "test".into(), minted_by: None },
+                sub: SubRef { id: watch, name: "test".into(), minted_by: None },
                 profile: watch,
                 commands: NonZeroU32::MIN,
                 failures,
@@ -576,7 +576,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 #[test]
 fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let mut harness = rebasing();
-    let watch = harness.watch("test").profile();
+    let watch = harness.watch("test").id();
 
     let removal = harness.detach("test");
 
@@ -642,7 +642,7 @@ fn a_rebase_that_lacked_a_resource_leaves_what_its_run_absorbed() {
 
     let failed = harness.answer("test", ProbeOutcome::Failed(failure));
 
-    let said = Diagnostic::ProbeFailed { profile: harness.watch("test").profile(), failure };
+    let said = Diagnostic::ProbeFailed { profile: harness.watch("test").id(), failure };
     assert_eq!(failed.diagnostics.iter().filter(|line| **line == said).count(), 1, "said once");
     harness.advance_to_read("test");
     assert_eq!(chains(&harness, "test"), [Path::new("/src"), Path::new("/src/a.rs")]);

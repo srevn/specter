@@ -291,7 +291,7 @@ fn an_absorb_window_is_lent_while_it_is_live() {
     let mut harness = Harness::new(["/w/a"]);
     harness.attach(request(Duration::from_millis(200)));
     let window = Duration::from_mins(1);
-    harness.step(Input::ArmAbsorb { sub: harness.watch("w").id(), duration: Some(window) });
+    harness.step(Input::ArmAbsorb { watch: harness.watch("w").id(), duration: Some(window) });
 
     let armed = harness.now();
     let w = harness.watch("w");

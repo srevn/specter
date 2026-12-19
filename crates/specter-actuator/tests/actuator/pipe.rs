@@ -17,15 +17,8 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
     let mut harness = Harness::new(non_zero(2));
     let program =
         pipe_program([vec!["/bin/sleep", "60"], vec!["/bin/sh", "-c", "sleep 2; exit 7"]]);
-    let sub_seed: u64 = 0xf1_0001;
-    harness.submit(per_file_effect(
-        sub_seed,
-        sub_seed,
-        sub_seed,
-        next_correlation(),
-        program,
-        Path::new("/tmp"),
-    ));
+    let seed: u64 = 0xf1_0001;
+    harness.submit(per_file_effect(seed, seed, next_correlation(), program, Path::new("/tmp")));
 
     let start = Instant::now();
     // Generous upper bound: stage 1 exits at ~2s and its failure stops stage 0 at once; anywhere
@@ -37,7 +30,7 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
         "pipe drain exceeded sanity bound (elapsed = {elapsed:?})",
     );
 
-    assert_eq!(completions[0].key.sub(), key(sub_seed));
+    assert_eq!(completions[0].watch, key(seed));
     assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 7 }));
     harness.shutdown();
 }
@@ -48,15 +41,8 @@ fn pipe_drain_does_not_block_on_hung_stage_0() {
 fn pipe_drain_all_ok_completes_ok() {
     let mut harness = Harness::new(non_zero(2));
     let program = pipe_program([vec!["/bin/echo", "hi"], vec!["/bin/cat"]]);
-    let sub_seed: u64 = 0xf1_0002;
-    harness.submit(per_file_effect(
-        sub_seed,
-        sub_seed,
-        sub_seed,
-        next_correlation(),
-        program,
-        Path::new("/tmp"),
-    ));
+    let seed: u64 = 0xf1_0002;
+    harness.submit(per_file_effect(seed, seed, next_correlation(), program, Path::new("/tmp")));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(10));
     assert_eq!(completions[0].outcome, EffectOutcome::Ok);
     harness.shutdown();
@@ -77,15 +63,8 @@ fn pipe_drain_reader_reads_all_a_failed_stage_wrote() {
         ],
         vec!["/bin/sh", "-c", "sleep 1; n=$(wc -l); [ $n -eq 500 ]"],
     ]);
-    let sub_seed: u64 = 0xf1_0003;
-    harness.submit(per_file_effect(
-        sub_seed,
-        sub_seed,
-        sub_seed,
-        next_correlation(),
-        program,
-        Path::new("/tmp"),
-    ));
+    let seed: u64 = 0xf1_0003;
+    harness.submit(per_file_effect(seed, seed, next_correlation(), program, Path::new("/tmp")));
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(20));
     assert_eq!(completions[0].outcome, EffectOutcome::Failed(Termination::Exit { code: 3 }));
     harness.shutdown();

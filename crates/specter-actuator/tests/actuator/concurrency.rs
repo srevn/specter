@@ -18,7 +18,6 @@ fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
             index + 1,
             index + 1,
             index + 1,
-            index + 1,
             steps_program([["/bin/sh", "-c", "sleep 0.2"]]),
             dir.path(),
         ));
@@ -39,7 +38,7 @@ fn cap_two_with_four_distinct_subs_serializes_two_at_a_time() {
 
 #[test]
 fn per_sub_serializes_per_file_burst() {
-    // Same Sub, four distinct resources → 4 PerFile keys; cap=4 so the permits aren't binding. A
+    // Same Sub, four distinct files → 4 per-file Effects; cap=4 so the permits aren't binding. A
     // Sub's Effects run one at a time all the same. Expect wall-time ~4x a single child's runtime.
     let mut harness = Harness::new(non_zero(4));
     let dir = tempfile::tempdir().expect("tempdir");
@@ -47,7 +46,6 @@ fn per_sub_serializes_per_file_burst() {
     for index in 0..4 {
         harness.submit(per_file_effect(
             42, // same Sub
-            42,
             index + 1,
             index + 1,
             steps_program([["/bin/sh", "-c", "sleep 0.15"]]),
@@ -75,7 +73,6 @@ fn distinct_subs_run_concurrently_under_cap() {
             index + 1, // distinct Subs
             index + 1,
             index + 1,
-            index + 1,
             steps_program([["/bin/sh", "-c", "sleep 0.15"]]),
             dir.path(),
         ));
@@ -100,12 +97,10 @@ fn engine_receives_one_effect_complete_per_spawn() {
         1,
         1,
         1,
-        1,
         steps_program([["/bin/sh", "-c", "exit 0"]]),
         dir.path(),
     ));
     harness.submit(per_file_effect(
-        2,
         2,
         2,
         2,

@@ -154,7 +154,7 @@ fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let retry = harness.answer("P", pressure.clone());
 
     let failure = ProbeFailure::Pressure { errno: 24 };
-    let failed = Diagnostic::ProbeFailed { profile: harness.watch("P").profile(), failure };
+    let failed = Diagnostic::ProbeFailed { profile: harness.watch("P").id(), failure };
     assert!(retry.diagnostics.contains(&failed), "{:?}", retry.diagnostics);
     assert_eq!(harness.watch("P").label(), StateLabel::Batching, "another window");
     while harness.watch("P").label() != StateLabel::Idle {

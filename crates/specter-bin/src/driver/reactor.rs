@@ -517,8 +517,8 @@ mod tests {
     use crate::signals::register_signal_handlers;
     use crossbeam::channel::unbounded;
     use specter_core::{
-        ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, FsEvent, LookOutcome,
-        ProbeCorrelation, ProbeOutcome, ProbeResponse, ResourceId, SubId, WatchId, WatchOutcome,
+        ClassSet, CorrelationId, EffectCompletion, EffectOutcome, FsEvent, LookOutcome,
+        ProbeCorrelation, ProbeOutcome, ProbeResponse, ResourceId, WatchId, WatchOutcome,
     };
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
     use specter_sensor::{WatchCount, Watcher};
@@ -600,8 +600,9 @@ mod tests {
 
         effect_tx
             .send(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: WatchId::default() },
+                watch: WatchId::default(),
                 correlation: CorrelationId::default(),
+                resource: None,
                 outcome: EffectOutcome::Ok,
             })
             .expect("queue completion");
@@ -734,8 +735,9 @@ mod tests {
             .expect("send a probe answer");
         effect_tx
             .send(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: WatchId::default() },
+                watch: WatchId::default(),
                 correlation: CorrelationId::default(),
+                resource: None,
                 outcome: EffectOutcome::Ok,
             })
             .expect("send a completion");

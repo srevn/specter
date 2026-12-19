@@ -52,27 +52,13 @@ fn pending_submit_during_running_plan_does_not_replace_in_flight_steps() {
 
     // Effect 1 (plan_a) and Effect 2 (plan_b) share a Sub, so submit-2 hits the same slot. Distinct
     // correlations preserve engine-side identity.
-    let key_seeds = (7, 7, 7);
-    harness.submit(per_file_effect(
-        key_seeds.0,
-        key_seeds.1,
-        key_seeds.2,
-        next_correlation(),
-        plan_a,
-        dir.path(),
-    ));
+    let (watch, file) = (7, 7);
+    harness.submit(per_file_effect(watch, file, next_correlation(), plan_a, dir.path()));
     // Give step 0 a head start so submit-2 races into `pending` (not into the empty slot that would
     // have spawned plan_b first). 60ms is comfortably less than step 0's 200ms sleep, so step 0 is
     // still in flight when we submit.
     std::thread::sleep(Duration::from_millis(60));
-    harness.submit(per_file_effect(
-        key_seeds.0,
-        key_seeds.1,
-        key_seeds.2,
-        next_correlation(),
-        plan_b,
-        dir.path(),
-    ));
+    harness.submit(per_file_effect(watch, file, next_correlation(), plan_b, dir.path()));
 
     let completions = harness.wait_for_effect_completes(2, Duration::from_secs(10));
     for completion in &completions {

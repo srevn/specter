@@ -173,7 +173,7 @@ impl Harness {
     /// The watch's read in flight. Panics where none is.
     #[must_use]
     pub fn request(&self, watch: &str) -> &ProbeRequest {
-        let owner = self.watch(watch).profile();
+        let owner = self.watch(watch).id();
         self.reads.get(&owner).unwrap_or_else(|| panic!("{watch} has no read in flight"))
     }
 

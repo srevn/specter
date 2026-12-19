@@ -102,8 +102,8 @@ mod tests {
     use mio::{Events, Poll, Token};
     use specter_actuator::EffectCompleteSender;
     use specter_core::{
-        CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation, ProbeOutcome,
-        ProbeResponse, SubId, WatchId,
+        CorrelationId, EffectCompletion, EffectOutcome, ProbeCorrelation, ProbeOutcome,
+        ProbeResponse, WatchId,
     };
     use specter_sensor::ProberResponseSender;
     use std::time::{Duration, Instant};
@@ -133,8 +133,9 @@ mod tests {
         let actuator: &dyn EffectCompleteSender = &effect_sink;
         actuator
             .send(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: WatchId::default() },
+                watch: WatchId::default(),
                 correlation: CorrelationId::default(),
+                resource: None,
                 outcome: EffectOutcome::Ok,
             })
             .expect("send a completion");

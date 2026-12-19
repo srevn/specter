@@ -38,14 +38,8 @@ fn assert_env_var_received(
     let script =
         format!("printf '%s' \"${{{name}}}\" > {out}", name = name, out = out_path.display());
     let mut harness = Harness::new(non_zero(2));
-    let mut effect = per_file_effect(
-        1,
-        1,
-        1,
-        1,
-        steps_program([["/bin/sh", "-c", script.as_str()]]),
-        dir.path(),
-    );
+    let mut effect =
+        per_file_effect(1, 1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
     setup(&mut effect);
     let expected = expected_for(dir.path());
     harness.submit(effect);
@@ -172,7 +166,7 @@ fn child_does_not_receive_specter_diff_path_without_diff() {
     // Subtree is the only shape that can carry no diff: a PerFile effect's diff is mandatory, so
     // "no diff" is exercised here via a diff-less Subtree fire.
     let effect =
-        subtree_effect(1, 1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
+        subtree_effect(1, 1, steps_program([["/bin/sh", "-c", script.as_str()]]), dir.path());
     harness.submit(effect);
     let completions = harness.wait_for_effect_completes(1, Duration::from_secs(5));
     assert_eq!(completions[0].outcome, EffectOutcome::Ok);

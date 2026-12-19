@@ -56,7 +56,6 @@ fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow 
         reaction: Some(WireReactionKind::Mint),
         disabled: None,
         sub: Some(watch.id()),
-        profile: Some(watch.profile()),
         minted_by: watch.template().map(WatchAccount::id),
     };
     match watch.reaction() {
@@ -87,7 +86,6 @@ fn disabled_row(name: &str, source: DisabledSource) -> ListRow {
         reaction: None,
         disabled: Some(source),
         sub: None,
-        profile: None,
         minted_by: None,
     }
 }
@@ -135,7 +133,7 @@ mod tests {
         let attached = &response.rows[0];
         assert!(attached.disabled.is_none(), "engine row carries no disabled");
         assert!(attached.state.is_some(), "engine row carries state");
-        assert!(attached.sub.is_some(), "engine row carries SubId");
+        assert!(attached.sub.is_some(), "engine row carries its number");
 
         let runtime = &response.rows[1];
         assert_eq!(runtime.disabled, Some(DisabledSource::Runtime));
@@ -210,8 +208,8 @@ mod tests {
         assert_eq!(row.last_run, Some(ended));
     }
 
-    /// Attached row carries every engine-derived field: state, sub id, profile id, fire counters
-    /// (`Some(0)` for a never-fired Sub), settle ms, and a null `minted_by` for static Subs.
+    /// Attached row carries every engine-derived field: state, its number, fire counters (`Some(0)`
+    /// for a never-fired Sub), settle ms, and a null `minted_by` for static Subs.
     #[test]
     fn list_attached_row_carries_every_engine_field() {
         let config = config_from_watches(&[("only", "/tmp/foo", true)]);
@@ -221,8 +219,7 @@ mod tests {
 
         assert_eq!(row.name, "only");
         assert!(row.state.is_some(), "attached row carries state");
-        assert!(row.sub.is_some(), "attached row carries SubId");
-        assert!(row.profile.is_some(), "attached row carries WatchId");
+        assert!(row.sub.is_some(), "attached row carries its number");
         assert_eq!(row.fire_count, Some(0), "never-fired Sub carries Some(0), not None");
         assert_eq!(row.dedup_suppressed_count, Some(0));
         assert!(row.settle_ms.is_some(), "attached row carries settle_ms");
@@ -252,7 +249,7 @@ mod tests {
         assert_eq!(row.dedup_suppressed_count, None);
         assert!(row.last_fired_at.is_none());
         assert!(row.state.is_some(), "the template row is attached");
-        assert!(row.sub.is_some(), "attached ⇒ SubId present");
+        assert!(row.sub.is_some(), "attached ⇒ its number present");
     }
 
     /// A minted Sub's row names its template.

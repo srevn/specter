@@ -696,7 +696,7 @@ mod tests {
         let mut harness = Harness::new(["/w/f"]);
         harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("f", "/w/f") });
         harness.read("f");
-        let (watch, now) = (harness.watch("f").profile(), harness.now());
+        let (watch, now) = (harness.watch("f").id(), harness.now());
         let mut engine = harness.into_engine();
         let read = engine.watches.get(watch).expect("at rest");
         let (anchor, Some(TreeSnapshot::File(leaf))) = (read.anchor(), read.view()) else {
@@ -918,7 +918,7 @@ mod tests {
             harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("a", "/w/a") });
             harness.read("a");
             harness.refuse_next("/w/a", PRESSURE);
-            let watch = harness.watch("a").profile();
+            let watch = harness.watch("a").id();
 
             let overflowed = harness.step(Input::SensorOverflow);
 

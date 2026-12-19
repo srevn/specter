@@ -777,7 +777,7 @@ fn wait_unknown_sub_exits_one() {
 /// `specter wait <name>` invoked AFTER an IPC reload that drops the watch from the TOML exits `1`
 /// immediately. Server-side name resolution sees the empty registry and returns `ERR_UNKNOWN_SUB`;
 /// no event window can keep the client waiting. The same structural guarantee covers the disable
-/// race-window — `name → SubId` resolves on the driver thread, atomic with `add_subscriber`.
+/// race-window — a name resolves to its number on the driver thread, atomic with `add_subscriber`.
 #[test]
 fn wait_race_window_closed_via_reload() {
     let sb = Sandbox::new();

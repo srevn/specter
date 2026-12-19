@@ -40,7 +40,7 @@ fn abandoned() -> (Harness, StepOutput) {
 #[test]
 fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     let (mut harness, abandon) = abandoned();
-    let watch = harness.watch("test").profile();
+    let watch = harness.watch("test").id();
     let locked = LossyPath::from(Path::new("/src/locked"));
     assert!(
         abandon.diagnostics.iter().any(|line| matches!(

@@ -60,7 +60,7 @@ impl Engine {
                     None
                 } else if !self.is_deadline_reached(id)
                     && let Some(ancestor) = self.watches.get(id)
-                    && let Some((_, sub)) = self.subs.at(id)
+                    && let Some(sub) = self.subs.get(id)
                     && crate::coverage::is_held(
                         &self.tree,
                         &self.watches,
@@ -104,10 +104,8 @@ impl Engine {
         let watch = self.watches.get(id)?;
         // A conclusion hands over a subtree's watch that holds its Sub, which runs a program: a
         // breach runs nothing, loud in dev, never daemon-fatal in release.
-        let Some((sub, name, spec, minted_by)) = self
-            .subs
-            .at(id)
-            .and_then(|(sub, s)| Some((sub, &s.name, s.spawn_spec()?, s.minted_by())))
+        let Some((name, spec, minted_by)) =
+            self.subs.get(id).and_then(|sub| Some((&sub.name, sub.spawn_spec()?, sub.minted_by())))
         else {
             debug_assert!(false, "emit reached no firing Sub (watch = {id:?})");
             return None;
@@ -134,11 +132,10 @@ impl Engine {
         // Each Effect takes the next correlation: the run is the `pushed` that follow from here.
         let first = self.effect_correlations.upcoming();
         let effect = |correlation, target| Effect {
-            sub,
-            profile: id,
+            watch: id,
             correlation,
             forced: forced.is_some(),
-            sub_name: name.clone(),
+            watch_name: name.clone(),
             program: Arc::clone(spec.program()),
             anchor_path: Arc::clone(&anchor_path),
             anchor_kind,
@@ -176,12 +173,12 @@ impl Engine {
         );
         let len = NonZeroU32::new(pushed)?;
         out.diagnostics.push(Diagnostic::SubFired {
-            sub: SubRef { id: sub, name: name.clone(), minted_by },
+            sub: SubRef { id, name: name.clone(), minted_by },
             profile: id,
             count: len,
             forced,
         });
-        self.subs.record_fired(sub, len, now);
+        self.subs.record_fired(id, len, now);
         Some(Run::new(first, len))
     }
 
@@ -190,19 +187,19 @@ impl Engine {
     /// [`Diagnostic::RunFailed`]. A watch holds its Sub while it awaits a run: a breach keeps nothing
     /// and says nothing, loud in a debug build.
     pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, now: Instant, out: &mut StepOutput) {
-        let Some((sub, held)) = self.subs.at(id) else {
+        let Some(held) = self.subs.get(id) else {
             debug_assert!(false, "a watch that awaits a run holds its Sub (watch = {id:?})");
             return;
         };
         if let Some(failures) = end.failures {
             out.diagnostics.push(Diagnostic::RunFailed {
-                sub: SubRef { id: sub, name: held.name.clone(), minted_by: held.minted_by() },
+                sub: SubRef { id, name: held.name.clone(), minted_by: held.minted_by() },
                 profile: id,
                 commands: end.commands,
                 failures,
             });
         }
-        self.subs.record_ended(sub, end, now);
+        self.subs.record_ended(id, end, now);
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps

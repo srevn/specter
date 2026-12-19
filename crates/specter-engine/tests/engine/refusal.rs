@@ -39,7 +39,7 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let mut harness = Harness::new(["/src/b/"]);
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
-    let watch = harness.watch("build").profile();
+    let watch = harness.watch("build").id();
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/b"]);
 
     // An overflow reseeds the watch, and its anchor's watch, asked for again, is refused.
@@ -67,7 +67,7 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
         harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
-    let (p, q) = (harness.watch("P").profile(), harness.watch("Q").profile());
+    let (p, q) = (harness.watch("P").id(), harness.watch("Q").id());
 
     harness.refuse_next("/src", PRESSURE);
     let overflow = harness.step(Input::SensorOverflow);
@@ -124,7 +124,7 @@ fn a_watch_whose_directory_refuses_holds_its_anchor_and_stands_above() {
 fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() {
     let mut harness = Harness::new(["/foo/"]);
     harness.attach(request("watch", "/foo/bar", ClassSet::CONTENT));
-    let watch = harness.watch("watch").profile();
+    let watch = harness.watch("watch").id();
     assert_eq!(harness.watcher().held(), ["/foo"]);
 
     harness.watcher_mut().refuse("/foo", PRESSURE);
@@ -242,7 +242,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     harness.attach(request("inner", "/p/w", ClassSet::CONTENT));
     harness.read("inner");
     harness.attach(request("outer", "/p", ClassSet::STRUCTURE));
-    let inner = harness.watch("inner").profile();
+    let inner = harness.watch("inner").id();
 
     // The outer watch's first read claims `w`, widening its watch: the kernel refuses the widening.
     harness.refuse_next("/p/w", PRESSURE);

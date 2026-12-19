@@ -60,7 +60,7 @@ fn chmod_only_drives_metadata_watch_not_content_watch() {
         harness.attach(request(name, "/build.log", events));
         harness.read(name);
     }
-    let make = harness.watch("make").profile();
+    let make = harness.watch("make").id();
 
     let chmod = harness.inject("/build.log", FsEvent::Changed(ClassSet::METADATA));
 
@@ -147,7 +147,7 @@ fn two_watches_on_a_shared_slot_each_hear_their_own_classes() {
         }
         let out = harness.inject("/src/f", event);
         names.map(|name| {
-            let watch = harness.watch(name).profile();
+            let watch = harness.watch(name).id();
             let dropped = out.diagnostics.iter().any(|line| {
                 matches!(line, Diagnostic::EventClassDropped { profile: p, .. } if *p == watch)
             });
@@ -172,7 +172,7 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
         harness.attach(request(name, anchor, events));
         harness.read(name);
     }
-    let ls = harness.watch("ls").profile();
+    let ls = harness.watch("ls").id();
     harness.disk_mut().remove("/src/f.txt");
 
     let gone = harness.inject("/src/f.txt", FsEvent::Gone(Departure::Removed));
@@ -203,7 +203,7 @@ fn boundary_dir_structure_drops_for_outer_watch_via_inner_watch() {
     harness.read("outer");
     harness.attach(request("inner", "/x/sub", DEFAULT_EVENTS));
     harness.read("inner");
-    let outer = harness.watch("outer").profile();
+    let outer = harness.watch("outer").id();
 
     harness.disk_mut().create("/x/sub/new");
     let made = harness.inject("/x/sub", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -248,7 +248,7 @@ fn seed_vanished_then_detach_lets_every_watch_go() {
         StateAccount::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/p"]);
-    let watch = harness.watch("watch").profile();
+    let watch = harness.watch("watch").id();
     let detach = harness.detach("watch");
 
     let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
@@ -278,7 +278,7 @@ fn idle_detach_reaps_and_lets_every_watch_go() {
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a.rs", "/src/subdir"]);
-    let watch = harness.watch("build").profile();
+    let watch = harness.watch("build").id();
 
     let detach = harness.detach("build");
 
@@ -324,7 +324,7 @@ fn one_watchs_reap_leaves_the_other_its_watches() {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("P");
-    let watch = harness.watch("P").profile();
+    let watch = harness.watch("P").id();
     let asked = harness.watcher().asks().len();
 
     let removal = harness.detach("P");
@@ -354,7 +354,7 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
         harness.attach(request(name, "/src", events));
         harness.read(name);
     }
-    let metadata = harness.watch("metadata").profile();
+    let metadata = harness.watch("metadata").id();
     harness.disk_mut().remove("/src/subdir");
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));

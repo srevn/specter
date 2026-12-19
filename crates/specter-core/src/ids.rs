@@ -2,7 +2,7 @@
 //!
 //! Two families share this module, each with its own discipline:
 //!
-//! - **Slotmap keys.** [`ResourceId`], [`WatchId`], [`SubId`] are generational handles minted by
+//! - **Slotmap keys.** [`ResourceId`] and [`WatchId`] are generational handles minted by
 //!   [`slotmap::SlotMap`]; a stale id looks up to `None`. Reused slot indices carry distinct
 //!   generations, so equality is exact identity over the slot's lifetime, not over the underlying
 //!   index.
@@ -26,7 +26,6 @@
 slotmap::new_key_type! {
     pub struct ResourceId;
     pub struct WatchId;
-    pub struct SubId;
 }
 
 /// Give each slotmap key the number it is known by outside the engine, a `Display` that prints it,
@@ -75,7 +74,7 @@ macro_rules! key_number {
     )+};
 }
 
-key_number!(ResourceId, WatchId, SubId);
+key_number!(ResourceId, WatchId);
 
 /// Declare a strongly-typed monotonic correlation token.
 ///
@@ -184,7 +183,7 @@ monotonic_id! {
 
 #[cfg(test)]
 mod tests {
-    use super::{CorrelationId, ProbeCorrelation, ResourceId, SubId, TimerId, WatchId};
+    use super::{CorrelationId, ProbeCorrelation, ResourceId, TimerId, WatchId};
     use serde::Deserialize;
     use serde::de::IntoDeserializer;
     use serde::de::value::Error;
@@ -196,12 +195,8 @@ mod tests {
     fn an_id_prints_as_the_number_the_wire_carries() {
         // `from_ffi` makes a version odd, so slot 5's first key is version 1.
         let key = KeyData::from_ffi(5);
-        let keys = [
-            ResourceId::from(key).to_string(),
-            WatchId::from(key).to_string(),
-            SubId::from(key).to_string(),
-        ];
-        assert_eq!(keys, ["4294967301"; 3]);
+        let keys = [ResourceId::from(key).to_string(), WatchId::from(key).to_string()];
+        assert_eq!(keys, ["4294967301"; 2]);
         let tokens = [
             TimerId::from(41).to_string(),
             CorrelationId::from(41).to_string(),
@@ -214,10 +209,10 @@ mod tests {
     /// `5`, of version 0, makes slot 5's first key, which says `4294967301`.
     #[test]
     fn a_number_no_key_says_back_is_refused() {
-        let read = |number: u64| -> Result<SubId, Error> {
-            SubId::deserialize(number.into_deserializer())
+        let read = |number: u64| -> Result<WatchId, Error> {
+            WatchId::deserialize(number.into_deserializer())
         };
-        assert_eq!(read(4_294_967_301), Ok(SubId::from(KeyData::from_ffi(5))));
+        assert_eq!(read(4_294_967_301), Ok(WatchId::from(KeyData::from_ffi(5))));
         assert!(read(5).is_err());
     }
 }
