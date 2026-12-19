@@ -199,7 +199,7 @@ impl Engine {
         };
         if descent.finding().is_some() {
             out.diagnostics.push(Diagnostic::PendingPathMaterialized {
-                profile: id,
+                watch: watch.reference(id),
                 anchor,
                 prior: descent.label(),
                 witness: descent.witness(),
@@ -309,14 +309,14 @@ impl Engine {
         match (finding, below) {
             (DescentFinding::Absent(_), Some((prefix, segment))) => {
                 out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
-                    profile: id,
+                    watch: watch.reference(id),
                     prefix,
                     segment: segment.into(),
                 });
             }
             (DescentFinding::Unwatchable(_, kind), Some((prefix, segment))) => {
                 out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
-                    profile: id,
+                    watch: watch.reference(id),
                     prefix,
                     segment: segment.into(),
                     kind,
@@ -324,15 +324,18 @@ impl Engine {
             }
             (DescentFinding::Failed(_, failure), Some((prefix, _))) => {
                 out.diagnostics.push(Diagnostic::PendingPathLookFailed {
-                    profile: id,
+                    watch: watch.reference(id),
                     prefix,
                     failure,
                 });
-                out.diagnostics
-                    .push(Diagnostic::WatchParked { profile: id, recovery: Some(prefix) });
+                out.diagnostics.push(Diagnostic::WatchParked {
+                    watch: watch.reference(id),
+                    recovery: Some(prefix),
+                });
             }
             (DescentFinding::Refused(_), _) => {
-                out.diagnostics.push(Diagnostic::WatchParked { profile: id, recovery: prefix });
+                out.diagnostics
+                    .push(Diagnostic::WatchParked { watch: watch.reference(id), recovery: prefix });
             }
             // A look's finding is met below a directory the watch stands on, at a slot its anchor
             // holds live: a miss says nothing rather than a line with no place.

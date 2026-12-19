@@ -144,10 +144,10 @@ const fn tags(kind: WaitKind) -> &'static [DiagnosticTag] {
 fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) -> Match {
     match (kind, diagnostic) {
         (WaitKind::Fire, Some(Diagnostic::WatchFired { .. })) => Match::Matched,
-        (WaitKind::Detach, Some(Diagnostic::WatchDetached { sub, .. })) if sub.id == target => {
+        (WaitKind::Detach, Some(Diagnostic::WatchDetached { watch, .. })) if watch.id == target => {
             Match::Matched
         }
-        (WaitKind::Fire, Some(Diagnostic::WatchDetached { sub, .. })) if sub.id == target => {
+        (WaitKind::Fire, Some(Diagnostic::WatchDetached { watch, .. })) if watch.id == target => {
             Match::DetachBeforeFire
         }
         _ => Match::Skip,
@@ -195,16 +195,11 @@ mod tests {
     }
 
     fn watch_fired() -> Diagnostic {
-        Diagnostic::WatchFired {
-            sub: target(),
-            profile: key(TARGET),
-            count: NonZeroU32::MIN,
-            forced: None,
-        }
+        Diagnostic::WatchFired { watch: target(), count: NonZeroU32::MIN, forced: None }
     }
 
     fn watch_detached(reason: DetachReason) -> Diagnostic {
-        Diagnostic::WatchDetached { sub: target(), profile: key(TARGET), reason, running: None }
+        Diagnostic::WatchDetached { watch: target(), reason, running: None }
     }
 
     /// `--kind fire` against `WatchFired` matches — the happy path.
@@ -248,8 +243,11 @@ mod tests {
     #[test]
     fn classify_skips_a_match_detach_for_both_kinds() {
         let reaped = Diagnostic::WatchDetached {
-            sub: WatchRef { id: key(7), name: "build@/srv/a".into(), minted_by: Some(key(TARGET)) },
-            profile: key(7),
+            watch: WatchRef {
+                id: key(7),
+                name: "build@/srv/a".into(),
+                minted_by: Some(key(TARGET)),
+            },
             reason: DetachReason::MatchVanished,
             running: None,
         };

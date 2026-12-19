@@ -54,7 +54,8 @@ impl Engine {
                     watch.note_suppressed();
                     None
                 } else if watch.state().is_fold_latched() {
-                    out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: id });
+                    out.diagnostics
+                        .push(Diagnostic::QuiescenceAbsorbed { watch: watch.reference(id) });
                     watch.note_absorb_fold();
                     None
                 } else if !self.is_deadline_reached(id)
@@ -169,8 +170,7 @@ impl Engine {
         );
         let len = NonZeroU32::new(pushed)?;
         out.diagnostics.push(Diagnostic::WatchFired {
-            sub: watch.reference(id),
-            profile: id,
+            watch: watch.reference(id),
             count: len,
             forced,
         });
@@ -189,8 +189,7 @@ impl Engine {
         };
         if let Some(failures) = end.failures {
             out.diagnostics.push(Diagnostic::RunFailed {
-                sub: watch.reference(id),
-                profile: id,
+                watch: watch.reference(id),
                 commands: end.commands,
                 failures,
             });

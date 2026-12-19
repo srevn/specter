@@ -50,12 +50,8 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
 
     let removal = harness.detach("A");
 
-    let detached = Diagnostic::WatchDetached {
-        sub: a,
-        profile: watch,
-        reason: DetachReason::Removed,
-        running: None,
-    };
+    let detached =
+        Diagnostic::WatchDetached { watch: a, reason: DetachReason::Removed, running: None };
     assert_eq!(removal.diagnostics[..], [detached]);
     let cancel = removal.probe_ops().get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
@@ -84,7 +80,7 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
 
     let edit = harness.step(watches([watch]));
 
-    assert_eq!(edit.diagnostics[..], [Diagnostic::WatchRebound { sub: a }], "one line");
+    assert_eq!(edit.diagnostics[..], [Diagnostic::WatchRebound { watch: a }], "one line");
     assert_eq!(harness.watch("A").label(), StateLabel::Batching, "its burst rests on");
     assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a"], "and none let go");
@@ -136,7 +132,7 @@ fn a_max_settle_edit_bounds_the_next_burst_and_leaves_an_armed_deadline() {
 
     let edit = harness.step(watches([watch]));
 
-    assert_eq!(edit.diagnostics[..], [Diagnostic::WatchRebound { sub: a }], "one line");
+    assert_eq!(edit.diagnostics[..], [Diagnostic::WatchRebound { watch: a }], "one line");
     assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "and the deadline the burst armed");
 }
 
@@ -267,7 +263,7 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 
     let out = harness.step(watches([edit]));
 
-    assert_eq!(out.diagnostics[..], [Diagnostic::WatchRebound { sub: disc }], "one line");
+    assert_eq!(out.diagnostics[..], [Diagnostic::WatchRebound { watch: disc }], "one line");
     assert_eq!(harness.watcher().asks().len(), asked, "no watch asked for again");
     assert_eq!(matches.map(|name| harness.watch(name).id()), minted, "each match keeps its number");
 
@@ -286,8 +282,8 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     assert!(
         out.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::DiscoveryMinted { template: t, entry: MintEntry::Appeared, .. }
-                if *t == template
+            Diagnostic::DiscoveryMinted { watch: reference, entry: MintEntry::Appeared, .. }
+                if reference.id == template
         )),
         "a match after the edit is an appearance: {:?}",
         out.diagnostics,
@@ -381,8 +377,8 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::WatchDetached { sub, .. } => Some(("detached", &*sub.name)),
-            Diagnostic::WatchAttached { sub, .. } => Some(("attached", &*sub.name)),
+            Diagnostic::WatchDetached { watch, .. } => Some(("detached", &*watch.name)),
+            Diagnostic::WatchAttached { watch } => Some(("attached", &*watch.name)),
             _ => None,
         })
         .collect();

@@ -25,8 +25,9 @@ use std::sync::Arc;
 /// of its name ([`crate::coverage::holding_runs`]).
 #[derive(Debug)]
 pub(crate) struct OrphanRun {
-    /// The watch as a line says it: `run_failed`, and `held by … (removed; its commands still run)`.
-    pub(crate) sub: WatchRef,
+    /// The watch as a line says it: `run_failed` and `watch_reaped` at the run's end, and `held by
+    /// … (removed; its commands still run)`.
+    pub(crate) watch: WatchRef,
     /// Where the watch stood: the slot that lists the run's number until it ends, and the place the
     /// hold climbs from.
     pub(crate) anchor: ResourceId,
@@ -275,10 +276,10 @@ impl Watches {
         match orphan.get_mut().run.note(correlation, failure) {
             AwaitVerdict::Decremented => OrphanVerdict::Decremented,
             AwaitVerdict::Ended(end) => {
-                let OrphanRun { sub, anchor, .. } = orphan.remove();
+                let OrphanRun { watch, anchor, .. } = orphan.remove();
                 tree.detach_watch(anchor, id);
                 tree.try_reap(anchor);
-                OrphanVerdict::Ended(sub, end)
+                OrphanVerdict::Ended(watch, end)
             }
             AwaitVerdict::Unawaited => OrphanVerdict::Unawaited,
         }
@@ -407,7 +408,7 @@ mod tests {
             panic!("one run kept")
         };
         assert_eq!(
-            (&orphan.sub, orphan.anchor, orphan.kind),
+            (&orphan.watch, orphan.anchor, orphan.kind),
             (&reference, resource, ResourceKind::File)
         );
     }

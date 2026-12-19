@@ -40,7 +40,8 @@ impl Engine {
                     if let Some(watch) = self.watches.get_mut(id)
                         && watch.rebind(&request.parameters)
                     {
-                        out.diagnostics.push(Diagnostic::WatchRebound { sub: watch.reference(id) });
+                        out.diagnostics
+                            .push(Diagnostic::WatchRebound { watch: watch.reference(id) });
                     }
                 }
                 None => self.attach(request, out),

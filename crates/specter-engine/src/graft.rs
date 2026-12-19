@@ -272,7 +272,8 @@ pub(crate) fn graft(
         .names_between(watch.anchor(), target)
         .and_then(|names| splice(watch.view_dir(), &names, Arc::clone(answer)))
     else {
-        out.diagnostics.push(Diagnostic::SpliceCrossedUncovered { profile: id, target });
+        out.diagnostics
+            .push(Diagnostic::SpliceCrossedUncovered { watch: watch.reference(id), target });
         return None;
     };
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
@@ -901,14 +902,16 @@ mod tests {
         let commit = graft(watch, b, &response, &mut tree, &mut watches, &mut out);
         assert!(commit.is_none(), "a splice that cannot reach its target applies nothing");
 
+        let live = watches.get(watch).unwrap();
         assert!(
-            out.diagnostics
-                .contains(&Diagnostic::SpliceCrossedUncovered { profile: watch, target: b }),
+            out.diagnostics.contains(&Diagnostic::SpliceCrossedUncovered {
+                watch: live.reference(watch),
+                target: b,
+            }),
             "graft must emit SpliceCrossedUncovered when splice can't navigate the snapshot's \
              coverage path through a `DirChild::Uncovered` intermediate",
         );
 
-        let live = watches.get(watch).unwrap();
         let current_arc = live.view_dir().expect("expected Dir snapshot");
         assert!(
             Arc::ptr_eq(current_arc, &prior_current),

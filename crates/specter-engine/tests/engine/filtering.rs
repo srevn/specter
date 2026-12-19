@@ -67,7 +67,7 @@ fn chmod_only_drives_metadata_watch_not_content_watch() {
     assert!(
         chmod.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventClassDropped { profile: watch, .. } if *watch == make
+            Diagnostic::EventClassDropped { watch, .. } if watch.id == make
         )),
         "the content watch drops the chmod at its own anchor: {:?}",
         chmod.diagnostics,
@@ -149,7 +149,7 @@ fn two_watches_on_a_shared_slot_each_hear_their_own_classes() {
         names.map(|name| {
             let watch = harness.watch(name).id();
             let dropped = out.diagnostics.iter().any(|line| {
-                matches!(line, Diagnostic::EventClassDropped { profile: p, .. } if *p == watch)
+                matches!(line, Diagnostic::EventClassDropped { watch: p, .. } if p.id == watch)
             });
             let driven = harness.watch(name).label() != StateLabel::Idle;
             assert_ne!(dropped, driven, "{name} neither drops nor drives {event:?}");
@@ -181,10 +181,10 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
         gone.diagnostics.iter().any(|line| matches!(
             line,
             Diagnostic::EventClassDropped {
-                profile: watch,
+                watch,
                 event: FsEvent::Gone(Departure::Removed),
                 ..
-            } if *watch == ls
+            } if watch.id == ls
         )),
         "the listing watch drops the file's departure: {:?}",
         gone.diagnostics,
@@ -211,7 +211,7 @@ fn boundary_dir_structure_drops_for_outer_watch_via_inner_watch() {
     assert!(
         made.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventOutsideProofObject { profile: watch, .. } if *watch == outer,
+            Diagnostic::EventOutsideProofObject { watch, .. } if watch.id == outer,
         )),
         "the outer watch drops the change: {:?}",
         made.diagnostics,
@@ -364,7 +364,7 @@ fn shared_dir_removed_unheard_is_let_go_claim_by_claim() {
     assert!(
         released.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::BoundNotAsRead { profile: watch, .. } if *watch == metadata,
+            Diagnostic::BoundNotAsRead { watch, .. } if watch.id == metadata,
         )),
         "the bind that finds nothing tells the metadata watch: {:?}",
         released.diagnostics,

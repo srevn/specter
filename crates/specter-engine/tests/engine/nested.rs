@@ -323,7 +323,6 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let mut harness = draining();
     let fired = harness.conclude("child");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let watch = harness.watch("child").id();
     let child = harness.watch("child").reference();
     let removal = harness.detach("child");
     assert_eq!(detached(&removal), [(child.clone(), DetachReason::Removed, Some(NonZeroU32::MIN))]);
@@ -343,8 +342,8 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let ended = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
-    let failed = Diagnostic::RunFailed { sub: child, profile: watch, commands, failures };
-    let reaped = Diagnostic::WatchReaped { profile: watch };
+    let failed = Diagnostic::RunFailed { watch: child.clone(), commands, failures };
+    let reaped = Diagnostic::WatchReaped { watch: child };
     assert_eq!(ended.diagnostics[..], [failed, reaped]);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching, "released at the run's end");
 }

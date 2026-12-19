@@ -264,8 +264,9 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given step.
 ///
-/// A line about a watch the engine holds carries its [`WatchRef`]; a line about one it does not hold,
-/// its number alone.
+/// A line about a watch the engine holds names it by its [`WatchRef`], its first field
+/// ([`Self::watch`]). A line about what the engine no longer holds carries the number its input came
+/// under: a stale timer's, answer's, completion's or event's, a key that matched nothing.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
 /// a [`WatchRef`]'s and a [`Failures`]' flat beside the line's own.
@@ -284,8 +285,7 @@ pub enum Diagnostic {
     /// `outcome` is said.
     EffectCompleteUnawaited {
         #[serde(flatten)]
-        sub: WatchRef,
-        profile: WatchId,
+        watch: WatchRef,
         correlation: CorrelationId,
         outcome: EffectOutcome,
     },
@@ -299,11 +299,18 @@ pub enum Diagnostic {
     /// A burst's walk found nothing at the watch's anchor, which is lost: the watch looks down its
     /// path for it. A walk rooted below the anchor that finds its root gone narrates nothing: the
     /// burst, or the one a rebase restarts, reads the listing that held it.
-    ProbeVanished { profile: WatchId },
+    ProbeVanished {
+        #[serde(flatten)]
+        watch: WatchRef,
+    },
     /// A read failed at the watch's anchor, or for want of a resource; `failure` says which. A walk
     /// denied its root below the anchor is an unread directory instead
     /// ([`Self::QuiescenceUnreadable`]).
-    ProbeFailed { profile: WatchId, failure: ProbeFailure },
+    ProbeFailed {
+        #[serde(flatten)]
+        watch: WatchRef,
+        failure: ProbeFailure,
+    },
     /// `FsEvent` arrived at a slot a watch covers — its anchor or a descendant — in none of the
     /// classes that watch's `events` hold (a departure's class by the slot's kind): the engine drops
     /// it before it can drive a burst. The anchor's own departure is never dropped: it is the
@@ -311,8 +318,13 @@ pub enum Diagnostic {
     ///
     /// Distinct from [`Self::EventNoConsumer`] (no covering watch at all): there *is* a covering
     /// watch, but the class filter rejects.
-    EventClassDropped { resource: ResourceId, event: FsEvent, profile: WatchId },
-    /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory that `profile`
+    EventClassDropped {
+        #[serde(flatten)]
+        watch: WatchRef,
+        resource: ResourceId,
+        event: FsEvent,
+    },
+    /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory the watch
     /// holds as a **boundary** — one its scan shape lists but does not descend into (a directory at
     /// the `max_depth` rim, a `MatchChain` terminus). The snapshot folds only the directory's
     /// identity, where its parent lists it, so no change inside it can move the watch's **proof
@@ -324,7 +336,12 @@ pub enum Diagnostic {
     /// here the mask admits it but the proof object cannot see it. The watch's own watches never
     /// stand on a boundary (watch installation is interior-gated), so the event arrives only through
     /// another claim on the slot — e.g. a minted watch's anchor on the discovery terminus.
-    EventOutsideProofObject { resource: ResourceId, event: FsEvent, profile: WatchId },
+    EventOutsideProofObject {
+        #[serde(flatten)]
+        watch: WatchRef,
+        resource: ResourceId,
+        event: FsEvent,
+    },
     /// `FsEvent` arrived for a Resource whose `watch_demand == 0` — race between `Unwatch` op and
     /// the Sensor's kqueue drain. True "stale FD" race; the engine cannot route this event anywhere.
     EventOnUnwatchedResource { resource: ResourceId },
@@ -337,21 +354,36 @@ pub enum Diagnostic {
     /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a
     /// slot it already rests on the refusal of says nothing.
     KernelWatchRefused { resource: ResourceId, failure: WatchFailure },
-    /// A watch bound at `resource` found the entry not as `profile`'s view holds it — moved since
-    /// its read, another object under its name, or nothing there — and names it for `profile`'s next
-    /// read: a bind's finding, not an event.
-    BoundNotAsRead { profile: WatchId, resource: ResourceId },
+    /// The kernel watch bound at `resource` found the entry not as the watch's view holds it — moved
+    /// since its read, another object under its name, or nothing there — and names it for the watch's
+    /// next read: a bind's finding, not an event.
+    BoundNotAsRead {
+        #[serde(flatten)]
+        watch: WatchRef,
+        resource: ResourceId,
+    },
     /// A watch without its anchor could not look at the next name of its path below `prefix`, as
     /// `failure` says, and rests there: the [`Self::WatchParked`] after it says what resumes it.
-    PendingPathLookFailed { profile: WatchId, prefix: ResourceId, failure: ProbeFailure },
+    PendingPathLookFailed {
+        #[serde(flatten)]
+        watch: WatchRef,
+        prefix: ResourceId,
+        failure: ProbeFailure,
+    },
     /// A watch without its anchor came to rest at `prefix`: `segment`, the next name of its path,
     /// is not there, or holds what the path cannot run through.
-    PendingPathAwaitingSegment { profile: WatchId, prefix: ResourceId, segment: CompactString },
+    PendingPathAwaitingSegment {
+        #[serde(flatten)]
+        watch: WatchRef,
+        prefix: ResourceId,
+        segment: CompactString,
+    },
     /// A watch without its anchor came to rest at `prefix`: its anchor's own name, `segment`, holds
     /// what no watch is put on, which `kind` names. A regular file or a directory that takes the
     /// name is the anchor's appearance.
     PendingPathUnwatchable {
-        profile: WatchId,
+        #[serde(flatten)]
+        watch: WatchRef,
         prefix: ResourceId,
         segment: CompactString,
         kind: UnwatchableKind,
@@ -360,24 +392,33 @@ pub enum Diagnostic {
     /// or `parked`, and `witness` what it had seen of its path. A watch that found its anchor before
     /// it came to rest says nothing: its [`Self::WatchAttached`] or [`Self::WatchFired`] is its line.
     PendingPathMaterialized {
-        profile: WatchId,
+        #[serde(flatten)]
+        watch: WatchRef,
         anchor: ResourceId,
         prior: StateLabel,
         witness: DescentWitness,
     },
     /// The commands a removed watch left running, as its [`Self::WatchDetached`] said, have ended:
     /// nothing of it is left.
-    WatchReaped { profile: WatchId },
+    WatchReaped {
+        #[serde(flatten)]
+        watch: WatchRef,
+    },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the
     /// directory it stands on, where a change resumes it; with none, an overflow, its anchor's watch
     /// placed anew, or a reload that replaces it does.
-    WatchParked { profile: WatchId, recovery: Option<ResourceId> },
-    /// `profile`'s claim on `resource`, which `claim` names, went because the sensor refused the
+    WatchParked {
+        #[serde(flatten)]
+        watch: WatchRef,
+        recovery: Option<ResourceId>,
+    },
+    /// The watch's claim on `resource`, which `claim` names, went because the sensor refused the
     /// slot's watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which
     /// the watch then waits for, and the directory it stood on, which it then stands above.
     WatchClaimPurged {
-        profile: WatchId,
+        #[serde(flatten)]
+        watch: WatchRef,
         claim: ClaimKind,
         resource: ResourceId,
         failure: WatchFailure,
@@ -387,38 +428,59 @@ pub enum Diagnostic {
     /// engine types each probe request to the watch's kind and the walker's outcome matches by
     /// construction), so an emission signals a walker regression. The engine recovers by treating
     /// the anchor as lost and re-deriving from disk.
-    AnchorKindMismatch { profile: WatchId, prior_kind: ResourceKind, response_kind: ResourceKind },
-    /// A walk's answer at `target` that `profile`'s view holds no place for: `target` lies outside
+    AnchorKindMismatch {
+        #[serde(flatten)]
+        watch: WatchRef,
+        prior_kind: ResourceKind,
+        response_kind: ResourceKind,
+    },
+    /// A walk's answer at `target` that the watch's view holds no place for: `target` lies outside
     /// the anchor, or below a directory the view holds no listing of. A contract breach, since every
     /// walk roots at its anchor or at a directory its view lists: the view stays, and the next walk
     /// converges.
-    SpliceCrossedUncovered { profile: WatchId, target: ResourceId },
+    SpliceCrossedUncovered {
+        #[serde(flatten)]
+        watch: WatchRef,
+        target: ResourceId,
+    },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
     /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
-    EventAbsorbedByRun { profile: WatchId, resource: ResourceId, event: FsEvent },
+    EventAbsorbedByRun {
+        #[serde(flatten)]
+        watch: WatchRef,
+        resource: ResourceId,
+        event: FsEvent,
+    },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:
     /// `first_unread`, the first in path order. The burst finishes without committing — an unread
     /// region must never become the dedup / Seed baseline — and the next burst re-proves what it
     /// held.
-    QuiescenceCeilingUnreadable { profile: WatchId, first_unread: LossyPath },
+    QuiescenceCeilingUnreadable {
+        #[serde(flatten)]
+        watch: WatchRef,
+        first_unread: LossyPath,
+    },
     /// A walk could not read `unread`, a directory it had cause to read, named once a burst. Before
     /// a fire it is named at the first answer that meets it, and again where it joins anew after a
     /// read that read all it was sent for; the burst reads again a `settle` later, to its deadline,
     /// where [`Self::QuiescenceCeilingUnreadable`] names what it still could not read. A rebase is
     /// not read again: it commits nothing, and parks what its run absorbed for the next burst to
     /// read.
-    QuiescenceUnreadable { profile: WatchId, unread: LossyPath },
+    QuiescenceUnreadable {
+        #[serde(flatten)]
+        watch: WatchRef,
+        unread: LossyPath,
+    },
     /// The kernel's event queue dropped records, so the engine reads again what each watch stands
     /// on. Said once an overflow, it is the engine's only "we missed events" signal, so an operator
     /// seeing it should tune the load condition (`max_queued_events` saturation, a slow actuator
     /// blocking the watcher's drain).
     SensorOverflow,
-    /// A watch entered the registry under `profile`, a declared watch or a match: the first line
-    /// about it. Narration alone: hot reload resolves a name through the registry's `by_name` index.
+    /// A watch entered the registry, a declared watch or a match: the first line about it. Narration
+    /// alone: hot reload resolves a name through the registry's `by_name` index.
     WatchAttached {
         #[serde(flatten)]
-        sub: WatchRef,
-        profile: WatchId,
+        watch: WatchRef,
     },
     /// A watch emitted [`crate::Effect`]s on this emission pass. `count` is `1` for a `SubtreeRoot`
     /// emission, and the per-leaf emission count for a `PerStableFile` one — the diagnostic
@@ -427,8 +489,7 @@ pub enum Diagnostic {
     /// nothing — a view its baseline holds, a fold — says nothing of its deadline.
     WatchFired {
         #[serde(flatten)]
-        sub: WatchRef,
-        profile: WatchId,
+        watch: WatchRef,
         count: NonZeroU32,
         forced: Option<ForcedWindow>,
     },
@@ -437,8 +498,7 @@ pub enum Diagnostic {
     /// a run whose commands all exited Ok says nothing.
     RunFailed {
         #[serde(flatten)]
-        sub: WatchRef,
-        profile: WatchId,
+        watch: WatchRef,
         commands: NonZeroU32,
         #[serde(flatten)]
         failures: Failures,
@@ -449,15 +509,21 @@ pub enum Diagnostic {
     /// episode, where a concluded burst whose view differs from its baseline folds.
     ///
     /// Carries **no hash**: the metadata hash is meaningless across machines, and folding a remote
-    /// replication is the whole point. `profile`-scoped, as the window and the burst it folds are
-    /// the watch's. Bumps the per-watch `absorb_count`.
-    QuiescenceAbsorbed { profile: WatchId },
+    /// replication is the whole point. Bumps the watch's `absorb_count`.
+    QuiescenceAbsorbed {
+        #[serde(flatten)]
+        watch: WatchRef,
+    },
     /// An operator `absorb` armed a window on a watch: one line per watch it reached, so a `tail`
     /// sees each arm, not only the eventual [`Self::QuiescenceAbsorbed`] fold. `mode` distinguishes
     /// a one-shot consume-on-first window from a time-boxed persist window; the expiry instant is
     /// **not** carried (an `Instant` has no clean wire wall-clock at this layer — `show` renders
     /// the expiry from live watch state instead).
-    AbsorbArmed { profile: WatchId, mode: AbsorbMode },
+    AbsorbArmed {
+        #[serde(flatten)]
+        watch: WatchRef,
+        mode: AbsorbMode,
+    },
     /// A watch was removed from the engine; `reason` demuxes the origin. Emitted once per removal —
     /// the operator-facing lifecycle signal that complements [`Self::WatchAttached`] /
     /// [`Self::WatchRebound`].
@@ -467,8 +533,7 @@ pub enum Diagnostic {
     /// saying [`DetachReason::Replaced`].
     WatchDetached {
         #[serde(flatten)]
-        sub: WatchRef,
-        profile: WatchId,
+        watch: WatchRef,
         reason: DetachReason,
         /// How many of its commands are still out, where its removal keeps their run:
         /// [`Self::WatchReaped`] says their end. `None` where nothing of it is kept.
@@ -482,27 +547,46 @@ pub enum Diagnostic {
     /// and a line a match would be noise at fan-out.
     WatchRebound {
         #[serde(flatten)]
-        sub: WatchRef,
+        watch: WatchRef,
     },
-    /// `template`'s pass matched `path` and minted a watch for it. `kind` is the kind the Tree
-    /// stamped on the match's slot; `entry` is how the match entered the template's set — an
-    /// enumeration pins cold, an appearance owes its first fire — so the line answers "why did /
+    /// A pass of the dynamic watch matched `path` and minted a watch for it. `kind` is the kind the
+    /// Tree stamped on the match's slot; `entry` is how the match entered the dynamic watch's set —
+    /// an enumeration pins cold, an appearance owes its first fire — so the line answers "why did /
     /// didn't this mint react".
-    DiscoveryMinted { template: WatchId, path: LossyPath, kind: ResourceKind, entry: MintEntry },
-    /// `template`'s pass matched a terminus no watch is put on, which `kind` names, and minted
-    /// nothing there. Once per template lifetime: later unsupported matches under the same template
+    DiscoveryMinted {
+        #[serde(flatten)]
+        watch: WatchRef,
+        path: LossyPath,
+        kind: ResourceKind,
+        entry: MintEntry,
+    },
+    /// A pass of the dynamic watch matched a terminus no watch is put on, which `kind` names, and
+    /// minted nothing there. Once a dynamic watch's lifetime: later unsupported matches under it
     /// skip silently. Only the line is once — each pass reads the terminus afresh, so a regular file
     /// or a directory that takes the name mints.
-    DiscoveryUnsupportedAnchorKind { template: WatchId, path: LossyPath, kind: UnwatchableKind },
-    /// `template`'s matches grew past the warning threshold to `count`: the pattern is matching more
-    /// targets than typical (likely too broad, e.g. `/*` without further constraint). Once per
-    /// template lifetime.
-    DiscoveryFanoutThreshold { template: WatchId, count: usize },
+    DiscoveryUnsupportedAnchorKind {
+        #[serde(flatten)]
+        watch: WatchRef,
+        path: LossyPath,
+        kind: UnwatchableKind,
+    },
+    /// The dynamic watch's matches grew past the warning threshold to `count`: the pattern is
+    /// matching more targets than typical (likely too broad, e.g. `/*` without further constraint).
+    /// Once a dynamic watch's lifetime.
+    DiscoveryFanoutThreshold {
+        #[serde(flatten)]
+        watch: WatchRef,
+        count: usize,
+    },
     /// A discovery pass went on without the directory at `path`, which its walk had cause to read
-    /// and could not: `template`'s matches there are unknown until the directory can be read, and
-    /// the matches it minted beneath it stand as they are. One per template and directory, at the
-    /// discovery burst's ceiling.
-    DiscoveryDenied { template: WatchId, path: LossyPath },
+    /// and could not: the dynamic watch's matches there are unknown until the directory can be read,
+    /// and the matches it minted beneath it stand as they are. One a dynamic watch and directory,
+    /// at the discovery burst's ceiling.
+    DiscoveryDenied {
+        #[serde(flatten)]
+        watch: WatchRef,
+        path: LossyPath,
+    },
     /// A burst-lifecycle helper was invoked on a watch whose state did not match the helper's typed
     /// precondition (e.g., [`BurstHelper::TransitionToVerifying`] on a watch in
     /// [`WatchStateDiscriminant::ActivePostFire`]). The helper bails before mutating any state; this
@@ -516,10 +600,58 @@ pub enum Diagnostic {
     /// helper — but the precondition gates the gate, so any future routing regression surfaces here
     /// instead of silently dropping the transition.
     InvalidBurstTransition {
-        profile: WatchId,
+        #[serde(flatten)]
+        watch: WatchRef,
         helper: BurstHelper,
         observed: WatchStateDiscriminant,
     },
+}
+
+impl Diagnostic {
+    /// The watch it is about: `None` for a line about a slot or the daemon, and for one keyed by
+    /// what the engine no longer holds.
+    #[must_use]
+    pub const fn watch(&self) -> Option<&WatchRef> {
+        match self {
+            Self::EffectCompleteUnawaited { watch, .. }
+            | Self::ProbeVanished { watch }
+            | Self::ProbeFailed { watch, .. }
+            | Self::EventClassDropped { watch, .. }
+            | Self::EventOutsideProofObject { watch, .. }
+            | Self::BoundNotAsRead { watch, .. }
+            | Self::PendingPathLookFailed { watch, .. }
+            | Self::PendingPathAwaitingSegment { watch, .. }
+            | Self::PendingPathUnwatchable { watch, .. }
+            | Self::PendingPathMaterialized { watch, .. }
+            | Self::WatchReaped { watch }
+            | Self::WatchParked { watch, .. }
+            | Self::WatchClaimPurged { watch, .. }
+            | Self::AnchorKindMismatch { watch, .. }
+            | Self::SpliceCrossedUncovered { watch, .. }
+            | Self::EventAbsorbedByRun { watch, .. }
+            | Self::QuiescenceCeilingUnreadable { watch, .. }
+            | Self::QuiescenceUnreadable { watch, .. }
+            | Self::WatchAttached { watch }
+            | Self::WatchFired { watch, .. }
+            | Self::RunFailed { watch, .. }
+            | Self::QuiescenceAbsorbed { watch }
+            | Self::AbsorbArmed { watch, .. }
+            | Self::WatchDetached { watch, .. }
+            | Self::WatchRebound { watch }
+            | Self::DiscoveryMinted { watch, .. }
+            | Self::DiscoveryUnsupportedAnchorKind { watch, .. }
+            | Self::DiscoveryFanoutThreshold { watch, .. }
+            | Self::DiscoveryDenied { watch, .. }
+            | Self::InvalidBurstTransition { watch, .. } => Some(watch),
+            Self::StaleProbeResponse { .. }
+            | Self::StaleTimer { .. }
+            | Self::EffectCompleteForUnknownWatch { .. }
+            | Self::EventOnUnwatchedResource { .. }
+            | Self::EventNoConsumer { .. }
+            | Self::KernelWatchRefused { .. }
+            | Self::SensorOverflow => None,
+        }
+    }
 }
 
 /// Gives `$name` its tags, a row a variant.

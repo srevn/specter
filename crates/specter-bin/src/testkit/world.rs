@@ -667,28 +667,28 @@ impl World {
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic, notes: &mut Vec<String>) {
         match diagnostic {
-            Diagnostic::WatchAttached { sub, .. } => {
+            Diagnostic::WatchAttached { watch } => {
                 let place = |name: &str| {
                     self.names.iter().position(|named| named == name).unwrap_or(self.names.len())
                 };
                 let at = self
                     .tracked
-                    .partition_point(|tracked| place(&tracked.watch_name) <= place(&sub.name));
+                    .partition_point(|tracked| place(&tracked.watch_name) <= place(&watch.name));
                 let tracked = Tracked {
-                    name: self.root.shorten(&sub.name),
-                    watch_name: Arc::clone(&sub.name),
+                    name: self.root.shorten(&watch.name),
+                    watch_name: Arc::clone(&watch.name),
                     hold: Hold::Held,
                     seen: None,
                 };
                 self.tracked.insert(at, tracked);
             }
-            Diagnostic::WatchDetached { sub, profile: watch, .. } => {
+            Diagnostic::WatchDetached { watch, .. } => {
                 let tracked = self
                     .tracked
                     .iter_mut()
-                    .find(|tracked| tracked.hold == Hold::Held && tracked.watch_name == sub.name)
+                    .find(|tracked| tracked.hold == Hold::Held && tracked.watch_name == watch.name)
                     .expect("the daemon lets go of a watch it holds");
-                tracked.hold = Hold::Leaving(*watch);
+                tracked.hold = Hold::Leaving(watch.id);
                 notes.push(variant(diagnostic));
             }
             Diagnostic::KernelWatchRefused { resource, failure } => {
@@ -716,10 +716,10 @@ impl World {
         let now = self.clock.now;
         let mut moves = Vec::new();
         for tracked in &mut self.tracked {
-            if let Hold::Leaving(watch) = tracked.hold
+            if let Hold::Leaving(id) = tracked.hold
                 && lines.iter().any(|line| match line {
-                    Diagnostic::WatchDetached { profile, running: None, .. }
-                    | Diagnostic::WatchReaped { profile } => *profile == watch,
+                    Diagnostic::WatchDetached { watch, running: None, .. }
+                    | Diagnostic::WatchReaped { watch } => watch.id == id,
                     _ => false,
                 })
             {

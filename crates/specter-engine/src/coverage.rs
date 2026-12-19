@@ -200,7 +200,7 @@ pub(crate) fn holding_runs<'a>(
     mut scratch: impl BorrowMut<ScanPath>,
 ) -> impl Iterator<Item = &'a OrphanRun> {
     watches.orphan_runs().filter(move |run| {
-        if run.sub.name == *ancestor.name() {
+        if run.watch.name == *ancestor.name() {
             return true;
         }
         tree.ancestors(run.anchor).any(|above| above == ancestor.anchor())

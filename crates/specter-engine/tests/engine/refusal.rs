@@ -21,10 +21,10 @@ fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<WatchId> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::WatchClaimPurged { profile: watch, claim: kind, resource, .. }
+            Diagnostic::WatchClaimPurged { watch, claim: kind, resource, .. }
                 if *kind == claim && Some(*resource) == refused =>
             {
-                Some(*watch)
+                Some(watch.id)
             }
             _ => None,
         })

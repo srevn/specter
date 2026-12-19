@@ -167,6 +167,11 @@ pub fn strip_ansi(styled: &str) -> String {
 #[must_use]
 pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
     let path = |bytes: &[u8]| LossyPath::from(Path::new(OsStr::from_bytes(bytes)));
+    let reference = |name: &str, number: u64, minted_by: Option<u64>| WatchRef {
+        name: name.into(),
+        id: key(number),
+        minted_by: minted_by.map(key),
+    };
     [
         (
             Diagnostic::StaleProbeResponse {
@@ -183,21 +188,16 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::EffectCompleteUnawaited {
-                sub: WatchRef {
-                    id: key(11),
-                    name: "watch@/srv/b".into(),
-                    minted_by: Some(key(12)),
-                },
-                profile: key(22),
+                watch: reference("watch@/srv/b", 11, Some(12)),
                 correlation: CorrelationId::from(41),
                 outcome: EffectOutcome::Failed(Termination::Exit { code: 3 }),
             },
             json!({
                 "diag": "effect_complete_unawaited", "level": "warn",
-                "watch": "watch@/srv/b", "id": id(11), "minted_by": id(12), "profile": id(22),
+                "watch": "watch@/srv/b", "id": id(11), "minted_by": id(12),
                 "correlation": 41, "outcome": {"kind": "exit", "code": 3},
             }),
-            "watch=watch@/srv/b  profile=4294967318  correlation=41  outcome=exit(3)",
+            "watch=watch@/srv/b  correlation=41  outcome=exit(3)",
         ),
         (
             Diagnostic::EffectCompleteForUnknownWatch {
@@ -224,56 +224,63 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "id=4294967309  correlation=42  outcome=signal(9)",
         ),
         (
-            Diagnostic::ProbeVanished { profile: key(31) },
-            json!({"diag": "probe_vanished", "level": "warn", "profile": id(31)}),
-            "profile=4294967327",
+            Diagnostic::ProbeVanished { watch: reference("watch@/srv/a", 31, Some(131)) },
+            json!({
+                "diag": "probe_vanished", "level": "warn",
+                "watch": "watch@/srv/a", "id": id(31), "minted_by": id(131),
+            }),
+            "watch=watch@/srv/a",
         ),
         (
             Diagnostic::ProbeFailed {
-                profile: key(32),
+                watch: reference("watch@/srv/a", 32, Some(132)),
                 failure: ProbeFailure::Denied { errno: 13 },
             },
             json!({
                 "diag": "probe_failed", "level": "warn",
-                "profile": id(32), "failure": {"kind": "denied", "errno": 13},
+                "watch": "watch@/srv/a", "id": id(32), "minted_by": id(132),
+                "failure": {"kind": "denied", "errno": 13},
             }),
-            "profile=4294967328  failure=denied(errno=13)",
+            "watch=watch@/srv/a  failure=denied(errno=13)",
         ),
         (
             Diagnostic::EventClassDropped {
+                watch: reference("watch@/srv/a", 41, Some(141)),
                 resource: key(40),
                 event: FsEvent::Changed(ClassSet::CONTENT),
-                profile: key(41),
             },
             json!({
                 "diag": "event_class_dropped", "level": "trace",
-                "resource": id(40), "event": "content_changed", "profile": id(41),
+                "watch": "watch@/srv/a", "id": id(41), "minted_by": id(141),
+                "resource": id(40), "event": "content_changed",
             }),
-            "resource=4294967336  event=content_changed  profile=4294967337",
+            "watch=watch@/srv/a  resource=4294967336  event=content_changed",
         ),
         (
             Diagnostic::EventClassDropped {
+                watch: reference("watch@/srv/a", 41, Some(141)),
                 resource: key(40),
                 event: FsEvent::Gone(Departure::Revoked),
-                profile: key(41),
             },
             json!({
                 "diag": "event_class_dropped", "level": "trace",
-                "resource": id(40), "event": "revoked", "profile": id(41),
+                "watch": "watch@/srv/a", "id": id(41), "minted_by": id(141),
+                "resource": id(40), "event": "revoked",
             }),
-            "resource=4294967336  event=revoked  profile=4294967337",
+            "watch=watch@/srv/a  resource=4294967336  event=revoked",
         ),
         (
             Diagnostic::EventOutsideProofObject {
+                watch: reference("watch@/srv/a", 46, Some(146)),
                 resource: key(45),
                 event: FsEvent::Changed(ClassSet::STRUCTURE),
-                profile: key(46),
             },
             json!({
                 "diag": "event_outside_proof_object", "level": "trace",
-                "resource": id(45), "event": "structure_changed", "profile": id(46),
+                "watch": "watch@/srv/a", "id": id(46), "minted_by": id(146),
+                "resource": id(45), "event": "structure_changed",
             }),
-            "resource=4294967341  event=structure_changed  profile=4294967342",
+            "watch=watch@/srv/a  resource=4294967341  event=structure_changed",
         ),
         (
             Diagnostic::EventOnUnwatchedResource { resource: key(42) },
@@ -319,113 +326,143 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "resource=4294967340  failure=invariant(errno=9)",
         ),
         (
-            Diagnostic::BoundNotAsRead { profile: key(45), resource: key(46) },
-            json!({"diag": "bound_not_as_read", "level": "debug", "profile": id(45), "resource": id(46)}),
-            "profile=4294967341  resource=4294967342",
+            Diagnostic::BoundNotAsRead {
+                watch: reference("watch@/srv/a", 45, Some(145)),
+                resource: key(46),
+            },
+            json!({
+                "diag": "bound_not_as_read", "level": "debug",
+                "watch": "watch@/srv/a", "id": id(45), "minted_by": id(145), "resource": id(46),
+            }),
+            "watch=watch@/srv/a  resource=4294967342",
         ),
         (
             Diagnostic::PendingPathLookFailed {
-                profile: key(52),
+                watch: reference("watch@/srv/a", 52, Some(152)),
                 prefix: key(53),
                 failure: ProbeFailure::Denied { errno: 13 },
             },
             json!({
                 "diag": "pending_path_look_failed", "level": "warn",
-                "profile": id(52), "prefix": id(53), "failure": {"kind": "denied", "errno": 13},
+                "watch": "watch@/srv/a", "id": id(52), "minted_by": id(152),
+                "prefix": id(53), "failure": {"kind": "denied", "errno": 13},
             }),
-            "profile=4294967348  prefix=4294967349  failure=denied(errno=13)",
+            "watch=watch@/srv/a  prefix=4294967349  failure=denied(errno=13)",
         ),
         (
             Diagnostic::PendingPathAwaitingSegment {
-                profile: key(54),
+                watch: reference("watch@/srv/a", 54, Some(154)),
                 prefix: key(55),
                 segment: "app.log".into(),
             },
             json!({
                 "diag": "pending_path_awaiting_segment", "level": "debug",
-                "profile": id(54), "prefix": id(55), "segment": "app.log",
+                "watch": "watch@/srv/a", "id": id(54), "minted_by": id(154),
+                "prefix": id(55), "segment": "app.log",
             }),
-            "profile=4294967350  prefix=4294967351  segment=app.log",
+            "watch=watch@/srv/a  prefix=4294967351  segment=app.log",
         ),
         (
             Diagnostic::PendingPathUnwatchable {
-                profile: key(54),
+                watch: reference("watch@/srv/a", 54, Some(154)),
                 prefix: key(55),
                 segment: "app.fifo".into(),
                 kind: UnwatchableKind::Special,
             },
             json!({
                 "diag": "pending_path_unwatchable", "level": "warn",
-                "profile": id(54), "prefix": id(55), "segment": "app.fifo", "kind": "special",
+                "watch": "watch@/srv/a", "id": id(54), "minted_by": id(154),
+                "prefix": id(55), "segment": "app.fifo", "kind": "special",
             }),
-            "profile=4294967350  prefix=4294967351  segment=app.fifo  kind=special",
+            "watch=watch@/srv/a  prefix=4294967351  segment=app.fifo  kind=special",
         ),
         (
             Diagnostic::PendingPathMaterialized {
-                profile: key(58),
+                watch: reference("watch@/srv/a", 58, Some(158)),
                 anchor: key(59),
                 prior: StateLabel::Parked,
                 witness: DescentWitness::Unobserved,
             },
             json!({
                 "diag": "pending_path_materialized", "level": "info",
-                "profile": id(58), "anchor": id(59), "prior": "parked", "witness": "unobserved",
+                "watch": "watch@/srv/a", "id": id(58), "minted_by": id(158),
+                "anchor": id(59), "prior": "parked", "witness": "unobserved",
             }),
-            "profile=4294967354  anchor=4294967355  prior=parked  witness=unobserved",
+            "watch=watch@/srv/a  anchor=4294967355  prior=parked  witness=unobserved",
         ),
         (
-            Diagnostic::WatchReaped { profile: key(61) },
-            json!({"diag": "watch_reaped", "level": "info", "profile": id(61)}),
-            "profile=4294967357",
+            Diagnostic::WatchReaped { watch: reference("watch@/srv/a", 61, Some(161)) },
+            json!({
+                "diag": "watch_reaped", "level": "info",
+                "watch": "watch@/srv/a", "id": id(61), "minted_by": id(161),
+            }),
+            "watch=watch@/srv/a",
         ),
         (
-            Diagnostic::WatchParked { profile: key(62), recovery: Some(key(63)) },
-            json!({"diag": "watch_parked", "level": "warn", "profile": id(62), "recovery": id(63)}),
-            "profile=4294967358  recovery=4294967359",
+            Diagnostic::WatchParked {
+                watch: reference("watch@/srv/a", 62, Some(162)),
+                recovery: Some(key(63)),
+            },
+            json!({
+                "diag": "watch_parked", "level": "warn",
+                "watch": "watch@/srv/a", "id": id(62), "minted_by": id(162), "recovery": id(63),
+            }),
+            "watch=watch@/srv/a  recovery=4294967359",
         ),
         (
-            Diagnostic::WatchParked { profile: key(62), recovery: None },
-            json!({"diag": "watch_parked", "level": "warn", "profile": id(62), "recovery": null}),
-            "profile=4294967358",
+            Diagnostic::WatchParked {
+                watch: reference("watch@/srv/a", 62, Some(162)),
+                recovery: None,
+            },
+            json!({
+                "diag": "watch_parked", "level": "warn",
+                "watch": "watch@/srv/a", "id": id(62), "minted_by": id(162), "recovery": null,
+            }),
+            "watch=watch@/srv/a",
         ),
         (
             Diagnostic::WatchClaimPurged {
-                profile: key(70),
+                watch: reference("watch@/srv/a", 70, Some(170)),
                 claim: ClaimKind::Anchor,
                 resource: key(71),
                 failure: WatchFailure::Unwatchable { errno: 28 },
             },
             json!({
                 "diag": "watch_claim_purged", "level": "warn",
-                "profile": id(70), "claim": "anchor", "resource": id(71),
+                "watch": "watch@/srv/a", "id": id(70), "minted_by": id(170),
+                "claim": "anchor", "resource": id(71),
                 "failure": {"kind": "unwatchable", "errno": 28},
             }),
-            "profile=4294967366  claim=anchor  resource=4294967367  failure=unwatchable(errno=28)",
+            "watch=watch@/srv/a  claim=anchor  resource=4294967367  failure=unwatchable(errno=28)",
         ),
         (
             Diagnostic::AnchorKindMismatch {
-                profile: key(91),
+                watch: reference("watch@/srv/a", 91, Some(191)),
                 prior_kind: ResourceKind::Dir,
                 response_kind: ResourceKind::File,
             },
             json!({
                 "diag": "anchor_kind_mismatch", "level": "error",
-                "profile": id(91), "prior_kind": "dir", "response_kind": "file",
+                "watch": "watch@/srv/a", "id": id(91), "minted_by": id(191),
+                "prior_kind": "dir", "response_kind": "file",
             }),
-            "profile=4294967387  prior_kind=dir  response_kind=file",
+            "watch=watch@/srv/a  prior_kind=dir  response_kind=file",
         ),
         (
-            Diagnostic::SpliceCrossedUncovered { profile: key(92), target: key(93) },
+            Diagnostic::SpliceCrossedUncovered {
+                watch: reference("watch@/srv/a", 92, Some(192)),
+                target: key(93),
+            },
             json!({
                 "diag": "splice_crossed_uncovered", "level": "warn",
-                "profile": id(92), "target": id(93),
+                "watch": "watch@/srv/a", "id": id(92), "minted_by": id(192), "target": id(93),
             }),
-            "profile=4294967388  target=4294967389",
+            "watch=watch@/srv/a  target=4294967389",
         ),
         (
             // A change in every class, so the order its words are joined in is pinned whole.
             Diagnostic::EventAbsorbedByRun {
-                profile: key(100),
+                watch: reference("watch@/srv/a", 100, Some(200)),
                 resource: key(101),
                 event: FsEvent::Changed(
                     ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
@@ -433,30 +470,35 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({
                 "diag": "event_absorbed_by_run", "level": "trace",
-                "profile": id(100), "resource": id(101),
+                "watch": "watch@/srv/a", "id": id(100), "minted_by": id(200), "resource": id(101),
                 "event": "structure_changed+content_changed+metadata_changed",
             }),
-            "profile=4294967396  resource=4294967397  \
+            "watch=watch@/srv/a  resource=4294967397  \
              event=structure_changed+content_changed+metadata_changed",
         ),
         (
             Diagnostic::QuiescenceCeilingUnreadable {
-                profile: key(120),
+                watch: reference("watch@/srv/a", 120, Some(220)),
                 first_unread: path(b"/tmp/x/y\xe9"),
             },
             json!({
                 "diag": "quiescence_ceiling_unreadable", "level": "warn",
-                "profile": id(120), "first_unread": "/tmp/x/y\u{fffd}",
+                "watch": "watch@/srv/a", "id": id(120), "minted_by": id(220),
+                "first_unread": "/tmp/x/y\u{fffd}",
             }),
-            "profile=4294967416  first_unread=/tmp/x/y\u{fffd}",
+            "watch=watch@/srv/a  first_unread=/tmp/x/y\u{fffd}",
         ),
         (
-            Diagnostic::QuiescenceUnreadable { profile: key(121), unread: path(b"/tmp/x/z\xe9") },
+            Diagnostic::QuiescenceUnreadable {
+                watch: reference("watch@/srv/a", 121, Some(221)),
+                unread: path(b"/tmp/x/z\xe9"),
+            },
             json!({
                 "diag": "quiescence_unreadable", "level": "warn",
-                "profile": id(121), "unread": "/tmp/x/z\u{fffd}",
+                "watch": "watch@/srv/a", "id": id(121), "minted_by": id(221),
+                "unread": "/tmp/x/z\u{fffd}",
             }),
-            "profile=4294967417  unread=/tmp/x/z\u{fffd}",
+            "watch=watch@/srv/a  unread=/tmp/x/z\u{fffd}",
         ),
         (
             Diagnostic::SensorOverflow,
@@ -464,45 +506,25 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "",
         ),
         (
-            Diagnostic::WatchAttached {
-                sub: WatchRef {
-                    id: key(150),
-                    name: "watch@/srv/a".into(),
-                    minted_by: Some(key(161)),
-                },
-                profile: key(163),
-            },
+            Diagnostic::WatchAttached { watch: reference("watch@/srv/a", 150, Some(161)) },
             json!({
                 "diag": "watch_attached", "level": "debug",
-                "watch": "watch@/srv/a", "id": id(150), "minted_by": id(161), "profile": id(163),
+                "watch": "watch@/srv/a", "id": id(150), "minted_by": id(161),
             }),
-            "watch=watch@/srv/a  id=4294967446  profile=4294967459  minted_by=4294967457",
+            "watch=watch@/srv/a  id=4294967446  minted_by=4294967457",
         ),
         (
             // A declared watch, by a name past what a `CompactString` holds inline.
-            Diagnostic::WatchAttached {
-                sub: WatchRef {
-                    id: key(150),
-                    name: "release-artifacts-rebuild".into(),
-                    minted_by: None,
-                },
-                profile: key(163),
-            },
+            Diagnostic::WatchAttached { watch: reference("release-artifacts-rebuild", 150, None) },
             json!({
                 "diag": "watch_attached", "level": "info",
                 "watch": "release-artifacts-rebuild", "id": id(150), "minted_by": null,
-                "profile": id(163),
             }),
-            "watch=release-artifacts-rebuild  id=4294967446  profile=4294967459",
+            "watch=release-artifacts-rebuild  id=4294967446",
         ),
         (
             Diagnostic::WatchFired {
-                sub: WatchRef {
-                    id: key(151),
-                    name: "watch@/srv/c".into(),
-                    minted_by: Some(key(159)),
-                },
-                profile: key(152),
+                watch: reference("watch@/srv/c", 151, Some(159)),
                 count: NonZeroU32::new(3).expect("three"),
                 forced: Some(ForcedWindow {
                     by: WindowTrigger::Surprise,
@@ -511,56 +533,40 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({
                 "diag": "watch_fired", "level": "info",
-                "watch": "watch@/srv/c", "id": id(151), "minted_by": id(159), "profile": id(152),
+                "watch": "watch@/srv/c", "id": id(151), "minted_by": id(159),
                 "count": 3, "forced": {"by": "surprise", "path": "/srv/c/name.part\u{fffd}"},
             }),
-            "watch=watch@/srv/c  profile=4294967448  count=3  \
-             forced=surprise(/srv/c/name.part\u{fffd})",
+            "watch=watch@/srv/c  count=3  forced=surprise(/srv/c/name.part\u{fffd})",
         ),
         (
             Diagnostic::WatchFired {
-                sub: WatchRef {
-                    id: key(151),
-                    name: "watch@/srv/c".into(),
-                    minted_by: Some(key(159)),
-                },
-                profile: key(152),
+                watch: reference("watch@/srv/c", 151, Some(159)),
                 count: NonZeroU32::new(3).expect("three"),
                 forced: None,
             },
             json!({
                 "diag": "watch_fired", "level": "info",
-                "watch": "watch@/srv/c", "id": id(151), "minted_by": id(159), "profile": id(152),
+                "watch": "watch@/srv/c", "id": id(151), "minted_by": id(159),
                 "count": 3, "forced": null,
             }),
-            "watch=watch@/srv/c  profile=4294967448  count=3",
+            "watch=watch@/srv/c  count=3",
         ),
         (
             Diagnostic::WatchFired {
-                sub: WatchRef {
-                    id: key(151),
-                    name: "watch@/srv/c".into(),
-                    minted_by: Some(key(159)),
-                },
-                profile: key(152),
+                watch: reference("watch@/srv/c", 151, Some(159)),
                 count: NonZeroU32::new(3).expect("three"),
                 forced: Some(ForcedWindow { by: WindowTrigger::Surprise, path: None }),
             },
             json!({
                 "diag": "watch_fired", "level": "info",
-                "watch": "watch@/srv/c", "id": id(151), "minted_by": id(159), "profile": id(152),
+                "watch": "watch@/srv/c", "id": id(151), "minted_by": id(159),
                 "count": 3, "forced": {"by": "surprise", "path": null},
             }),
-            "watch=watch@/srv/c  profile=4294967448  count=3  forced=surprise",
+            "watch=watch@/srv/c  count=3  forced=surprise",
         ),
         (
             Diagnostic::RunFailed {
-                sub: WatchRef {
-                    id: key(164),
-                    name: "watch@/srv/d".into(),
-                    minted_by: Some(key(165)),
-                },
-                profile: key(166),
+                watch: reference("watch@/srv/d", 164, Some(165)),
                 commands: NonZeroU32::new(4).expect("four"),
                 failures: Failures {
                     count: NonZeroU32::new(2).expect("two"),
@@ -569,19 +575,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({
                 "diag": "run_failed", "level": "warn",
-                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165), "profile": id(166),
+                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165),
                 "commands": 4, "failed": 2, "last": {"kind": "exit", "code": 1},
             }),
-            "watch=watch@/srv/d  profile=4294967462  commands=4  failed=2  last=exit(1)",
+            "watch=watch@/srv/d  commands=4  failed=2  last=exit(1)",
         ),
         (
             Diagnostic::RunFailed {
-                sub: WatchRef {
-                    id: key(164),
-                    name: "watch@/srv/d".into(),
-                    minted_by: Some(key(165)),
-                },
-                profile: key(166),
+                watch: reference("watch@/srv/d", 164, Some(165)),
                 commands: NonZeroU32::new(4).expect("four"),
                 failures: Failures {
                     count: NonZeroU32::new(2).expect("two"),
@@ -590,19 +591,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({
                 "diag": "run_failed", "level": "warn",
-                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165), "profile": id(166),
+                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165),
                 "commands": 4, "failed": 2, "last": {"kind": "internal"},
             }),
-            "watch=watch@/srv/d  profile=4294967462  commands=4  failed=2  last=internal",
+            "watch=watch@/srv/d  commands=4  failed=2  last=internal",
         ),
         (
             Diagnostic::RunFailed {
-                sub: WatchRef {
-                    id: key(164),
-                    name: "watch@/srv/d".into(),
-                    minted_by: Some(key(165)),
-                },
-                profile: key(166),
+                watch: reference("watch@/srv/d", 164, Some(165)),
                 commands: NonZeroU32::new(4).expect("four"),
                 failures: Failures {
                     count: NonZeroU32::new(2).expect("two"),
@@ -611,59 +607,61 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             },
             json!({
                 "diag": "run_failed", "level": "warn",
-                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165), "profile": id(166),
+                "watch": "watch@/srv/d", "id": id(164), "minted_by": id(165),
                 "commands": 4, "failed": 2, "last": {"kind": "stopped"},
             }),
-            "watch=watch@/srv/d  profile=4294967462  commands=4  failed=2  last=stopped",
+            "watch=watch@/srv/d  commands=4  failed=2  last=stopped",
         ),
         (
-            Diagnostic::QuiescenceAbsorbed { profile: key(157) },
-            json!({"diag": "quiescence_absorbed", "level": "info", "profile": id(157)}),
-            "profile=4294967453",
+            Diagnostic::QuiescenceAbsorbed { watch: reference("watch@/srv/a", 157, Some(257)) },
+            json!({
+                "diag": "quiescence_absorbed", "level": "info",
+                "watch": "watch@/srv/a", "id": id(157), "minted_by": id(257),
+            }),
+            "watch=watch@/srv/a",
         ),
         (
-            Diagnostic::AbsorbArmed { profile: key(158), mode: AbsorbMode::ConsumeOnFirst },
-            json!({"diag": "absorb_armed", "level": "info", "profile": id(158), "mode": "consume_on_first"}),
-            "profile=4294967454  mode=consume_on_first",
+            Diagnostic::AbsorbArmed {
+                watch: reference("watch@/srv/a", 158, Some(258)),
+                mode: AbsorbMode::ConsumeOnFirst,
+            },
+            json!({
+                "diag": "absorb_armed", "level": "info",
+                "watch": "watch@/srv/a", "id": id(158), "minted_by": id(258),
+                "mode": "consume_on_first",
+            }),
+            "watch=watch@/srv/a  mode=consume_on_first",
         ),
         (
             Diagnostic::WatchDetached {
-                sub: WatchRef {
-                    id: key(153),
-                    name: "watch@/srv/d".into(),
-                    minted_by: Some(key(160)),
-                },
-                profile: key(154),
+                watch: reference("watch@/srv/d", 153, Some(160)),
                 reason: DetachReason::TemplateDetached,
                 running: None,
             },
             json!({
                 "diag": "watch_detached", "level": "info",
-                "watch": "watch@/srv/d", "id": id(153), "minted_by": id(160), "profile": id(154),
+                "watch": "watch@/srv/d", "id": id(153), "minted_by": id(160),
                 "reason": "template_detached", "running": null,
             }),
-            "watch=watch@/srv/d  profile=4294967450  reason=template_detached",
+            "watch=watch@/srv/d  reason=template_detached",
         ),
         (
             // A watch removed while its commands run, which run on to their end.
             Diagnostic::WatchDetached {
-                sub: WatchRef { id: key(153), name: "watch".into(), minted_by: None },
-                profile: key(154),
+                watch: reference("watch", 153, None),
                 reason: DetachReason::Removed,
                 running: NonZeroU32::new(2),
             },
             json!({
                 "diag": "watch_detached", "level": "info",
-                "watch": "watch", "id": id(153), "minted_by": null, "profile": id(154),
+                "watch": "watch", "id": id(153), "minted_by": null,
                 "reason": "removed", "running": 2,
             }),
-            "watch=watch  profile=4294967450  reason=removed  running=2",
+            "watch=watch  reason=removed  running=2",
         ),
         (
             // A watch a request made: a match is rebound with its dynamic watch, under its line.
-            Diagnostic::WatchRebound {
-                sub: WatchRef { id: key(155), name: "watch".into(), minted_by: None },
-            },
+            Diagnostic::WatchRebound { watch: reference("watch", 155, None) },
             json!({
                 "diag": "watch_rebound", "level": "info",
                 "watch": "watch", "id": id(155), "minted_by": null,
@@ -672,54 +670,66 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         ),
         (
             Diagnostic::DiscoveryMinted {
-                template: key(190),
+                watch: reference("watch", 190, Some(290)),
                 path: path(b"/srv/app1/log\xe9"),
                 kind: ResourceKind::Dir,
                 entry: MintEntry::Appeared,
             },
             json!({
                 "diag": "discovery_minted", "level": "debug",
-                "template": id(190), "path": "/srv/app1/log\u{fffd}", "kind": "dir",
-                "entry": "appeared",
+                "watch": "watch", "id": id(190), "minted_by": id(290),
+                "path": "/srv/app1/log\u{fffd}", "kind": "dir", "entry": "appeared",
             }),
-            "template=4294967486  path=/srv/app1/log\u{fffd}  kind=dir  entry=appeared",
+            "watch=watch  path=/srv/app1/log\u{fffd}  kind=dir  entry=appeared",
         ),
         (
             Diagnostic::DiscoveryUnsupportedAnchorKind {
-                template: key(194),
+                watch: reference("watch", 194, Some(294)),
                 path: path(b"/srv/app1/current\xe9"),
                 kind: UnwatchableKind::Special,
             },
             json!({
                 "diag": "discovery_unsupported_anchor_kind", "level": "warn",
-                "template": id(194), "path": "/srv/app1/current\u{fffd}", "kind": "special",
+                "watch": "watch", "id": id(194), "minted_by": id(294),
+                "path": "/srv/app1/current\u{fffd}", "kind": "special",
             }),
-            "template=4294967490  path=/srv/app1/current\u{fffd}  kind=special",
+            "watch=watch  path=/srv/app1/current\u{fffd}  kind=special",
         ),
         (
-            Diagnostic::DiscoveryFanoutThreshold { template: key(191), count: 1024 },
-            json!({"diag": "discovery_fanout_threshold", "level": "warn", "template": id(191), "count": 1024}),
-            "template=4294967487  count=1024",
+            Diagnostic::DiscoveryFanoutThreshold {
+                watch: reference("watch", 191, Some(291)),
+                count: 1024,
+            },
+            json!({
+                "diag": "discovery_fanout_threshold", "level": "warn",
+                "watch": "watch", "id": id(191), "minted_by": id(291), "count": 1024,
+            }),
+            "watch=watch  count=1024",
         ),
         (
-            Diagnostic::DiscoveryDenied { template: key(194), path: path(b"/srv/lost+found\xe9") },
+            Diagnostic::DiscoveryDenied {
+                watch: reference("watch", 194, Some(294)),
+                path: path(b"/srv/lost+found\xe9"),
+            },
             json!({
                 "diag": "discovery_denied", "level": "warn",
-                "template": id(194), "path": "/srv/lost+found\u{fffd}",
+                "watch": "watch", "id": id(194), "minted_by": id(294),
+                "path": "/srv/lost+found\u{fffd}",
             }),
-            "template=4294967490  path=/srv/lost+found\u{fffd}",
+            "watch=watch  path=/srv/lost+found\u{fffd}",
         ),
         (
             Diagnostic::InvalidBurstTransition {
-                profile: key(180),
+                watch: reference("watch@/srv/a", 180, Some(280)),
                 helper: BurstHelper::TransitionToVerifying,
                 observed: WatchStateDiscriminant::Idle,
             },
             json!({
                 "diag": "invalid_burst_transition", "level": "warn",
-                "profile": id(180), "helper": "transition_to_verifying", "observed": "idle",
+                "watch": "watch@/srv/a", "id": id(180), "minted_by": id(280),
+                "helper": "transition_to_verifying", "observed": "idle",
             }),
-            "profile=4294967476  helper=transition_to_verifying  observed=idle",
+            "watch=watch@/srv/a  helper=transition_to_verifying  observed=idle",
         ),
     ]
     .into_iter()

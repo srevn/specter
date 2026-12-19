@@ -104,8 +104,8 @@ fn detached(out: &StepOutput) -> Vec<(WatchRef, DetachReason, Option<NonZeroU32>
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::WatchDetached { sub, reason, running, .. } => {
-                Some((sub.clone(), *reason, *running))
+            Diagnostic::WatchDetached { watch, reason, running } => {
+                Some((watch.clone(), *reason, *running))
             }
             _ => None,
         })

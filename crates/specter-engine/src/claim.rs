@@ -487,7 +487,7 @@ impl Engine {
                     };
                     if watch.state().holds_anchor() {
                         out.diagnostics.push(Diagnostic::WatchClaimPurged {
-                            profile: id,
+                            watch: watch.reference(id),
                             claim: ClaimKind::Anchor,
                             resource,
                             failure,
@@ -500,9 +500,11 @@ impl Engine {
                 }
                 ClaimKey::Prefix(id) => {
                     release_watch(&mut self.tree, resource, claim, out);
-                    if self.watches.get_mut(id).is_some_and(|w| w.leave_prefix(resource)) {
+                    if let Some(watch) = self.watches.get_mut(id)
+                        && watch.leave_prefix(resource)
+                    {
                         out.diagnostics.push(Diagnostic::WatchClaimPurged {
-                            profile: id,
+                            watch: watch.reference(id),
                             claim: ClaimKind::Prefix,
                             resource,
                             failure,
@@ -568,18 +570,21 @@ impl Engine {
         }
     }
 
-    /// The entry at `resource`, which `watch`'s view does not hold as a bind found it, is noted for
+    /// The entry at `resource`, which `id`'s view does not hold as a bind found it, is noted for
     /// its next read as `note` says it of the entry's path, `origin` saying whose bind it was. A
     /// bind's finding is not an event, but it is noted as one is ([`Self::drive_burst`]), whatever
     /// the watch's mask: it asked for the slot's watch, and a view that is not the disk with nothing
     /// stepped for it is the claim's own falsifier.
     fn note_finding(
-        &mut self, watch: WatchId, resource: ResourceId, note: fn(Arc<Path>) -> EntryNote,
+        &mut self, id: WatchId, resource: ResourceId, note: fn(Arc<Path>) -> EntryNote,
         origin: NoteOrigin, now: Instant, out: &mut StepOutput,
     ) {
-        out.diagnostics.push(Diagnostic::BoundNotAsRead { profile: watch, resource });
+        let Some(watch) = self.watches.get(id) else {
+            return;
+        };
+        out.diagnostics.push(Diagnostic::BoundNotAsRead { watch: watch.reference(id), resource });
         if let Some(path) = self.tree.path_of(resource) {
-            self.drive_burst(watch, &note(path), origin, now, out);
+            self.drive_burst(id, &note(path), origin, now, out);
         }
     }
 
@@ -644,9 +649,7 @@ mod tests {
         out.diagnostics
             .iter()
             .filter_map(|d| match d {
-                Diagnostic::BoundNotAsRead { profile: watch, resource } => {
-                    Some((*watch, *resource))
-                }
+                Diagnostic::BoundNotAsRead { watch, resource } => Some((watch.id, *resource)),
                 _ => None,
             })
             .collect()

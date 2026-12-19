@@ -252,8 +252,8 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     assert!(
         lost.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::PendingPathAwaitingSegment { profile: p, segment, .. }
-                if *p == watch && segment == "app.log",
+            Diagnostic::PendingPathAwaitingSegment { watch: reference, segment, .. }
+                if reference.id == watch && segment == "app.log",
         )),
         "a loss's look that finds nothing says it waits: {:?}",
         lost.diagnostics,
@@ -342,7 +342,7 @@ fn a_walk_whose_root_below_the_anchor_may_not_be_read_retries_and_never_parks() 
     }
 
     let ceiling = Diagnostic::QuiescenceCeilingUnreadable {
-        profile: harness.watch("w").id(),
+        watch: harness.watch("w").reference(),
         first_unread: root,
     };
     assert!(last.diagnostics.contains(&ceiling), "{:?}", last.diagnostics);

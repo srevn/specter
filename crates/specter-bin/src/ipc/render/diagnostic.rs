@@ -117,29 +117,24 @@ impl<W: fmt::Write> fmt::Write for EscapeWriter<'_, W> {
 /// Append every field as ` key=value` pairs via [`field`], into a `tail` line or the log's formatter
 /// alike. Exhaustive: a new variant is a compile error here until its fields are written.
 ///
-/// Field order mirrors the variant's declaration order so the human form and the JSON form present
-/// fields in the same sequence, but for a line about a watch: it leads with the watch's name, as
-/// `watch=`, and prints the watch's number and its template's on `watch_attached` alone, the line
-/// that pairs them with the name.
+/// A line about a watch leads with its name, as `watch=` ([`Diagnostic::watch`]); the watch's number
+/// and its dynamic watch's print on `watch_attached` alone, the line that pairs them with the name.
+/// The variant's own fields follow in its declaration order, as its JSON form holds them.
 ///
 /// A value core carries as one word or number prints through its `Display`, as the wire carries it;
 /// a value the wire carries as an object prints as its token ([`probe_failure_token`] and its
 /// siblings).
 fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styler) -> fmt::Result {
+    if let Some(watch) = diagnostic.watch() {
+        field(out, styler, "watch", &watch.name)?;
+    }
     match diagnostic {
         Diagnostic::StaleProbeResponse { owner, correlation } => {
             field(out, styler, "owner", owner)?;
             field(out, styler, "correlation", correlation)
         }
         Diagnostic::StaleTimer { timer } => field(out, styler, "timer", timer),
-        Diagnostic::EffectCompleteUnawaited {
-            sub: WatchRef { name, .. },
-            profile: watch,
-            correlation,
-            outcome,
-        } => {
-            field(out, styler, "watch", name)?;
-            field(out, styler, "profile", watch)?;
+        Diagnostic::EffectCompleteUnawaited { correlation, outcome, .. } => {
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
@@ -148,147 +143,92 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
-        Diagnostic::ProbeVanished { profile: watch } => field(out, styler, "profile", watch),
-        Diagnostic::ProbeFailed { profile: watch, failure } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::ProbeVanished { .. }
+        | Diagnostic::WatchReaped { .. }
+        | Diagnostic::SensorOverflow
+        | Diagnostic::QuiescenceAbsorbed { .. }
+        | Diagnostic::WatchRebound { .. } => Ok(()),
+        Diagnostic::ProbeFailed { failure, .. } => {
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::EventClassDropped { resource, event, profile: watch }
-        | Diagnostic::EventOutsideProofObject { resource, event, profile: watch } => {
+        Diagnostic::EventClassDropped { resource, event, .. }
+        | Diagnostic::EventOutsideProofObject { resource, event, .. }
+        | Diagnostic::EventAbsorbedByRun { resource, event, .. } => {
             field(out, styler, "resource", resource)?;
-            field(out, styler, "event", event)?;
-            field(out, styler, "profile", watch)
+            field(out, styler, "event", event)
         }
         Diagnostic::EventOnUnwatchedResource { resource }
-        | Diagnostic::EventNoConsumer { resource } => field(out, styler, "resource", resource),
+        | Diagnostic::EventNoConsumer { resource }
+        | Diagnostic::BoundNotAsRead { resource, .. } => field(out, styler, "resource", resource),
         Diagnostic::KernelWatchRefused { resource, failure } => {
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
-        Diagnostic::BoundNotAsRead { profile: watch, resource } => {
-            field(out, styler, "profile", watch)?;
-            field(out, styler, "resource", resource)
-        }
-        Diagnostic::PendingPathLookFailed { profile: watch, prefix, failure } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::PendingPathLookFailed { prefix, failure, .. } => {
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::PendingPathAwaitingSegment { profile: watch, prefix, segment } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::PendingPathAwaitingSegment { prefix, segment, .. } => {
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "segment", segment)
         }
-        Diagnostic::PendingPathUnwatchable { profile: watch, prefix, segment, kind } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::PendingPathUnwatchable { prefix, segment, kind, .. } => {
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "segment", segment)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::PendingPathMaterialized { profile: watch, anchor, prior, witness } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::PendingPathMaterialized { anchor, prior, witness, .. } => {
             field(out, styler, "anchor", anchor)?;
             field(out, styler, "prior", prior)?;
             field(out, styler, "witness", witness)
         }
-        Diagnostic::QuiescenceAbsorbed { profile: watch } => field(out, styler, "profile", watch),
-        Diagnostic::AbsorbArmed { profile: watch, mode } => {
-            field(out, styler, "profile", watch)?;
-            field(out, styler, "mode", mode)
-        }
-        Diagnostic::WatchReaped { profile: watch } => field(out, styler, "profile", watch),
-        Diagnostic::WatchParked { profile: watch, recovery } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::AbsorbArmed { mode, .. } => field(out, styler, "mode", mode),
+        Diagnostic::WatchParked { recovery, .. } => {
             optional_field(out, styler, "recovery", *recovery)
         }
-        Diagnostic::WatchClaimPurged { profile: watch, claim, resource, failure } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::WatchClaimPurged { claim, resource, failure, .. } => {
             field(out, styler, "claim", claim)?;
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
-        Diagnostic::AnchorKindMismatch { profile: watch, prior_kind, response_kind } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::AnchorKindMismatch { prior_kind, response_kind, .. } => {
             field(out, styler, "prior_kind", prior_kind)?;
             field(out, styler, "response_kind", response_kind)
         }
-        Diagnostic::SpliceCrossedUncovered { profile: watch, target } => {
-            field(out, styler, "profile", watch)?;
-            field(out, styler, "target", target)
-        }
-        Diagnostic::EventAbsorbedByRun { profile: watch, resource, event } => {
-            field(out, styler, "profile", watch)?;
-            field(out, styler, "resource", resource)?;
-            field(out, styler, "event", event)
-        }
-        Diagnostic::QuiescenceCeilingUnreadable { profile: watch, first_unread } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::SpliceCrossedUncovered { target, .. } => field(out, styler, "target", target),
+        Diagnostic::QuiescenceCeilingUnreadable { first_unread, .. } => {
             field(out, styler, "first_unread", first_unread)
         }
-        Diagnostic::QuiescenceUnreadable { profile: watch, unread } => {
-            field(out, styler, "profile", watch)?;
-            field(out, styler, "unread", unread)
-        }
-        Diagnostic::SensorOverflow => Ok(()),
-        Diagnostic::WatchAttached { sub: WatchRef { id, name, minted_by }, profile: watch } => {
-            field(out, styler, "watch", name)?;
+        Diagnostic::QuiescenceUnreadable { unread, .. } => field(out, styler, "unread", unread),
+        Diagnostic::WatchAttached { watch: WatchRef { id, minted_by, .. } } => {
             field(out, styler, "id", id)?;
-            field(out, styler, "profile", watch)?;
             optional_field(out, styler, "minted_by", *minted_by)
         }
-        Diagnostic::WatchFired { sub: WatchRef { name, .. }, profile: watch, count, forced } => {
-            field(out, styler, "watch", name)?;
-            field(out, styler, "profile", watch)?;
+        Diagnostic::WatchFired { count, forced, .. } => {
             field(out, styler, "count", count)?;
             optional_field(out, styler, "forced", forced.as_ref().map(forced_window_token))
         }
-        Diagnostic::RunFailed {
-            sub: WatchRef { name, .. },
-            profile: watch,
-            commands,
-            failures: Failures { count, last },
-        } => {
-            field(out, styler, "watch", name)?;
-            field(out, styler, "profile", watch)?;
+        Diagnostic::RunFailed { commands, failures: Failures { count, last }, .. } => {
             field(out, styler, "commands", commands)?;
             field(out, styler, "failed", count)?;
             field(out, styler, "last", termination_token(*last))
         }
-        Diagnostic::WatchDetached {
-            sub: WatchRef { name, .. },
-            profile: watch,
-            reason,
-            running,
-        } => {
-            field(out, styler, "watch", name)?;
-            field(out, styler, "profile", watch)?;
+        Diagnostic::WatchDetached { reason, running, .. } => {
             field(out, styler, "reason", reason)?;
             optional_field(out, styler, "running", *running)
         }
-        Diagnostic::WatchRebound { sub: WatchRef { name, .. } } => {
-            field(out, styler, "watch", name)
-        }
-        Diagnostic::DiscoveryMinted { template, path, kind, entry } => {
-            field(out, styler, "template", template)?;
+        Diagnostic::DiscoveryMinted { path, kind, entry, .. } => {
             field(out, styler, "path", path)?;
             field(out, styler, "kind", kind)?;
             field(out, styler, "entry", entry)
         }
-        Diagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => {
-            field(out, styler, "template", template)?;
+        Diagnostic::DiscoveryUnsupportedAnchorKind { path, kind, .. } => {
             field(out, styler, "path", path)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::DiscoveryFanoutThreshold { template, count } => {
-            field(out, styler, "template", template)?;
-            field(out, styler, "count", count)
-        }
-        Diagnostic::DiscoveryDenied { template, path } => {
-            field(out, styler, "template", template)?;
-            field(out, styler, "path", path)
-        }
-        Diagnostic::InvalidBurstTransition { profile: watch, helper, observed } => {
-            field(out, styler, "profile", watch)?;
+        Diagnostic::DiscoveryFanoutThreshold { count, .. } => field(out, styler, "count", count),
+        Diagnostic::DiscoveryDenied { path, .. } => field(out, styler, "path", path),
+        Diagnostic::InvalidBurstTransition { helper, observed, .. } => {
             field(out, styler, "helper", helper)?;
             field(out, styler, "observed", observed)
         }
@@ -349,7 +289,7 @@ mod tests {
     use crate::testkit::{stream_lines, strip_ansi};
     use specter_core::testkit::key;
     use specter_core::{
-        Diagnostic, ForcedWindow, ProbeFailure, ResourceKind, WatchId, WatchRef, WindowTrigger,
+        Diagnostic, ForcedWindow, ProbeFailure, ResourceKind, WatchRef, WindowTrigger,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -360,14 +300,12 @@ mod tests {
     /// terminal, nor does a path inside a token.
     #[test]
     fn a_values_control_characters_are_written_as_their_escapes() {
-        let watch: WatchId = key(1);
         let fired = Diagnostic::WatchFired {
-            sub: WatchRef {
-                id: watch,
+            watch: WatchRef {
+                id: key(1),
                 name: "logs@/\x1b[31m\nINFO forged".into(),
                 minted_by: None,
             },
-            profile: watch,
             count: NonZeroU32::MIN,
             forced: Some(ForcedWindow {
                 by: WindowTrigger::Event,
@@ -378,10 +316,8 @@ mod tests {
         render(&mut rendered, &WireLine::new(WireTime::from(UNIX_EPOCH), &fired), Styler::Plain);
         assert_eq!(
             rendered,
-            format!(
-                "1970-01-01T00:00:00Z  info   watch_fired  watch=logs@/\\x1b[31m\\x0aINFO forged  \
-                 profile={watch}  count=1  forced=event(/srv/a\\x09\\u{{9b}}\\b)\n"
-            ),
+            "1970-01-01T00:00:00Z  info   watch_fired  watch=logs@/\\x1b[31m\\x0aINFO forged  \
+             count=1  forced=event(/srv/a\\x09\\u{9b}\\b)\n",
         );
     }
 
@@ -408,18 +344,18 @@ mod tests {
     #[test]
     fn a_line_wears_its_levels_hue_and_strips_to_plain() {
         let at = || WireTime::from(UNIX_EPOCH);
+        let watch = WatchRef { id: key(11), name: "watch".into(), minted_by: None };
         let fired = Diagnostic::WatchFired {
-            sub: WatchRef { id: key(11), name: "watch".into(), minted_by: None },
-            profile: key(22),
+            watch: watch.clone(),
             count: NonZeroU32::new(3).expect("three"),
             forced: None,
         };
         let failed = Diagnostic::ProbeFailed {
-            profile: key(1),
+            watch: watch.clone(),
             failure: ProbeFailure::Denied { errno: 13 },
         };
         let breach = Diagnostic::AnchorKindMismatch {
-            profile: key(1),
+            watch,
             prior_kind: ResourceKind::File,
             response_kind: ResourceKind::Dir,
         };

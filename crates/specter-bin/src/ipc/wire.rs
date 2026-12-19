@@ -295,7 +295,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         // A watch's life: attached, fired, folded, rebound, detached, its wait for its anchor lifted.
         Diagnostic::PendingPathMaterialized { .. }
         | Diagnostic::WatchReaped { .. }
-        | Diagnostic::WatchAttached { sub: WatchRef { minted_by: None, .. }, .. }
+        | Diagnostic::WatchAttached { watch: WatchRef { minted_by: None, .. } }
         | Diagnostic::WatchFired { .. }
         | Diagnostic::QuiescenceAbsorbed { .. }
         | Diagnostic::AbsorbArmed { .. }
@@ -309,7 +309,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::KernelWatchRefused { failure: WatchFailure::Pressure { .. }, .. }
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
-        | Diagnostic::WatchAttached { sub: WatchRef { minted_by: Some(_), .. }, .. }
+        | Diagnostic::WatchAttached { watch: WatchRef { minted_by: Some(_), .. } }
         | Diagnostic::DiscoveryMinted { .. } => WireLevel::Debug,
 
         // One an event: an event a mask or a proof object drops, one no watch consumes, one a running
@@ -397,6 +397,20 @@ mod tests {
             let bytes = encode_line(&WireLine::new(at.clone(), &diagnostic));
             let written: Value = serde_json::from_slice(&bytes).expect("a line is JSON");
             assert_eq!(written, line, "{diagnostic:?}");
+        }
+    }
+
+    /// A line names a watch, under `watch`, exactly where its diagnostic is about one
+    /// ([`specter_core::Diagnostic::watch`]), and that watch's name: no variant that carries a watch
+    /// answers that it is about none.
+    #[test]
+    fn a_line_names_the_watch_its_diagnostic_is_about() {
+        for (diagnostic, line, _) in diagnostic_lines() {
+            assert_eq!(
+                line.get("watch").and_then(Value::as_str),
+                diagnostic.watch().map(|watch| &*watch.name),
+                "{diagnostic:?}",
+            );
         }
     }
 

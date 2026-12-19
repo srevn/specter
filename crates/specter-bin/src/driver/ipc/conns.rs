@@ -80,77 +80,10 @@ impl StreamFilter {
     fn accepts(&self, diagnostic: &Diagnostic) -> bool {
         (self.tags.is_empty() || self.tags.contains(&diagnostic.tag()))
             && self.watch.is_none_or(|watch| {
-                diagnostic_sub(diagnostic)
-                    .is_some_and(|about| about.watch == watch || about.minted_by == Some(watch))
+                diagnostic
+                    .watch()
+                    .is_some_and(|about| about.id == watch || about.minted_by == Some(watch))
             })
-    }
-}
-
-/// What a line is about, as a filtered stream reads it: a watch, and the template that minted it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct DiagnosticSub {
-    watch: WatchId,
-    minted_by: Option<WatchId>,
-}
-
-/// What `diagnostic` is about, as a filtered stream reads it. A `profile`-keyed line (`WatchReaped`,
-/// `WatchParked`, …) is about no watch and reaches unfiltered subscribers only.
-///
-/// Total over the [`Diagnostic`] enum — a new core variant is a compile error here. The verbose
-/// `None`-arm enumeration is deliberate: a future variant carrying a watch that this function
-/// silently projects to `None` would be a `wait` bug; the exhaustive `match` forces the author to
-/// pick a side at the point of variant introduction.
-const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<DiagnosticSub> {
-    use Diagnostic as D;
-    match diagnostic {
-        D::WatchAttached { sub, .. }
-        | D::WatchFired { sub, .. }
-        | D::RunFailed { sub, .. }
-        | D::WatchDetached { sub, .. }
-        | D::WatchRebound { sub }
-        | D::EffectCompleteUnawaited { sub, .. } => {
-            Some(DiagnosticSub { watch: sub.id, minted_by: sub.minted_by })
-        }
-
-        // A watch the engine no longer holds names no template.
-        D::EffectCompleteForUnknownWatch { id, .. } => {
-            Some(DiagnosticSub { watch: *id, minted_by: None })
-        }
-
-        // A pass's lines are about the template that runs it.
-        D::DiscoveryMinted { template, .. }
-        | D::DiscoveryUnsupportedAnchorKind { template, .. }
-        | D::DiscoveryFanoutThreshold { template, .. }
-        | D::DiscoveryDenied { template, .. } => {
-            Some(DiagnosticSub { watch: *template, minted_by: None })
-        }
-
-        D::StaleProbeResponse { .. }
-        | D::StaleTimer { .. }
-        | D::ProbeVanished { .. }
-        | D::ProbeFailed { .. }
-        | D::EventClassDropped { .. }
-        | D::EventOutsideProofObject { .. }
-        | D::EventOnUnwatchedResource { .. }
-        | D::EventNoConsumer { .. }
-        | D::KernelWatchRefused { .. }
-        | D::BoundNotAsRead { .. }
-        | D::PendingPathLookFailed { .. }
-        | D::PendingPathAwaitingSegment { .. }
-        | D::PendingPathUnwatchable { .. }
-        | D::PendingPathMaterialized { .. }
-        | D::WatchReaped { .. }
-        | D::WatchParked { .. }
-        | D::WatchClaimPurged { .. }
-        | D::AnchorKindMismatch { .. }
-        | D::SpliceCrossedUncovered { .. }
-        | D::EventAbsorbedByRun { .. }
-        | D::QuiescenceCeilingUnreadable { .. }
-        | D::QuiescenceUnreadable { .. }
-        | D::SensorOverflow
-        | D::QuiescenceAbsorbed { .. }
-        | D::AbsorbArmed { .. }
-        | D::InvalidBurstTransition { .. } => None,
     }
 }
 
@@ -457,13 +390,8 @@ impl std::fmt::Debug for ConnState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use specter_core::WatchRef;
     use specter_core::testkit::key;
-    use specter_core::{
-        CorrelationId, DetachReason, EffectOutcome, Failures, LossyPath, ProbeCorrelation,
-        Termination, WatchRef,
-    };
-    use std::num::NonZeroU32;
-    use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     /// The time `secs` past the epoch, as a line carries it.
@@ -483,7 +411,7 @@ mod tests {
     /// A rebind's line about the watch `id`, which `minted_by` minted where it is a match: the one
     /// line that carries a watch's reference alone.
     fn rebound(id: WatchId, minted_by: Option<WatchId>) -> Diagnostic {
-        Diagnostic::WatchRebound { sub: WatchRef { id, name: "build".into(), minted_by } }
+        Diagnostic::WatchRebound { watch: WatchRef { id, name: "build".into(), minted_by } }
     }
 
     /// The bytes `conn` has queued.
@@ -831,76 +759,5 @@ mod tests {
         let (mut conn, _peer) = fresh_conn();
         let oversize = vec![b'x'; RESPONSE_TOO_BIG_RESERVE + 1];
         conn.push_error_in_reserve(&oversize);
-    }
-
-    /// Every [`Diagnostic`] variant about a watch projects to it, a line about a watch the engine
-    /// holds with the template that minted it, and a pass's line to its template. A regression here
-    /// is a `wait <name>` bug.
-    #[test]
-    fn diagnostic_sub_pairs_each_line_with_its_template() {
-        let (watch, template) = (key(1), key(2));
-        let about = |watch, minted_by| Some(DiagnosticSub { watch, minted_by });
-        let held = WatchRef { id: watch, name: "t@/srv/a".into(), minted_by: Some(template) };
-        for line in [
-            Diagnostic::WatchAttached { sub: held.clone(), profile: watch },
-            Diagnostic::WatchFired {
-                sub: held.clone(),
-                profile: watch,
-                count: NonZeroU32::MIN,
-                forced: None,
-            },
-            Diagnostic::RunFailed {
-                sub: held.clone(),
-                profile: watch,
-                commands: NonZeroU32::MIN,
-                failures: Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } },
-            },
-            Diagnostic::WatchDetached {
-                sub: held.clone(),
-                profile: watch,
-                reason: DetachReason::TemplateDetached,
-                running: None,
-            },
-            Diagnostic::WatchRebound { sub: held.clone() },
-            Diagnostic::EffectCompleteUnawaited {
-                sub: held,
-                profile: watch,
-                correlation: CorrelationId::default(),
-                outcome: EffectOutcome::Ok,
-            },
-        ] {
-            assert_eq!(diagnostic_sub(&line), about(watch, Some(template)), "{line:?}");
-        }
-        // A watch the engine no longer holds names no template.
-        assert_eq!(
-            diagnostic_sub(&Diagnostic::EffectCompleteForUnknownWatch {
-                id: watch,
-                correlation: CorrelationId::default(),
-                outcome: EffectOutcome::Ok,
-            }),
-            about(watch, None),
-        );
-        let path = LossyPath::from(Path::new("/srv/a"));
-        assert_eq!(
-            diagnostic_sub(&Diagnostic::DiscoveryDenied { template, path }),
-            about(template, None)
-        );
-    }
-
-    /// `profile`-keyed and metadata-only variants project to `None` — they reach unfiltered
-    /// subscribers, never filtered ones. Catches a future variant that carries a watch but lands in
-    /// the wrong arm.
-    #[test]
-    fn diagnostic_sub_profile_keyed_returns_none() {
-        let watch = key(0xAA);
-        assert_eq!(diagnostic_sub(&Diagnostic::WatchReaped { profile: watch }), None);
-        assert_eq!(diagnostic_sub(&Diagnostic::ProbeVanished { profile: watch }), None);
-        assert_eq!(
-            diagnostic_sub(&Diagnostic::StaleProbeResponse {
-                owner: watch,
-                correlation: ProbeCorrelation::from(7),
-            }),
-            None
-        );
     }
 }

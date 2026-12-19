@@ -595,13 +595,14 @@ fn tail_json_output_round_trips_via_serde() {
         value.get("at").and_then(serde_json::Value::as_str).is_some_and(|at| at.ends_with('Z')),
         "a line carries its RFC 3339 time: {line}",
     );
+    assert_eq!(
+        value.get("watch").and_then(serde_json::Value::as_str),
+        Some("jsonwatch"),
+        "WatchFired line names its watch: {line}",
+    );
     assert!(
         value.get("id").and_then(serde_json::Value::as_u64).is_some(),
         "WatchFired line carries a numeric id: {line}",
-    );
-    assert!(
-        value.get("profile").and_then(serde_json::Value::as_u64).is_some(),
-        "WatchFired line carries a numeric profile id: {line}",
     );
     assert!(
         value.get("count").and_then(serde_json::Value::as_u64).is_some(),
@@ -628,8 +629,9 @@ fn tail_json_output_round_trips_via_serde() {
 /// the proof — but this test bounds it against any future refactor that reorders the ack push and
 /// the role flip, or that lets the fan-out path observe a partially-transitioned conn.
 ///
-/// A Subscribe to one watch (`name = "orderwatch"`) so the post-ack wire carries only events naming
-/// that watch: ambient `profile`-keyed diagnostics cannot pollute the assertion.
+/// The subscribe names one watch and one tag (`name = "orderwatch"`, `tags = ["watch_fired"]`), so
+/// the post-ack wire carries that watch's fires alone: no other line about it, nor any about another
+/// watch, can pollute the assertion.
 ///
 /// **Settle sized for parallel-test load.** The settle window (300ms) is comfortably larger than
 /// the worst-case subscribe handshake under heavy `nextest` parallelism. A smaller window (e.g. the
@@ -654,7 +656,9 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
     // the ack returns. The ack must reach the wire first in every case.
     let toucher = thread::spawn(move || touch_unique(&anchor, "race"));
 
-    writer.write_all(br#"{"op":"subscribe","name":"orderwatch"}"#).expect("write subscribe");
+    writer
+        .write_all(br#"{"op":"subscribe","name":"orderwatch","tags":["watch_fired"]}"#)
+        .expect("write subscribe");
     writer.write_all(b"\n").expect("write newline");
 
     let mut first = String::new();
@@ -667,11 +671,8 @@ fn subscribe_ack_precedes_first_diagnostic_on_wire() {
         "ack-ordering: first line on the wire MUST be subscribe_ack; got {first}",
     );
 
-    // Next line MUST be WatchFired. The broker's filter on the watch's name drops every other variant
-    // (`profile`-keyed diagnostics never match a name filter), and our setup emits no other event
-    // of the watch's in the post-ack window (WatchAttached fired pre-connect; no
-    // detach/rebind/effect-complete races are in play). A back-pressure `_missed` cannot appear
-    // either: the channel is drained synchronously line-by-line.
+    // Next line MUST be WatchFired: the subscription takes no other line. A back-pressure `_missed`
+    // cannot appear either: the channel is drained synchronously line-by-line.
     let mut second = String::new();
     reader.read_line(&mut second).expect("read second line (WatchFired from racing touch)");
     let second_value: serde_json::Value =

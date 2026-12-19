@@ -322,7 +322,7 @@ mod tests {
         ClassSet, Departure, Diagnostic, DiagnosticTag, Effect, EffectCompletion, EffectScope,
         EntryStat, FsEvent, LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
         ResourceId, SpawnSpec, StateLabel, WatchFailure, WatchId, WatchOutcome, WatchParameters,
-        WatchRef, WatchRequest,
+        WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
     use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
@@ -571,11 +571,13 @@ settle    = "50ms"
         run_until_response(rig, client).expect("IPC response within test deadline")
     }
 
-    /// A client subscribed to the lines under `tags`, every line where they are none, its ack read:
-    /// a line it takes said from here reaches it.
-    fn subscribe(rig: &mut TestRig, tags: Vec<DiagnosticTag>) -> UnixStream {
+    /// A client subscribed to the lines about the watch `name`, every watch's where it is none, under
+    /// `tags`, every line's where they are none, its ack read: a line it takes said from here reaches
+    /// it.
+    fn subscribe(rig: &mut TestRig, name: Option<&str>, tags: Vec<DiagnosticTag>) -> UnixStream {
         let mut client = ipc_connect(rig);
-        let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name: None, tags });
+        let name = name.map(CompactString::from);
+        let ack = ipc_round_trip(rig, &mut client, &WireRequest::Subscribe { name, tags });
         assert!(matches!(ack, ResponsePayload::SubscribeAck { .. }), "got {ack:?}");
         client
     }
@@ -1464,7 +1466,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let mut rig = rig_over(["/srv/w/", "/srv/a/log/"], &text, config_path);
             let numbers = |rig: &TestRig| [watch(rig, "kept").id(), watch(rig, "logs").id()];
             let held = numbers(&rig);
-            let mut stream = subscribe(&mut rig, Vec::new());
+            let mut stream = subscribe(&mut rig, None, Vec::new());
 
             reload_to(&mut rig, &format!("{toggled}{logs}{kept}"));
             let name = CompactString::const_new("toggled");
@@ -1659,7 +1661,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let mut rig =
             rig_for(Config::from_str("").expect("empty config"), temp_dir.path().join("c.toml"));
-        let mut stream = subscribe(&mut rig, Vec::new());
+        let mut stream = subscribe(&mut rig, None, Vec::new());
         let mut harness = Harness::new(["/w/"]);
         harness.attach(request("w", "/w"));
         harness.read("w");
@@ -1716,7 +1718,7 @@ actions   = [{{ exec = ["true"] }}]
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
         let held = rig.driver.engine.watch(CONFIG_WATCH).expect("the file's own watch").id();
-        let mut stream = subscribe(&mut rig, Vec::new());
+        let mut stream = subscribe(&mut rig, None, Vec::new());
         let added =
             "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
         std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
@@ -1749,7 +1751,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
-        let mut stream = subscribe(&mut rig, vec![DiagnosticTag::WatchAttached]);
+        let mut stream = subscribe(&mut rig, None, vec![DiagnosticTag::WatchAttached]);
         let added =
             "[[watch]]\nname = \"w\"\npath = \"/srv/w\"\nactions = [{ exec = [\"true\"] }]\n";
         std::fs::write(rig.driver.loader.path(), added).expect("edit the config");
@@ -1769,7 +1771,7 @@ actions   = [{{ exec = ["true"] }}]
         let temp_dir = tempfile::TempDir::new().unwrap();
         let (mut rig, concluded, now) =
             rig_at_the_configs_run(temp_dir.path().join("specter.toml"), "");
-        let mut stream = subscribe(&mut rig, Vec::new());
+        let mut stream = subscribe(&mut rig, None, Vec::new());
         std::fs::write(rig.driver.loader.path(), "not valid toml [[[").expect("edit the config");
 
         rig.driver.forward(concluded, now);
@@ -1969,6 +1971,29 @@ actions   = [{{ exec = ["true"] }}]
             ConnRole::Sub { filter: StreamFilter { watch: Some(watch), .. }, .. }
                 if watch == build
         ));
+    }
+
+    /// A subscription that names a watch is sent every line about it: the arm of an `absorb`, which
+    /// runs nothing, among them.
+    #[test]
+    fn a_subscription_that_names_a_watch_is_sent_every_line_about_it() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("specter.toml");
+        let mut rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
+        let mut stream = subscribe(&mut rig, Some("build"), Vec::new());
+
+        let mut client = ipc_connect(&rig);
+        let reply = ipc_round_trip(
+            &mut rig,
+            &mut client,
+            &WireRequest::Absorb { name: CompactString::const_new("build"), duration_ms: None },
+        );
+
+        assert!(matches!(reply, ResponsePayload::Ok), "got {reply:?}");
+        assert_eq!(
+            watch_lines(&mut rig, &mut stream, &["absorb_armed"], 1),
+            [("absorb_armed".to_owned(), "build".to_owned())],
+        );
     }
 
     /// A second `Subscribe` on a conn that already flipped to [`ConnRole::Sub`] is a precondition
@@ -2278,7 +2303,7 @@ actions   = [{{ exec = ["true"] }}]
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        let build = rig.driver.engine.watch("build").expect("build attached").id();
+        let build = rig.driver.engine.watch("build").expect("build attached").reference();
 
         let mut client = ipc_connect(&rig);
         let _ = ipc_round_trip(
@@ -2303,10 +2328,7 @@ actions   = [{{ exec = ["true"] }}]
 
         // Dispatch a line said at at_drop — drops (combined would overflow).
         let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
-        let diagnostic = Diagnostic::WatchAttached {
-            sub: WatchRef { id: build, name: "build".into(), minted_by: None },
-            profile: WatchId::default(),
-        };
+        let diagnostic = Diagnostic::WatchAttached { watch: build };
         let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
         rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop));
         {
@@ -2799,7 +2821,7 @@ actions = [{ exec = ["true"] }]
         let config_path = temp_dir.path().join("specter.toml");
         let config = config_with_one_watch(temp_dir.path());
         let mut rig = rig_started(config, config_path);
-        let build = rig.driver.engine.watch("build").expect("attached").id();
+        let build = rig.driver.engine.watch("build").expect("attached").reference();
 
         let mut client = ipc_connect(&rig);
         client.set_read_timeout(Some(Duration::from_millis(50))).expect("set read timeout");
@@ -2844,10 +2866,7 @@ actions = [{ exec = ["true"] }]
         // through `forward` — production fan-out path sees role=Sub and pushes the diagnostic bytes
         // into write_queue.
         let mut out = StepOutput::default();
-        out.diagnostics.push(specter_core::Diagnostic::WatchAttached {
-            sub: WatchRef { id: build, name: "build".into(), minted_by: None },
-            profile: WatchId::default(),
-        });
+        out.diagnostics.push(specter_core::Diagnostic::WatchAttached { watch: build });
         rig.driver.forward(out, Instant::now());
 
         // Drive ticks to flush the diagnostic.

@@ -40,7 +40,7 @@ fn failed_during_seed_diagnoses() {
 
     let failed = harness.answer("fmt", ProbeOutcome::Failed(denied));
 
-    let line = Diagnostic::ProbeFailed { profile: harness.watch("fmt").id(), failure: denied };
+    let line = Diagnostic::ProbeFailed { watch: harness.watch("fmt").reference(), failure: denied };
     assert!(failed.diagnostics.contains(&line), "{:?}", failed.diagnostics);
 }
 

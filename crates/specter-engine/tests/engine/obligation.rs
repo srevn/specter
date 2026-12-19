@@ -45,8 +45,8 @@ fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     assert!(
         abandon.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::QuiescenceCeilingUnreadable { profile: p, first_unread }
-                if *p == watch && *first_unread == locked
+            Diagnostic::QuiescenceCeilingUnreadable { watch: reference, first_unread }
+                if reference.id == watch && *first_unread == locked
         )),
         "the abandon names the directory: {:?}",
         abandon.diagnostics,

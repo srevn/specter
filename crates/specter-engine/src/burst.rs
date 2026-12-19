@@ -79,7 +79,11 @@ impl Engine {
         if admits(helper, observed) {
             return true;
         }
-        out.diagnostics.push(Diagnostic::InvalidBurstTransition { profile: id, helper, observed });
+        out.diagnostics.push(Diagnostic::InvalidBurstTransition {
+            watch: watch.reference(id),
+            helper,
+            observed,
+        });
         false
     }
 
@@ -349,13 +353,18 @@ impl Engine {
     /// ([`Diagnostic::QuiescenceUnreadable`]), and the next read waits a `settle`. A read that could
     /// not be taken asks for a read, not for quiet: the window stays as it was.
     pub(crate) fn note_walk_unread<'a>(
-        &mut self, watch: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
+        &mut self, id: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
         out: &mut StepOutput,
     ) {
-        let Some(SettleSpec { settle, .. }) = self.settle_spec(watch) else {
+        let Some(SettleSpec { settle, .. }) = self.settle_spec(id) else {
             return;
         };
-        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
+        let Some(watch) = self.watches.get_mut(id) else {
+            return;
+        };
+        // The burst's borrow holds the watch whole, so a line it says takes the watch's name first.
+        let reference = watch.reference(id);
+        let Some(burst) = watch.pre_fire_burst_mut() else {
             return;
         };
         if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
@@ -364,7 +373,7 @@ impl Engine {
         for dir in unread {
             if burst.unread.insert(Arc::clone(dir)) {
                 out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
-                    profile: watch,
+                    watch: reference.clone(),
                     unread: Arc::clone(dir).into(),
                 });
             }
@@ -1511,10 +1520,10 @@ mod tests {
             matches!(
                 diagnostic,
                 specter_core::Diagnostic::InvalidBurstTransition {
-                    profile: p,
+                    watch: reference,
                     helper: specter_core::BurstHelper::TransitionToVerifying,
                     observed: specter_core::WatchStateDiscriminant::Idle,
-                } if *p == watch,
+                } if reference.id == watch,
             )
         });
         assert!(
@@ -1546,10 +1555,10 @@ mod tests {
             matches!(
                 diagnostic,
                 specter_core::Diagnostic::InvalidBurstTransition {
-                    profile: p,
+                    watch: reference,
                     helper: specter_core::BurstHelper::StartSeedBurst,
                     observed: specter_core::WatchStateDiscriminant::ActivePreFire,
-                } if *p == watch,
+                } if reference.id == watch,
             )
         });
         assert!(

@@ -1231,9 +1231,9 @@ impl Watch {
             WatchState::Active(ActiveBurst::PostFire(burst)) => match burst.phase {
                 PostFirePhase::Awaiting(run) => {
                     // Its name moved, where a line's reference clones it ([`Self::reference`]).
-                    let sub =
+                    let watch =
                         WatchRef { name: self.name, id, minted_by: self.reaction.minted_by() };
-                    Some(OrphanRun { sub, anchor: self.anchor, kind, run })
+                    Some(OrphanRun { watch, anchor: self.anchor, kind, run })
                 }
                 PostFirePhase::Rebasing { .. } => None,
             },

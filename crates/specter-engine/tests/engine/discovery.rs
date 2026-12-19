@@ -36,8 +36,8 @@ fn mints(out: &StepOutput) -> Vec<(WatchId, LossyPath, MintEntry)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::DiscoveryMinted { template, path, entry, .. } => {
-                Some((*template, path.clone(), *entry))
+            Diagnostic::DiscoveryMinted { watch, path, entry, .. } => {
+                Some((watch.id, path.clone(), *entry))
             }
             _ => None,
         })
@@ -50,8 +50,8 @@ fn unsupported(out: &StepOutput) -> Vec<(WatchId, LossyPath, UnwatchableKind)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::DiscoveryUnsupportedAnchorKind { template, path, kind } => {
-                Some((*template, path.clone(), *kind))
+            Diagnostic::DiscoveryUnsupportedAnchorKind { watch, path, kind } => {
+                Some((watch.id, path.clone(), *kind))
             }
             _ => None,
         })
@@ -150,7 +150,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     let matches = ["disc@/srv/a/log", "disc@/srv/b/log"];
     assert_eq!(minted(&harness, "disc"), matches);
     let attached = out.diagnostics.iter().filter(|line| {
-        matches!(line, Diagnostic::WatchAttached { sub, .. } if sub.minted_by == Some(template))
+        matches!(line, Diagnostic::WatchAttached { watch } if watch.minted_by == Some(template))
     });
     assert_eq!(attached.count(), 2, "each match's attach line names its dynamic watch");
     for name in matches {
@@ -557,7 +557,7 @@ fn a_pattern_at_its_ceiling_names_what_it_was_denied_and_goes_on() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::DiscoveryDenied { template, path } => Some((*template, path.clone())),
+            Diagnostic::DiscoveryDenied { watch, path } => Some((watch.id, path.clone())),
             _ => None,
         })
         .collect();
@@ -721,7 +721,7 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::DiscoveryMinted { template, kind, .. } if *template == beta => Some(*kind),
+            Diagnostic::DiscoveryMinted { watch, kind, .. } if watch.id == beta => Some(*kind),
             _ => None,
         })
         .collect();
@@ -749,7 +749,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     assert!(
         out.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventOutsideProofObject { profile: watch, .. } if *watch == walk
+            Diagnostic::EventOutsideProofObject { watch, .. } if watch.id == walk
         )),
         "the dynamic watch's tree drops the note at its bound: {:?}",
         out.diagnostics,
@@ -787,25 +787,20 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
 
     let x = harness.watch("disc@/data/x").id();
     // Spelled out, not taken off the door: the door's reference is built as the line's is.
-    let sub = WatchRef {
+    let watch = WatchRef {
         id: x,
         name: "disc@/data/x".into(),
         minted_by: Some(harness.watch("disc").id()),
     };
-    let line = Diagnostic::WatchFired {
-        sub: sub.clone(),
-        profile: x,
-        count: NonZeroU32::MIN,
-        forced: None,
-    };
+    let line =
+        Diagnostic::WatchFired { watch: watch.clone(), count: NonZeroU32::MIN, forced: None };
     assert!(fired.diagnostics.contains(&line), "{:?}", fired.diagnostics);
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     harness.step(completion());
     let late = harness.step(completion());
     let unawaited = Diagnostic::EffectCompleteUnawaited {
-        sub,
-        profile: x,
+        watch,
         correlation: effect.correlation,
         outcome: EffectOutcome::Ok,
     };
@@ -833,7 +828,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::AbsorbArmed { profile: watch, .. } => Some(*watch),
+            Diagnostic::AbsorbArmed { watch, .. } => Some(watch.id),
             _ => None,
         })
         .collect();
@@ -842,8 +837,8 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
     harness.inject("/data/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let folded = harness.conclude("disc@/data/a");
     assert!(folded.effects().is_empty(), "the match's burst folds, not runs");
-    let a = harness.watch("disc@/data/a").id();
-    let fold = Diagnostic::QuiescenceAbsorbed { profile: a };
+    let a = harness.watch("disc@/data/a").reference();
+    let fold = Diagnostic::QuiescenceAbsorbed { watch: a };
     assert!(folded.diagnostics.contains(&fold), "{:?}", folded.diagnostics);
 }
 
@@ -966,8 +961,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     let gone = harness.conclude("disc");
 
     let detach = Diagnostic::WatchDetached {
-        sub: old.clone(),
-        profile: old.id,
+        watch: old.clone(),
         reason: DetachReason::MatchVanished,
         running: None,
     };

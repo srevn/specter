@@ -278,7 +278,7 @@ the daemon's log prints the same line after its own time and level.
 [Lines](#lines) says what each tag means.
 
 ```text
-2026-12-03T14:47:21Z  info   watch_fired  watch=build  profile=4294967297  count=1
+2026-12-03T14:47:21Z  info   watch_fired  watch=build  count=1
 ```
 
 `-o json` writes each line as one JSON object, its time and level
@@ -411,10 +411,9 @@ the same value.
 ## Lines
 
 What each line `tail` streams and the daemon logs means, by tag. A line
-about a watch names it (`watch`) or carries its number (`profile`): the
-number `list --wide` shows under `ID`. A watch's `watch_attached` pairs
-its name with that number, so a log read after the daemon stopped can be
-placed by it. Numbers hold until the daemon stops.
+about a watch names it (`watch`). Under `-o json` the line carries the
+watch's number too (`id`), the one `list --wide` shows and its
+`watch_attached` prints; numbers hold until the daemon stops.
 
 `@config` is the daemon's own watch on its config file: no `[[watch]]`
 declares it, `list` does not show it and no verb takes its name. Its
@@ -454,7 +453,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `splice_crossed_uncovered` | warn | A daemon fault merging a read; the watch keeps its last view and reads again. Report it. |
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |
-| `watch_attached` | info, debug for a match | A watch was attached: its name and its number (`id`, and again as `profile`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
+| `watch_attached` | info, debug for a match | A watch was attached: its name and its number (`id`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
 | `watch_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), or at the directory above it where it hears its path come and go (`prefix`). |
 | `watch_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). Where its commands still run, `running` says how many: they run to their end, and `watch_reaped` follows. |
 | `watch_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
@@ -495,12 +494,11 @@ answers `already_subscribed`. A subscribe may name a watch (`name`) and
 tags (`tags`); its answer carries the watch's number where it named one
 (`{"kind":"subscribe_ack","id":<id>}`).
 
-A subscription by name receives the lines about that watch and, for a
-dynamic watch, the lines about each of its matches. A line about a watched
-tree alone (`absorb_armed`, `quiescence_absorbed`, `probe_failed`, …)
-reaches only a subscription that names no watch. One that names tags
-receives the lines under those tags alone; with none, every tag. `wait`
-names its watch and the tags it returns at, `watch_fired` and
+A subscription that names a watch receives the lines about that watch
+and, for a dynamic watch, about each of its matches; a line that names
+no watch reaches only a subscription that names none. One that names
+tags receives the lines under those tags alone; with none, every tag.
+`wait` names its watch and the tags it returns at, `watch_fired` and
 `watch_detached`. A subscription keeps the watch it named: an edit that
 replaces the watch leaves it quiet.
 

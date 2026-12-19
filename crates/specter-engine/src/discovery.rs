@@ -34,7 +34,7 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, NonEmptyPathSet,
-    PriorDir, ResourceId, ResourceKind, UnwatchableKind, WatchId,
+    PriorDir, ResourceId, ResourceKind, UnwatchableKind, WatchId, WatchRef,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -164,11 +164,11 @@ fn listed_slot(tree: &mut Tree, dir: ResourceId, name: &str) -> ResourceId {
         .expect("the walk descends from a live watch's anchor, through slots it resolved")
 }
 
-/// Name, in path order, every directory the walk of the template on `discovery` had cause to read
-/// and could not: what a pass at its ceiling goes on without.
-pub(crate) fn narrate_denied(discovery: WatchId, denied: &NonEmptyPathSet, out: &mut StepOutput) {
+/// Name, in path order, every directory the walk of the dynamic watch `watch` had cause to read and
+/// could not: what a pass at its ceiling goes on without.
+pub(crate) fn narrate_denied(watch: &WatchRef, denied: &NonEmptyPathSet, out: &mut StepOutput) {
     out.diagnostics.extend(denied.iter().map(|path| Diagnostic::DiscoveryDenied {
-        template: discovery,
+        watch: watch.clone(),
         path: Arc::clone(path).into(),
     }));
 }
@@ -268,13 +268,16 @@ impl Engine {
             && watch.narrate_once(MintNarration::UnsupportedAnchorKind)
         {
             out.diagnostics.push(Diagnostic::DiscoveryUnsupportedAnchorKind {
-                template,
+                watch: watch.reference(template),
                 path: skipped.dir.join(skipped.name.as_str()).into(),
                 kind: skipped.kind,
             });
         }
         if count > FANOUT_WARNING_THRESHOLD && watch.narrate_once(MintNarration::FanoutThreshold) {
-            out.diagnostics.push(Diagnostic::DiscoveryFanoutThreshold { template, count });
+            out.diagnostics.push(Diagnostic::DiscoveryFanoutThreshold {
+                watch: watch.reference(template),
+                count,
+            });
         }
         watch.close_enumeration();
     }

@@ -102,24 +102,22 @@ impl Engine {
 
         // Class-aware routing: per-watch dispatch reads `classes` against the watch's `events`, its
         // mask.
-        for (watch, class) in covering {
-            let Some((is_anchor, watch_events)) =
-                self.watches.get(watch).map(|w| (w.anchor() == id, w.events()))
-            else {
+        for (consumer, class) in covering {
+            let Some(watch) = self.watches.get(consumer) else {
                 continue;
             };
 
-            let outcome = if is_anchor && matches!(event, FsEvent::Gone(_)) {
+            let outcome = if watch.anchor() == id && matches!(event, FsEvent::Gone(_)) {
                 // An anchor's departure, which no mask opts out of.
-                self.depart_anchor(watch, out)
-            } else if !watch_events.intersects(classes) {
+                self.depart_anchor(consumer, out)
+            } else if !watch.events().intersects(classes) {
                 // An event whose classes the watch's `events` hold none of drops here, before
                 // `drive_burst` tells the pre-fire or post-fire burst — at the anchor as below it:
                 // a slot two claims share reports the classes either registered.
                 out.diagnostics.push(Diagnostic::EventClassDropped {
+                    watch: watch.reference(consumer),
                     resource: id,
                     event,
-                    profile: watch,
                 });
                 continue;
             } else if matches!(event, FsEvent::Changed(_))
@@ -133,20 +131,24 @@ impl Engine {
                 // drives: a discovery terminus's deletion drives the discovery burst beside its
                 // parent chain directory's own STRUCTURE event.
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
+                    watch: watch.reference(consumer),
                     resource: id,
                     event,
-                    profile: watch,
                 });
                 continue;
             } else {
                 // A change that passes the filter, or a covered descendant's departure, drives the
                 // burst; the next probe response reconciles a departed slot through the
                 // diff-against-prior pass.
-                self.drive_burst(watch, &note, NoteOrigin::Event, now, out)
+                self.drive_burst(consumer, &note, NoteOrigin::Event, now, out)
             };
-            if outcome == DriveOutcome::Absorbed {
+            // Resolved again past the drive, which takes the engine whole: a reference taken before
+            // it would be paid for by every event that drives a burst, absorbed or not.
+            if outcome == DriveOutcome::Absorbed
+                && let Some(watch) = self.watches.get(consumer)
+            {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
-                    profile: watch,
+                    watch: watch.reference(consumer),
                     resource: id,
                     event,
                 });
@@ -218,7 +220,7 @@ impl Engine {
     ///   one the walker could not fully read changes nothing.
     #[must_use]
     fn certify_probe_response(
-        &mut self, watch: WatchId, target: ResourceId, outcome: ProbeOutcome, last: bool,
+        &mut self, id: WatchId, target: ResourceId, outcome: ProbeOutcome, last: bool,
         now: Instant, out: &mut StepOutput,
     ) -> CertifiedResponse {
         let (answer, authority) = match outcome {
@@ -232,12 +234,10 @@ impl Engine {
             ProbeOutcome::Failed(failure) => return CertifiedResponse::Failed(failure),
         };
 
-        let Some((denial, prior_kind)) =
-            self.watches.get(watch).map(|w| (w.scan_config().denial(), w.kind()))
-        else {
+        let Some(watch) = self.watches.get(id) else {
             debug_assert!(
                 false,
-                "certify_probe_response: absent watch {watch:?} — \
+                "certify_probe_response: absent watch {id:?} — \
                  probe_gate dispatches only on Active(Verifying | Rebasing)",
             );
             return CertifiedResponse::Degraded;
@@ -249,28 +249,28 @@ impl Engine {
             TreeSnapshot::Dir(_) => ResourceKind::Dir,
             TreeSnapshot::File(_) => ResourceKind::File,
         };
-        if let Some(prior_kind) = prior_kind
+        if let Some(prior_kind) = watch.kind()
             && prior_kind != response_kind
         {
             debug_assert!(
                 false,
                 "walker contract violated: response {response_kind:?} \
-                 for kind {prior_kind:?} (watch = {watch:?})",
+                 for kind {prior_kind:?} (watch = {id:?})",
             );
             out.diagnostics.push(Diagnostic::AnchorKindMismatch {
-                profile: watch,
+                watch: watch.reference(id),
                 prior_kind,
                 response_kind,
             });
-            self.lose_anchor(watch, out);
+            self.lose_anchor(id, out);
             return CertifiedResponse::Degraded;
         }
 
         // At its ceiling a bounded proof goes on over what was read, naming what it went on without
         // before the pass that follows.
-        let authority = match (authority, denial) {
+        let authority = match (authority, watch.scan_config().denial()) {
             (ProofAuthority::Undischarged { denied }, Denial::Bound) if last => {
-                narrate_denied(watch, &denied, out);
+                narrate_denied(&watch.reference(id), &denied, out);
                 ProofAuthority::Authoritative
             }
             (authority, _) => authority,
@@ -282,15 +282,15 @@ impl Engine {
         // A walk's root is resolved against the view its answer meets, and nothing reaps a directory
         // on its way there while the walk runs: the watch's own claim holds each. A miss changes
         // nothing, so nothing is concluded over it: the burst is abandoned.
-        match self.commit(watch, target, answer, out) {
-            Some(commit) => CertifiedResponse::Read(self.window_reopening(watch, target, &commit)),
+        match self.commit(id, target, answer, out) {
+            Some(commit) => CertifiedResponse::Read(self.window_reopening(id, target, &commit)),
             None => {
                 debug_assert!(
                     false,
                     "certify_probe_response: the view could not take an answer at its walk's root \
-                     (watch = {watch:?}, target = {target:?})",
+                     (watch = {id:?}, target = {target:?})",
                 );
-                self.abandon_burst(watch, now, out);
+                self.abandon_burst(id, now, out);
                 CertifiedResponse::Degraded
             }
         }
@@ -531,8 +531,7 @@ impl Engine {
                     // ended mid-run, the watch perhaps having fired again since.
                     AwaitVerdict::Unawaited => {
                         out.diagnostics.push(Diagnostic::EffectCompleteUnawaited {
-                            sub: watch.reference(id),
-                            profile: id,
+                            watch: watch.reference(id),
                             correlation,
                             outcome,
                         });
@@ -547,16 +546,15 @@ impl Engine {
                 match self.watches.note_orphan_completion(&mut self.tree, id, correlation, failure)
                 {
                     OrphanVerdict::Decremented => {}
-                    OrphanVerdict::Ended(sub, end) => {
+                    OrphanVerdict::Ended(watch, end) => {
                         if let Some(failures) = end.failures {
                             out.diagnostics.push(Diagnostic::RunFailed {
-                                sub,
-                                profile: id,
+                                watch: watch.clone(),
                                 commands: end.commands,
                                 failures,
                             });
                         }
-                        out.diagnostics.push(Diagnostic::WatchReaped { profile: id });
+                        out.diagnostics.push(Diagnostic::WatchReaped { watch });
                         self.sweep_draining(out);
                     }
                     OrphanVerdict::Unawaited => {
@@ -687,7 +685,7 @@ impl Engine {
                 continue;
             };
             watch.arm_absorb(expiry, mode);
-            out.diagnostics.push(Diagnostic::AbsorbArmed { profile: id, mode });
+            out.diagnostics.push(Diagnostic::AbsorbArmed { watch: watch.reference(id), mode });
         }
         self.sweep_draining(out);
     }
@@ -847,23 +845,26 @@ impl Engine {
     ///   directory, and the burst is abandoned ([`Engine::abandon_burst`]) rather than rest again
     ///   against a region that stays unreadable.
     fn dispatch_pre_fire_verdict(
-        &mut self, watch: WatchId, authority: &ProofAuthority, sent: Instant, now: Instant,
+        &mut self, id: WatchId, authority: &ProofAuthority, sent: Instant, now: Instant,
         out: &mut StepOutput,
     ) {
+        let Some(watch) = self.watches.get(id) else {
+            return;
+        };
         let (Some(burst), Some(SettleSpec { settle, .. })) =
-            (self.watches.get(watch).and_then(Watch::pre_fire_burst), self.settle_spec(watch))
+            (watch.pre_fire_burst(), self.settle_spec(id))
         else {
             return;
         };
         match quiescence_verdict(authority, &burst.deadline, burst.window(sent, settle)) {
-            QuiescenceVerdict::Stable(reason) => self.conclude(watch, reason, now, out),
-            QuiescenceVerdict::Retry => self.transition_to_batching(watch, out),
+            QuiescenceVerdict::Stable(reason) => self.conclude(id, reason, now, out),
+            QuiescenceVerdict::Retry => self.transition_to_batching(id, out),
             QuiescenceVerdict::Abandon { first_unread } => {
                 out.diagnostics.push(Diagnostic::QuiescenceCeilingUnreadable {
-                    profile: watch,
+                    watch: watch.reference(id),
                     first_unread: first_unread.into(),
                 });
-                self.abandon_burst(watch, now, out);
+                self.abandon_burst(id, now, out);
             }
         }
     }
@@ -882,21 +883,22 @@ impl Engine {
     /// watch's claim on the root holds its slot, so its path resolves; where it does not, the walk
     /// degrades to the anchor's loss.
     fn dispatch_pre_fire_vanished(
-        &mut self, watch: WatchId, target: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.watches.get(watch).map(Watch::anchor) else {
+        let Some(watch) = self.watches.get(id) else {
             return;
         };
+        let anchor = watch.anchor();
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.note_walk_read(watch, None, now);
-                self.note(watch, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
-                self.rest_or_close(watch, now, out);
+                self.note_walk_read(id, None, now);
+                self.note(id, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
+                self.rest_or_close(id, now, out);
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { profile: watch });
-                self.lose_anchor(watch, out);
+                out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
+                self.lose_anchor(id, out);
             }
         }
     }
@@ -922,32 +924,35 @@ impl Engine {
     ///
     /// The anchor watch and the baseline stay, and no claim is released, below the anchor.
     fn dispatch_pre_fire_failed(
-        &mut self, watch: WatchId, target: ResourceId, reach: Reach, sent: Instant,
+        &mut self, id: WatchId, target: ResourceId, reach: Reach, sent: Instant,
         failure: ProbeFailure, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.watches.get(watch).map(Watch::anchor) else {
+        let Some(watch) = self.watches.get(id) else {
             return;
         };
+        let anchor = watch.anchor();
         match (failure, self.tree.path_of(target)) {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
                 let denied = NonEmptyPathSet::new(BTreeSet::from([root]))
                     .expect("a set of one path is not empty");
-                self.dispatch_pre_fire_unread(watch, denied, reach, sent, now, out);
+                self.dispatch_pre_fire_unread(id, denied, reach, sent, now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: watch, failure });
-                self.refuse_anchor(watch, DescentFinding::Refused(anchor), out);
+                out.diagnostics
+                    .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
+                self.refuse_anchor(id, DescentFinding::Refused(anchor), out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: watch, failure });
-                self.note_walk_unread(watch, [], now, out);
+                out.diagnostics
+                    .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
+                self.note_walk_unread(id, [], now, out);
                 match reach {
-                    Reach::Close if self.is_deadline_reached(watch) => {
-                        self.abandon_burst(watch, now, out);
+                    Reach::Close if self.is_deadline_reached(id) => {
+                        self.abandon_burst(id, now, out);
                     }
-                    Reach::Close => self.transition_to_batching(watch, out),
-                    Reach::Look => self.rest_or_close(watch, now, out),
+                    Reach::Close => self.transition_to_batching(id, out),
+                    Reach::Look => self.rest_or_close(id, now, out),
                 }
             }
         }
@@ -969,14 +974,18 @@ impl Engine {
     /// the baseline where the run's end left it, never moved blind. The burst is abandoned
     /// ([`Engine::abandon_burst`]): what its run absorbed is what it parks.
     fn dispatch_rebase_unread<'a>(
-        &mut self, watch: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
+        &mut self, id: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
         out: &mut StepOutput,
     ) {
-        out.diagnostics.extend(unread.into_iter().map(|dir| Diagnostic::QuiescenceUnreadable {
-            profile: watch,
-            unread: Arc::clone(dir).into(),
-        }));
-        self.abandon_burst(watch, now, out);
+        if let Some(watch) = self.watches.get(id) {
+            out.diagnostics.extend(unread.into_iter().map(|dir| {
+                Diagnostic::QuiescenceUnreadable {
+                    watch: watch.reference(id),
+                    unread: Arc::clone(dir).into(),
+                }
+            }));
+        }
+        self.abandon_burst(id, now, out);
     }
 
     /// (Rebase, Vanished) — the walk found nothing at `target`, its root, the post-fire mirror of
@@ -993,20 +1002,21 @@ impl Engine {
     /// the listing that held the root. Nothing is parked — all the walk was sent for was at or under
     /// the root, and went with it.
     fn dispatch_rebase_vanished(
-        &mut self, watch: WatchId, target: ResourceId, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, target: ResourceId, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.watches.get(watch).map(Watch::anchor) else {
+        let Some(watch) = self.watches.get(id) else {
             return;
         };
+        let anchor = watch.anchor();
         match self.tree.path_of(target) {
             Some(root) if target != anchor => {
-                self.note(watch, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
-                self.restart_or_finish(watch, now, out);
+                self.note(id, &EntryNote::Gone(root), NoteOrigin::Own, now, out);
+                self.restart_or_finish(id, now, out);
             }
             _ => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeVanished { profile: watch });
-                self.lose_anchor(watch, out);
+                out.diagnostics.push(Diagnostic::ProbeVanished { watch: watch.reference(id) });
+                self.lose_anchor(id, out);
             }
         }
     }
@@ -1022,24 +1032,27 @@ impl Engine {
     ///   [`Diagnostic::ProbeFailed`], then the unread arm with no directory, as a pre-fire walk's
     ///   takes [`Engine::note_walk_unread`].
     fn dispatch_rebase_failed(
-        &mut self, watch: WatchId, target: ResourceId, failure: ProbeFailure, now: Instant,
+        &mut self, id: WatchId, target: ResourceId, failure: ProbeFailure, now: Instant,
         out: &mut StepOutput,
     ) {
-        let Some(anchor) = self.watches.get(watch).map(Watch::anchor) else {
+        let Some(watch) = self.watches.get(id) else {
             return;
         };
+        let anchor = watch.anchor();
         match (failure, self.tree.path_of(target)) {
             (ProbeFailure::Denied { .. }, Some(root)) if target != anchor => {
-                self.dispatch_rebase_unread(watch, [&root], now, out);
+                self.dispatch_rebase_unread(id, [&root], now, out);
             }
             (ProbeFailure::Denied { .. }, _) => {
                 debug_assert_eq!(target, anchor, "a walk's root below the anchor resolves a path");
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: watch, failure });
-                self.refuse_anchor(watch, DescentFinding::Refused(anchor), out);
+                out.diagnostics
+                    .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
+                self.refuse_anchor(id, DescentFinding::Refused(anchor), out);
             }
             (ProbeFailure::Pressure { .. }, _) => {
-                out.diagnostics.push(Diagnostic::ProbeFailed { profile: watch, failure });
-                self.dispatch_rebase_unread(watch, [], now, out);
+                out.diagnostics
+                    .push(Diagnostic::ProbeFailed { watch: watch.reference(id), failure });
+                self.dispatch_rebase_unread(id, [], now, out);
             }
         }
     }

@@ -143,11 +143,12 @@ impl Engine {
             MintEntry::Enumerated => DescentWitness::Unobserved,
             MintEntry::Appeared => DescentWitness::Appeared,
         };
-        let Some(watch) = self
-            .watches
-            .get(template)
-            .and_then(|dynamic| Watch::minted(template, dynamic, terminus, &path, witness))
-        else {
+        // Taken while the dynamic watch is at hand, as the path is: the pass's line follows the
+        // match's filing, which takes the engine whole.
+        let Some((watch, reference)) = self.watches.get(template).and_then(|dynamic| {
+            Watch::minted(template, dynamic, terminus, &path, witness)
+                .map(|watch| (watch, dynamic.reference(template)))
+        }) else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
             debug_assert!(
                 false,
@@ -161,7 +162,7 @@ impl Engine {
         let id = self.register(watch, out);
         self.claim_anchor(id, out);
         out.diagnostics.push(Diagnostic::DiscoveryMinted {
-            template,
+            watch: reference,
             path: path.into(),
             kind,
             entry,
@@ -172,8 +173,8 @@ impl Engine {
     /// registry, for either entry, and the line's sole emitter.
     fn register(&mut self, watch: Watch, out: &mut StepOutput) -> WatchId {
         let id = self.watches.insert(&mut self.tree, watch);
-        let sub = self.watches.get(id).expect("a watch is held from its filing").reference(id);
-        out.diagnostics.push(Diagnostic::WatchAttached { sub, profile: id });
+        let watch = self.watches.get(id).expect("a watch is held from its filing");
+        out.diagnostics.push(Diagnostic::WatchAttached { watch: watch.reference(id) });
         id
     }
 
@@ -219,8 +220,7 @@ impl Engine {
         // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
         // lines read as what its detach caused.
         out.diagnostics.push(Diagnostic::WatchDetached {
-            sub: watch.reference(id),
-            profile: id,
+            watch: watch.reference(id),
             reason,
             running: watch.state().outstanding(),
         });
