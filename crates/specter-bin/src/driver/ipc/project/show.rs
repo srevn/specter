@@ -78,7 +78,7 @@ fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) ->
         unwatched: watch.unwatched(),
         settle_ms: millis(settle),
         max_settle_ms: millis(max_settle),
-        minted_by: watch.template().map(WatchAccount::id),
+        minted_by: watch.minted_by(),
         reaction,
     }
 }

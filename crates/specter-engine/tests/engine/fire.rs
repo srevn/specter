@@ -8,7 +8,7 @@ use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure, ProbeOutcome,
     ProbeRequest, ReapTrigger, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount,
-    StateLabel, SubRef, Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
+    StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -436,7 +436,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let failed = EffectOutcome::Failed(Termination::Exit { code: 1 });
     let late = harness.step(Input::EffectComplete(EffectCompletion::new(earlier, failed)));
     let unawaited = Diagnostic::EffectCompleteUnawaited {
-        sub: SubRef { id: watch, name: "test".into(), minted_by: None },
+        sub: harness.watch("test").reference(),
         profile: watch,
         correlation: earlier.correlation,
         outcome: failed,
@@ -524,7 +524,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         .iter()
         .filter(|line| matches!(line, Diagnostic::RunFailed { .. }))
         .collect();
-    let fmt = SubRef { id: watch, name: "fmt".into(), minted_by: None };
+    let fmt = harness.watch("fmt").reference();
     let line = Diagnostic::RunFailed { sub: fmt, profile: watch, commands, failures };
     assert_eq!(lines, [&line], "one line for the run, whose last command exited Ok");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
@@ -539,6 +539,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let watch = harness.watch("test").id();
+    let test = harness.watch("test").reference();
 
     harness.detach("test");
     assert!(harness.engine().watch("test").is_none(), "detached");
@@ -559,7 +560,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
         ends,
         [
             &Diagnostic::RunFailed {
-                sub: SubRef { id: watch, name: "test".into(), minted_by: None },
+                sub: test,
                 profile: watch,
                 commands: NonZeroU32::MIN,
                 failures,

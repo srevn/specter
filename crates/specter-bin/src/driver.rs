@@ -1288,7 +1288,7 @@ actions = [{{ exec = ["{exec}"] }}]
             let matches = |engine: &Engine| -> Vec<WatchId> {
                 engine
                     .watches()
-                    .filter(|watch| watch.template().is_some_and(|logs| logs.id() == template))
+                    .filter(|watch| watch.minted_by() == Some(template))
                     .map(WatchAccount::id)
                     .collect()
             };
@@ -2457,7 +2457,7 @@ actions = [{ exec = ["true"] }]
             matches!(logs.reaction(), ReactionAccount::Mint { .. }),
             "fixture lowered to a template",
         );
-        assert!(logs.template().is_none(), "a template is operator-declared");
+        assert!(logs.minted_by().is_none(), "a template is operator-declared");
 
         let mut client_a = ipc_connect(&rig);
         let reply = ipc_round_trip(

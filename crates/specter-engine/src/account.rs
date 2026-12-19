@@ -10,8 +10,8 @@ use crate::model::{
 use crate::path::empty_path;
 use specter_core::{
     BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
-    ScopeAccount, SettleSpec, StateAccount, StateLabel, UnwatchedAccount, WatchId, WatchParameters,
-    WindowAccount, millis,
+    ScopeAccount, SettleSpec, StateAccount, StateLabel, SubRef, UnwatchedAccount, WatchId,
+    WatchParameters, WindowAccount, millis,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -188,10 +188,22 @@ impl<'e> WatchAccount<'e> {
         Self::new(self.engine, self.watch.minted_by()?)
     }
 
+    /// The number of the dynamic watch it is a match of; `None` for a watch a request declared.
+    #[must_use]
+    pub const fn minted_by(self) -> Option<WatchId> {
+        self.watch.minted_by()
+    }
+
     /// Its number, which a verb's input, an answer and a line carry.
     #[must_use]
     pub const fn id(self) -> WatchId {
         self.id
+    }
+
+    /// Who a line about it names: what a reader sets a step's lines against.
+    #[must_use]
+    pub fn reference(self) -> SubRef {
+        self.watch.reference(self.id)
     }
 
     /// Its tree as last read, where the engine holds one.

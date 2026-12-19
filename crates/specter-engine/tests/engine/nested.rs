@@ -8,7 +8,7 @@ use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
     ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent,
     GlobPattern, Holder, ProbeFailure, ProbeOutcome, ReapTrigger, Sample, StateAccount, StateLabel,
-    SubRef, SubtreeScan, Termination, WatchRequest,
+    SubtreeScan, Termination, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
@@ -323,6 +323,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let fired = harness.conclude("child");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let watch = harness.watch("child").id();
+    let child = harness.watch("child").reference();
     harness.detach("child");
     // The refusal lasts, so no ask need take it: an answer set for the next ask trips the watcher
     // where none comes.
@@ -338,7 +339,6 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     assert_eq!(held_by, Sample { count: 1, first: vec![Holder::Removed("child".into())] });
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 1 });
     let ended = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
-    let child = SubRef { id: watch, name: "child".into(), minted_by: None };
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
     let failed = Diagnostic::RunFailed { sub: child, profile: watch, commands, failures };

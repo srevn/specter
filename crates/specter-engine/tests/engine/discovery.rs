@@ -23,7 +23,7 @@ fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
     let mut names: Vec<&str> = harness
         .engine()
         .watches()
-        .filter(|watch| watch.template().map(WatchAccount::id) == Some(template))
+        .filter(|watch| watch.minted_by() == Some(template))
         .map(WatchAccount::name)
         .collect();
     names.sort_unstable();
@@ -785,6 +785,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let fired = harness.conclude("disc@/data/x");
 
     let x = harness.watch("disc@/data/x").id();
+    // Spelled out, not taken off the door: the door's reference is built as the line's is.
     let sub =
         SubRef { id: x, name: "disc@/data/x".into(), minted_by: Some(harness.watch("disc").id()) };
     let line =
@@ -909,11 +910,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     harness.read("disc");
     harness.read("disc@/srv/a/log");
     let template = harness.watch("disc").id();
-    let log = SubRef {
-        id: harness.watch("disc@/srv/a/log").id(),
-        name: "disc@/srv/a/log".into(),
-        minted_by: Some(template),
-    };
+    let log = harness.watch("disc@/srv/a/log").reference();
 
     harness.disk_mut().remove("/srv/a/log");
     harness.inject("/srv/a/log", FsEvent::Gone(Departure::Removed));
@@ -952,11 +949,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     harness.read("disc");
     harness.read("disc@/data/x.log");
     let template = harness.watch("disc").id();
-    let old = SubRef {
-        id: harness.watch("disc@/data/x.log").id(),
-        name: "disc@/data/x.log".into(),
-        minted_by: Some(template),
-    };
+    let old = harness.watch("disc@/data/x.log").reference();
 
     harness.disk_mut().remove("/data/x.log");
     let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
@@ -1046,11 +1039,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     harness.read("disc");
     harness.read("disc@/srv/a/log");
     let template = harness.watch("disc").id();
-    let old = SubRef {
-        id: harness.watch("disc@/srv/a/log").id(),
-        name: "disc@/srv/a/log".into(),
-        minted_by: Some(template),
-    };
+    let old = harness.watch("disc@/srv/a/log").reference();
 
     harness.disk_mut().rename("/srv/a", "/srv/b");
     harness.inject("/srv/a", FsEvent::Gone(Departure::Renamed));
@@ -1065,11 +1054,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
         harness.engine().watch("disc@/srv/a/log").is_none(),
         "no watch is left on the old path"
     );
-    let new = SubRef {
-        id: harness.watch("disc@/srv/b/log").id(),
-        name: "disc@/srv/b/log".into(),
-        minted_by: Some(template),
-    };
+    let new = harness.watch("disc@/srv/b/log").reference();
     assert_ne!(new.id, old.id, "the path moved: another watch");
     run_to_rest(&mut harness, "disc@/srv/b/log");
 

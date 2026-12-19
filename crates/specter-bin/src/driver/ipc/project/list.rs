@@ -54,7 +54,7 @@ fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow 
         reaction: Some(WireReactionKind::Mint),
         disabled: None,
         sub: Some(watch.id()),
-        minted_by: watch.template().map(WatchAccount::id),
+        minted_by: watch.minted_by(),
     };
     match watch.reaction() {
         ReactionAccount::Spawn { history, suppressed_count, .. } => ListRow {
