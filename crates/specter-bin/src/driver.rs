@@ -2236,7 +2236,7 @@ actions   = [{{ exec = ["true"] }}]
             profile: WatchId::default(),
         };
         let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
-        rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop), None);
+        rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop));
         {
             let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
             match &conn.role {
@@ -2257,7 +2257,7 @@ actions   = [{{ exec = ["true"] }}]
         // Dispatch a fresh line at at_flush — fits, AND the marker flushes ahead of it carrying
         // at_drop as its `at`.
         let at_flush = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(500));
-        rig.driver.ipc.dispatch_to_subscribers(&line(&at_flush), None);
+        rig.driver.ipc.dispatch_to_subscribers(&line(&at_flush));
         let conn = rig.driver.ipc.conn_ref(token).expect("conn lives");
         match &conn.role {
             ConnRole::Sub { missed, .. } => {

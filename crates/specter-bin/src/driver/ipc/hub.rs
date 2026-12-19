@@ -32,11 +32,12 @@
 //! 6. **`spare`** and **`paused_until`** drop last — a descriptor on `/dev/null` and an instant,
 //!    neither registered.
 
-use super::conns::{self, ConnRole, ConnState, DiagnosticSub, PushOutcome};
+use super::conns::{self, ConnRole, ConnState, PushOutcome};
 use crate::ipc::framing::{InfallibleSerialize, MAX_LINE_BYTES, encode_line};
 use crate::ipc::protocol::{ResponsePayload, WireErrorCode};
 use crate::ipc::wire::WireLine;
 use mio::{Interest, Registry, Token};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
@@ -324,7 +325,7 @@ impl Hub {
         Token(raw)
     }
 
-    /// Serialize `line` once and append it to every subscriber conn's `write_queue`.
+    /// Queue `line` for every subscriber conn that takes it, encoded once, where one first does.
     ///
     /// Subscriber storage IS the per-conn map: every conn whose role is
     /// [`super::conns::ConnRole::Sub`] is a subscriber, the stream's filter and back-pressure marker
@@ -332,40 +333,24 @@ impl Hub {
     /// [`ConnState::write_queue`] on the reactor thread — no envelope, no worker-thread re-serialize
     /// hop.
     ///
-    /// **`about` is caller-computed** — the projection `&Diagnostic → Option<DiagnosticSub>` is an
-    /// exhaustive walk of the core enum that lives next to its only call site
-    /// ([`crate::driver::forward::diagnostic_sub`]); this method takes the resolved value to keep
-    /// the Diagnostic-walking concern out of the Hub module.
-    ///
     /// **A line is its own time.** A subscriber that drops `line` opens its missed window at the
     /// line's `at`, which the window's `_missed` marker carries when it flushes.
     ///
-    /// **One serialize per dispatch.** The JSON bytes are built once before the conn loop and
-    /// appended verbatim per subscriber via [`super::conns::ConnState::try_dispatch_diagnostic`],
-    /// which owns the per-conn five-axis verdict (close, role, filter, capacity, marker flush).
+    /// **One serialize per dispatch, and none for a line no conn takes.** Every conn is lent one
+    /// cell: the first whose filter takes the line encodes it there, and the rest append those bytes
+    /// ([`super::conns::ConnState::push_line`], which owns each conn's verdict: close, role, filter,
+    /// capacity, marker flush). A storm's lines, said once a change, cost a subscriber that takes
+    /// none of them a filter's read apiece, where an encode costs more than the step that said the
+    /// line.
     ///
     /// **Interest re-arming is deferred** to [`Self::arm_writable_interests`], which runs once at
     /// the end of the tick's drain pass. Per-tick byte pushes therefore translate into one interest
     /// rearm per ready conn rather than N (one per `dispatch_to_subscribers` call) — the
     /// re-registration syscall amortizes across the whole tick.
-    ///
-    /// **Subscriber-empty short-circuit is defensive.** The hot path already gates fan-out at the
-    /// StepOutput-scoped caller ([`crate::driver::EngineDriver::forward_diagnostics`] reads
-    /// [`Self::has_any_subscriber`] once per emission and builds no line at all). The inner check
-    /// below catches a future caller that bypasses the outer gate; the cost is one `O(MAX_IPC_CONNS)`
-    /// discriminator walk before bailing, well below the `encode_line` build it stands in front of.
-    pub(in crate::driver) fn dispatch_to_subscribers(
-        &mut self, line: &WireLine<'_>, about: Option<DiagnosticSub>,
-    ) {
-        if !self.has_any_subscriber() {
-            return;
-        }
-        let bytes = encode_line(line);
+    pub(in crate::driver) fn dispatch_to_subscribers(&mut self, line: &WireLine<'_>) {
+        let bytes = OnceCell::new();
         for conn in self.conns.values_mut() {
-            // The five-axis verdict (close, role, filter, capacity, marker dance) and the per-conn
-            // missed-window bookkeeping live on ConnState — the Hub's job here is serialize-once +
-            // iterate.
-            let _ = conn.try_dispatch_diagnostic(&bytes, about, line.at());
+            conn.push_line(line, &bytes);
         }
     }
 
@@ -374,13 +359,9 @@ impl Hub {
     /// [`Self::dispatch_to_subscribers`].
     ///
     /// Composed by [`crate::driver::EngineDriver::forward_diagnostics`] once per `StepOutput` so
-    /// the no-subscriber common path skips the per-emission clock read, its rendering, the line and
-    /// its [`crate::driver::forward::diagnostic_sub`] entirely. The walk is bounded above by
-    /// [`MAX_IPC_CONNS`] enum-discriminator reads — well below the syscall + timestamp-render
-    /// allocation the outer gate would otherwise pay per emission.
-    ///
-    /// [`Self::dispatch_to_subscribers`] retains the same predicate as a defensive inner
-    /// short-circuit; the accessor keeps the rule single-source so the two surfaces cannot drift.
+    /// the no-subscriber common path skips the per-emission clock read, its rendering and the line
+    /// entirely. The walk is bounded above by [`MAX_IPC_CONNS`] enum-discriminator reads — well below
+    /// the syscall + timestamp-render allocation it saves per emission.
     pub(in crate::driver) fn has_any_subscriber(&self) -> bool {
         self.conns.values().any(|c| matches!(c.role, ConnRole::Sub { .. }))
     }

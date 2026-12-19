@@ -102,14 +102,7 @@ pub(crate) trait InfallibleSerialize: serde::Serialize {}
 /// invokes [`serialize_line`] and unwraps with [`Result::expect`]. The `.expect` message names the
 /// contract the impl carries so a future regression — a wire field gaining a custom `Serialize`
 /// adapter that *can* fail — surfaces as a load-bearing panic pointing at the broken promise rather
-/// than a silent miss scattered across four call sites.
-///
-/// Production wire path: diagnostic fan-out ([`crate::driver::Hub::dispatch_to_subscribers`]),
-/// back-pressure `_missed` marker (`crate::driver::ipc::conns::ConnState::try_dispatch_diagnostic`),
-/// response enqueue ([`crate::driver::Hub::enqueue_response`] and
-/// [`crate::driver::Hub::drain_accept`]'s best-effort Busy write to a refused client), client request
-/// shipping ([`super::client::connect::write_request`]), and client `tail -o json` re-emit
-/// ([`super::client::tail`]).
+/// than a silent miss.
 pub(crate) fn encode_line<T: InfallibleSerialize>(value: &T) -> Vec<u8> {
     serialize_line(value).expect(
         "InfallibleSerialize contract: wire-type serialization cannot fail; \

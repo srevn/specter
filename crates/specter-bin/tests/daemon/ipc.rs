@@ -611,8 +611,8 @@ fn tail_json_output_round_trips_via_serde() {
 /// ordering in the driver's Subscribe arm: the ack bytes are pushed into the conn's `write_queue`
 /// while the conn is still in [`ConnRole::Requests`], and only then does
 /// [`ConnState::transition_to_sub`] flip the role to `Sub`. The diagnostic fan-out
-/// (`DriverHub::dispatch_to_subscribers`) skips `Requests` conns, so no diag can interleave between
-/// the ack enqueue and the role flip.
+/// (`Hub::dispatch_to_subscribers`) skips `Requests` conns, so no diag can interleave between the
+/// ack enqueue and the role flip.
 ///
 /// **Fence, not fuzzer.** The invariant holds structurally — the fan-out's `Requests`-skip gate is
 /// the proof — but this test bounds it against any future refactor that reorders the ack push and
