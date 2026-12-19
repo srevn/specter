@@ -246,41 +246,41 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         (
             Diagnostic::EventClassDropped {
                 watch: reference("watch@/srv/a", 41, Some(141)),
-                path: path(b"/srv/a/app.log"),
+                path: path(b"/srv/a/app.log\xe9"),
                 event: FsEvent::Changed(ClassSet::CONTENT),
             },
             json!({
                 "diag": "event_class_dropped", "level": "trace",
                 "watch": "watch@/srv/a", "id": id(41), "minted_by": id(141),
-                "path": "/srv/a/app.log", "event": "content_changed",
+                "path": "/srv/a/app.log\u{fffd}", "event": "content_changed",
             }),
-            "watch=watch@/srv/a  path=/srv/a/app.log  event=content_changed",
+            "watch=watch@/srv/a  path=/srv/a/app.log\u{fffd}  event=content_changed",
         ),
         (
             Diagnostic::EventClassDropped {
                 watch: reference("watch@/srv/a", 41, Some(141)),
-                path: path(b"/srv/a/app.log"),
+                path: path(b"/srv/a/app.log\xe9"),
                 event: FsEvent::Gone(Departure::Revoked),
             },
             json!({
                 "diag": "event_class_dropped", "level": "trace",
                 "watch": "watch@/srv/a", "id": id(41), "minted_by": id(141),
-                "path": "/srv/a/app.log", "event": "revoked",
+                "path": "/srv/a/app.log\u{fffd}", "event": "revoked",
             }),
-            "watch=watch@/srv/a  path=/srv/a/app.log  event=revoked",
+            "watch=watch@/srv/a  path=/srv/a/app.log\u{fffd}  event=revoked",
         ),
         (
             Diagnostic::EventOutsideProofObject {
                 watch: reference("watch@/srv/a", 46, Some(146)),
-                path: path(b"/srv/a/vendor"),
+                path: path(b"/srv/a/vendor\xe9"),
                 event: FsEvent::Changed(ClassSet::STRUCTURE),
             },
             json!({
                 "diag": "event_outside_proof_object", "level": "trace",
                 "watch": "watch@/srv/a", "id": id(46), "minted_by": id(146),
-                "path": "/srv/a/vendor", "event": "structure_changed",
+                "path": "/srv/a/vendor\u{fffd}", "event": "structure_changed",
             }),
-            "watch=watch@/srv/a  path=/srv/a/vendor  event=structure_changed",
+            "watch=watch@/srv/a  path=/srv/a/vendor\u{fffd}  event=structure_changed",
         ),
         (
             Diagnostic::EventOnUnwatchedResource { resource: key(42) },
@@ -288,94 +288,94 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "resource=4294967338",
         ),
         (
-            Diagnostic::EventNoConsumer { path: path(b"/srv/b") },
-            json!({"diag": "event_no_consumer", "level": "trace", "path": "/srv/b"}),
-            "path=/srv/b",
+            Diagnostic::EventNoConsumer { path: path(b"/srv/b\xe9") },
+            json!({"diag": "event_no_consumer", "level": "trace", "path": "/srv/b\u{fffd}"}),
+            "path=/srv/b\u{fffd}",
         ),
         (
             Diagnostic::KernelWatchRefused {
-                path: path(b"/srv/a/private"),
+                path: path(b"/srv/a/private\xe9"),
                 failure: WatchFailure::Pressure { errno: 24 },
             },
             json!({
                 "diag": "kernel_watch_refused", "level": "debug",
-                "path": "/srv/a/private", "failure": {"kind": "pressure", "errno": 24},
+                "path": "/srv/a/private\u{fffd}", "failure": {"kind": "pressure", "errno": 24},
             }),
-            "path=/srv/a/private  failure=pressure(errno=24)",
+            "path=/srv/a/private\u{fffd}  failure=pressure(errno=24)",
         ),
         (
             Diagnostic::KernelWatchRefused {
-                path: path(b"/srv/a/private"),
+                path: path(b"/srv/a/private\xe9"),
                 failure: WatchFailure::Unwatchable { errno: 13 },
             },
             json!({
                 "diag": "kernel_watch_refused", "level": "warn",
-                "path": "/srv/a/private", "failure": {"kind": "unwatchable", "errno": 13},
+                "path": "/srv/a/private\u{fffd}", "failure": {"kind": "unwatchable", "errno": 13},
             }),
-            "path=/srv/a/private  failure=unwatchable(errno=13)",
+            "path=/srv/a/private\u{fffd}  failure=unwatchable(errno=13)",
         ),
         (
             Diagnostic::KernelWatchRefused {
-                path: path(b"/srv/a/private"),
+                path: path(b"/srv/a/private\xe9"),
                 failure: WatchFailure::Invariant { errno: 9 },
             },
             json!({
                 "diag": "kernel_watch_refused", "level": "error",
-                "path": "/srv/a/private", "failure": {"kind": "invariant", "errno": 9},
+                "path": "/srv/a/private\u{fffd}", "failure": {"kind": "invariant", "errno": 9},
             }),
-            "path=/srv/a/private  failure=invariant(errno=9)",
+            "path=/srv/a/private\u{fffd}  failure=invariant(errno=9)",
         ),
         (
             Diagnostic::BoundNotAsRead {
                 watch: reference("watch@/srv/a", 45, Some(145)),
-                path: path(b"/srv/a/app.log"),
+                path: path(b"/srv/a/app.log\xe9"),
             },
             json!({
                 "diag": "bound_not_as_read", "level": "debug",
                 "watch": "watch@/srv/a", "id": id(45), "minted_by": id(145),
-                "path": "/srv/a/app.log",
+                "path": "/srv/a/app.log\u{fffd}",
             }),
-            "watch=watch@/srv/a  path=/srv/a/app.log",
+            "watch=watch@/srv/a  path=/srv/a/app.log\u{fffd}",
         ),
         (
             Diagnostic::PendingPathLookFailed {
                 watch: reference("watch@/srv/a", 52, Some(152)),
-                prefix: path(b"/srv/a"),
+                prefix: path(b"/srv/a\xe9"),
                 failure: ProbeFailure::Denied { errno: 13 },
             },
             json!({
                 "diag": "pending_path_look_failed", "level": "warn",
                 "watch": "watch@/srv/a", "id": id(52), "minted_by": id(152),
-                "prefix": "/srv/a", "failure": {"kind": "denied", "errno": 13},
+                "prefix": "/srv/a\u{fffd}", "failure": {"kind": "denied", "errno": 13},
             }),
-            "watch=watch@/srv/a  prefix=/srv/a  failure=denied(errno=13)",
+            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  failure=denied(errno=13)",
         ),
         (
             Diagnostic::PendingPathAwaitingSegment {
                 watch: reference("watch@/srv/a", 54, Some(154)),
-                prefix: path(b"/srv/a"),
+                prefix: path(b"/srv/a\xe9"),
                 segment: "app.log".into(),
             },
             json!({
                 "diag": "pending_path_awaiting_segment", "level": "debug",
                 "watch": "watch@/srv/a", "id": id(54), "minted_by": id(154),
-                "prefix": "/srv/a", "segment": "app.log",
+                "prefix": "/srv/a\u{fffd}", "segment": "app.log",
             }),
-            "watch=watch@/srv/a  prefix=/srv/a  segment=app.log",
+            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  segment=app.log",
         ),
         (
             Diagnostic::PendingPathUnwatchable {
                 watch: reference("watch@/srv/a", 54, Some(154)),
-                prefix: path(b"/srv/a"),
+                prefix: path(b"/srv/a\xe9"),
                 segment: "app.fifo".into(),
                 kind: UnwatchableKind::Special,
             },
             json!({
                 "diag": "pending_path_unwatchable", "level": "warn",
                 "watch": "watch@/srv/a", "id": id(54), "minted_by": id(154),
-                "prefix": "/srv/a", "segment": "app.fifo", "kind": "special",
+                "prefix": "/srv/a\u{fffd}", "segment": "app.fifo", "kind": "special",
             }),
-            "watch=watch@/srv/a  prefix=/srv/a  segment=app.fifo  kind=special",
+            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}  segment=app.fifo  kind=special",
         ),
         (
             Diagnostic::PendingPathMaterialized {
@@ -401,13 +401,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         (
             Diagnostic::WatchParked {
                 watch: reference("watch@/srv/a", 62, Some(162)),
-                prefix: Some(path(b"/srv/a")),
+                prefix: Some(path(b"/srv/a\xe9")),
             },
             json!({
                 "diag": "watch_parked", "level": "warn",
-                "watch": "watch@/srv/a", "id": id(62), "minted_by": id(162), "prefix": "/srv/a",
+                "watch": "watch@/srv/a", "id": id(62), "minted_by": id(162),
+                "prefix": "/srv/a\u{fffd}",
             }),
-            "watch=watch@/srv/a  prefix=/srv/a",
+            "watch=watch@/srv/a  prefix=/srv/a\u{fffd}",
         ),
         (
             Diagnostic::WatchParked {
@@ -424,16 +425,16 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::WatchClaimPurged {
                 watch: reference("watch@/srv/a", 70, Some(170)),
                 claim: ClaimKind::Anchor,
-                path: path(b"/srv/a"),
+                path: path(b"/srv/a\xe9"),
                 failure: WatchFailure::Unwatchable { errno: 28 },
             },
             json!({
                 "diag": "watch_claim_purged", "level": "warn",
                 "watch": "watch@/srv/a", "id": id(70), "minted_by": id(170),
-                "claim": "anchor", "path": "/srv/a",
+                "claim": "anchor", "path": "/srv/a\u{fffd}",
                 "failure": {"kind": "unwatchable", "errno": 28},
             }),
-            "watch=watch@/srv/a  claim=anchor  path=/srv/a  failure=unwatchable(errno=28)",
+            "watch=watch@/srv/a  claim=anchor  path=/srv/a\u{fffd}  failure=unwatchable(errno=28)",
         ),
         (
             Diagnostic::AnchorKindMismatch {
@@ -451,13 +452,14 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
         (
             Diagnostic::SpliceCrossedUncovered {
                 watch: reference("watch@/srv/a", 92, Some(192)),
-                path: Some(path(b"/srv/a/b")),
+                path: Some(path(b"/srv/a/b\xe9")),
             },
             json!({
                 "diag": "splice_crossed_uncovered", "level": "warn",
-                "watch": "watch@/srv/a", "id": id(92), "minted_by": id(192), "path": "/srv/a/b",
+                "watch": "watch@/srv/a", "id": id(92), "minted_by": id(192),
+                "path": "/srv/a/b\u{fffd}",
             }),
-            "watch=watch@/srv/a  path=/srv/a/b",
+            "watch=watch@/srv/a  path=/srv/a/b\u{fffd}",
         ),
         (
             Diagnostic::SpliceCrossedUncovered {
@@ -474,17 +476,18 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             // A change in every class, so the order its words are joined in is pinned whole.
             Diagnostic::EventAbsorbedByRun {
                 watch: reference("watch@/srv/a", 100, Some(200)),
-                path: path(b"/srv/a/out"),
+                path: path(b"/srv/a/out\xe9"),
                 event: FsEvent::Changed(
                     ClassSet::STRUCTURE | ClassSet::CONTENT | ClassSet::METADATA,
                 ),
             },
             json!({
                 "diag": "event_absorbed_by_run", "level": "trace",
-                "watch": "watch@/srv/a", "id": id(100), "minted_by": id(200), "path": "/srv/a/out",
+                "watch": "watch@/srv/a", "id": id(100), "minted_by": id(200),
+                "path": "/srv/a/out\u{fffd}",
                 "event": "structure_changed+content_changed+metadata_changed",
             }),
-            "watch=watch@/srv/a  path=/srv/a/out  \
+            "watch=watch@/srv/a  path=/srv/a/out\u{fffd}  \
              event=structure_changed+content_changed+metadata_changed",
         ),
         (
