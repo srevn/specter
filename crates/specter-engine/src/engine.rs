@@ -122,8 +122,8 @@ impl Engine {
     ///
     /// The target decides what the request's knobs are. At an anchor they are the identity of the
     /// watch the Sub fires on ([`ProfileIdentity::new`]) and the parameters it runs. For a pattern
-    /// they are sealed into the template's [`MintSpec`], what it stamps onto each Sub it mints, while
-    /// its own watch takes the chain's identity ([`ProfileIdentity::discovery`]).
+    /// they are sealed into the template's [`MintSpec`], what each Sub it mints is read and run
+    /// under, while its own watch takes the chain's identity ([`ProfileIdentity::discovery`]).
     ///
     /// The request is borrowed, a set keeping it: what the Sub keeps is cloned — its name, its
     /// parameters, and the scan into its watch's identity. A Sub a template mints enters through
@@ -178,9 +178,9 @@ impl Engine {
         // `<template>@<path>`: config validation reserves `@`, so no operator name collides with a
         // minted one in `by_name`, and the first `@` splits prefix from path — no two mints
         // synthesise one name.
-        let Some((name, spec)) = self.subs.get(template).and_then(|template_sub| {
-            let spec = template_sub.mint_spec()?;
-            Some((format_compact!("{}@{}", template_sub.name, path.display()), spec))
+        let Some((name, identity)) = self.subs.get(template).and_then(|template_sub| {
+            let identity = template_sub.mint_spec()?.identity().clone();
+            Some((format_compact!("{}@{}", template_sub.name, path.display()), identity))
         }) else {
             // A missed mint costs one pass: the pass is idempotent, and the next one mints it.
             debug_assert!(
@@ -196,10 +196,8 @@ impl Engine {
             MintEntry::Enumerated => DescentWitness::Unobserved,
             MintEntry::Appeared => DescentWitness::Appeared,
         };
-        let watch = self
-            .watches
-            .attach(&mut self.tree, Watch::new(terminus, spec.identity().clone(), witness));
-        self.register_sub(watch, Sub::minted(name, template, spec), out);
+        let watch = self.watches.attach(&mut self.tree, Watch::new(terminus, identity, witness));
+        self.register_sub(watch, Sub::minted(name, template), out);
         self.claim_anchor(watch, out);
         out.diagnostics.push(Diagnostic::DiscoveryMinted {
             template,
@@ -232,13 +230,14 @@ impl Engine {
         })
     }
 
-    /// The settle `id`'s windows open for: its Sub's. Read where a timer or a window is armed, so a
-    /// rebind moves the next one and leaves an armed one as it is. `None` for a stale id; a live
-    /// watch without its Sub is a breach of the attach and detach edges, loud in debug.
+    /// The settle `id`'s windows open for: its Sub's, a minted one's its template's
+    /// ([`SubRegistry::settle`]). Read where a timer or a window is armed, so a rebind moves the
+    /// next one and leaves an armed one as it is. `None` for a stale id; a live watch without its
+    /// Sub is a breach of the attach and detach edges, loud in debug.
     #[must_use]
     pub(crate) fn settle(&self, id: WatchId) -> Option<Duration> {
         self.watches.get(id)?;
-        let settle = self.subs.get(id).map(Sub::settle);
+        let settle = self.subs.get(id).map(|sub| self.subs.settle(sub));
         debug_assert!(settle.is_some(), "a live watch holds its Sub (watch = {id:?})");
         settle
     }

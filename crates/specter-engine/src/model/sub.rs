@@ -2,19 +2,19 @@
 //! keeps at rest, and the indices that find a Sub by its name and its template.
 //!
 //! A `Sub` is a *reaction declaration*: it names what to watch and what should happen when the
-//! watched tree settles. At rest the reaction is a two-variant sum ([`Reaction`]): `Spawn` runs the
-//! parameters its request gave it, `Mint` mints a Sub per matched chain terminus (discovery).
+//! watched tree settles. At rest the reaction is a two-variant sum ([`Reaction`]): `Spawn` runs its
+//! request's parameters or its template's, `Mint` mints a Sub per matched chain terminus (discovery).
 
 use crate::model::burst::RunEnd;
 use crate::model::identity::{DISCOVERY_SETTLE, ProfileIdentity};
 use compact_str::CompactString;
-use specter_core::{ClassSet, MintEntry, SpawnSpec, SubtreeScan, WatchId, WatchParameters};
+use specter_core::{ClassSet, MintEntry, SubtreeScan, WatchId, WatchParameters};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-/// What a template stamps onto each Sub it mints: the identity of the watch the Sub fires on, and
-/// its parameters there.
+/// What a template mints under: the identity it stamps on the watch of each Sub it mints, and the
+/// parameters each of those Subs runs, read here ([`SubRegistry::parameters`]).
 ///
 /// Sealed by the engine, once per template attach, from the request's knobs ([`Self::new`]): the
 /// identity is built from a subtree scan, so no minted Sub sits on a chain. It is frozen for the
@@ -27,8 +27,8 @@ pub(crate) struct MintSpec {
 }
 
 impl MintSpec {
-    /// The spec a template stamps: its minted watches' identity, from `scan` under `max_settle` and
-    /// `events`, and the parameters each Sub it mints runs.
+    /// The spec a template mints under: its minted watches' identity, from `scan` under `max_settle`
+    /// and `events`, and the parameters each Sub it mints runs.
     #[must_use]
     pub(crate) fn new(
         scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: WatchParameters,
@@ -52,9 +52,9 @@ impl MintSpec {
 /// Per-Sub run history — what a Sub's own runs leave for the operator to read; `Default` is "never
 /// run". Whether a burst runs is its watch's to decide, by the baseline: nothing here decides.
 ///
-/// Kept apart from [`WatchParameters`]: parameters are what an edit replaces and a template stamps
-/// onto each Sub it mints, while each Sub keeps its own history through both — state and spec must
-/// not share a struct. It lives as long as its Sub.
+/// Kept apart from [`WatchParameters`]: parameters are what an edit replaces, and a template's are
+/// what each Sub it mints runs, while each Sub keeps its own history through both — state and spec
+/// must not share a struct. It lives as long as its Sub.
 #[derive(Debug, Default)]
 pub struct FireHistory {
     /// The engine's instant of this Sub's last Effect emission; `None` until the first.
@@ -115,45 +115,28 @@ impl MintState {
     }
 }
 
-/// A live Sub's reaction: the parameters it runs or the spec it stamps, and the state it carries at
-/// rest — a fire history on the spawn side, a [`MintState`] on the mint side.
+/// Where a Sub that runs a program came from, and so whose parameters it runs.
+#[derive(Debug)]
+pub(crate) enum WatchOrigin {
+    /// A request declared it: the parameters are its own.
+    Declared(WatchParameters),
+    /// `template` minted it: it runs what the template's spec holds ([`SubRegistry::parameters`]).
+    /// Living inside `Spawn`, a minted template is unrepresentable and the detach cascade is depth
+    /// one: a minted Sub mints nothing.
+    Minted { template: WatchId },
+}
+
+/// A live Sub's reaction: whose parameters it runs or the spec it mints under, and the state it
+/// carries at rest — a fire history on the spawn side, a [`MintState`] on the mint side.
 ///
 /// A spawn field is reached through this sum alone — matched, or through one of [`Sub`]'s
 /// projections, `None` on the other side — so the template case cannot be forgotten: a `Mint` Sub
-/// has no `scope`, `program`, or fire history of its own (the minted Subs' reaction lives on its
-/// spec; the mint never fires an Effect).
+/// has no `scope`, `program`, or fire history of its own (the parameters its minted Subs run live
+/// on its spec; the mint never fires an Effect).
 #[derive(Debug)]
 pub(crate) enum Reaction {
-    Spawn {
-        parameters: WatchParameters,
-        /// The template that minted this Sub — written by [`Sub::minted`] alone; `None` for a Sub a
-        /// request declared. Living inside `Spawn`, a minted template is unrepresentable and the
-        /// detach cascade is depth one: a minted Sub mints nothing.
-        minted_by: Option<WatchId>,
-        history: FireHistory,
-    },
-    Mint {
-        spec: MintSpec,
-        state: MintState,
-    },
-}
-
-impl Reaction {
-    /// The parameters an edit of this Sub replaces: a firing Sub's own, or those a template stamps.
-    const fn parameters(&self) -> &WatchParameters {
-        match self {
-            Self::Spawn { parameters, .. } => parameters,
-            Self::Mint { spec, .. } => &spec.parameters,
-        }
-    }
-
-    /// Mutable counterpart to [`Self::parameters`].
-    const fn parameters_mut(&mut self) -> &mut WatchParameters {
-        match self {
-            Self::Spawn { parameters, .. } => parameters,
-            Self::Mint { spec, .. } => &mut spec.parameters,
-        }
-    }
+    Spawn { origin: WatchOrigin, history: FireHistory },
+    Mint { spec: MintSpec, state: MintState },
 }
 
 #[derive(Debug)]
@@ -172,8 +155,7 @@ impl Sub {
         Self {
             name,
             reaction: Reaction::Spawn {
-                parameters,
-                minted_by: None,
+                origin: WatchOrigin::Declared(parameters),
                 history: FireHistory::default(),
             },
         }
@@ -185,36 +167,24 @@ impl Sub {
         Self { name, reaction: Reaction::Mint { spec, state: MintState::new() } }
     }
 
-    /// A Sub `template` minted: it runs the parameters the template stamps, and starts never fired.
-    /// The one constructor that names a template, so a Sub's provenance is the engine's mint entry's
-    /// to write, never a request's.
+    /// A Sub `template` minted: it runs what the template's spec holds ([`SubRegistry::parameters`]),
+    /// and starts never fired. The one constructor that names a template, so a Sub's provenance is
+    /// the engine's mint entry's to write, never a request's.
     #[must_use]
-    pub(crate) fn minted(name: CompactString, template: WatchId, spec: &MintSpec) -> Self {
+    pub(crate) fn minted(name: CompactString, template: WatchId) -> Self {
         Self {
             name,
             reaction: Reaction::Spawn {
-                parameters: spec.parameters.clone(),
-                minted_by: Some(template),
+                origin: WatchOrigin::Minted { template },
                 history: FireHistory::default(),
             },
         }
     }
 
-    /// This Sub's reaction, whole; [`Self::spawn_spec`] and [`Self::mint_spec`] each project one
-    /// variant's field, `None` for the other.
+    /// This Sub's reaction, whole.
     #[must_use]
     pub(crate) const fn reaction(&self) -> &Reaction {
         &self.reaction
-    }
-
-    /// This Sub's debounce: its parameters', or — a template's reaction being its watch's walk —
-    /// the discovery debounce ([`DISCOVERY_SETTLE`]).
-    #[must_use]
-    pub(crate) const fn settle(&self) -> Duration {
-        match &self.reaction {
-            Reaction::Spawn { parameters, .. } => parameters.settle,
-            Reaction::Mint { .. } => DISCOVERY_SETTLE,
-        }
     }
 
     /// The discovery template that minted this Sub — `None` for operator-declared Subs, discovery
@@ -223,22 +193,13 @@ impl Sub {
     #[must_use]
     pub(crate) const fn minted_by(&self) -> Option<WatchId> {
         match &self.reaction {
-            Reaction::Spawn { minted_by, .. } => *minted_by,
+            Reaction::Spawn { origin: WatchOrigin::Minted { template }, .. } => Some(*template),
+            Reaction::Spawn { origin: WatchOrigin::Declared(_), .. } => None,
             Reaction::Mint { .. } => None,
         }
     }
 
-    /// The spawn payload when this Sub's reaction is `Spawn` — `None` for a `Mint` Sub, which has
-    /// no program or scope of its own.
-    #[must_use]
-    pub(crate) const fn spawn_spec(&self) -> Option<&SpawnSpec> {
-        match &self.reaction {
-            Reaction::Spawn { parameters, .. } => Some(&parameters.spawn),
-            Reaction::Mint { .. } => None,
-        }
-    }
-
-    /// What this template stamps onto each Sub it mints — `None` for a `Spawn` Sub.
+    /// What this template mints under — `None` for a `Spawn` Sub.
     #[must_use]
     pub(crate) const fn mint_spec(&self) -> Option<&MintSpec> {
         match &self.reaction {
@@ -250,8 +211,8 @@ impl Sub {
 
 /// The Subs, each under the number of the watch it was founded with, and two indices.
 ///
-/// Each index keys on a field no edge writes after [`Self::insert`] — a Sub's `name` and `minted_by`
-/// — so `insert` and [`Self::remove`] are the only writers of every index.
+/// Each index keys on a field no edge writes after [`Self::insert`] — a Sub's `name` and its template
+/// ([`Sub::minted_by`]) — so `insert` and [`Self::remove`] are the only writers of every index.
 ///
 /// - `by_name` resolves an operator-facing or synthesised name to its number. Indexes **every** Sub
 ///   regardless of provenance: the config validator reserves the `@` byte, so a `[[watch]].name`
@@ -259,9 +220,9 @@ impl Sub {
 ///   populations are disjoint by construction and their union is unique. Callers that tell them apart
 ///   read [`Sub::minted_by`] on the resolved Sub, as [`Self::requested`] and [`Self::find_requested`]
 ///   do.
-/// - `by_template` holds each template's minted set ([`Self::minted`]), keyed on the `minted_by`
-///   every minted Sub carries. An entry leaves with its last member, and a template after what it
-///   minted ([`Self::remove`]), so a minted Sub's template is one the registry holds.
+/// - `by_template` holds each template's minted set ([`Self::minted`]), keyed on the template every
+///   minted Sub carries. An entry leaves with its last member, and a template after what it minted
+///   ([`Self::remove`]), so a minted Sub's template is one the registry holds.
 ///
 /// A second Sub under one name is loud in dev — `insert`'s `debug_assert!` — and unreachable in
 /// correct operation: a set of watches holds one request a name, attached only where no Sub a request
@@ -282,7 +243,7 @@ pub(crate) struct SubRegistry {
 
 impl SubRegistry {
     /// File `sub` under `id`, the number of the watch its founding just made, which no Sub holds,
-    /// and in each index.
+    /// and in each index: a minted Sub under a template the registry holds.
     pub(crate) fn insert(&mut self, id: WatchId, sub: Sub) {
         let name = sub.name.clone();
         let template = sub.minted_by();
@@ -294,8 +255,8 @@ impl SubRegistry {
         self.by_name.insert(name, id);
         if let Some(template) = template {
             debug_assert!(
-                self.subs.contains_key(&template),
-                "a Sub minted by a template the registry lacks: {template:?}",
+                self.subs.get(&template).and_then(Sub::mint_spec).is_some(),
+                "a Sub minted by no template the registry holds: {template:?}",
             );
             self.by_template.entry(template).or_default().insert(id);
         }
@@ -330,6 +291,32 @@ impl SubRegistry {
         self.subs.get(&id)
     }
 
+    /// What a Sub of `origin` runs: its own parameters, or, a minted Sub's, its template's. A minted
+    /// Sub's template is one the registry holds from [`Self::insert`] to [`Self::remove`], so the
+    /// read through it cannot miss.
+    #[must_use]
+    pub(crate) fn parameters<'a>(&'a self, origin: &'a WatchOrigin) -> &'a WatchParameters {
+        match origin {
+            WatchOrigin::Declared(parameters) => parameters,
+            WatchOrigin::Minted { template } => self
+                .subs
+                .get(template)
+                .and_then(Sub::mint_spec)
+                .map(MintSpec::parameters)
+                .expect("a minted Sub's template is a template the registry holds"),
+        }
+    }
+
+    /// `sub`'s debounce: that of the parameters it runs ([`Self::parameters`]), or — a template's
+    /// reaction being its watch's walk — the discovery debounce ([`DISCOVERY_SETTLE`]).
+    #[must_use]
+    pub(crate) fn settle(&self, sub: &Sub) -> Duration {
+        match &sub.reaction {
+            Reaction::Spawn { origin, .. } => self.parameters(origin).settle,
+            Reaction::Mint { .. } => DISCOVERY_SETTLE,
+        }
+    }
+
     /// The Subs `template` minted, in id order; empty for a Sub that minted nothing.
     pub(crate) fn minted(&self, template: WatchId) -> impl ExactSizeIterator<Item = WatchId> {
         self.by_template.get(&template).map_or_default(BTreeSet::iter).copied()
@@ -339,7 +326,11 @@ impl SubRegistry {
     /// template, whose own watch reconciles and never fires, the watch each Sub it minted founded.
     /// Empty for a stale id.
     pub(crate) fn firing(&self, id: WatchId) -> impl Iterator<Item = WatchId> {
-        let own = self.subs.get(&id).is_some_and(|sub| sub.spawn_spec().is_some()).then_some(id);
+        let own = self
+            .subs
+            .get(&id)
+            .is_some_and(|sub| matches!(sub.reaction, Reaction::Spawn { .. }))
+            .then_some(id);
         own.into_iter().chain(self.minted(id))
     }
 
@@ -432,9 +423,9 @@ impl SubRegistry {
         }
     }
 
-    /// Have `id` run `parameters`, and each Sub it minted with it, so no Sub of a template's set
-    /// runs parameters its template no longer holds. `Some` where they moved: the Sub, rebound.
-    /// `None` where it runs them already, or `id` names no Sub.
+    /// Have `id` run `parameters`, and each Sub it minted with it, which reads them through it
+    /// ([`Self::parameters`]). `Some` where they moved: the Sub, rebound. `None` where it runs them
+    /// already, or `id` names no Sub.
     ///
     /// **Preserves**: every number, `name` and `minted_by`, every [`FireHistory`], a template's
     /// [`MintState`], and its spec's identity — the edge is handed none, so each Sub it minted reads
@@ -444,25 +435,28 @@ impl SubRegistry {
     /// swap leaves. A template's enumeration stands as it was, so a match that appears after the
     /// edit is still an appearance.
     ///
-    /// **Replaces**: the [`WatchParameters`] wholesale — a firing Sub's own, or a template's spec's
-    /// and each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived
-    /// at [`SpawnSpec::new`], so there is no recompute here to forget.
+    /// **Replaces**: the [`WatchParameters`] wholesale — a declared Sub's own, or a template's
+    /// spec's. The sealed [`specter_core::SpawnSpec`] carries `needs_diff` pre-derived at
+    /// [`specter_core::SpawnSpec::new`], so there is no recompute here to forget.
+    ///
+    /// A minted Sub holds none of its own: one handed here is a breach, loud in a debug build, and
+    /// moves nothing.
     #[must_use]
     pub(crate) fn rebind(&mut self, id: WatchId, parameters: &WatchParameters) -> Option<&Sub> {
+        let rebound = self.subs.get_mut(&id)?;
+        let held = match &mut rebound.reaction {
+            Reaction::Spawn { origin: WatchOrigin::Declared(held), .. } => held,
+            Reaction::Mint { spec, .. } => &mut spec.parameters,
+            Reaction::Spawn { origin: WatchOrigin::Minted { .. }, .. } => {
+                debug_assert!(false, "a rebind is handed a Sub a request made (watch = {id:?})");
+                return None;
+            }
+        };
         // By value: a program lowered again is equal by its ops, one shared by its pointer first.
-        if self.subs.get(&id)?.reaction.parameters() == parameters {
+        if *held == *parameters {
             return None;
         }
-        for minted in self.by_template.get(&id).into_iter().flatten() {
-            self.subs
-                .get_mut(minted)
-                .expect("a minted set holds live Subs")
-                .reaction
-                .parameters_mut()
-                .clone_from(parameters);
-        }
-        let rebound = self.subs.get_mut(&id).expect("read live above");
-        rebound.reaction.parameters_mut().clone_from(parameters);
+        held.clone_from(parameters);
         Some(rebound)
     }
 
@@ -490,7 +484,7 @@ impl SubRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{MintEntry, MintNarration, MintSpec, Reaction, Sub, SubRegistry};
+    use super::{MintEntry, MintNarration, MintSpec, Reaction, Sub, SubRegistry, WatchOrigin};
     use specter_core::testkit::{key, single_exec_program};
     use specter_core::{
         ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, Placeholder, SpawnSpec,
@@ -686,26 +680,6 @@ mod tests {
         assert!(reg.remove(disc).is_some(), "the template leaves after what it minted");
     }
 
-    /// The spawn program is reference-counted: cloning it bumps the strong count without copying
-    /// the inner [`ActionProgram`].
-    #[test]
-    fn sub_program_is_arc_wrapped() {
-        let sub = declared("build");
-
-        let program = sub.spawn_spec().expect("spawn reaction").program();
-        let initial = Arc::strong_count(program);
-        let bumped = Arc::clone(program);
-        assert_eq!(
-            Arc::strong_count(program),
-            initial + 1,
-            "Arc::clone increments strong_count on the spec",
-        );
-        assert!(
-            Arc::ptr_eq(&bumped, program),
-            "the clone and the spec point at the same allocation",
-        );
-    }
-
     /// `Sub::declared` does not re-wrap the program: the caller's Arc is the same allocation the
     /// Sub stores. The minted Arc from the config layer's `lower_to_program` flows through without
     /// churn.
@@ -715,8 +689,12 @@ mod tests {
         let before = Arc::as_ptr(&program);
         let sub =
             Sub::declared("build".into(), params(Arc::clone(&program), EffectScope::SubtreeRoot));
+        let Reaction::Spawn { origin: WatchOrigin::Declared(parameters), .. } = sub.reaction()
+        else {
+            panic!("a declared Sub runs its own parameters");
+        };
         assert!(
-            std::ptr::eq(before, Arc::as_ptr(sub.spawn_spec().expect("spawn reaction").program())),
+            std::ptr::eq(before, Arc::as_ptr(parameters.spawn.program())),
             "Sub::declared must not allocate a new ActionProgram",
         );
     }
@@ -743,8 +721,10 @@ mod tests {
             )
             .expect("a live Sub rebinds");
 
-        let Reaction::Spawn { history, .. } = rebound.reaction() else {
-            panic!("the rebound Sub runs a program");
+        let Reaction::Spawn { origin: WatchOrigin::Declared(parameters), history } =
+            rebound.reaction()
+        else {
+            panic!("the rebound Sub runs its own parameters");
         };
         assert_eq!(
             history.last_fired_at,
@@ -754,9 +734,9 @@ mod tests {
         assert_eq!(history.fire_count, 7, "fire_count preserved across rebind");
         assert_eq!(rebound.name, "build", "name preserved");
         assert!(rebound.minted_by().is_none(), "minted_by preserved");
-        let spec = rebound.spawn_spec().expect("spawn reaction carries a spec");
+        let spec = &parameters.spawn;
         assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
-        assert_eq!(rebound.settle(), new_settle, "settle replaced");
+        assert_eq!(parameters.settle, new_settle, "settle replaced");
         assert!(Arc::ptr_eq(spec.program(), &new_program), "program Arc replaced (no rewrap)");
         assert!(
             spec.needs_diff(),
@@ -778,25 +758,25 @@ mod tests {
         assert!(reg.rebind(watch, &moved).is_none(), "a stale id");
     }
 
-    /// A mint spec over an arbitrary subtree scan, its mints running the fixture program at `scope`
-    /// — these pins exercise registry mechanics only.
-    fn mint_spec(scope: EffectScope) -> MintSpec {
+    /// A mint spec over an arbitrary subtree scan, its mints running the fixture program — these
+    /// pins exercise registry mechanics only.
+    fn mint_spec() -> MintSpec {
         MintSpec::new(
             SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
             SETTLE * 4,
             ClassSet::EMPTY,
-            params(anchor_only_program(), scope),
+            params(anchor_only_program(), EffectScope::SubtreeRoot),
         )
     }
 
     /// A template whose mints run the fixture program.
     fn template(name: &str) -> Sub {
-        Sub::template(name.into(), mint_spec(EffectScope::SubtreeRoot))
+        Sub::template(name.into(), mint_spec())
     }
 
     /// A Sub `template` minted.
     fn minted(name: &str, template: WatchId) -> Sub {
-        Sub::minted(name.into(), template, &mint_spec(EffectScope::SubtreeRoot))
+        Sub::minted(name.into(), template)
     }
 
     /// Each line is made once per template lifetime, and making one leaves the other unmade.
@@ -850,9 +830,9 @@ mod tests {
         assert_eq!(miss(&reg), MintEntry::Appeared);
     }
 
-    /// A template's rebind gives the params to its spec and to every Sub it minted, and to no other
-    /// Sub — an operator's, or another template's mint at one of its paths; the template's identity
-    /// and state stand, as does each minted Sub's history.
+    /// A template's rebind writes its spec, which every Sub it minted runs, and moves no other Sub
+    /// — an operator's, or another template's mint at one of its paths; the template's identity and
+    /// state stand, as does each minted Sub's history.
     #[test]
     fn rebind_of_a_template_reaches_what_it_minted_and_nothing_beside() {
         let mut reg = SubRegistry::default();
@@ -877,29 +857,24 @@ mod tests {
         );
 
         assert!(rebound.and_then(Sub::mint_spec).is_some(), "the template comes back, rebound");
+        // Read as the engine reads it: a minted Sub's, through its template.
         let runs = |watch| {
-            reg.get(watch)
-                .and_then(Sub::spawn_spec)
-                .is_some_and(|spec| Arc::ptr_eq(spec.program(), &program))
+            let Some(Reaction::Spawn { origin, .. }) = reg.get(watch).map(Sub::reaction) else {
+                panic!("{watch:?} is live and runs a program");
+            };
+            Arc::ptr_eq(reg.parameters(origin).spawn.program(), &program)
         };
         assert!(runs(a) && runs(b), "every Sub it minted runs the new program");
         assert_eq!(
-            [a, b].map(|watch| reg.get(watch).map(Sub::settle)),
+            [a, b].map(|watch| reg.get(watch).map(|sub| reg.settle(sub))),
             [Some(SETTLE * 2); 2],
             "and the new settle",
         );
         assert!(!beside.into_iter().any(runs), "no other Sub moves");
-        let stamped = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
-        assert!(
-            Arc::ptr_eq(stamped.parameters().spawn.program(), &program),
-            "the template stamps the new parameters from now on",
-        );
+        let spec = reg.get(disc).and_then(Sub::mint_spec).expect("live template");
         // The knobs `mint_spec` builds the template's identity from.
         let scan = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
-        assert!(
-            stamped.identity().seals(&scan, SETTLE * 4, ClassSet::EMPTY),
-            "its identity stands"
-        );
+        assert!(spec.identity().seals(&scan, SETTLE * 4, ClassSet::EMPTY), "its identity stands");
         let Some(Reaction::Mint { state, .. }) = reg.get(disc).map(Sub::reaction) else {
             panic!("the template is live");
         };

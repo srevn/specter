@@ -39,8 +39,7 @@ impl Engine {
 
 /// A watch the engine holds, read off the engine as it stands, for the life of one answer.
 ///
-/// Its state, its view and its counts are its watch's; its name, its settle and its runs are its
-/// Sub's.
+/// Its state, its view and its counts are its watch's; its name and its runs are its Sub's.
 ///
 /// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
 /// [`Self::is_probing`] — is what an instrument reads to set against the disk.
@@ -75,10 +74,11 @@ impl<'e> WatchAccount<'e> {
         self.engine.anchor_path(self.watch.anchor())
     }
 
-    /// Its own settle; a dynamic watch's is its walk's.
+    /// The settle its windows open for: a match's is its dynamic watch's, and a dynamic watch's its
+    /// walk's.
     #[must_use]
-    pub const fn settle(self) -> Duration {
-        self.sub.settle()
+    pub fn settle(self) -> Duration {
+        self.engine.subs.settle(self.sub)
     }
 
     /// Its state by its word alone: [`Self::state`] without what it waits for.
@@ -114,7 +114,7 @@ impl<'e> WatchAccount<'e> {
                 None => awaiting(self.watch.anchor(), None),
             },
             WatchState::Active(ActiveBurst::PreFire(burst)) => {
-                // The door finds a watch the registry holds, so its tree's burst opens for its own
+                // The door finds a watch the registry holds, so its tree's burst opens for its
                 // settle.
                 let settle = self.settle();
                 let account = self.burst_account(burst, settle, now);
@@ -166,8 +166,8 @@ impl<'e> WatchAccount<'e> {
     #[must_use]
     pub fn reaction(self) -> ReactionAccount<'e> {
         match self.sub.reaction() {
-            Reaction::Spawn { parameters, history, .. } => ReactionAccount::Spawn {
-                parameters,
+            Reaction::Spawn { origin, history } => ReactionAccount::Spawn {
+                parameters: self.engine.subs.parameters(origin),
                 max_settle: self.watch.max_settle(),
                 events: self.watch.events(),
                 history,

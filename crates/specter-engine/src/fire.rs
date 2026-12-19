@@ -3,7 +3,7 @@
 
 use crate::Engine;
 use crate::graft::{ensure_descendant, find_descendant};
-use crate::model::{Run, RunEnd, StableReason, Tree};
+use crate::model::{Reaction, Run, RunEnd, StableReason, Tree};
 use crate::output::StepOutput;
 use crate::path::empty_path;
 use compact_str::CompactString;
@@ -104,12 +104,13 @@ impl Engine {
         let watch = self.watches.get(id)?;
         // A conclusion hands over a subtree's watch that holds its Sub, which runs a program: a
         // breach runs nothing, loud in dev, never daemon-fatal in release.
-        let Some((name, spec, minted_by)) =
-            self.subs.get(id).and_then(|sub| Some((&sub.name, sub.spawn_spec()?, sub.minted_by())))
+        let Some((sub, Reaction::Spawn { origin, .. })) =
+            self.subs.get(id).map(|sub| (sub, sub.reaction()))
         else {
             debug_assert!(false, "emit reached no firing Sub (watch = {id:?})");
             return None;
         };
+        let spec = &self.subs.parameters(origin).spawn;
         // `by` is the verdict's reading of the burst's `opened` (`PreFireBurst::window`), which the
         // fire transition drops only after this: its entry is read off the same window.
         let forced = match reason {
@@ -135,7 +136,7 @@ impl Engine {
             watch: id,
             correlation,
             forced: forced.is_some(),
-            watch_name: name.clone(),
+            watch_name: sub.name.clone(),
             program: Arc::clone(spec.program()),
             anchor_path: Arc::clone(&anchor_path),
             anchor_kind,
@@ -173,7 +174,7 @@ impl Engine {
         );
         let len = NonZeroU32::new(pushed)?;
         out.diagnostics.push(Diagnostic::SubFired {
-            sub: SubRef { id, name: name.clone(), minted_by },
+            sub: SubRef { id, name: sub.name.clone(), minted_by: sub.minted_by() },
             profile: id,
             count: len,
             forced,
