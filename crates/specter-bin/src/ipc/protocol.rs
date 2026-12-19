@@ -478,11 +478,11 @@ pub(crate) enum WireReaction {
         /// The matches' debounce — the template's `settle` knob (the `[[watch]].settle` the operator
         /// declared; the template's own debounce is the top-level `settle_ms`).
         minted_settle_ms: u64,
-        /// The matches' `max_settle`, which each is read under.
+        /// The matches' `max_settle`, which bounds each one's bursts.
         minted_max_settle_ms: u64,
         /// The matches' effect scope.
         minted_scope: EffectScope,
-        /// The matches' mask, which each is read under.
+        /// The matches' mask, which each hears its tree by.
         minted_events: ClassSet,
         /// The matches' program, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,

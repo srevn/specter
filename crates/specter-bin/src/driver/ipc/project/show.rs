@@ -43,39 +43,32 @@ pub(crate) fn show(
 /// instant on the wall clock, and a program as the config spells it.
 fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) -> SubDetails {
     let reaction = match watch.reaction() {
-        ReactionAccount::Spawn {
-            parameters,
-            max_settle,
-            events,
-            history,
-            suppressed_count,
-            absorb_count,
-        } => WireReaction::Spawn {
-            scope: parameters.spawn.scope(),
-            max_settle_ms: millis(max_settle),
-            events,
-            program: program::render(parameters.spawn.program()),
-            last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
-            last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
-            fire_count: history.fire_count,
-            dedup_suppressed_count: suppressed_count,
-            absorb: watch
-                .absorb_windows(now)
-                .max_by_key(|window| window.expiry)
-                .map(|window| wire_window(driver_state, window)),
-            absorb_count,
-        },
-        ReactionAccount::Mint { parameters, max_settle, events, minted_count } => {
-            WireReaction::Mint {
-                minted_settle_ms: millis(parameters.settle),
-                minted_max_settle_ms: millis(max_settle),
-                minted_scope: parameters.spawn.scope(),
-                minted_events: events,
-                minted_program: program::render(parameters.spawn.program()),
-                minted_live: minted_count,
-                minted_absorbing: minted_absorbing(watch, driver_state, now),
+        ReactionAccount::Spawn { parameters, events, history, suppressed_count, absorb_count } => {
+            WireReaction::Spawn {
+                scope: parameters.spawn.scope(),
+                max_settle_ms: millis(parameters.settle.max_settle),
+                events,
+                program: program::render(parameters.spawn.program()),
+                last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
+                last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
+                fire_count: history.fire_count,
+                dedup_suppressed_count: suppressed_count,
+                absorb: watch
+                    .absorb_windows(now)
+                    .max_by_key(|window| window.expiry)
+                    .map(|window| wire_window(driver_state, window)),
+                absorb_count,
             }
         }
+        ReactionAccount::Mint { parameters, events, minted_count } => WireReaction::Mint {
+            minted_settle_ms: millis(parameters.settle.settle),
+            minted_max_settle_ms: millis(parameters.settle.max_settle),
+            minted_scope: parameters.spawn.scope(),
+            minted_events: events,
+            minted_program: program::render(parameters.spawn.program()),
+            minted_live: minted_count,
+            minted_absorbing: minted_absorbing(watch, driver_state, now),
+        },
     };
     SubDetails {
         name: watch.name().to_string(),

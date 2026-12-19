@@ -27,8 +27,8 @@ pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 
 use specter_core::{
-    AttachPath, ClassSet, EffectScope, PatternSpec, SpawnSpec, SubtreeScan, WatchFailure,
-    WatchParameters, WatchRequest, WatchTarget,
+    AttachPath, ClassSet, EffectScope, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan,
+    WatchFailure, WatchParameters, WatchRequest, WatchTarget,
 };
 use std::time::Duration;
 
@@ -50,19 +50,18 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 
 /// The fixtures' watch at `anchor`.
 ///
-/// Its watch scans the default (unbounded) subtree under [`NO_EVENTS`] and [`MAX_SETTLE`], debounced
-/// at [`SETTLE`], and launches `/bin/true` for the subtree. A request is plain fields: a pin that
-/// needs another value writes it over this one.
+/// Its watch scans the default (unbounded) subtree, heard by [`NO_EVENTS`], debounced at [`SETTLE`]
+/// and bounded at [`MAX_SETTLE`], and launches `/bin/true` for the subtree. A request is plain
+/// fields: a pin that needs another value writes it over this one.
 #[must_use]
 pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
     WatchRequest {
         name: name.into(),
         target: WatchTarget::Path(AttachPath::parse(anchor).expect("valid test path")),
         scan: SubtreeScan::builder().build(),
-        max_settle: MAX_SETTLE,
         events: NO_EVENTS,
         parameters: WatchParameters {
-            settle: SETTLE,
+            settle: SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE },
             spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
     }
@@ -70,20 +69,19 @@ pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
 
 /// The fixtures' dynamic watch over `pattern`.
 ///
-/// Each match it mints reads the default (unbounded) subtree scan under [`NO_EVENTS`] and
-/// [`MAX_SETTLE`], debounced at [`SETTLE`], launching `/bin/true`; its own walk reads the pattern's
-/// chain alone. A request is plain fields: a pin that needs another scope, mask, scan or program
-/// writes it over this one.
+/// Each match it mints reads the default (unbounded) subtree scan, heard by [`NO_EVENTS`], debounced
+/// at [`SETTLE`] and bounded at [`MAX_SETTLE`], launching `/bin/true`; its own walk reads the
+/// pattern's chain alone. A request is plain fields: a pin that needs another scope, mask, scan or
+/// program writes it over this one.
 #[must_use]
 pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
     WatchRequest {
         name: name.into(),
         target: WatchTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),
         scan: SubtreeScan::builder().build(),
-        max_settle: MAX_SETTLE,
         events: NO_EVENTS,
         parameters: WatchParameters {
-            settle: SETTLE,
+            settle: SettleSpec { settle: SETTLE, max_settle: MAX_SETTLE },
             spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
     }

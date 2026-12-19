@@ -59,8 +59,8 @@ use specter_core::{
     ArgPart, ArgTemplate, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
     ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,
-    ProofObligation, ResourceId, SpawnSpec, StateLabel, Termination, WatchFailure, WatchId,
-    WatchOutcome, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    ProofObligation, ResourceId, SettleSpec, SpawnSpec, StateLabel, Termination, WatchFailure,
+    WatchId, WatchOutcome, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutputParts, TreeSnapshot};
@@ -537,10 +537,9 @@ impl World {
             name: watch.name.clone(),
             target,
             scan: watch.scan.clone(),
-            max_settle,
             events,
             parameters: WatchParameters {
-                settle: Duration::from_millis(watch.settle),
+                settle: SettleSpec { settle: Duration::from_millis(watch.settle), max_settle },
                 spawn: SpawnSpec::new(program, watch.scope),
             },
         }

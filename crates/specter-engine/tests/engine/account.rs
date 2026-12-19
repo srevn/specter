@@ -4,11 +4,11 @@ use super::path;
 use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
-    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, StateAccount,
-    UnwatchableKind, UnwatchedAccount, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SettleSpec, StateAccount,
+    UnwatchableKind, UnwatchedAccount, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
-    DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, discovery_request, watches,
+    DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, discovery_request, watches,
 };
 use specter_engine::{Input, ReactionAccount};
 use std::collections::BTreeSet;
@@ -20,13 +20,9 @@ use std::time::Duration;
 /// The watch `w` on `/w` as a config lowers it, settling at `settle`: it hears its tree's listings
 /// and its files' content, and is forced at an hour.
 fn request(settle: Duration) -> WatchRequest {
-    let request = anchor_request("w", "/w");
-    WatchRequest {
-        max_settle: Duration::from_hours(1),
-        events: DEFAULT_EVENTS,
-        parameters: WatchParameters { settle, ..request.parameters },
-        ..request
-    }
+    let mut request = WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") };
+    request.parameters.settle = SettleSpec { settle, max_settle: Duration::from_hours(1) };
+    request
 }
 
 /// A watch walked from rest through a run says, at each state, the wait that governs it: a burst
@@ -225,9 +221,7 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
     let mask = |name| {
         let watch = harness.watch(name);
         match watch.reaction() {
-            ReactionAccount::Spawn { max_settle, events, .. } => {
-                (max_settle, events, watch.unwatched())
-            }
+            ReactionAccount::Spawn { events, .. } => (events, watch.unwatched()),
             other @ ReactionAccount::Mint { .. } => panic!("a watch runs its program: {other:?}"),
         }
     };
@@ -235,13 +229,10 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
         unannounced,
         entries: Sample { count: 1, first: vec![path(entry)] },
     };
-    assert_eq!(
-        mask("both"),
-        (MAX_SETTLE, ClassSet::SUBTREE_CHANGES, holds_none(ClassSet::EMPTY, "/both/a")),
-    );
+    assert_eq!(mask("both"), (ClassSet::SUBTREE_CHANGES, holds_none(ClassSet::EMPTY, "/both/a")));
     assert_eq!(
         mask("dirs"),
-        (MAX_SETTLE, ClassSet::STRUCTURE, holds_none(ClassSet::CONTENT, "/dirs/d")),
+        (ClassSet::STRUCTURE, holds_none(ClassSet::CONTENT, "/dirs/d")),
         "the class no event announces, and the directory a whole read reads anyway",
     );
 }

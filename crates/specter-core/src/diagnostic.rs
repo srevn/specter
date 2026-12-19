@@ -95,9 +95,9 @@ crate::words!(WatchStateDiscriminant {
 ///
 /// - [`Self::Removed`]: the watches the operator wants no longer name it.
 /// - [`Self::Replaced`]: the watches the operator wants name it with another path, kind of path,
-///   scan, `max_settle` or events: it is detached, and a watch of another number attached under its
-///   name. An edit of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`]
-///   and no `SubDetached`.
+///   scan or events: it is detached, and a watch of another number attached under its name. An edit
+///   of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`] and no
+///   `SubDetached`.
 /// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at, and
 ///   the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match replaced
 ///   under its name is still found, so its watch outlives the replace with its run history.

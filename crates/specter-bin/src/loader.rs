@@ -5,8 +5,8 @@
 use compact_str::CompactString;
 use specter_config::{Config, ConfigError, LogConfig, PathError, canonicalize_lenient};
 use specter_core::{
-    ClassSet, EffectScope, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest, WatchSet,
-    WatchTarget,
+    ClassSet, EffectScope, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest,
+    WatchSet, WatchTarget,
 };
 use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
@@ -20,14 +20,12 @@ use std::time::Duration;
 /// refusing `@`, and no match does: a match is `<name>@<path>` under a name that is never empty.
 pub(crate) const CONFIG_WATCH: &str = "@config";
 
-/// The config file's own watch's settle. An editor's save is over well inside it: a write, a rename
-/// and its flush within some 30 ms, a write in place within a few. Fixed, and not the operator's to
-/// tune.
-const CONFIG_SETTLE: Duration = Duration::from_millis(100);
-
-/// The config file's own watch's ceiling, a `[[watch]]`'s default: a file written without a pause
-/// for an hour is read once, part-way, and any shorter writer is waited out.
-const CONFIG_MAX_SETTLE: Duration = Duration::from_hours(1);
+/// What the config file's own watch's bursts are timed by, fixed, and not the operator's to tune.
+/// An editor's save is over well inside its settle: a write, a rename and its flush within some 30
+/// ms, a write in place within a few. Its ceiling is a `[[watch]]`'s default: a file written without
+/// a pause for an hour is read once, part-way, and any shorter writer is waited out.
+const CONFIG_SETTLE: SettleSpec =
+    SettleSpec { settle: Duration::from_millis(100), max_settle: Duration::from_hours(1) };
 
 #[derive(Debug)]
 pub(crate) struct Loader {
@@ -162,7 +160,6 @@ impl ConfigWatch {
                 target: WatchTarget::Path(resolved),
                 // One level deep: a directory put at the file's name is listed, and not walked.
                 scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),
-                max_settle: CONFIG_MAX_SETTLE,
                 // Its metadata too: a `chmod` that lets a locked-out file back in is heard, and reads
                 // it again, the refused run having kept its edit out of the baseline. A mode is no
                 // part of a read, so a `chmod` alone runs nothing.

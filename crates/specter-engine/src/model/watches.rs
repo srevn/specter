@@ -242,16 +242,14 @@ impl Watches {
         }
     }
 
-    /// What `watch`'s bursts are timed by: the settle of the parameters it runs
-    /// ([`Self::parameters`]), or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]); and the
-    /// ceiling it holds ([`Watch::max_settle`]).
+    /// What `watch`'s bursts are timed by: that of the parameters it runs ([`Self::parameters`]),
+    /// or, a dynamic watch's, its walk's ([`DISCOVERY_SETTLE`]).
     #[must_use]
     pub(crate) fn settle_spec(&self, watch: &Watch) -> SettleSpec {
-        let settle = match watch.reaction() {
+        match watch.reaction() {
             Reaction::Spawn { origin, .. } => self.parameters(origin).settle,
             Reaction::Mint { .. } => DISCOVERY_SETTLE,
-        };
-        SettleSpec { settle, max_settle: watch.max_settle() }
+        }
     }
 
     /// The watches anchored at `resource`, in their filing's order: no run kept past its watch among
@@ -317,19 +315,19 @@ impl Watches {
 mod tests {
     use super::{OrphanVerdict, Watches};
     use crate::model::burst::RunEnd;
-    use crate::model::reaction::{Reaction, WatchOrigin};
+    use crate::model::reaction::{DISCOVERY_SETTLE, Reaction, WatchOrigin};
     use crate::model::tree::Tree;
     use crate::model::watch::DescentFinding;
     use crate::model::watch::Watch;
-    use crate::testkit::{anchor_request, awaiting, discovery_request, run};
+    use crate::testkit::{MAX_SETTLE, SETTLE, anchor_request, awaiting, discovery_request, run};
     use specter_core::{
         CorrelationId, DescentWitness, EffectScope, Failures, MintEntry, ResourceId, ResourceKind,
-        SpawnSpec, Termination, WatchId, WatchParameters,
+        SettleSpec, SpawnSpec, Termination, WatchId, WatchParameters,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     /// A Tree holding `/` and the slot `name` beneath it.
     fn tree_with(name: &str) -> (Tree, ResourceId) {
@@ -600,8 +598,8 @@ mod tests {
 
     /// A dynamic watch's rebind writes what it stamps, which each of its matches runs through it,
     /// and moves no other watch — an operator's, or another dynamic watch's match at one of its
-    /// paths; what the dynamic watch reads its tree under and its enumeration stand, as does each
-    /// match's history.
+    /// paths; what the dynamic watch reads its tree under, what its own walk is timed by and its
+    /// enumeration stand, as does each match's history.
     #[test]
     fn a_dynamic_watchs_rebind_reaches_its_matches_and_nothing_beside() {
         let (mut tree, resource) = tree_with("srv");
@@ -619,7 +617,7 @@ mod tests {
         watches.get_mut(disc).expect("filed").close_enumeration();
 
         let program = anchor_request("w", "/w").parameters.spawn.program().clone();
-        let settle = Duration::from_millis(200);
+        let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
         let rebound = watches.get_mut(disc).expect("filed").rebind(&WatchParameters {
             settle,
             spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot),
@@ -636,12 +634,17 @@ mod tests {
         };
         assert!(runs(a) && runs(b), "each match runs the new program");
         assert_eq!(
-            [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle_spec(filed).settle)),
+            [a, b].map(|watch| watches.get(watch).map(|filed| watches.settle_spec(filed))),
             [Some(settle); 2],
-            "and the new settle",
+            "and the new settle and ceiling",
         );
         assert!(!beside.into_iter().any(runs), "no other watch moves");
         let dynamic = watches.get(disc).expect("filed");
+        assert_eq!(
+            watches.settle_spec(dynamic),
+            DISCOVERY_SETTLE,
+            "its own walk is timed as a walk"
+        );
         let request = discovery_request("disc", "/srv/*");
         assert!(dynamic.sits_as(&request), "what it reads its tree under and stamps stands");
         let Reaction::Mint { state, .. } = dynamic.reaction() else {

@@ -157,7 +157,8 @@ Before its run — `batching`, `verifying`, `draining` — the block also says
 when `max_settle` falls (`deadline in 41m 12s`, or `deadline reached`),
 what last restarted the quiet — a change that was reported, or one a read
 found that nothing reported — and where, and each directory the watch
-cannot read.
+cannot read. A `max_settle` edited during a wait leaves its deadline as
+it is, and bounds the next wait.
 
 `events` lists the watch's classes as its `[[watch]]` names them: what
 each wakes the watch for, and what a mask without `structure` or `content`

@@ -160,7 +160,6 @@ impl<'e> WatchAccount<'e> {
         match self.watch.reaction() {
             Reaction::Spawn { origin, state } => ReactionAccount::Spawn {
                 parameters: self.engine.watches.parameters(origin),
-                max_settle: self.watch.max_settle(),
                 events: self.watch.events(),
                 history: state.history(),
                 suppressed_count: state.suppressed_count(),
@@ -168,7 +167,6 @@ impl<'e> WatchAccount<'e> {
             },
             Reaction::Mint { spec, .. } => ReactionAccount::Mint {
                 parameters: spec.parameters(),
-                max_settle: spec.max_settle(),
                 events: spec.events(),
                 minted_count: self.engine.watches.minted(self.id).len(),
             },
@@ -268,25 +266,19 @@ impl std::fmt::Debug for WatchAccount<'_> {
 /// What a watch does when its tree settles, and what that has left.
 #[derive(Debug)]
 pub enum ReactionAccount<'e> {
-    /// It runs its program (`parameters`) over a tree read under `max_settle` and `events`. `history`
-    /// is what its own runs left; `suppressed_count` counts the bursts that woke and owed no run,
-    /// and `absorb_count` those an `absorb` folded, both its watch's.
+    /// It runs `parameters` over a tree heard by `events`. `history` is what its own runs left;
+    /// `suppressed_count` counts the bursts that woke and owed no run, and `absorb_count` those an
+    /// `absorb` folded, both its watch's.
     Spawn {
         parameters: &'e WatchParameters,
-        max_settle: Duration,
         events: ClassSet,
         history: &'e FireHistory,
         suppressed_count: u64,
         absorb_count: u64,
     },
-    /// A dynamic watch: it mints a watch a match, each running `parameters` over a tree read under
-    /// `max_settle` and `events`, and holds `minted_count` of them.
-    Mint {
-        parameters: &'e WatchParameters,
-        max_settle: Duration,
-        events: ClassSet,
-        minted_count: usize,
-    },
+    /// A dynamic watch: it mints a watch a match, each running `parameters` over a tree heard by
+    /// `events`, and holds `minted_count` of them.
+    Mint { parameters: &'e WatchParameters, events: ClassSet, minted_count: usize },
 }
 
 /// What a read that could not be taken left `owed`, which the next change's burst reads; `None` where

@@ -9,8 +9,7 @@ use crate::model::burst::{
     Residual, RunEnd, TimerKind,
 };
 use crate::model::reaction::{
-    AbsorbWindow, DISCOVERY_MAX_SETTLE, MintNarration, MintSpec, MintState, Reaction, SpawnState,
-    WatchOrigin,
+    AbsorbWindow, MintNarration, MintSpec, MintState, Reaction, SpawnState, WatchOrigin,
 };
 use crate::model::snapshot::TreeSnapshot;
 use crate::model::watches::OrphanRun;
@@ -24,7 +23,7 @@ use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Watch state machine.
 ///
@@ -431,8 +430,6 @@ pub(crate) struct Watch {
     scan_config: Arc<ScanConfig>,
     /// The classes of event it hears its tree by.
     events: ClassSet,
-    /// The bound a burst that finds no quiet is concluded at.
-    max_settle: Duration,
     /// What it does when its tree settles, and what that keeps: the one discriminant of its kind.
     reaction: Reaction,
     /// The Tree slot its stability machine anchors at, where it was founded.
@@ -485,20 +482,19 @@ pub(crate) struct Watch {
 impl Watch {
     /// The watch `request` asks for, at `anchor`, its slot: a watch that runs under the request's
     /// knobs, or, for a pattern, a dynamic watch on its chain that stamps them on each match
-    /// ([`MintSpec`]), its own walk heard by the classes that witness a match set and bounded by
-    /// the discovery ceiling, whatever the request says, so settle-window silence witnesses its
-    /// matches. Nothing but intent stands behind a request, so it has seen nothing of its path.
+    /// ([`MintSpec`]), its own walk heard by the classes that witness a match set, whatever the
+    /// request says, so settle-window silence witnesses its matches. Nothing but intent stands behind
+    /// a request, so it has seen nothing of its path.
     ///
     /// The request is borrowed, a set keeping it: what the watch keeps of it is cloned.
     #[must_use]
     pub(crate) fn requested(anchor: ResourceId, request: &WatchRequest) -> Self {
-        let WatchRequest { name, target, scan, max_settle, events, parameters } = request;
+        let WatchRequest { name, target, scan, events, parameters } = request;
         match target {
             WatchTarget::Path(_) => Self::new(
                 name.clone(),
                 Arc::new(ScanConfig::Subtree(scan.clone())),
                 *events,
-                *max_settle,
                 Reaction::Spawn {
                     origin: WatchOrigin::Declared(parameters.clone()),
                     state: SpawnState::default(),
@@ -510,9 +506,8 @@ impl Watch {
                 name.clone(),
                 Arc::new(ScanConfig::MatchChain(Arc::clone(&pattern.chain))),
                 ClassSet::MEMBERSHIP_CHANGES,
-                DISCOVERY_MAX_SETTLE,
                 Reaction::Mint {
-                    spec: MintSpec::new(scan.clone(), *max_settle, *events, parameters.clone()),
+                    spec: MintSpec::new(scan.clone(), *events, parameters.clone()),
                     state: MintState::default(),
                 },
                 anchor,
@@ -522,9 +517,9 @@ impl Watch {
     }
 
     /// The match `dynamic`, the dynamic watch numbered `template`, mints at `anchor`, the slot of
-    /// `path`, having seen `witness` of its path: named for `dynamic` and `path`, its tree read under
-    /// what `dynamic` stamps, and running what it stamps, through it. `None` where `dynamic` mints
-    /// nothing.
+    /// `path`, having seen `witness` of its path: named for `dynamic` and `path`, holding the scan
+    /// and the mask `dynamic` stamps, and running the parameters it stamps, through it. `None` where
+    /// `dynamic` mints nothing.
     ///
     /// The one constructor that names a dynamic watch, so a watch's origin is the engine's to write,
     /// never a request's.
@@ -542,7 +537,6 @@ impl Watch {
             format_compact!("{}@{}", dynamic.name, path.display()),
             Arc::clone(spec.scan_config()),
             spec.events(),
-            spec.max_settle(),
             Reaction::Spawn {
                 origin: WatchOrigin::Minted { template },
                 state: SpawnState::default(),
@@ -555,14 +549,13 @@ impl Watch {
     /// A watch at `anchor` that holds no anchor and has not looked for it, having seen `witness` of
     /// its path: no view, a baseline never set, no prefix, nothing owed.
     fn new(
-        name: CompactString, scan_config: Arc<ScanConfig>, events: ClassSet, max_settle: Duration,
-        reaction: Reaction, anchor: ResourceId, witness: DescentWitness,
+        name: CompactString, scan_config: Arc<ScanConfig>, events: ClassSet, reaction: Reaction,
+        anchor: ResourceId, witness: DescentWitness,
     ) -> Self {
         Self {
             name,
             scan_config,
             events,
-            max_settle,
             reaction,
             anchor,
             prefix: None,
@@ -574,24 +567,21 @@ impl Watch {
     }
 
     /// Whether [`Self::requested`] founds this watch's seat from `request`: its kind of watch, and
-    /// the scan, the mask and the ceiling its tree is read under, or, a dynamic watch's, its chain
-    /// and what it stamps. Neither its name nor its parameters are compared: its caller found it by
-    /// its name, and an edit of its parameters rebinds it ([`Self::rebind`]). The anchor's path is
-    /// its caller's to compare.
+    /// the scan its tree is read under and the mask it hears it by, or, a dynamic watch's, its chain
+    /// and the scan and the mask it stamps. Neither its name nor its parameters are compared: its
+    /// caller found it by its name, and an edit of its parameters rebinds it ([`Self::rebind`]).
+    /// The anchor's path is its caller's to compare.
     #[must_use]
     pub(crate) fn sits_as(&self, request: &WatchRequest) -> bool {
         // Whole, so a field a request gains is sorted before it compiles.
-        let WatchRequest { name: _, target, scan, max_settle, events, parameters: _ } = request;
+        let WatchRequest { name: _, target, scan, events, parameters: _ } = request;
         match (target, &self.reaction) {
             (WatchTarget::Path(_), Reaction::Spawn { origin: WatchOrigin::Declared(_), .. }) => {
-                self.scan_config.subtree() == Some(scan)
-                    && self.max_settle == *max_settle
-                    && self.events == *events
+                self.scan_config.subtree() == Some(scan) && self.events == *events
             }
             (WatchTarget::Pattern(pattern), Reaction::Mint { spec, .. }) => {
                 self.scan_config.match_chain() == Some(&pattern.chain)
                     && spec.scan_config().subtree() == Some(scan)
-                    && spec.max_settle() == *max_settle
                     && spec.events() == *events
             }
             // A request names no dynamic watch, so it asks for no match; and it edits no watch's
@@ -623,13 +613,6 @@ impl Watch {
     #[must_use]
     pub(crate) const fn events(&self) -> ClassSet {
         self.events
-    }
-
-    /// The bound a burst that finds no quiet is concluded at: written at its founding, where the
-    /// settle its parameters hold moves with a rebind.
-    #[must_use]
-    pub(crate) const fn max_settle(&self) -> Duration {
-        self.max_settle
     }
 
     /// The classes of the shape's proof object ([`ScanConfig::proof_classes`]) the events mask does
@@ -1258,12 +1241,12 @@ mod tests {
     use compact_str::CompactString;
     use specter_core::{
         ChildEntry, DescentWitness, DirMetadata, DirSnapshot, EffectScope, EntryKind, FsIdentity,
-        LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SpawnSpec, StateLabel,
-        SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
+        LeafEntry, ProbeFailure, ResourceId, ResourceKind, ScanConfig, SettleSpec, SpawnSpec,
+        StateLabel, SubtreeScan, UnwatchableKind, WatchParameters, WatchRequest,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
+    use std::time::{Instant, UNIX_EPOCH};
 
     /// The fixtures' watch at `resource`, as it is founded: holding no anchor.
     fn founded(resource: ResourceId) -> Watch {
@@ -1295,7 +1278,6 @@ mod tests {
         assert_eq!((watch.kind(), watch.prefix()), (None, None));
         assert_eq!(watch.baseline(), &Baseline::Unset);
         assert!(!watch.has_view());
-        assert_eq!(watch.max_settle(), MAX_SETTLE);
         // It keeps nothing of a run: no window armed, no fold, no fire.
         let state = spawn_state(&watch);
         assert!(state.absorb_window_if_live(Instant::now()).is_none(), "no absorb window");
@@ -2064,8 +2046,8 @@ mod tests {
     }
 
     /// A request's seat is the one it founds, and no seat with one of its axes moved: a declared
-    /// watch's kind, scan, ceiling and mask, and a dynamic watch's kind, its chain and the scan,
-    /// ceiling and mask it stamps.
+    /// watch's kind, scan and mask, and a dynamic watch's kind, its chain and the scan and mask it
+    /// stamps.
     #[test]
     fn sits_as_discriminates_every_axis() {
         let hidden = || SubtreeScan::builder().hidden(true).build();
@@ -2077,8 +2059,6 @@ mod tests {
         assert!(watch.sits_as(&declared), "the request that founded it");
         let request = WatchRequest { scan: hidden(), ..declared.clone() };
         assert!(!watch.sits_as(&request), "the scan must discriminate");
-        let request = WatchRequest { max_settle: MAX_SETTLE + SETTLE, ..declared.clone() };
-        assert!(!watch.sits_as(&request), "max_settle must discriminate");
         let request = WatchRequest { events: ClassSet::CONTENT, ..declared.clone() };
         assert!(!watch.sits_as(&request), "events must discriminate");
         let request = WatchRequest { target: discovery_request("w", "/w/*").target, ..declared };
@@ -2092,18 +2072,16 @@ mod tests {
         assert!(!watch.sits_as(&request), "the chain must discriminate");
         let request = WatchRequest { scan: hidden(), ..dynamic.clone() };
         assert!(!watch.sits_as(&request), "the scan it stamps must discriminate");
-        let request = WatchRequest { max_settle: MAX_SETTLE + SETTLE, ..dynamic.clone() };
-        assert!(!watch.sits_as(&request), "the ceiling it stamps must discriminate");
         let request = WatchRequest { events: ClassSet::CONTENT, ..dynamic.clone() };
         assert!(!watch.sits_as(&request), "the mask it stamps must discriminate");
         let request = WatchRequest { target: anchor_request("d", "/srv").target, ..dynamic };
         assert!(!watch.sits_as(&request), "the dynamic watch's kind must discriminate");
     }
 
-    /// A dynamic watch reads its chain alone: under STRUCTURE, the classes that witness a match set,
-    /// and the discovery ceiling, whatever the request says; it stamps the request's knobs.
+    /// A dynamic watch reads its chain alone, under STRUCTURE, the classes that witness a match set,
+    /// whatever the request says; it stamps the request's knobs.
     #[test]
-    fn a_dynamic_watch_reads_its_chain_under_its_own_mask_and_ceiling() {
+    fn a_dynamic_watch_reads_its_chain_under_its_own_mask() {
         let request = discovery_request("disc", "/srv/*/log");
         let watch = Watch::requested(ResourceId::default(), &request);
         let specter_core::WatchTarget::Pattern(pattern) = &request.target else {
@@ -2111,14 +2089,10 @@ mod tests {
         };
         assert_eq!(&**watch.scan_config(), &ScanConfig::MatchChain(Arc::clone(&pattern.chain)));
         assert_eq!(watch.events(), ClassSet::STRUCTURE);
-        assert_eq!(watch.max_settle(), Duration::from_secs(2));
         let Reaction::Mint { spec, .. } = watch.reaction() else {
             panic!("a pattern's watch is a dynamic watch");
         };
-        assert_eq!(
-            (spec.max_settle(), spec.events(), spec.parameters()),
-            (request.max_settle, request.events, &request.parameters),
-        );
+        assert_eq!((spec.events(), spec.parameters()), (request.events, &request.parameters));
     }
 
     /// A watch a request declared holds the request's program as it is: the config's lowered `Arc`
@@ -2146,9 +2120,9 @@ mod tests {
         watch.record_fired(NonZeroU32::new(7).expect("seven"), fired_at);
 
         let program = anchor_request("w", "/w").parameters.spawn.program().clone();
-        let new_settle = SETTLE + SETTLE;
+        let settle = SettleSpec { settle: SETTLE * 2, max_settle: MAX_SETTLE * 2 };
         let rebound = watch.rebind(&WatchParameters {
-            settle: new_settle,
+            settle,
             spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::PerStableFile),
         });
 
@@ -2164,7 +2138,7 @@ mod tests {
         assert!(watch.minted_by().is_none(), "origin preserved");
         let spec = &parameters.spawn;
         assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
-        assert_eq!(parameters.settle, new_settle, "settle replaced");
+        assert_eq!(parameters.settle, settle, "settle and max_settle replaced");
         assert!(Arc::ptr_eq(spec.program(), &program), "program Arc replaced (no rewrap)");
         assert!(
             spec.needs_diff(),

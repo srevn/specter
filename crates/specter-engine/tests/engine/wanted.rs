@@ -9,8 +9,9 @@ use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, ScanConfig, SpawnSpec, StateAccount,
-    StateLabel, SubRef, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
+    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, ScanConfig, SettleSpec, SpawnSpec,
+    StateAccount, StateLabel, SubRef, SubtreeScan, Termination, WatchParameters, WatchRequest,
+    WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -75,10 +76,10 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     let asked = harness.watcher().asks().len();
-    let watch = request("A", "/src");
-    let parameters = WatchParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
+    let mut watch = request("A", "/src");
+    watch.parameters.settle.settle = SETTLE * 2;
 
-    let edit = harness.step(watches([WatchRequest { parameters, ..watch }]));
+    let edit = harness.step(watches([watch]));
 
     let rebound =
         Diagnostic::SubRebound { sub: SubRef { id: sub, name: "A".into(), minted_by: None } };
@@ -94,9 +95,9 @@ fn a_settle_edit_moves_the_next_window() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("A", "/src"));
     harness.read("A");
-    let watch = request("A", "/src");
-    let parameters = WatchParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
-    harness.step(watches([WatchRequest { parameters, ..watch }]));
+    let mut watch = request("A", "/src");
+    watch.parameters.settle.settle = SETTLE * 2;
+    harness.step(watches([watch]));
 
     harness.disk_mut().create("/src/x");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -107,6 +108,37 @@ fn a_settle_edit_moves_the_next_window() {
         panic!("its look rests the burst: {:?}", harness.watch("A").state(harness.now()))
     };
     assert_eq!(reads_in_ms, 200, "the window closes the new settle after its look");
+}
+
+/// An edit of a watch's `max_settle` bounds the burst a change opens after it, and one under that
+/// burst rebinds the watch and leaves the deadline the burst armed.
+#[test]
+fn a_max_settle_edit_bounds_the_next_burst_and_leaves_an_armed_deadline() {
+    let mut harness = Harness::new(["/src/a"]);
+    harness.attach(request("A", "/src"));
+    harness.read("A");
+    let sub = harness.watch("A").id();
+    let watch = request("A", "/src");
+    let mut doubled = watch.clone();
+    doubled.parameters.settle.max_settle = MAX_SETTLE * 2;
+    harness.step(watches([doubled]));
+    let deadline_in = |harness: &Harness| {
+        let StateAccount::Batching { burst, .. } = harness.watch("A").state(harness.now()) else {
+            panic!("its burst rests: {:?}", harness.watch("A").state(harness.now()))
+        };
+        Duration::from_millis(burst.deadline_in_ms)
+    };
+
+    harness.disk_mut().write("/src/a", 1);
+    harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
+    assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "the burst is bounded by the new ceiling");
+
+    let edit = harness.step(watches([watch]));
+
+    let rebound =
+        Diagnostic::SubRebound { sub: SubRef { id: sub, name: "A".into(), minted_by: None } };
+    assert_eq!(edit.diagnostics[..], [rebound], "one line");
+    assert_eq!(deadline_in(&harness), MAX_SETTLE * 2, "and the deadline the burst armed");
 }
 
 /// A run's completion that arrives after its watch's tree is gone is said by the watch's number,
@@ -285,8 +317,9 @@ fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
     harness.attach(watch.clone());
     harness.read("disc");
     harness.read("disc@/srv/x");
-    let parameters = WatchParameters { settle: SETTLE * 5, ..watch.parameters.clone() };
-    harness.step(watches([WatchRequest { parameters, ..watch }]));
+    let mut edit = watch;
+    edit.parameters.settle.settle = SETTLE * 5;
+    harness.step(watches([edit]));
 
     harness.disk_mut().create("/srv/x/f");
     harness.inject("/srv/x", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -446,8 +479,9 @@ fn requests(drawn: BTreeMap<&'static str, DrawnWatch>) -> Vec<WatchRequest> {
             } else {
                 anchor_request(name, target)
             };
-            let parameters = WatchParameters { settle, ..base.parameters };
-            WatchRequest { scan, max_settle, events, parameters, ..base }
+            let parameters =
+                WatchParameters { settle: SettleSpec { settle, max_settle }, ..base.parameters };
+            WatchRequest { scan, events, parameters, ..base }
         })
         .collect()
 }
@@ -506,12 +540,12 @@ proptest! {
                     ScanConfig::MatchChain(Arc::clone(&pattern.chain))
                 }
             };
-            let (ReactionAccount::Spawn { parameters, max_settle, events, .. }
-            | ReactionAccount::Mint { parameters, max_settle, events, .. }) = watch.reaction();
+            let (ReactionAccount::Spawn { parameters, events, .. }
+            | ReactionAccount::Mint { parameters, events, .. }) = watch.reaction();
             prop_assert_eq!(&*watch.anchor(), request.target.path().as_path());
             prop_assert_eq!(&**watch.scan_config(), &scan_config);
             prop_assert_eq!(parameters, &request.parameters);
-            prop_assert_eq!((max_settle, events), (request.max_settle, request.events));
+            prop_assert_eq!(events, request.events);
         }
 
         let asked = harness.watcher().asks().len();

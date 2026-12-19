@@ -11,8 +11,8 @@ use crate::template;
 use compact_str::CompactString;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
-    ExecAction, GlobPattern, PatternSpec, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest,
-    WatchSet, WatchTarget,
+    ExecAction, GlobPattern, PatternSpec, SettleSpec, SpawnSpec, SubtreeScan, WatchParameters,
+    WatchRequest, WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -658,7 +658,7 @@ fn validate_exec_argv(
     }
 }
 
-/// Validate `settle` / `max_settle`. Returns `Ok((settle, max_settle))` when both pass;
+/// Validate `settle` / `max_settle` into what a watch's bursts are timed by;
 /// `Err(Vec<ValidationIssue>)` accumulates both failures when they fire concurrently.
 ///
 /// - `settle` defaults to [`DEFAULT_SETTLE`] when omitted; rejected with
@@ -670,7 +670,7 @@ fn validate_exec_argv(
 ///   the source.
 fn validate_settle(
     watch_index: usize, raw_settle: Option<Duration>, raw_max_settle: Option<Duration>,
-) -> Result<(Duration, Duration), Vec<ValidationIssue>> {
+) -> Result<SettleSpec, Vec<ValidationIssue>> {
     let mut errors: Vec<ValidationIssue> = Vec::new();
     let settle = raw_settle.unwrap_or(DEFAULT_SETTLE);
     if settle.is_zero() {
@@ -700,7 +700,7 @@ fn validate_settle(
         }
         None => DEFAULT_MAX_SETTLE.max(floor),
     };
-    if errors.is_empty() { Ok((settle, max_settle)) } else { Err(errors) }
+    if errors.is_empty() { Ok(SettleSpec { settle, max_settle }) } else { Err(errors) }
 }
 
 /// Validate `scope`. Returns `Ok(EffectScope)` on success; `Err` with the parse failure issue. Scope
@@ -931,7 +931,7 @@ fn validate_watch(
     // refusals, never leaves.
     let default_timeout = settle_result
         .as_ref()
-        .map_or(DEFAULT_MAX_SETTLE, |&(_, max_settle)| max_settle)
+        .map_or(DEFAULT_MAX_SETTLE, |settle| settle.max_settle)
         .saturating_mul(DEFAULT_TIMEOUT_FACTOR);
     let target_result = validate_target(watch_index, &raw.path);
     let name_result = validate_name(watch_index, &raw.name);
@@ -953,22 +953,15 @@ fn validate_watch(
         scan_result,
         events_result,
     ) {
-        (
-            Ok(target),
-            Ok(()),
-            Ok(program),
-            Ok(scope),
-            Ok((settle, max_settle)),
-            Ok(scan),
-            Ok(events),
-        ) => Ok(WatchRequest {
-            name: CompactString::new(&raw.name),
-            target,
-            scan,
-            max_settle,
-            events,
-            parameters: WatchParameters { settle, spawn: SpawnSpec::new(program, scope) },
-        }),
+        (Ok(target), Ok(()), Ok(program), Ok(scope), Ok(settle), Ok(scan), Ok(events)) => {
+            Ok(WatchRequest {
+                name: CompactString::new(&raw.name),
+                target,
+                scan,
+                events,
+                parameters: WatchParameters { settle, spawn: SpawnSpec::new(program, scope) },
+            })
+        }
         (
             target_result,
             name_result,
@@ -1216,8 +1209,8 @@ mod tests {
         let request = lowered(&minimal_toml(""));
         assert_eq!(request.name, "build");
         assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
-        assert_eq!(request.parameters.settle, Duration::from_millis(200));
-        assert_eq!(request.max_settle, Duration::from_hours(1));
+        assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.scan, SubtreeScan::builder().build());
         let SpawnBody::Exec(exec) = request.parameters.spawn.program().ops()[0].body() else {
             panic!("expected SpawnBody::Exec");
@@ -1392,18 +1385,22 @@ mod tests {
     fn max_settle_at_floor_accepted() {
         // Boundary: exactly 4 × settle passes. Catches off-by-one in the floor comparison.
         let request = lowered(&minimal_toml("settle = \"100ms\"\nmax_settle = \"400ms\"\n"));
-        assert_eq!(request.max_settle, Duration::from_millis(400));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_millis(400));
     }
 
     #[test]
     fn an_omitted_max_settle_is_an_hour_or_four_settle_whichever_is_longer() {
         for settle in ["1ms", "200ms", "5s", "1m", "15m"] {
             let request = lowered(&minimal_toml(&format!("settle = \"{settle}\"\n")));
-            assert_eq!(request.max_settle, Duration::from_hours(1), "settle = {settle:?}");
+            assert_eq!(
+                request.parameters.settle.max_settle,
+                Duration::from_hours(1),
+                "settle = {settle:?}"
+            );
         }
         // Past a quarter of the hour the floor raises it, and an exec that sets no timeout follows.
         let request = lowered(&minimal_toml("settle = \"2h\"\n"));
-        assert_eq!(request.max_settle, Duration::from_hours(8));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(8));
         let SpawnBody::Exec(exec) = request.parameters.spawn.program().ops()[0].body() else {
             panic!("minimal_toml's one action is an exec");
         };
@@ -1414,7 +1411,7 @@ mod tests {
     fn max_settle_above_one_hour_accepted() {
         // No upper bound — operator may opt into multi-hour windows.
         let request = lowered(&minimal_toml("settle = \"200ms\"\nmax_settle = \"6h\"\n"));
-        assert_eq!(request.max_settle, Duration::from_hours(6));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(6));
     }
 
     #[test]
@@ -1422,8 +1419,8 @@ mod tests {
         // The duration grammar accepts compound forms (`"1m 30s"`); pin the semantics so a parser
         // swap doesn't regress silently.
         let request = lowered(&minimal_toml("settle = \"1m 30s\"\nmax_settle = \"10m\"\n"));
-        assert_eq!(request.parameters.settle, Duration::from_secs(90));
-        assert_eq!(request.max_settle, Duration::from_mins(10));
+        assert_eq!(request.parameters.settle.settle, Duration::from_secs(90));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_mins(10));
     }
 
     #[test]
@@ -1709,8 +1706,8 @@ mod tests {
     fn explicit_events_does_not_alter_other_defaults() {
         let request = lowered(&minimal_toml("events = [\"structure\"]\n"));
         assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
-        assert_eq!(request.parameters.settle, Duration::from_millis(200));
-        assert_eq!(request.max_settle, Duration::from_hours(1));
+        assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.scan, SubtreeScan::builder().build());
     }
 
@@ -1932,8 +1929,8 @@ mod tests {
         assert_eq!(request.name, "logs");
         assert!(matches!(request.target, WatchTarget::Pattern(_)));
         assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
-        assert_eq!(request.parameters.settle, Duration::from_millis(200));
-        assert_eq!(request.max_settle, Duration::from_hours(1));
+        assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
         assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
         assert_eq!(request.scan, SubtreeScan::builder().build());
     }
@@ -1956,8 +1953,8 @@ mod tests {
         };
         assert_eq!(*pattern, PatternSpec::parse("/srv/log/*").expect("a pattern"));
         assert_eq!(request.parameters.spawn.scope(), EffectScope::PerStableFile);
-        assert_eq!(request.parameters.settle, Duration::from_millis(300));
-        assert_eq!(request.max_settle, Duration::from_millis(1200));
+        assert_eq!(request.parameters.settle.settle, Duration::from_millis(300));
+        assert_eq!(request.parameters.settle.max_settle, Duration::from_millis(1200));
         assert_eq!(request.events, ClassSet::CONTENT);
         assert_eq!(
             request.scan,

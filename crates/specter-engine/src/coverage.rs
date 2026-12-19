@@ -274,10 +274,10 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
-    /// The subtree `Watch` fixture: `scan` under the fixtures' ceiling and mask, at rest holding
-    /// its anchor as `kind`. These cells read a watch's anchor, the kind it holds it as and its scan,
-    /// so each reads as a variation of its scan. Each watch is named anew: the registry holds one
-    /// watch a name.
+    /// The subtree `Watch` fixture: `scan`, heard by the fixtures' mask, at rest holding its anchor
+    /// as `kind`. These cells read a watch's anchor, the kind it holds it as and its scan, so each
+    /// reads as a variation of its scan. Each watch is named anew: the registry holds one watch a
+    /// name.
     fn watch_with(resource: ResourceId, kind: ResourceKind, scan: SubtreeScan) -> Watch {
         static NAMED: AtomicU32 = AtomicU32::new(0);
         let name = format!("w{}", NAMED.fetch_add(1, Ordering::Relaxed));

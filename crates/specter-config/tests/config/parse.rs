@@ -24,8 +24,8 @@ fn full_fixture_round_trips_every_field() {
     assert_eq!(config.watches().len(), 1);
     let request = config.watches().get("build").expect("the fixture enables `build`");
     assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
-    assert_eq!(request.parameters.settle, Duration::from_millis(500));
-    assert_eq!(request.max_settle, Duration::from_secs(30));
+    assert_eq!(request.parameters.settle.settle, Duration::from_millis(500));
+    assert_eq!(request.parameters.settle.max_settle, Duration::from_secs(30));
     let glob = |source| GlobPattern::compile(source).expect("fixture glob compiles");
     assert_eq!(
         request.scan,
@@ -116,8 +116,8 @@ fn all_defaults_fixture_applies_documented_defaults() {
     let request = config.watches().get("minimal").expect("the fixture enables `minimal`");
     assert_eq!(request.scan, SubtreeScan::builder().build());
     assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
-    assert_eq!(request.parameters.settle, Duration::from_millis(200));
-    assert_eq!(request.max_settle, Duration::from_hours(1));
+    assert_eq!(request.parameters.settle.settle, Duration::from_millis(200));
+    assert_eq!(request.parameters.settle.max_settle, Duration::from_hours(1));
     assert_eq!(request.events, ClassSet::DEFAULT_SUBTREE_ROOT);
 }
 

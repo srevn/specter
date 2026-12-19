@@ -4,21 +4,19 @@
 
 use crate::model::burst::RunEnd;
 use specter_core::{
-    AbsorbMode, ClassSet, MintEntry, ScanConfig, SubtreeScan, WatchId, WatchParameters,
+    AbsorbMode, ClassSet, MintEntry, ScanConfig, SettleSpec, SubtreeScan, WatchId, WatchParameters,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A dynamic watch's own debounce, its walk's.
+/// What a dynamic watch's own bursts, its walk's, are timed by.
 ///
-/// Never what a match runs, which debounces its reaction: a `settle = "30s"` must not become thirty
-/// seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass.
-pub(super) const DISCOVERY_SETTLE: Duration = Duration::from_millis(150);
-/// A dynamic watch's own ceiling: it bounds mint latency under sustained chain churn.
-pub(super) const DISCOVERY_MAX_SETTLE: Duration = Duration::from_secs(2);
-// A walk whose settle passed its ceiling would meet its deadline before its window closed.
-const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nanos());
+/// Never what a match runs, which times its reaction: a `settle = "30s"` must not become thirty
+/// seconds of mint latency. 150 ms coalesces an untar-style burst of entries into one pass, and 2 s
+/// bounds mint latency under sustained chain churn.
+pub(super) const DISCOVERY_SETTLE: SettleSpec =
+    SettleSpec { settle: Duration::from_millis(150), max_settle: Duration::from_secs(2) };
 
 /// What a watch does when its tree settles, and what that keeps at rest: the one discriminant of a
 /// watch's kind.
@@ -182,30 +180,26 @@ pub struct AbsorbWindow {
     pub mode: AbsorbMode,
 }
 
-/// What a dynamic watch stamps on each match: the scan, the mask and the ceiling its tree is read
-/// under, and the parameters it runs, which each match reads through it
-/// ([`crate::model::Watches::parameters`]).
+/// What a dynamic watch stamps on each match: the scan its tree is read under, the mask it hears it
+/// by, and the parameters it runs. A match copies the scan and the mask, which only a replace of
+/// the dynamic watch moves, and reads the parameters, which an edit rebinds
+/// ([`crate::model::Watch::rebind`]), through it ([`crate::model::Watches::parameters`]).
 ///
 /// Built once, from a request's knobs ([`Self::new`]): its scan is a subtree's, so no match sits on
-/// a chain. An edit of what it stamps replaces the dynamic watch, where an edit of the parameters
-/// rebinds them ([`crate::model::Watch::rebind`]).
+/// a chain.
 #[derive(Debug)]
 pub(crate) struct MintSpec {
     /// Behind its sharing handle: each match takes it as a refcount bump.
     scan_config: Arc<ScanConfig>,
     events: ClassSet,
-    max_settle: Duration,
     parameters: WatchParameters,
 }
 
 impl MintSpec {
-    /// What a dynamic watch stamps from its request's knobs: `scan` under `max_settle` and `events`,
-    /// and `parameters`.
+    /// What a dynamic watch stamps from its request's knobs: `scan`, `events` and `parameters`.
     #[must_use]
-    pub(super) fn new(
-        scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: WatchParameters,
-    ) -> Self {
-        Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), events, max_settle, parameters }
+    pub(super) fn new(scan: SubtreeScan, events: ClassSet, parameters: WatchParameters) -> Self {
+        Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), events, parameters }
     }
 
     /// The scan each match's tree is read under.
@@ -218,12 +212,6 @@ impl MintSpec {
     #[must_use]
     pub(crate) const fn events(&self) -> ClassSet {
         self.events
-    }
-
-    /// The ceiling each match's bursts are bounded by.
-    #[must_use]
-    pub(crate) const fn max_settle(&self) -> Duration {
-        self.max_settle
     }
 
     /// What each match runs.

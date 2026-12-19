@@ -413,14 +413,12 @@ again at the next change to it, of its permissions too. `specter status`
 says whether the file is watched ([control.md](control.md#status)).
 
 A reload leaves each watch the file did not change as it was. An edit of
-`actions`, `settle` or `scope` applies in place, the watch's history
-kept — but where `events` is left out, a `scope` edit moves the default
-mask, and where `max_settle` is left out, a `settle` edit past fifteen
-minutes moves the default `max_settle`: either replaces the watch. An
-edit of `path`, a scan setting, `events` or `max_settle` replaces the
-watch, which starts from the tree it finds. A watch disabled with
-`specter disable` stays disabled across reloads while its `[[watch]]`
-entry stays in the file.
+`actions`, `settle`, `max_settle` or `scope` applies in place, the
+watch's history kept — but where `events` is left out, a `scope` edit
+moves the default mask, and so replaces the watch. An edit of `path`, a
+scan setting or `events` replaces the watch, which starts from the tree
+it finds. A watch disabled with `specter disable` stays disabled across
+reloads while its `[[watch]]` entry stays in the file.
 
 A watch removed or edited while its commands run lets them run to their
 end, each stopped at its own timeout; `list` no longer shows a removed

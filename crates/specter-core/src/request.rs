@@ -2,10 +2,11 @@
 //! watches an operator wants, whole.
 //!
 //! A request ([`WatchRequest`]) is addressed to one anchor or to every match of a pattern
-//! ([`WatchTarget`]). What it runs ([`WatchParameters`]) is a program at a scope ([`SpawnSpec`]): a
-//! CFG-shaped op IR — [`ActionProgram`] holds a `Box<[ProgramOp]>` walked by a `u32` cursor at the
-//! actuator. The surface syntax (validation-side `Action` tree, lives in `specter-config`) folds
-//! into the program at validation time; the engine and actuator see only the lowered form.
+//! ([`WatchTarget`]). What it runs ([`WatchParameters`]) is how its bursts are timed ([`SettleSpec`])
+//! and a program at a scope ([`SpawnSpec`]): a CFG-shaped op IR — [`ActionProgram`] holds a
+//! `Box<[ProgramOp]>` walked by a `u32` cursor at the actuator. The surface syntax (validation-side
+//! `Action` tree, lives in `specter-config`) folds into the program at validation time; the engine
+//! and actuator see only the lowered form.
 //!
 //! The surface is argv-only — no shell variant.
 
@@ -71,8 +72,8 @@ impl SpawnSpec {
     }
 }
 
-/// What a watch runs: its debounce and what it launches — the unit an edit of its parameters
-/// replaces.
+/// What a watch runs: how its bursts are timed and what it launches — the unit an edit of its
+/// parameters replaces.
 ///
 /// Carries none of what a watch's tree is read under, so a watch's parameters cannot express (or
 /// leak) a sibling watch's scan or mask — demonstrated unrepresentable:
@@ -88,9 +89,7 @@ impl SpawnSpec {
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchParameters {
-    /// The watch's debounce. Unlike the request's `max_settle`, it is no part of what its tree is
-    /// read under: an edit of it rebinds the watch in place.
-    pub settle: Duration,
+    pub settle: SettleSpec,
     pub spawn: SpawnSpec,
 }
 
@@ -118,16 +117,14 @@ impl WatchTarget {
 /// One watch an operator wants, by its name: its target, and its knobs said once.
 ///
 /// At an anchor the knobs describe the one watch the request attaches; for a pattern, each match
-/// its dynamic watch mints, while the dynamic watch's own walk reads the pattern alone. What a watch
-/// that runs is read under travels as its preimage — a subtree scan, a ceiling and a mask — so no
-/// request seats a watch that runs on a chain. A request cannot say "minted": it names no dynamic
-/// watch.
+/// its dynamic watch mints, while the dynamic watch's own walk reads the pattern alone. The scan a
+/// watch that runs is read under travels as its preimage, a subtree scan, so no request seats a watch
+/// that runs on a chain. A request cannot say "minted": it names no dynamic watch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchRequest {
     pub name: CompactString,
     pub target: WatchTarget,
     pub scan: SubtreeScan,
-    pub max_settle: Duration,
     pub events: ClassSet,
     pub parameters: WatchParameters,
 }
@@ -189,7 +186,9 @@ crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_sta
 
 #[cfg(test)]
 mod tests {
-    use super::{EffectScope, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget};
+    use super::{
+        EffectScope, SettleSpec, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget,
+    };
     use crate::path::AttachPath;
     use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
     use crate::scan::SubtreeScan;
@@ -209,10 +208,9 @@ mod tests {
             name: name.into(),
             target: WatchTarget::Path(AttachPath::parse("/a").expect("absolute")),
             scan: SubtreeScan::builder().build(),
-            max_settle: Duration::from_hours(1),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
             parameters: WatchParameters {
-                settle,
+                settle: SettleSpec { settle, max_settle: Duration::from_hours(1) },
                 spawn: SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot),
             },
         }
@@ -244,10 +242,12 @@ mod tests {
             .into_iter()
             .map(Arc::new)
             .collect();
-        let held: Vec<(&str, Duration)> =
-            set.iter().map(|request| (request.name.as_str(), request.parameters.settle)).collect();
+        let held: Vec<(&str, Duration)> = set
+            .iter()
+            .map(|request| (request.name.as_str(), request.parameters.settle.settle))
+            .collect();
         assert_eq!(held, [("a", ms(1)), ("b", ms(2))]);
-        assert_eq!(set.get("b").map(|request| request.parameters.settle), Some(ms(2)));
+        assert_eq!(set.get("b").map(|request| request.parameters.settle.settle), Some(ms(2)));
         assert!(set.get("c").is_none());
     }
 }

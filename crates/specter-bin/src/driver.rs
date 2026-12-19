@@ -1054,8 +1054,8 @@ actions = [{{ exec = ["true"] }}]
         /// The watch's `max_settle`.
         fn max_settle(watch: WatchAccount<'_>) -> Duration {
             match watch.reaction() {
-                ReactionAccount::Spawn { max_settle, .. }
-                | ReactionAccount::Mint { max_settle, .. } => max_settle,
+                ReactionAccount::Spawn { parameters, .. }
+                | ReactionAccount::Mint { parameters, .. } => parameters.settle.max_settle,
             }
         }
 
@@ -1092,10 +1092,11 @@ actions = [{{ exec = ["true"] }}]
             );
         }
 
-        /// An edit of where a watch watches, or of what its tree is read under, replaces it: each
-        /// of `path`, a scan setting, `events` and `max_settle` gives the watch another number.
+        /// An edit of where a watch watches, of the scan its tree is read under or of the mask it
+        /// hears it by, replaces it: each of `path`, a scan setting and `events` gives the watch
+        /// another number.
         #[test]
-        fn an_edit_of_the_path_a_scan_setting_events_or_max_settle_replaces_the_watch() {
+        fn an_edit_of_the_path_a_scan_setting_or_events_replaces_the_watch() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let mut rig = rig_over(["/srv/w/", "/srv/v/"], &block("w", "/srv/w", &[]), config_path);
@@ -1107,7 +1108,6 @@ actions = [{{ exec = ["true"] }}]
                 ("the path", None),
                 ("a scan setting", Some("hidden = true")),
                 ("events", Some(r#"events = ["content"]"#)),
-                ("max_settle", Some(r#"max_settle = "2h""#)),
             ] {
                 knobs.extend(knob);
                 reload_to(&mut rig, &block("w", "/srv/v", &knobs));
@@ -1136,30 +1136,21 @@ actions = [{{ exec = ["true"] }}]
         }
 
         /// Where `max_settle` is left out, it is an hour or four `settle`, whichever is longer: a
-        /// `settle` edit that stays within fifteen minutes applies in place, and one past them moves
-        /// the default ceiling, and so replaces the watch.
+        /// `settle` edit that moves it applies in place, the watch keeping its number.
         #[test]
-        fn a_settle_edit_past_fifteen_minutes_with_max_settle_left_out_replaces_the_watch() {
+        fn a_settle_edit_that_moves_the_default_max_settle_applies_in_place() {
             let temp_dir = tempfile::TempDir::new().unwrap();
             let config_path = temp_dir.path().join("specter.toml");
             let five = block("w", "/srv/w", &[r#"settle = "5m""#]);
             let mut rig = rig_over(["/srv/w/"], &five, config_path);
             let held = watch(&rig, "w").id();
 
-            reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "10m""#]));
-            let w = watch(&rig, "w");
-            assert_eq!(
-                (w.id(), max_settle(w)),
-                (held, Duration::from_hours(1)),
-                "within fifteen minutes the edit applies in place"
-            );
-
             reload_to(&mut rig, &block("w", "/srv/w", &[r#"settle = "20m""#]));
             let w = watch(&rig, "w");
             assert_eq!(
-                (w.id() == held, max_settle(w)),
-                (false, Duration::from_mins(80)),
-                "past fifteen minutes the ceiling is four settle, and the watch was replaced"
+                (w.id(), max_settle(w)),
+                (held, Duration::from_mins(80)),
+                "the ceiling is four settle, and the watch keeps its number"
             );
         }
 
