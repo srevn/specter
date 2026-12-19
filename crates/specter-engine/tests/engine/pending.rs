@@ -133,7 +133,8 @@ fn a_refused_lookup_parks_and_is_said_once() {
     assert!(
         attached.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::PendingPathLookFailed { failure, .. } if *failure == denied
+            Diagnostic::PendingPathLookFailed { prefix, failure, .. }
+                if *prefix == path("/var/private") && *failure == denied
         )),
         "{:?}",
         attached.diagnostics,

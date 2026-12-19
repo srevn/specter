@@ -83,8 +83,8 @@ struct World {
     clock: Clock,
     engine: Engine,
     watcher: DefaultWatcher,
-    /// The path each slot's watch was last asked at, kept past its let-go and its reap: a line of
-    /// the step that let it go may still name it ([`Asks`]).
+    /// The path each slot's watch was last asked at, kept past its let-go and its reap: a note
+    /// drained before the step that let it go may still name it ([`Asks`]).
     paths: BTreeMap<ResourceId, Arc<Path>>,
     walker: Walker,
     /// Walks the engine emitted that the walker has not read, in the order they were emitted.
@@ -691,15 +691,15 @@ impl World {
                 tracked.hold = Hold::Leaving(watch.id);
                 notes.push(variant(diagnostic));
             }
-            Diagnostic::KernelWatchRefused { resource, failure } => {
+            Diagnostic::KernelWatchRefused { path, failure } => {
                 assert!(
                     !matches!(failure, WatchFailure::Pressure { .. }),
                     "a watch wanted a resource ({failure:?}): the world ran short",
                 );
-                notes.push(format!("{} refused {failure:?}", self.slot(*resource)));
+                notes.push(format!("{} refused {failure:?}", self.root.show(path)));
             }
-            Diagnostic::BoundNotAsRead { resource, .. } => {
-                notes.push(format!("{} bound not as read", self.slot(*resource)));
+            Diagnostic::BoundNotAsRead { path, .. } => {
+                notes.push(format!("{} bound not as read", self.root.show(path)));
             }
             Diagnostic::WatchFired { .. }
             | Diagnostic::StaleTimer { .. }

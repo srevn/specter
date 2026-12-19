@@ -182,9 +182,9 @@ fn a_files_departure_drops_where_its_mask_hears_no_content() {
             line,
             Diagnostic::EventClassDropped {
                 watch,
+                path: entry,
                 event: FsEvent::Gone(Departure::Removed),
-                ..
-            } if watch.id == ls
+            } if watch.id == ls && *entry == path("/src/f.txt")
         )),
         "the listing watch drops the file's departure: {:?}",
         gone.diagnostics,
@@ -211,7 +211,8 @@ fn boundary_dir_structure_drops_for_outer_watch_via_inner_watch() {
     assert!(
         made.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventOutsideProofObject { watch, .. } if watch.id == outer,
+            Diagnostic::EventOutsideProofObject { watch, path: entry, .. }
+                if watch.id == outer && *entry == path("/x/sub"),
         )),
         "the outer watch drops the change: {:?}",
         made.diagnostics,

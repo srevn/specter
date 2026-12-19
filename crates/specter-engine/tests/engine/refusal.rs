@@ -12,17 +12,18 @@ use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request,
 use specter_engine::{Input, StepOutput};
 use std::path::Path;
 
-/// The watches whose `claim` the refusal `out` steps purges, each at the slot the sensor refused.
-fn purges(out: &StepOutput, claim: ClaimKind) -> Vec<WatchId> {
-    let refused = out.diagnostics.iter().find_map(|line| match line {
-        Diagnostic::KernelWatchRefused { resource, .. } => Some(*resource),
-        _ => None,
-    });
+/// The watches whose `claim` the refusal of `refused` purges, as `out` says them after it, each at
+/// the path it says the refusal at.
+fn purges(out: &StepOutput, claim: ClaimKind, refused: &str) -> Vec<WatchId> {
+    let refused = path(refused);
     out.diagnostics
         .iter()
+        .skip_while(
+            |line| !matches!(line, Diagnostic::KernelWatchRefused { path, .. } if *path == refused),
+        )
         .filter_map(|line| match line {
-            Diagnostic::WatchClaimPurged { watch, claim: kind, resource, .. }
-                if *kind == claim && Some(*resource) == refused =>
+            Diagnostic::WatchClaimPurged { watch, claim: kind, path, .. }
+                if *kind == claim && *path == refused =>
             {
                 Some(watch.id)
             }
@@ -47,7 +48,7 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let overflow = harness.step(Input::SensorOverflow);
 
     assert_eq!(said(&overflow), ["kernel_watch_refused", "watch_claim_purged", "watch_parked"]);
-    assert_eq!(purges(&overflow, ClaimKind::Anchor), [build.id]);
+    assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), [build.id]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("build").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"], "the anchor's watch let go, and its view's");
@@ -70,7 +71,7 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
 
     harness.refuse_next("/src", PRESSURE);
     let overflow = harness.step(Input::SensorOverflow);
-    assert_eq!(purges(&overflow, ClaimKind::Anchor), [p.id, q.id], "one purge a watch");
+    assert_eq!(purges(&overflow, ClaimKind::Anchor, "/src"), [p.id, q.id], "one purge a watch");
     assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
 
     harness.disk_mut().remove("/src");
@@ -132,7 +133,7 @@ fn a_waiting_watch_whose_directory_refuses_stands_above_and_hears_it_replaced() 
         said(&overflow),
         ["kernel_watch_refused", "watch_claim_purged", "kernel_watch_refused", "watch_parked"]
     );
-    assert_eq!(purges(&overflow, ClaimKind::Prefix), [watch]);
+    assert_eq!(purges(&overflow, ClaimKind::Prefix, "/foo"), [watch]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"]);
@@ -247,7 +248,7 @@ fn a_refusal_unbinds_its_slot_and_keeps_a_views_claim() {
     let asked = harness.watcher().asks().len();
     let read = harness.read("outer");
 
-    assert_eq!(purges(&read, ClaimKind::Anchor), [inner], "the anchor's purge");
+    assert_eq!(purges(&read, ClaimKind::Anchor, "/p/w"), [inner], "the anchor's purge");
     assert_eq!(harness.watch("inner").label(), StateLabel::Parked, "from rest");
     assert_eq!(harness.watcher().asks()[asked..], ["/p/w"], "the refused ask, and no narrowing");
     assert_eq!(harness.watcher().watched("/p/w"), Some(ClassSet::CONTENT), "no let-go");

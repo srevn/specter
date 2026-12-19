@@ -53,9 +53,9 @@ impl Engine {
         // `watch_demand == 0` is a race between Unwatch and the Sensor's drain (drop with
         // `EventOnUnwatchedResource`). A live, watched slot yields what the event says, noted here
         // — pre-dispatch, off the proven-live `&Resource`. Its path is the staleness-immune
-        // historical fact the burst accumulators need: a later covering dispatch can reap the slot,
-        // so a post-dispatch `path_of` would be fallible exactly where the obligation must not lose
-        // an entry.
+        // historical fact the burst accumulators and the lines need: a later covering dispatch can
+        // reap the slot, so a post-dispatch `path_of` would be fallible exactly where the obligation
+        // must not lose an entry, nor a line its place.
         let Some(resource) = self.tree.get(id) else {
             out.diagnostics.push(Diagnostic::EventOnUnwatchedResource { resource: id });
             return;
@@ -96,7 +96,8 @@ impl Engine {
             // a note is no consumer of it, as a held watch's on its anchor's directory is of an entry
             // made beside its anchor. Distinct from `EventOnUnwatchedResource` (the `watch_demand ==
             // 0` race earlier) so log levels can diverge.
-            out.diagnostics.push(Diagnostic::EventNoConsumer { resource: id });
+            out.diagnostics
+                .push(Diagnostic::EventNoConsumer { path: Arc::clone(note.path()).into() });
             return;
         }
 
@@ -116,7 +117,7 @@ impl Engine {
                 // a slot two claims share reports the classes either registered.
                 out.diagnostics.push(Diagnostic::EventClassDropped {
                     watch: watch.reference(consumer),
-                    resource: id,
+                    path: Arc::clone(note.path()).into(),
                     event,
                 });
                 continue;
@@ -132,7 +133,7 @@ impl Engine {
                 // parent chain directory's own STRUCTURE event.
                 out.diagnostics.push(Diagnostic::EventOutsideProofObject {
                     watch: watch.reference(consumer),
-                    resource: id,
+                    path: Arc::clone(note.path()).into(),
                     event,
                 });
                 continue;
@@ -149,7 +150,7 @@ impl Engine {
             {
                 out.diagnostics.push(Diagnostic::EventAbsorbedByRun {
                     watch: watch.reference(consumer),
-                    resource: id,
+                    path: Arc::clone(note.path()).into(),
                     event,
                 });
             }

@@ -264,9 +264,10 @@ impl<'de> Deserialize<'de> for LossyPath {
 /// Engine-emitted diagnostic. Equality is structural so tests can pin the exact variant + fields
 /// produced by a given step.
 ///
-/// A line about a watch the engine holds names it by its [`WatchRef`], its first field
-/// ([`Self::watch`]). A line about what the engine no longer holds carries the number its input came
-/// under: a stale timer's, answer's, completion's or event's, a key that matched nothing.
+/// A line names what the engine holds: a watch by its [`WatchRef`], its first field
+/// ([`Self::watch`]), and a place by its path, read off the slot where the step holds it. A line
+/// about what the engine no longer holds carries the number its input came under: a stale timer's,
+/// answer's, completion's or event's, a key that matched nothing.
 ///
 /// It crosses as one object: its tag ([`Self::tag`]) under `diag`, then each field under its name,
 /// a [`WatchRef`]'s and a [`Failures`]' flat beside the line's own.
@@ -321,7 +322,7 @@ pub enum Diagnostic {
     EventClassDropped {
         #[serde(flatten)]
         watch: WatchRef,
-        resource: ResourceId,
+        path: LossyPath,
         event: FsEvent,
     },
     /// `FsEvent::Changed` arrived, in classes its mask admits, for a covered directory the watch
@@ -339,7 +340,7 @@ pub enum Diagnostic {
     EventOutsideProofObject {
         #[serde(flatten)]
         watch: WatchRef,
-        resource: ResourceId,
+        path: LossyPath,
         event: FsEvent,
     },
     /// `FsEvent` arrived for a Resource whose `watch_demand == 0` — race between `Unwatch` op and
@@ -349,25 +350,25 @@ pub enum Diagnostic {
     /// watch covers and where it sent no waiting watch down its path — typically an entry made beside
     /// a held anchor, heard by the watch's claim on its directory: normal operation, not a race or
     /// a bug.
-    EventNoConsumer { resource: ResourceId },
-    /// The sensor could not put `resource`'s watch on its name, as `failure` says
+    EventNoConsumer { path: LossyPath },
+    /// The sensor could not put a watch on `path`, as `failure` says
     /// ([`crate::WatchOutcome::Failed`]). Said where that is news: a watch that asks again for a
     /// slot it already rests on the refusal of says nothing.
-    KernelWatchRefused { resource: ResourceId, failure: WatchFailure },
-    /// The kernel watch bound at `resource` found the entry not as the watch's view holds it — moved
+    KernelWatchRefused { path: LossyPath, failure: WatchFailure },
+    /// The kernel watch bound at `path` found the entry not as the watch's view holds it — moved
     /// since its read, another object under its name, or nothing there — and names it for the watch's
     /// next read: a bind's finding, not an event.
     BoundNotAsRead {
         #[serde(flatten)]
         watch: WatchRef,
-        resource: ResourceId,
+        path: LossyPath,
     },
     /// A watch without its anchor could not look at the next name of its path below `prefix`, as
     /// `failure` says, and rests there: the [`Self::WatchParked`] after it says what resumes it.
     PendingPathLookFailed {
         #[serde(flatten)]
         watch: WatchRef,
-        prefix: ResourceId,
+        prefix: LossyPath,
         failure: ProbeFailure,
     },
     /// A watch without its anchor came to rest at `prefix`: `segment`, the next name of its path,
@@ -375,7 +376,7 @@ pub enum Diagnostic {
     PendingPathAwaitingSegment {
         #[serde(flatten)]
         watch: WatchRef,
-        prefix: ResourceId,
+        prefix: LossyPath,
         segment: CompactString,
     },
     /// A watch without its anchor came to rest at `prefix`: its anchor's own name, `segment`, holds
@@ -384,7 +385,7 @@ pub enum Diagnostic {
     PendingPathUnwatchable {
         #[serde(flatten)]
         watch: WatchRef,
-        prefix: ResourceId,
+        prefix: LossyPath,
         segment: CompactString,
         kind: UnwatchableKind,
     },
@@ -394,7 +395,6 @@ pub enum Diagnostic {
     PendingPathMaterialized {
         #[serde(flatten)]
         watch: WatchRef,
-        anchor: ResourceId,
         prior: StateLabel,
         witness: DescentWitness,
     },
@@ -405,22 +405,22 @@ pub enum Diagnostic {
         watch: WatchRef,
     },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
-    /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the
-    /// directory it stands on, where a change resumes it; with none, an overflow, its anchor's watch
-    /// placed anew, or a reload that replaces it does.
+    /// of the directory it would wait in, or of its anchor's watch or read. `prefix` is the directory
+    /// it stands on, where a change resumes it; with none, an overflow, its anchor's watch placed
+    /// anew, or a reload that replaces it does.
     WatchParked {
         #[serde(flatten)]
         watch: WatchRef,
-        recovery: Option<ResourceId>,
+        prefix: Option<LossyPath>,
     },
-    /// The watch's claim on `resource`, which `claim` names, went because the sensor refused the
-    /// slot's watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which
-    /// the watch then waits for, and the directory it stood on, which it then stands above.
+    /// The watch's claim on `path`, which `claim` names, went because the sensor refused the slot's
+    /// watch, as `failure` says. Said of a claim its watch stood on: a held anchor's, which the watch
+    /// then waits for, and the directory it stood on, which it then stands above.
     WatchClaimPurged {
         #[serde(flatten)]
         watch: WatchRef,
         claim: ClaimKind,
-        resource: ResourceId,
+        path: LossyPath,
         failure: WatchFailure,
     },
     /// A probe response's snapshot shape (`File` from `AnchorOk(_)` vs `Dir` from `SubtreeProven
@@ -434,21 +434,22 @@ pub enum Diagnostic {
         prior_kind: ResourceKind,
         response_kind: ResourceKind,
     },
-    /// A walk's answer at `target` that the watch's view holds no place for: `target` lies outside
+    /// A walk's answer that the watch's view holds no place for: its root, at `path`, lies outside
     /// the anchor, or below a directory the view holds no listing of. A contract breach, since every
     /// walk roots at its anchor or at a directory its view lists: the view stays, and the next walk
-    /// converges.
+    /// converges. `path` is none where the Tree no longer holds the root, which a breach may have
+    /// let go.
     SpliceCrossedUncovered {
         #[serde(flatten)]
         watch: WatchRef,
-        target: ResourceId,
+        path: Option<LossyPath>,
     },
     /// `FsEvent` arrived while the watch's command runs: it may be the command's own write, so the
     /// run absorbs it, and its rebase takes it into the baseline, but for what the run failed.
     EventAbsorbedByRun {
         #[serde(flatten)]
         watch: WatchRef,
-        resource: ResourceId,
+        path: LossyPath,
         event: FsEvent,
     },
     /// The pre-fire ceiling fired and the walk still could not read a directory it had cause to:

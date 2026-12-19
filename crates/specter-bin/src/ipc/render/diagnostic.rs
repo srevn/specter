@@ -151,17 +151,20 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         Diagnostic::ProbeFailed { failure, .. } => {
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::EventClassDropped { resource, event, .. }
-        | Diagnostic::EventOutsideProofObject { resource, event, .. }
-        | Diagnostic::EventAbsorbedByRun { resource, event, .. } => {
-            field(out, styler, "resource", resource)?;
+        Diagnostic::EventClassDropped { path, event, .. }
+        | Diagnostic::EventOutsideProofObject { path, event, .. }
+        | Diagnostic::EventAbsorbedByRun { path, event, .. } => {
+            field(out, styler, "path", path)?;
             field(out, styler, "event", event)
         }
-        Diagnostic::EventOnUnwatchedResource { resource }
-        | Diagnostic::EventNoConsumer { resource }
-        | Diagnostic::BoundNotAsRead { resource, .. } => field(out, styler, "resource", resource),
-        Diagnostic::KernelWatchRefused { resource, failure } => {
-            field(out, styler, "resource", resource)?;
+        Diagnostic::EventOnUnwatchedResource { resource } => {
+            field(out, styler, "resource", resource)
+        }
+        Diagnostic::EventNoConsumer { path }
+        | Diagnostic::BoundNotAsRead { path, .. }
+        | Diagnostic::DiscoveryDenied { path, .. } => field(out, styler, "path", path),
+        Diagnostic::KernelWatchRefused { path, failure } => {
+            field(out, styler, "path", path)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
         Diagnostic::PendingPathLookFailed { prefix, failure, .. } => {
@@ -177,25 +180,26 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "segment", segment)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::PendingPathMaterialized { anchor, prior, witness, .. } => {
-            field(out, styler, "anchor", anchor)?;
+        Diagnostic::PendingPathMaterialized { prior, witness, .. } => {
             field(out, styler, "prior", prior)?;
             field(out, styler, "witness", witness)
         }
         Diagnostic::AbsorbArmed { mode, .. } => field(out, styler, "mode", mode),
-        Diagnostic::WatchParked { recovery, .. } => {
-            optional_field(out, styler, "recovery", *recovery)
+        Diagnostic::WatchParked { prefix, .. } => {
+            optional_field(out, styler, "prefix", prefix.as_ref())
         }
-        Diagnostic::WatchClaimPurged { claim, resource, failure, .. } => {
+        Diagnostic::WatchClaimPurged { claim, path, failure, .. } => {
             field(out, styler, "claim", claim)?;
-            field(out, styler, "resource", resource)?;
+            field(out, styler, "path", path)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
         Diagnostic::AnchorKindMismatch { prior_kind, response_kind, .. } => {
             field(out, styler, "prior_kind", prior_kind)?;
             field(out, styler, "response_kind", response_kind)
         }
-        Diagnostic::SpliceCrossedUncovered { target, .. } => field(out, styler, "target", target),
+        Diagnostic::SpliceCrossedUncovered { path, .. } => {
+            optional_field(out, styler, "path", path.as_ref())
+        }
         Diagnostic::QuiescenceCeilingUnreadable { first_unread, .. } => {
             field(out, styler, "first_unread", first_unread)
         }
@@ -227,7 +231,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "kind", kind)
         }
         Diagnostic::DiscoveryFanoutThreshold { count, .. } => field(out, styler, "count", count),
-        Diagnostic::DiscoveryDenied { path, .. } => field(out, styler, "path", path),
         Diagnostic::InvalidBurstTransition { helper, observed, .. } => {
             field(out, styler, "helper", helper)?;
             field(out, styler, "observed", observed)

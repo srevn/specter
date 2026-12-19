@@ -36,7 +36,8 @@ use crate::transitions::NoteOrigin;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, ClaimKind, ClassSet, Diagnostic, DirChild, DirMetadata, EntryKind, EntryStat,
-    FsIdentity, LeafEntry, ResourceId, WatchFailure, WatchId, WatchOutcome, Watcher, listing_at,
+    FsIdentity, LeafEntry, LossyPath, ResourceId, WatchFailure, WatchId, WatchOutcome, Watcher,
+    listing_at,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -465,6 +466,11 @@ impl Engine {
     /// nothing. [`Diagnostic::WatchClaimPurged`] is said of a claim its watch stood on: one that
     /// awaited the refused answer never stood.
     fn refuse(&mut self, resource: ResourceId, failure: WatchFailure, out: &mut StepOutput) {
+        // Its one caller asked for a claimed slot's watch: a slot the Tree lacks holds no claim to
+        // tell.
+        let Some(path) = self.tree.path_of(resource).map(LossyPath::from) else {
+            return;
+        };
         let claims = self.claims(resource);
         let refusal = DescentFinding::Refused(resource);
         let news = claims.iter().any(|claim| match *claim {
@@ -474,7 +480,7 @@ impl Engine {
             ClaimKey::Descendant(_) => true,
         });
         if news {
-            out.diagnostics.push(Diagnostic::KernelWatchRefused { resource, failure });
+            out.diagnostics.push(Diagnostic::KernelWatchRefused { path: path.clone(), failure });
         }
         // Unbound before any claim goes: a release then asks no narrowed union of the watch the
         // sensor refused, and the last one lets it go.
@@ -489,7 +495,7 @@ impl Engine {
                         out.diagnostics.push(Diagnostic::WatchClaimPurged {
                             watch: watch.reference(id),
                             claim: ClaimKind::Anchor,
-                            resource,
+                            path: path.clone(),
                             failure,
                         });
                         self.refuse_anchor(id, refusal, out);
@@ -506,7 +512,7 @@ impl Engine {
                         out.diagnostics.push(Diagnostic::WatchClaimPurged {
                             watch: watch.reference(id),
                             claim: ClaimKind::Prefix,
-                            resource,
+                            path: path.clone(),
                             failure,
                         });
                     }
@@ -579,13 +585,14 @@ impl Engine {
         &mut self, id: WatchId, resource: ResourceId, note: fn(Arc<Path>) -> EntryNote,
         origin: NoteOrigin, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(watch) = self.watches.get(id) else {
+        let (Some(watch), Some(path)) = (self.watches.get(id), self.tree.path_of(resource)) else {
             return;
         };
-        out.diagnostics.push(Diagnostic::BoundNotAsRead { watch: watch.reference(id), resource });
-        if let Some(path) = self.tree.path_of(resource) {
-            self.drive_burst(id, &note(path), origin, now, out);
-        }
+        out.diagnostics.push(Diagnostic::BoundNotAsRead {
+            watch: watch.reference(id),
+            path: Arc::clone(&path).into(),
+        });
+        self.drive_burst(id, &note(path), origin, now, out);
     }
 
     /// The name `resource` no longer holds the object `viewer` read — another object holds it, or
@@ -620,9 +627,10 @@ mod tests {
     use specter_core::testkit::file_leaf;
     use specter_core::{
         ClassSet, DescentWitness, Diagnostic, DirMetadata, EntryKind, EntryStat, FsIdentity,
-        ResourceId, Stamp, StateLabel, WatchId, WatchOutcome, WatchRequest,
+        LossyPath, ResourceId, Stamp, StateLabel, WatchId, WatchOutcome, WatchRequest,
     };
     use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     /// A regular file's stat, as the fixtures' leaves are read: size `size`, mtime the epoch.
@@ -645,11 +653,11 @@ mod tests {
         engine.watches.get(watch).expect("an attached watch").state().label()
     }
 
-    fn not_as_read(out: &StepOutput) -> Vec<(WatchId, ResourceId)> {
+    fn not_as_read(out: &StepOutput) -> Vec<(WatchId, LossyPath)> {
         out.diagnostics
             .iter()
             .filter_map(|d| match d {
-                Diagnostic::BoundNotAsRead { watch, resource } => Some((watch.id, *resource)),
+                Diagnostic::BoundNotAsRead { watch, path } => Some((watch.id, path.clone())),
                 _ => None,
             })
             .collect()
@@ -717,7 +725,7 @@ mod tests {
 
         let written = Stamp::synthetic(stamp.size() + 1, UNIX_EPOCH);
         let moved = placed(&mut engine, EntryStat::File { fs_id: leaf.fs_id(), stamp: written });
-        assert_eq!(not_as_read(&moved), [(watch, anchor)]);
+        assert_eq!(not_as_read(&moved), [(watch, LossyPath::from(Path::new("/w/f")))]);
         assert_eq!(label(&engine, watch), StateLabel::Batching);
 
         let lost = placed(&mut engine, file(99, 0));

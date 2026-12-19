@@ -6,8 +6,8 @@ use crate::model::{Baseline, ClaimKey, Tree, TreeSnapshot, Watch, Watches};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
-    ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind, ResourceId,
-    ResourceKind, WatchId, diff_dir_pair, splice,
+    ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirSnapshot, EntryKind, LossyPath,
+    ResourceId, ResourceKind, WatchId, diff_dir_pair, splice,
 };
 use std::sync::Arc;
 
@@ -272,8 +272,10 @@ pub(crate) fn graft(
         .names_between(watch.anchor(), target)
         .and_then(|names| splice(watch.view_dir(), &names, Arc::clone(answer)))
     else {
-        out.diagnostics
-            .push(Diagnostic::SpliceCrossedUncovered { watch: watch.reference(id), target });
+        out.diagnostics.push(Diagnostic::SpliceCrossedUncovered {
+            watch: watch.reference(id),
+            path: tree.path_of(target).map(LossyPath::from),
+        });
         return None;
     };
     // At `target`, the base of every release and claim, so no entry walks the path to it again.
@@ -308,10 +310,12 @@ mod tests {
     use specter_core::testkit::{covered, covered_at, dir_snapshot_nested_at, leaf, uncovered};
     use specter_core::{
         ChildEntry, ClassSet, Diagnostic, Diff, DirChild, DirMetadata, DirSnapshot, EntryKind,
-        EntryRef, FsIdentity, ResourceId, ResourceKind, SubtreeScan, WatchId, WatchRequest,
+        EntryRef, FsIdentity, LossyPath, ResourceId, ResourceKind, SubtreeScan, WatchId,
+        WatchRequest,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -906,7 +910,7 @@ mod tests {
         assert!(
             out.diagnostics.contains(&Diagnostic::SpliceCrossedUncovered {
                 watch: live.reference(watch),
-                target: b,
+                path: Some(LossyPath::from(Path::new("/root/a/b"))),
             }),
             "graft must emit SpliceCrossedUncovered when splice can't navigate the snapshot's \
              coverage path through a `DirChild::Uncovered` intermediate",

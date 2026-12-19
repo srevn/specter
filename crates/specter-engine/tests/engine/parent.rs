@@ -42,7 +42,10 @@ fn an_entry_made_beside_the_anchor_reaches_no_watch() {
     let made = harness.inject("/p", FsEvent::Changed(ClassSet::STRUCTURE));
 
     assert!(
-        made.diagnostics.iter().any(|line| matches!(line, Diagnostic::EventNoConsumer { .. })),
+        made.diagnostics.iter().any(|line| matches!(
+            line,
+            Diagnostic::EventNoConsumer { path: entry } if *entry == path("/p")
+        )),
         "no watch consumes it: {:?}",
         made.diagnostics,
     );

@@ -180,8 +180,10 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     assert!(
         written.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventAbsorbedByRun { watch: reference, event, .. }
-                if reference.id == watch && *event == FsEvent::Changed(ClassSet::CONTENT)
+            Diagnostic::EventAbsorbedByRun { watch: reference, path: entry, event }
+                if reference.id == watch
+                    && *entry == path("/src/a.rs")
+                    && *event == FsEvent::Changed(ClassSet::CONTENT)
         )),
         "the run absorbs the write: {:?}",
         written.diagnostics,

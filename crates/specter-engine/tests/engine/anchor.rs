@@ -252,8 +252,8 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     assert!(
         lost.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::PendingPathAwaitingSegment { watch: reference, segment, .. }
-                if reference.id == watch && segment == "app.log",
+            Diagnostic::PendingPathAwaitingSegment { watch: reference, prefix, segment }
+                if reference.id == watch && *prefix == path("/watch") && segment == "app.log",
         )),
         "a loss's look that finds nothing says it waits: {:?}",
         lost.diagnostics,

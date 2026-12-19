@@ -24,8 +24,8 @@ use crate::model::{ClaimKey, DescentFinding, EntryNote, Watch};
 use crate::output::StepOutput;
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, EntryKind, LookOutcome, ProbeFailure, ResourceId,
-    ResourceKind, WatchId, Watcher,
+    ClassSet, DescentWitness, Diagnostic, EntryKind, LookOutcome, LossyPath, ProbeFailure,
+    ResourceId, ResourceKind, WatchId, Watcher,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -200,7 +200,6 @@ impl Engine {
         if descent.finding().is_some() {
             out.diagnostics.push(Diagnostic::PendingPathMaterialized {
                 watch: watch.reference(id),
-                anchor,
                 prior: descent.label(),
                 witness: descent.witness(),
             });
@@ -303,18 +302,22 @@ impl Engine {
         if !watch.wait_on(finding) {
             return;
         }
-        let prefix = watch.prefix();
-        // What a look met is at a name below the directory the watch stands on.
-        let below = prefix.zip(self.tree.name(finding.resource()));
-        match (finding, below) {
-            (DescentFinding::Absent(_), Some((prefix, segment))) => {
+        // The directory it stands on is a slot of its path, which its anchor's holds live: a miss
+        // says nothing, rather than that it stands on none.
+        let prefix = match watch.prefix().map(|prefix| self.tree.path_of(prefix)) {
+            Some(Some(path)) => Some(LossyPath::from(path)),
+            Some(None) => return,
+            None => None,
+        };
+        match (finding, prefix, self.tree.name(finding.resource())) {
+            (DescentFinding::Absent(_), Some(prefix), Some(segment)) => {
                 out.diagnostics.push(Diagnostic::PendingPathAwaitingSegment {
                     watch: watch.reference(id),
                     prefix,
                     segment: segment.into(),
                 });
             }
-            (DescentFinding::Unwatchable(_, kind), Some((prefix, segment))) => {
+            (DescentFinding::Unwatchable(_, kind), Some(prefix), Some(segment)) => {
                 out.diagnostics.push(Diagnostic::PendingPathUnwatchable {
                     watch: watch.reference(id),
                     prefix,
@@ -322,29 +325,24 @@ impl Engine {
                     kind,
                 });
             }
-            (DescentFinding::Failed(_, failure), Some((prefix, _))) => {
+            (DescentFinding::Failed(_, failure), Some(prefix), Some(_)) => {
                 out.diagnostics.push(Diagnostic::PendingPathLookFailed {
                     watch: watch.reference(id),
-                    prefix,
+                    prefix: prefix.clone(),
                     failure,
                 });
                 out.diagnostics.push(Diagnostic::WatchParked {
                     watch: watch.reference(id),
-                    recovery: Some(prefix),
+                    prefix: Some(prefix),
                 });
             }
-            (DescentFinding::Refused(_), _) => {
+            (DescentFinding::Refused(_), prefix, _) => {
                 out.diagnostics
-                    .push(Diagnostic::WatchParked { watch: watch.reference(id), recovery: prefix });
+                    .push(Diagnostic::WatchParked { watch: watch.reference(id), prefix });
             }
             // A look's finding is met below a directory the watch stands on, at a slot its anchor
             // holds live: a miss says nothing rather than a line with no place.
-            (
-                DescentFinding::Absent(_)
-                | DescentFinding::Unwatchable(..)
-                | DescentFinding::Failed(..),
-                None,
-            ) => {}
+            (_, None, _) | (_, _, None) => {}
         }
     }
 }
