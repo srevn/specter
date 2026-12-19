@@ -13,9 +13,8 @@
 //!   level word so every line's tag starts in one column.
 //! - `<tag>` is the same tag `tail --filter` accepts ([`LineBody::tag`]). Operators copy a tag from
 //!   a tail line directly into the next invocation's `--filter`.
-//! - Field pairs are space-separated `key=value`. Values escape nothing (paths and names are not
-//!   expected to contain whitespace; the time is a pre-formatted RFC 3339 token); operators wanting
-//!   structured data use `-o json`.
+//! - Field pairs are space-separated `key=value`, a value's control characters written as their
+//!   escapes ([`field`]); operators wanting structured data use `-o json`.
 //!
 //! Layout discipline: timestamp first, level second, tag third, fields after. Same row shape on every
 //! line so a column-aligning eye can scan quickly without `column -t`.
@@ -80,16 +79,16 @@ pub(crate) fn message(diagnostic: &Diagnostic) -> impl Display + '_ {
 }
 
 /// Append one ` key=value` field — `key` painted [`style::LABEL`], the `=` painted
-/// [`style::DELIMITER`], the value unstyled. The two leading spaces are the inter-field separator
-/// every line uses, so a run of `field` calls reproduces the pre-color `  k=v  k2=v2` shape
-/// byte-for-byte under `Styler::Plain`.
+/// [`style::DELIMITER`], the value unstyled and written through an [`EscapeWriter`]: a name read
+/// off a watched tree acts on no terminal and starts no line. A backslash is written as it is, so
+/// the escape is no encoding a reader inverts: `-o json` is the form read back. The two leading
+/// spaces are the inter-field separator every line uses, so a run of `field` calls reproduces the
+/// pre-color `  k=v  k2=v2` shape byte-for-byte under `Styler::Plain`.
 fn field(out: &mut impl fmt::Write, styler: Styler, key: &str, value: impl Display) -> fmt::Result {
-    write!(
-        out,
-        "  {}{}{value}",
-        styler.paint(style::LABEL, key),
-        styler.paint(style::DELIMITER, "=")
-    )
+    // The key and the `=` are written apart from the value: painted, they carry the styler's own
+    // escapes, which the value's writer would spell out.
+    write!(out, "  {}{}", styler.paint(style::LABEL, key), styler.paint(style::DELIMITER, "="))?;
+    write!(EscapeWriter(out), "{value}")
 }
 
 /// [`field`] where `value` is present, nothing where it is not: a line omits a field that does not
@@ -98,6 +97,21 @@ fn optional_field(
     out: &mut impl fmt::Write, styler: Styler, key: &str, value: Option<impl Display>,
 ) -> fmt::Result {
     value.map_or(Ok(()), |value| field(out, styler, key, value))
+}
+
+/// A value's writer into its line, each control character written as its escape: a C0 control and
+/// DEL as `\x1b`, a C1 control as `\u{9b}`, as the log writes the ones it escapes in a message, so
+/// an escaped ESC reads alike in both. Every other character passes.
+struct EscapeWriter<'a, W>(&'a mut W);
+
+impl<W: fmt::Write> fmt::Write for EscapeWriter<'_, W> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        s.chars().try_for_each(|character| match character {
+            '\0'..='\x1f' | '\x7f' => write!(self.0, "\\x{:02x}", u32::from(character)),
+            '\u{80}'..='\u{9f}' => write!(self.0, "\\u{{{:x}}}", u32::from(character)),
+            _ => self.0.write_char(character),
+        })
+    }
 }
 
 /// Append every field as ` key=value` pairs via [`field`], into a `tail` line or the log's formatter
@@ -334,9 +348,38 @@ mod tests {
     use crate::ipc::wire::{WireLevel, WireLine, WireTime};
     use crate::testkit::{stream_lines, strip_ansi};
     use specter_core::testkit::key;
-    use specter_core::{Diagnostic, ProbeFailure, ResourceKind, SubRef};
+    use specter_core::{
+        Diagnostic, ForcedWindow, ProbeFailure, ResourceKind, SubRef, WatchId, WindowTrigger,
+    };
     use std::num::NonZeroU32;
+    use std::path::Path;
     use std::time::UNIX_EPOCH;
+
+    /// A value's control characters are written as their escapes, a C1 control's in its own spelling,
+    /// and a backslash as it is: a name read off a watched tree starts no line and acts on no
+    /// terminal, nor does a path inside a token.
+    #[test]
+    fn a_values_control_characters_are_written_as_their_escapes() {
+        let watch: WatchId = key(1);
+        let fired = Diagnostic::SubFired {
+            sub: SubRef { id: watch, name: "logs@/\x1b[31m\nINFO forged".into(), minted_by: None },
+            profile: watch,
+            count: NonZeroU32::MIN,
+            forced: Some(ForcedWindow {
+                by: WindowTrigger::Event,
+                path: Some(Path::new("/srv/a\t\u{9b}\\b").into()),
+            }),
+        };
+        let mut rendered = String::new();
+        render(&mut rendered, &WireLine::new(WireTime::from(UNIX_EPOCH), &fired), Styler::Plain);
+        assert_eq!(
+            rendered,
+            format!(
+                "1970-01-01T00:00:00Z  info   sub_fired  watch=logs@/\\x1b[31m\\x0aINFO forged  \
+                 profile={watch}  count=1  forced=event(/srv/a\\x09\\u{{9b}}\\b)\n"
+            ),
+        );
+    }
 
     /// Every line the stream carries renders whole as its time, its level, its tag and its fields,
     /// each field under its own key and in the form `tail` prints it.

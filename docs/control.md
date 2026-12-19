@@ -282,6 +282,10 @@ the daemon's log prints the same line after its own time and level.
 
 `-o json` writes each line as one JSON object, its time and level
 first: `{"at":"2026-12-03T14:47:21Z","level":"info","diag":"sub_fired",…}`.
+A value's control characters are written as their escapes (`\x1b`,
+`\x0a`, `\u{9b}`), on `tail` and in the daemon's log alike, so a name
+read off a watched tree starts no line; `-o json` carries the name
+itself.
 
 ```sh
 specter tail
