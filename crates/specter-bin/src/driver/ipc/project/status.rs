@@ -7,8 +7,8 @@ use crate::driver::DriverState;
 use crate::ipc::protocol::{StatusResponse, WireConfigWatch, WireLastReload};
 use crate::ipc::wire::WireTime;
 use crate::loader::{CONFIG_WATCH, ConfigWatch, Loader};
-use specter_core::{LossyPath, WatchState};
-use specter_engine::{Engine, WatchReaction};
+use specter_core::{LossyPath, StateAccount};
+use specter_engine::{Engine, ReactionAccount};
 use specter_sensor::WatchCount;
 use std::time::Instant;
 
@@ -26,9 +26,9 @@ pub(crate) fn status(
         sub_total: watches(engine).count(),
         sub_disabled_toml: loader.current_config().disabled().len(),
         sub_disabled_runtime: loader.disabled_runtime().len(),
-        profile_active: engine.active_profile_count(),
+        profile_active: engine.active_count(),
         discovery_active: watches(engine)
-            .filter(|watch| matches!(watch.reaction(), WatchReaction::Mint { .. }))
+            .filter(|watch| matches!(watch.reaction(), ReactionAccount::Mint { .. }))
             .count(),
         kernel_watch_held: kernel_watches.held,
         kernel_watch_share: kernel_watches.share,
@@ -56,17 +56,17 @@ fn config_watch(engine: &Engine, loader: &Loader, now: Instant) -> WireConfigWat
                 };
             };
             match watch.state(now) {
-                WatchState::Pending { awaits, under, unwatchable } => {
+                StateAccount::Pending { awaits, under, unwatchable } => {
                     WireConfigWatch::Pending { awaits, under, unwatchable }
                 }
-                WatchState::Parked { resumes_at } => WireConfigWatch::Parked { resumes_at },
+                StateAccount::Parked { resumes_at } => WireConfigWatch::Parked { resumes_at },
                 // A burst reads as at rest: the line says whether a change reloads.
-                WatchState::Idle { .. }
-                | WatchState::Batching { .. }
-                | WatchState::Verifying { .. }
-                | WatchState::Draining { .. }
-                | WatchState::Awaiting { .. }
-                | WatchState::Rebasing { .. } => WireConfigWatch::Watched,
+                StateAccount::Idle { .. }
+                | StateAccount::Batching { .. }
+                | StateAccount::Verifying { .. }
+                | StateAccount::Draining { .. }
+                | StateAccount::Awaiting { .. }
+                | StateAccount::Rebasing { .. } => WireConfigWatch::Watched,
             }
         }
     }

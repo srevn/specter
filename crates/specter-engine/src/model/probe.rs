@@ -52,7 +52,7 @@ pub(crate) struct ProbeSlot {
 /// `ProbeSlot`; this silence-in-unwind carve-out depends on that separation.
 ///
 /// Every enclosing carrier (`PreFirePhase`, `PostFirePhase`, `PreFireBurst`, `PostFireBurst`,
-/// `ProfileState`, …) reaches this guard through auto drop-glue, *not* its own `impl Drop`: partial
+/// `WatchState`, …) reaches this guard through auto drop-glue, *not* its own `impl Drop`: partial
 /// moves out of those carriers (draining a sibling field at burst-end) depend on the absence of an
 /// explicit `Drop` (E0509). An `impl Drop` anywhere up the tree would both break those moves and be
 /// redundant — drop-glue already propagates this tripwire.

@@ -9,13 +9,13 @@ mod recursive;
 mod seam;
 mod shutdown;
 
-use specter_core::{ProbeCorrelation, ProbeRequest, ProfileId};
+use specter_core::{ProbeCorrelation, ProbeRequest, WatchId};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn anchor_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
+fn anchor_request(watch: WatchId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
     ProbeRequest::AnchorFile {
-        owner: profile,
+        owner: watch,
         correlation: ProbeCorrelation::from(correlation),
         target_path: Arc::from(target_path),
     }

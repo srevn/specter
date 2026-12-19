@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use specter_core::millis;
-use specter_engine::{Engine, Watch, WatchReaction};
+use specter_engine::{Engine, ReactionAccount, WatchAccount};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{DisabledSource, ListResponse, ListRow, WireReactionKind};
@@ -43,7 +43,7 @@ pub(crate) fn list(engine: &Engine, driver_state: &DriverState, loader: &Loader)
 
 /// The row of a watch the engine holds. A dynamic watch runs nothing, so its fire columns stay
 /// `None`, its `reaction` saying why; a watch that runs a program fills them from its runs.
-fn attached_row(watch: Watch<'_>, driver_state: &DriverState) -> ListRow {
+fn attached_row(watch: WatchAccount<'_>, driver_state: &DriverState) -> ListRow {
     let row = ListRow {
         name: watch.name().to_string(),
         state: Some(watch.label()),
@@ -57,10 +57,10 @@ fn attached_row(watch: Watch<'_>, driver_state: &DriverState) -> ListRow {
         disabled: None,
         sub: Some(watch.id()),
         profile: Some(watch.profile()),
-        minted_by: watch.template().map(Watch::id),
+        minted_by: watch.template().map(WatchAccount::id),
     };
     match watch.reaction() {
-        WatchReaction::Spawn { history, suppressed_count, .. } => ListRow {
+        ReactionAccount::Spawn { history, suppressed_count, .. } => ListRow {
             last_fired_at: history.last_fired_at.map(|at| project_wall(driver_state, at)),
             last_run: history.last_run.map(|run| project_last_run(driver_state, run)),
             fire_count: Some(history.fire_count),
@@ -68,7 +68,7 @@ fn attached_row(watch: Watch<'_>, driver_state: &DriverState) -> ListRow {
             reaction: Some(WireReactionKind::Spawn),
             ..row
         },
-        WatchReaction::Mint { .. } => row,
+        ReactionAccount::Mint { .. } => row,
     }
 }
 
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(row.name, "only");
         assert!(row.state.is_some(), "attached row carries state");
         assert!(row.sub.is_some(), "attached row carries SubId");
-        assert!(row.profile.is_some(), "attached row carries ProfileId");
+        assert!(row.profile.is_some(), "attached row carries WatchId");
         assert_eq!(row.fire_count, Some(0), "never-fired Sub carries Some(0), not None");
         assert_eq!(row.dedup_suppressed_count, Some(0));
         assert!(row.settle_ms.is_some(), "attached row carries settle_ms");

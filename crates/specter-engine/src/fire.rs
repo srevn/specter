@@ -9,7 +9,7 @@ use crate::path::empty_path;
 use compact_str::CompactString;
 use specter_core::{
     Diagnostic, Diff, Effect, EffectScope, EffectTarget, EntryKind, ForcedWindow, LossyPath,
-    ProfileId, ResourceId, ResourceKind, ScanConfig, SubRef,
+    ResourceId, ResourceKind, ScanConfig, SubRef, WatchId,
 };
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
@@ -23,10 +23,10 @@ impl Engine {
     /// ([`Self::reconcile_matches`]), and pins. Over a subtree, its baseline decides:
     ///
     /// - a view the baseline holds pins, counted where something asked the burst for quiet
-    ///   ([`crate::model::Profile::note_suppressed`]);
-    /// - a burst born under an `absorb` window ([`crate::model::ProfileState::is_fold_latched`])
-    ///   folds, [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst
-    ///   that would have run;
+    ///   ([`crate::model::Watch::note_suppressed`]);
+    /// - a burst born under an `absorb` window ([`crate::model::WatchState::is_fold_latched`]) folds,
+    ///   [`Diagnostic::QuiescenceAbsorbed`], and pins: the window is spent by the first burst that
+    ///   would have run;
     /// - before its deadline, a covered descendant that may still run a command, or a run kept past
     ///   one or past a watch of its Sub's name, holds it in `Draining`
     ///   ([`crate::coverage::is_held`]), whose end rests it for the closing read that concludes it
@@ -39,31 +39,31 @@ impl Engine {
     /// or a pin moves the baseline to the view ([`Self::rebase_baseline`]) and the burst ends
     /// ([`Self::restart_or_finish`]), restarting on it.
     pub(crate) fn conclude(
-        &mut self, id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(profile) = self.profiles.get_mut(id) else {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let run = match profile.config() {
+        let run = match &**watch.scan_config() {
             // The pass reads the baseline as its prior, so it runs before the pin moves it.
             ScanConfig::MatchChain(_) => {
                 self.reconcile_matches(id, out);
                 None
             }
             ScanConfig::Subtree(_) => {
-                if !profile.differs() {
-                    profile.note_suppressed();
+                if !watch.differs() {
+                    watch.note_suppressed();
                     None
-                } else if profile.state().is_fold_latched() {
+                } else if watch.state().is_fold_latched() {
                     out.diagnostics.push(Diagnostic::QuiescenceAbsorbed { profile: id });
-                    profile.note_absorb_fold();
+                    watch.note_absorb_fold();
                     None
                 } else if !self.is_deadline_reached(id)
-                    && let Some(ancestor) = self.profiles.get(id)
+                    && let Some(ancestor) = self.watches.get(id)
                     && let Some((_, sub)) = self.subs.at(id)
                     && crate::coverage::is_held(
                         &self.tree,
-                        &self.profiles,
+                        &self.watches,
                         ancestor,
                         &sub.name,
                         &mut self.coverage_scratch,
@@ -86,7 +86,7 @@ impl Engine {
         }
     }
 
-    /// Hand `id`'s Sub the view's difference from its baseline ([`crate::model::Profile::net_diff`]),
+    /// Hand `id`'s Sub the view's difference from its baseline ([`crate::model::Watch::net_diff`]),
     /// by its scope: a subtree Sub one Effect at the anchor, carrying the diff where its program
     /// reads one; a per-file Sub one Effect for each file [`stable_file_targets`] yields. The diff
     /// is built where an Effect first reads it and shared through one `Arc`. Where the deadline
@@ -99,9 +99,9 @@ impl Engine {
     /// [`Self::end_run`].
     #[must_use = "a fire that emitted Effects owes the wait for their run"]
     fn emit(
-        &mut self, id: ProfileId, reason: StableReason, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, reason: StableReason, now: Instant, out: &mut StepOutput,
     ) -> Option<Run> {
-        let profile = self.profiles.get(id)?;
+        let watch = self.watches.get(id)?;
         // A conclusion hands over a subtree's Profile that holds its Sub, which runs a program: a
         // breach runs nothing, loud in dev, never daemon-fatal in release.
         let Some((sub, name, spec, minted_by)) = self
@@ -118,19 +118,19 @@ impl Engine {
             StableReason::Natural => None,
             StableReason::Forced(by) => {
                 let path =
-                    profile.pre_fire_burst().and_then(|burst| burst.opened.as_ref()?.path.clone());
+                    watch.pre_fire_burst().and_then(|burst| burst.opened.as_ref()?.path.clone());
                 Some(ForcedWindow { by, path: path.map(LossyPath::from) })
             }
         };
-        let anchor = profile.resource();
+        let anchor = watch.anchor();
         // A commit classifies the anchor before any burst concludes; the fallback anchors the
         // actuator's `chdir` at the path itself, and an anchor that is no directory fails its Effect.
-        let anchor_kind = profile.kind().unwrap_or(ResourceKind::Dir);
+        let anchor_kind = watch.kind().unwrap_or(ResourceKind::Dir);
         // The scan's own list, shared. A chain's scan holds none, and no conclusion fires a chain.
         let exclude =
-            profile.config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
+            watch.scan_config().subtree().map_or_default(|scan| Arc::clone(scan.exclude_globs()));
         let anchor_path: Arc<Path> = self.tree.path_of(anchor).unwrap_or_else(empty_path);
-        let diff = LazyCell::new(|| Arc::new(profile.net_diff()));
+        let diff = LazyCell::new(|| Arc::new(watch.net_diff()));
         // Each Effect takes the next correlation: the run is the `pushed` that follow from here.
         let first = self.effect_correlations.upcoming();
         let effect = |correlation, target| Effect {
@@ -189,9 +189,7 @@ impl Engine {
     /// ([`crate::model::SubRegistry::record_ended`]), and a run in which a command failed is a line,
     /// [`Diagnostic::RunFailed`]. A Profile holds its Sub while it awaits a run: a breach keeps
     /// nothing and says nothing, loud in a debug build.
-    pub(crate) fn end_run(
-        &mut self, id: ProfileId, end: RunEnd, now: Instant, out: &mut StepOutput,
-    ) {
+    pub(crate) fn end_run(&mut self, id: WatchId, end: RunEnd, now: Instant, out: &mut StepOutput) {
         let Some((sub, held)) = self.subs.at(id) else {
             debug_assert!(false, "a Profile that awaits a run holds its Sub (profile = {id:?})");
             return;
@@ -208,18 +206,18 @@ impl Engine {
     }
 
     /// Move `id`'s baseline to its view, but for what its live burst keeps
-    /// ([`crate::model::Profile::rebase_baseline`]), read under the anchor's path. A live Profile's
+    /// ([`crate::model::Watch::rebase_baseline`]), read under the anchor's path. A live Profile's
     /// anchor resolves one; where it would not, nothing could key what is kept, and the baseline is
     /// left as it is rather than moved over it.
-    pub(crate) fn rebase_baseline(&mut self, id: ProfileId) {
-        let Some(profile) = self.profiles.get_mut(id) else {
+    pub(crate) fn rebase_baseline(&mut self, id: WatchId) {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let Some(base) = self.tree.path_of(profile.resource()) else {
+        let Some(base) = self.tree.path_of(watch.anchor()) else {
             debug_assert!(false, "a live Profile's anchor resolves a path (profile = {id:?})");
             return;
         };
-        profile.rebase_baseline(&base);
+        watch.rebase_baseline(&base);
     }
 }
 

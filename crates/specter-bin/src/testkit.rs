@@ -14,8 +14,8 @@ use specter_core::testkit::key;
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
-    LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ProfileStateDiscriminant, ReapTrigger,
-    ResourceKind, StateLabel, SubId, SubRef, Termination, TimerId, UnwatchableKind, WatchFailure,
+    LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ReapTrigger, ResourceKind, StateLabel,
+    SubId, SubRef, Termination, TimerId, UnwatchableKind, WatchFailure, WatchStateDiscriminant,
     WindowTrigger,
 };
 use specter_engine::Input;
@@ -689,7 +689,7 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             Diagnostic::InvalidBurstTransition {
                 profile: key(180),
                 helper: BurstHelper::TransitionToVerifying,
-                observed: ProfileStateDiscriminant::Idle,
+                observed: WatchStateDiscriminant::Idle,
             },
             json!({
                 "diag": "invalid_burst_transition", "level": "warn",

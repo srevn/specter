@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-/// A watch's state by its word alone, as `list` says it: a [`WatchState`] without what it waits for.
+/// A watch's state by its word alone, as `list` says it: a [`StateAccount`] without what it waits
+/// for.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum StateLabel {
     Idle,
@@ -39,7 +40,7 @@ crate::words!(StateLabel {
 /// A duration counts from the instant the answer was made; a burst and its run are its Profile's.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum WatchState {
+pub enum StateAccount {
     /// At rest: `left_unread` is what a read that could not be taken left, which the next change's
     /// burst reads.
     Idle { left_unread: Option<ScopeAccount> },
@@ -73,7 +74,7 @@ pub enum WatchState {
     Rebasing { read_ms: u64 },
 }
 
-impl WatchState {
+impl StateAccount {
     /// The label it is told under.
     #[must_use]
     pub const fn label(&self) -> StateLabel {

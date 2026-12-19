@@ -11,8 +11,8 @@ use crate::template;
 use compact_str::CompactString;
 use specter_core::{
     self as core, ActionProgram, ArgTemplate, AttachPath, AttachPathError, ClassSet, EffectScope,
-    ExecAction, GlobPattern, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
-    SubParameters, SubtreeScan, WatchSet,
+    ExecAction, GlobPattern, PatternSpec, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest,
+    WatchSet, WatchTarget,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -184,7 +184,7 @@ impl Config {
     pub fn dynamic_count(&self) -> usize {
         self.watches
             .iter()
-            .filter(|request| matches!(request.target, SubAttachTarget::Pattern(_)))
+            .filter(|request| matches!(request.target, WatchTarget::Pattern(_)))
             .count()
     }
 
@@ -217,7 +217,7 @@ fn validate(raw: &RawConfig, path: Option<&Path>) -> Result<Config, ConfigError>
         }
     };
 
-    let mut requests: Vec<SubAttachRequest> = Vec::new();
+    let mut requests: Vec<WatchRequest> = Vec::new();
     let mut disabled = BTreeSet::new();
     let mut seen_names: BTreeMap<&str, usize> = BTreeMap::new();
     for (watch_index, raw_watch) in raw.watches.iter().enumerate() {
@@ -907,11 +907,11 @@ fn validate_depth(
 
 /// Validate a `[[watch]]`'s `path` into its target: a glob character (`*?[{`) makes it a pattern,
 /// and then only the pattern's validator reads it.
-fn validate_target(watch_index: usize, raw_path: &str) -> Result<SubAttachTarget, ValidationIssue> {
+fn validate_target(watch_index: usize, raw_path: &str) -> Result<WatchTarget, ValidationIssue> {
     if PatternSpec::is_dynamic(raw_path) {
-        validate_dynamic_pattern(watch_index, raw_path).map(SubAttachTarget::Pattern)
+        validate_dynamic_pattern(watch_index, raw_path).map(WatchTarget::Pattern)
     } else {
-        validate_static_path(watch_index, raw_path).map(SubAttachTarget::Path)
+        validate_static_path(watch_index, raw_path).map(WatchTarget::Path)
     }
 }
 
@@ -924,7 +924,7 @@ fn validate_target(watch_index: usize, raw_path: &str) -> Result<SubAttachTarget
 /// events error from cascading — the scope error already surfaces from `scope_result`.
 fn validate_watch(
     watch_index: usize, raw: &RawWatch,
-) -> Result<SubAttachRequest, Vec<ValidationIssue>> {
+) -> Result<WatchRequest, Vec<ValidationIssue>> {
     let settle_result = validate_settle(watch_index, raw.settle, raw.max_settle);
     // Four of the `max_settle` the watch resolves to, an omitted one's floor with it. A watch whose
     // settle check fails is refused whole, so its program, lowered over the default for its own
@@ -961,13 +961,13 @@ fn validate_watch(
             Ok((settle, max_settle)),
             Ok(scan),
             Ok(events),
-        ) => Ok(SubAttachRequest {
+        ) => Ok(WatchRequest {
             name: CompactString::new(&raw.name),
             target,
             scan,
             max_settle,
             events,
-            parameters: SubParameters { settle, spawn: SpawnSpec::new(program, scope) },
+            parameters: WatchParameters { settle, spawn: SpawnSpec::new(program, scope) },
         }),
         (
             target_result,
@@ -1060,12 +1060,12 @@ fn parse_events_field(
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, LogConfig, LogDestination, LogLevel, SubAttachTarget};
+    use super::{Config, LogConfig, LogDestination, LogLevel, WatchTarget};
     use crate::error::{ConfigError, IssueKind};
     use specter_core::program::SpawnBody;
     use specter_core::{
-        ArgPart, ClassSet, EffectScope, GlobPattern, PatternSpec, Placeholder, SubAttachRequest,
-        SubtreeScan,
+        ArgPart, ClassSet, EffectScope, GlobPattern, PatternSpec, Placeholder, SubtreeScan,
+        WatchRequest,
     };
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     /// The request the one `[[watch]]` of `toml` lowers to.
-    fn lowered(toml: &str) -> Arc<SubAttachRequest> {
+    fn lowered(toml: &str) -> Arc<WatchRequest> {
         let config = Config::from_str(toml).expect("a valid config");
         let requests: Vec<_> = config.watches().iter().collect();
         let [request] = requests[..] else { panic!("one block, enabled: {config:?}") };
@@ -1753,7 +1753,7 @@ mod tests {
         );
         let request = lowered(&toml);
 
-        let SubAttachTarget::Pattern(pattern) = &request.target else {
+        let WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(pattern.prefix.as_path(), weird);
@@ -1807,7 +1807,7 @@ mod tests {
         let toml = "[[watch]]\nname = \"static\"\npath = \"/var/log/myapp\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
         assert_eq!(request.name, "static");
-        assert!(matches!(request.target, SubAttachTarget::Path(_)));
+        assert!(matches!(request.target, WatchTarget::Path(_)));
     }
 
     /// Path with the glob character `*` → dynamic dispatch → a target that carries the pattern.
@@ -1817,7 +1817,7 @@ mod tests {
             "[[watch]]\nname = \"dyn\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
         assert_eq!(request.name, "dyn");
-        let SubAttachTarget::Pattern(pattern) = &request.target else {
+        let WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(*pattern, PatternSpec::parse("/srv/log/*").expect("a pattern"));
@@ -1828,14 +1828,14 @@ mod tests {
     fn question_mark_path_dispatches_to_dynamic() {
         let toml =
             "[[watch]]\nname = \"dyn\"\npath = \"/srv/?/data\"\nactions = [{ exec = [\"echo\"] }]";
-        assert!(matches!(lowered(toml).target, SubAttachTarget::Pattern(_)));
+        assert!(matches!(lowered(toml).target, WatchTarget::Pattern(_)));
     }
 
     /// Path with `[…]` → dynamic.
     #[test]
     fn bracket_path_dispatches_to_dynamic() {
         let toml = "[[watch]]\nname = \"dyn\"\npath = \"/srv/[a-z]/data\"\nactions = [{ exec = [\"echo\"] }]";
-        assert!(matches!(lowered(toml).target, SubAttachTarget::Pattern(_)));
+        assert!(matches!(lowered(toml).target, WatchTarget::Pattern(_)));
     }
 
     /// Path with `{a,b}` (brace expansion) → dynamic; the brace stays one glob component, so the
@@ -1845,7 +1845,7 @@ mod tests {
         let toml = "[[watch]]\nname = \"dyn\"\npath = \"/srv/log/{app,system}/access.log\"\n\
                     actions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
-        let SubAttachTarget::Pattern(pattern) = &request.target else {
+        let WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(pattern.prefix.as_str(), "/srv/log");
@@ -1864,7 +1864,7 @@ mod tests {
         let kinds: Vec<(&str, bool)> = config
             .watches()
             .iter()
-            .map(|w| (w.name.as_str(), matches!(w.target, SubAttachTarget::Pattern(_))))
+            .map(|w| (w.name.as_str(), matches!(w.target, WatchTarget::Pattern(_))))
             .collect();
         assert_eq!(kinds, vec![("a", false), ("b", true), ("c", false), ("d", true)]);
     }
@@ -1930,7 +1930,7 @@ mod tests {
             "[[watch]]\nname = \"logs\"\npath = \"/srv/log/*\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
         assert_eq!(request.name, "logs");
-        assert!(matches!(request.target, SubAttachTarget::Pattern(_)));
+        assert!(matches!(request.target, WatchTarget::Pattern(_)));
         assert_eq!(request.parameters.spawn.scope(), EffectScope::SubtreeRoot);
         assert_eq!(request.parameters.settle, Duration::from_millis(200));
         assert_eq!(request.max_settle, Duration::from_hours(1));
@@ -1951,7 +1951,7 @@ mod tests {
                     recursive = false\nhidden = true\n";
         let request = lowered(toml);
 
-        let SubAttachTarget::Pattern(pattern) = &request.target else {
+        let WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(*pattern, PatternSpec::parse("/srv/log/*").expect("a pattern"));
@@ -2008,7 +2008,7 @@ mod tests {
     fn fs_root_glob_pattern_accepted() {
         let toml = "[[watch]]\nname = \"root\"\npath = \"/*\"\nactions = [{ exec = [\"echo\"] }]";
         let request = lowered(toml);
-        let SubAttachTarget::Pattern(pattern) = &request.target else {
+        let WatchTarget::Pattern(pattern) = &request.target else {
             panic!("a glob path is a dynamic target, got {:?}", request.target);
         };
         assert_eq!(pattern.prefix.as_str(), "/");

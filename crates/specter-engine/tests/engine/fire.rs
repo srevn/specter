@@ -7,28 +7,28 @@ use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
     EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure, ProbeOutcome,
-    ProbeRequest, ReapTrigger, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec, StateLabel,
-    SubAttachRequest, SubParameters, SubRef, Termination, WatchState, WindowAccount, WindowTrigger,
+    ProbeRequest, ReapTrigger, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount,
+    StateLabel, SubRef, Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
 };
-use specter_engine::{Baseline, Input, ProbeOp, RunEnd, StepOutput, TreeSnapshot, WatchReaction};
+use specter_engine::{Baseline, Input, ProbeOp, ReactionAccount, RunEnd, StepOutput, TreeSnapshot};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
+fn request(name: &str, anchor: &str) -> WatchRequest {
+    WatchRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 
 /// The fixtures' watch `name` on `anchor`, running its program once for each file a change holds.
-fn per_file_request(name: &str, anchor: &str) -> SubAttachRequest {
+fn per_file_request(name: &str, anchor: &str) -> WatchRequest {
     let request = request(name, anchor);
     let spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
-    SubAttachRequest { parameters: SubParameters { spawn, ..request.parameters }, ..request }
+    WatchRequest { parameters: WatchParameters { spawn, ..request.parameters }, ..request }
 }
 
 /// `test` on `/src`, its burst concluded on `a.rs`, made under it, and its run in flight: the
@@ -57,8 +57,8 @@ fn rebasing() -> Harness {
 /// How `name`'s own last run ended, and when.
 fn last_run(harness: &Harness, name: &str) -> Option<(Instant, RunEnd)> {
     match harness.watch(name).reaction() {
-        WatchReaction::Spawn { history, .. } => history.last_run,
-        other @ WatchReaction::Mint { .. } => panic!("{name} runs its program: {other:?}"),
+        ReactionAccount::Spawn { history, .. } => history.last_run,
+        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its program: {other:?}"),
     }
 }
 
@@ -79,7 +79,7 @@ fn per_file_effect<'o>(fired: &'o StepOutput, relative: &str) -> Option<&'o Effe
 fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
+    let awaiting = StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
     assert_eq!(harness.watch("test").state(harness.now()), awaiting);
 
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
@@ -102,7 +102,7 @@ fn fire_cycle_terminates_in_one_run_for_idempotent_command() {
 fn a_run_carries_its_watch_its_program_and_its_anchor() {
     let (harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let WatchReaction::Spawn { parameters, .. } = harness.watch("test").reaction() else {
+    let ReactionAccount::Spawn { parameters, .. } = harness.watch("test").reaction() else {
         panic!("a watch runs its program")
     };
 
@@ -125,8 +125,8 @@ fn a_run_whose_program_names_the_diff_is_handed_it() {
         Duration::MAX,
     );
     let spawn = SpawnSpec::new(program, EffectScope::SubtreeRoot);
-    harness.attach(SubAttachRequest {
-        parameters: SubParameters { spawn, ..request.parameters },
+    harness.attach(WatchRequest {
+        parameters: WatchParameters { spawn, ..request.parameters },
         ..request
     });
     harness.read("fmt");
@@ -171,7 +171,7 @@ fn a_file_anchors_burst_reads_and_runs_on_the_file() {
 fn fire_cycle_absorbs_descendant_event_during_awaiting() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let profile = harness.watch("test").profile();
+    let watch = harness.watch("test").profile();
     let awaiting = harness.watch("test").state(harness.now());
 
     harness.disk_mut().write("/src/a.rs", 1);
@@ -180,7 +180,7 @@ fn fire_cycle_absorbs_descendant_event_during_awaiting() {
         written.diagnostics.iter().any(|line| matches!(
             line,
             Diagnostic::EventAbsorbedByRun { profile: p, event, .. }
-                if *p == profile && *event == FsEvent::Changed(ClassSet::CONTENT)
+                if *p == watch && *event == FsEvent::Changed(ClassSet::CONTENT)
         )),
         "the run absorbs the write: {:?}",
         written.diagnostics,
@@ -225,7 +225,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
-    assert_eq!(harness.watch("test").state(harness.now()), WatchState::Rebasing { read_ms: 0 });
+    assert_eq!(harness.watch("test").state(harness.now()), StateAccount::Rebasing { read_ms: 0 });
 
     harness.advance(ms(2));
     harness.disk_mut().write("/src/a.rs", 2);
@@ -238,7 +238,7 @@ fn fire_cycle_post_rebase_residual_restarts_debounced_burst() {
 
     harness.advance(ms(3));
     harness.read("test");
-    let WatchState::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
+    let StateAccount::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("the read restarts the burst: {:?}", harness.watch("test").state(harness.now()))
     };
     let opened = WindowAccount {
@@ -280,7 +280,7 @@ fn a_quiet_run_restarts_at_its_completion_on_what_its_own_bind_found() {
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
 
     assert!(!harness.watch("test").is_probing(), "what was named is the restart's to read");
-    let WatchState::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
+    let StateAccount::Batching { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("a burst restarts: {:?}", harness.watch("test").state(harness.now()))
     };
     let opened = WindowAccount { quiet_ms: 0, opened_by: WindowTrigger::Event, opened_path: None };
@@ -318,7 +318,7 @@ fn what_another_watchs_bind_finds_past_the_fire_is_the_runs() {
 fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let profile = harness.watch("test").profile();
+    let watch = harness.watch("test").profile();
     let view = harness.watch("test").view().expect("read");
 
     harness.disk_mut().remove("/src");
@@ -327,7 +327,7 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
         departed.diagnostics.iter().any(|line| matches!(
             line,
             Diagnostic::EventAbsorbedByRun { profile: p, event, .. }
-                if *p == profile && *event == FsEvent::Gone(Departure::Removed)
+                if *p == watch && *event == FsEvent::Gone(Departure::Removed)
         )),
         "the departure is the run's: {:?}",
         departed.diagnostics,
@@ -337,7 +337,8 @@ fn fire_cycle_anchor_gone_while_its_command_runs_is_lost_at_its_rebase() {
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     harness.read("test");
     let lost = harness.watch("test");
-    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
     assert_eq!(lost.state(harness.now()), waiting);
     assert_eq!(lost.baseline(), &Baseline::Snapshot(view), "the run's view, kept across the loss");
 }
@@ -356,7 +357,8 @@ fn fire_cycle_anchor_loss_during_rebasing_cancels_probe() {
 
     harness.disk_mut().remove("/src");
     harness.inject("/src", FsEvent::Gone(Departure::Removed));
-    let waiting = WatchState::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "src".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("test").state(harness.now()), waiting);
 
     let stale = harness.step(probe_response(&rebase, harness.disk().probe(&rebase)));
@@ -410,7 +412,7 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let mut harness = Harness::new(["/var/w/big.bin"]);
     harness.attach(request("test", "/var/w"));
     harness.read("test");
-    let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
+    let (sub, watch) = (harness.watch("test").id(), harness.watch("test").profile());
     let found = harness.watch("test").baseline().clone();
     harness.disk_mut().write("/var/w/big.bin", 2);
     harness.inject("/var/w/big.bin", FsEvent::Changed(ClassSet::CONTENT));
@@ -420,7 +422,10 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     harness.refuse_next("/var/w", PRESSURE);
     harness.step(Input::SensorOverflow);
     let parked = harness.watch("test");
-    assert_eq!(parked.state(harness.now()), WatchState::Parked { resumes_at: Some(path("/var")) });
+    assert_eq!(
+        parked.state(harness.now()),
+        StateAccount::Parked { resumes_at: Some(path("/var")) }
+    );
     assert_eq!(parked.baseline(), &found, "the park leaves the baseline where the run found it");
 
     harness.inject("/var", FsEvent::Changed(ClassSet::STRUCTURE));
@@ -432,12 +437,12 @@ fn fire_cycle_earlier_runs_completion_across_a_park_leaves_next_run_awaiting() {
     let late = harness.step(Input::EffectComplete(EffectCompletion::new(earlier, failed)));
     let unawaited = Diagnostic::EffectCompleteUnawaited {
         sub: SubRef { id: sub, name: "test".into(), minted_by: None },
-        profile,
+        profile: watch,
         correlation: earlier.correlation,
         outcome: failed,
     };
     assert!(late.diagnostics.contains(&unawaited), "{:?}", late.diagnostics);
-    let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
+    let awaiting = StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
     assert_eq!(harness.watch("test").state(harness.now()), awaiting, "run 2 awaits its own");
 
     let ended = harness.step(Input::EffectComplete(EffectCompletion::new(own, EffectOutcome::Ok)));
@@ -462,8 +467,11 @@ fn fire_cycle_fresh_seed_skips_awaiting() {
 
     let seeded = harness.read("test");
     assert!(seeded.effects().is_empty(), "a first read runs nothing");
-    assert_eq!(harness.watch("test").state(harness.now()), WatchState::Idle { left_unread: None });
-    let WatchReaction::Spawn { history, .. } = harness.watch("test").reaction() else {
+    assert_eq!(
+        harness.watch("test").state(harness.now()),
+        StateAccount::Idle { left_unread: None }
+    );
+    let ReactionAccount::Spawn { history, .. } = harness.watch("test").reaction() else {
         panic!("a watch runs its program")
     };
     assert_eq!(history.fire_count, 0);
@@ -477,7 +485,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(per_file_request("fmt", "/src"));
     harness.read("fmt");
-    let (sub, profile) = (harness.watch("fmt").id(), harness.watch("fmt").profile());
+    let (sub, watch) = (harness.watch("fmt").id(), harness.watch("fmt").profile());
     for file in ["/src/a.txt", "/src/b.txt"] {
         harness.disk_mut().create(file);
     }
@@ -492,7 +500,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
     });
     assert_eq!(counted, Some(2), "the run's line counts both files");
     let commands = NonZeroU32::new(2).expect("two files");
-    let awaiting = |ended| WatchState::Awaiting { commands, ended };
+    let awaiting = |ended| StateAccount::Awaiting { commands, ended };
     assert_eq!(harness.watch("fmt").state(harness.now()), awaiting(0));
 
     let exited = Termination::Exit { code: 1 };
@@ -517,7 +525,7 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
         .filter(|line| matches!(line, Diagnostic::RunFailed { .. }))
         .collect();
     let fmt = SubRef { id: sub, name: "fmt".into(), minted_by: None };
-    let line = Diagnostic::RunFailed { sub: fmt, profile, commands, failures };
+    let line = Diagnostic::RunFailed { sub: fmt, profile: watch, commands, failures };
     assert_eq!(lines, [&line], "one line for the run, whose last command exited Ok");
     assert_eq!(harness.watch("fmt").label(), StateLabel::Idle, "the run ends at its last");
 }
@@ -530,12 +538,12 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let (sub, profile) = (harness.watch("test").id(), harness.watch("test").profile());
+    let (sub, watch) = (harness.watch("test").id(), harness.watch("test").profile());
 
     harness.detach("test");
     assert!(harness.engine().watch("test").is_none(), "detached");
     assert!(harness.watcher().held().is_empty(), "its tree let go: {:?}", harness.watcher().held());
-    assert_eq!(harness.engine().active_profile_count(), 1, "its run is at work");
+    assert_eq!(harness.engine().active_count(), 1, "its run is at work");
 
     let stopped = EffectOutcome::Failed(Termination::Stopped);
     let reaped = harness.step(Input::EffectComplete(EffectCompletion::new(effect, stopped)));
@@ -552,15 +560,15 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
         [
             &Diagnostic::RunFailed {
                 sub: SubRef { id: sub, name: "test".into(), minted_by: None },
-                profile,
+                profile: watch,
                 commands: NonZeroU32::MIN,
                 failures,
             },
-            &Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst },
+            &Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::DeferredFromBurst },
         ],
         "the run's line names the watch the registry no longer holds, before the reap",
     );
-    assert_eq!(harness.engine().active_profile_count(), 0, "reaped at the run's end");
+    assert_eq!(harness.engine().active_count(), 0, "reaped at the run's end");
 }
 
 /// A watch detached while the read after its run is in flight is gone at its removal, that read
@@ -568,18 +576,18 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 #[test]
 fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let mut harness = rebasing();
-    let profile = harness.watch("test").profile();
+    let watch = harness.watch("test").profile();
 
     let removal = harness.detach("test");
 
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
     assert!(removal.diagnostics.contains(&reaped), "{:?}", removal.diagnostics);
-    let cancel = removal.probe_ops().get(&profile);
+    let cancel = removal.probe_ops().get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
-    assert_eq!(harness.engine().active_profile_count(), 0);
+    assert_eq!(harness.engine().active_count(), 0);
 
     harness.advance(Duration::from_hours(1));
-    assert_eq!(harness.engine().active_profile_count(), 0, "an hour on, nothing woke it");
+    assert_eq!(harness.engine().active_count(), 0, "an hour on, nothing woke it");
 }
 
 /// A read after the run that could not read what it was sent for names the directory it could not,
@@ -599,7 +607,7 @@ fn an_unread_rebase_names_its_directory_commits_nothing_and_leaves_what_its_run_
     assert_eq!(test.view(), view, "nothing committed");
     assert_eq!(test.baseline(), &baseline, "the baseline where the run's end left it");
     let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/src")] });
-    assert_eq!(test.state(harness.now()), WatchState::Idle { left_unread: Some(left) });
+    assert_eq!(test.state(harness.now()), StateAccount::Idle { left_unread: Some(left) });
     harness.disk_mut().write("/src/a.rs", 1);
     harness.inject("/src/a.rs", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("test");
@@ -645,7 +653,7 @@ fn a_rebase_that_lacked_a_resource_leaves_what_its_run_absorbed() {
 #[test]
 fn fire_cycle_burst_deadline_during_awaiting_dropped_silently() {
     let (mut harness, _fired) = running();
-    let awaiting = WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
+    let awaiting = StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 };
 
     harness.advance(MAX_SETTLE * 2);
 
@@ -682,8 +690,8 @@ fn fire_cycle_standard_post_rebase_phantom_does_not_refire_for_non_idempotent_co
     let (mut harness, fired) = running();
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let suppressed = |harness: &Harness| match harness.watch("test").reaction() {
-        WatchReaction::Spawn { suppressed_count, .. } => suppressed_count,
-        other @ WatchReaction::Mint { .. } => panic!("a watch runs its program: {other:?}"),
+        ReactionAccount::Spawn { suppressed_count, .. } => suppressed_count,
+        other @ ReactionAccount::Mint { .. } => panic!("a watch runs its program: {other:?}"),
     };
     assert_eq!(suppressed(&harness), 0, "the first read's pin: nothing asked it for quiet");
 
@@ -830,7 +838,7 @@ fn fire_cycle_per_file_refires_on_real_change() {
 #[test]
 fn scp_into_structure_only_does_not_fire_during_growing_file() {
     let mut harness = Harness::new(["/dest/"]);
-    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("build", "/dest") });
+    harness.attach(WatchRequest { events: ClassSet::STRUCTURE, ..request("build", "/dest") });
     harness.read("build");
 
     harness.disk_mut().create("/dest/scp.bin");

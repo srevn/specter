@@ -8,11 +8,11 @@ use specter_core::testkit::{target_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
-    ProfileId, ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateLabel,
-    SubAttachRequest, SubId, SubRef, UnwatchableKind, WatchState,
+    ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, SubId,
+    SubRef, UnwatchableKind, WatchId, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
-use specter_engine::{Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
+use specter_engine::{Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,8 +23,8 @@ fn minted<'h>(harness: &'h Harness, template: &str) -> Vec<&'h str> {
     let mut names: Vec<&str> = harness
         .engine()
         .watches()
-        .filter(|watch| watch.template().map(Watch::id) == Some(template))
-        .map(Watch::name)
+        .filter(|watch| watch.template().map(WatchAccount::id) == Some(template))
+        .map(WatchAccount::name)
         .collect();
     names.sort_unstable();
     names
@@ -66,7 +66,7 @@ fn conclude_denied<const N: usize>(
     harness: &mut Harness, name: &str, dirs: [&str; N],
 ) -> StepOutput {
     let deadline = match harness.watch(name).state(harness.now()) {
-        WatchState::Batching { burst, .. } | WatchState::Verifying { burst, .. } => {
+        StateAccount::Batching { burst, .. } | StateAccount::Verifying { burst, .. } => {
             harness.now() + Duration::from_millis(burst.deadline_in_ms)
         }
         other => panic!("{name} holds no burst: {other:?}"),
@@ -93,7 +93,7 @@ fn looking_at_the_deadline<const N: usize>(made: [&str; N]) -> Harness {
     }
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance(Duration::ZERO);
-    let WatchState::Verifying { burst, .. } = harness.watch("disc").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("disc").state(harness.now()) else {
         panic!("its look reads: {:?}", harness.watch("disc").state(harness.now()))
     };
     harness.advance(Duration::from_millis(burst.deadline_in_ms));
@@ -155,7 +155,7 @@ fn cold_seed_reconcile_mints_per_terminus_then_re_reconcile_dedups() {
     assert_eq!(attached.count(), 2, "each match's attach line names its dynamic watch");
     for name in matches {
         let watch = harness.watch(name);
-        assert!(matches!(watch.reaction(), WatchReaction::Spawn { .. }), "{name} runs a program");
+        assert!(matches!(watch.reaction(), ReactionAccount::Spawn { .. }), "{name} runs a program");
         assert!(watch.is_probing(), "{name}'s Seed reads in the pass's step");
     }
     for name in matches {
@@ -189,7 +189,7 @@ fn a_minted_watch_holds_its_terminus_at_its_answer_and_takes_no_look() {
     assert_eq!(harness.watcher().looks()[looked..], [""; 0], "a listing is a finding");
     assert_eq!(said(&pass), ["watch_op_rejected", "profile_parked"], "{:?}", pass.diagnostics);
     assert!(harness.watch("disc@/data/x").is_probing(), "held at its answer, its Seed reads");
-    let parked = WatchState::Parked { resumes_at: Some(path("/data")) };
+    let parked = StateAccount::Parked { resumes_at: Some(path("/data")) };
     assert_eq!(harness.watch("disc@/data/y").state(harness.now()), parked);
 
     harness.disk_mut().create("/data/z/");
@@ -212,7 +212,7 @@ fn identically_driven_engines_mint_identically() {
         }
         let minted: Vec<_> =
             ["alpha", "beta"].iter().flat_map(|name| mints(&harness.read(name))).collect();
-        let watches: Vec<(String, SubId, ProfileId)> = harness
+        let watches: Vec<(String, SubId, WatchId)> = harness
             .engine()
             .watches()
             .map(|watch| (watch.name().to_owned(), watch.id(), watch.profile()))
@@ -371,7 +371,7 @@ fn minted_seed_burst_deadline_derives_from_reconcile_now() {
 
     harness.read("disc");
 
-    let WatchState::Verifying { burst, .. } = harness.watch("disc@/data/x").state(harness.now())
+    let StateAccount::Verifying { burst, .. } = harness.watch("disc@/data/x").state(harness.now())
     else {
         panic!("its Seed reads: {:?}", harness.watch("disc@/data/x").state(harness.now()))
     };
@@ -665,7 +665,7 @@ fn opened_branch_mints_cold_beside_appearances() {
         "the opened branch an enumeration; a new and a replaced branch appearances",
     );
     let opened = |name| match harness.watch(name).state(harness.now()) {
-        WatchState::Batching { burst, .. } | WatchState::Verifying { burst, .. } => {
+        StateAccount::Batching { burst, .. } | StateAccount::Verifying { burst, .. } => {
             burst.opened.is_some()
         }
         other => panic!("{name}'s Seed: {other:?}"),
@@ -739,10 +739,8 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
 fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     let mut harness = Harness::new(["/srv/a/log/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
-    harness.attach(SubAttachRequest {
-        events: DEFAULT_EVENTS,
-        ..discovery_request("disc", "/srv/*/log")
-    });
+    harness
+        .attach(WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*/log") });
     harness.read("disc");
     harness.read("disc@/srv/a/log");
 
@@ -753,7 +751,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
     assert!(
         out.diagnostics.iter().any(|line| matches!(
             line,
-            Diagnostic::EventOutsideProofObject { profile, .. } if *profile == walk
+            Diagnostic::EventOutsideProofObject { profile: watch, .. } if *watch == walk
         )),
         "the dynamic watch's tree drops the note at its bound: {:?}",
         out.diagnostics,
@@ -779,7 +777,7 @@ fn terminus_churn_drops_for_discovery_and_drives_only_the_minted_watch() {
 fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     let mut harness = Harness::new(["/data/x/"]);
     let mut per_file =
-        SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
+        WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
     per_file.parameters.spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
     harness.attach(per_file);
     harness.read("disc");
@@ -803,13 +801,13 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
     };
     assert!(fired.diagnostics.contains(&line), "{:?}", fired.diagnostics);
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let profile = x.profile();
+    let watch = x.profile();
     let completion = || Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok));
     harness.step(completion());
     let late = harness.step(completion());
     let unawaited = Diagnostic::EffectCompleteUnawaited {
         sub,
-        profile,
+        profile: watch,
         correlation: effect.correlation,
         outcome: EffectOutcome::Ok,
     };
@@ -823,10 +821,7 @@ fn a_minted_watchs_per_file_fire_and_unawaited_completion_name_its_template() {
 fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
     let mut harness = Harness::new(["/data/a/", "/data/b/", "/data/c/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
-    harness.attach(SubAttachRequest {
-        events: DEFAULT_EVENTS,
-        ..discovery_request("disc", "/data/*")
-    });
+    harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") });
     harness.read("disc");
     let matches = ["disc@/data/a", "disc@/data/b", "disc@/data/c"];
     for name in matches {
@@ -840,7 +835,7 @@ fn absorbing_a_template_arms_its_matches_and_never_its_own_tree() {
         .diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::AbsorbArmed { profile, .. } => Some(*profile),
+            Diagnostic::AbsorbArmed { profile: watch, .. } => Some(*watch),
             _ => None,
         })
         .collect();
@@ -893,7 +888,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     harness.read("outer");
     // The matches hear their tree's listings, so a change in one wakes it.
     let template =
-        SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/apps/*/log") };
+        WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/apps/*/log") };
     harness.attach(template);
     harness.read("disc");
     harness.read("disc@/srv/apps/a/log");
@@ -911,7 +906,7 @@ fn mid_burst_minted_descendant_still_drains_through_discovery() {
     let out = harness.read("outer");
 
     assert!(out.effects().is_empty(), "held back, not run");
-    let WatchState::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
+    let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("the outer watch drains: {:?}", harness.watch("outer").state(harness.now()))
     };
     let holder = Holder::Watch("disc@/srv/apps/a/log".into());
@@ -939,7 +934,7 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     harness.disk_mut().remove("/srv/a/log");
     harness.inject("/srv/a/log", FsEvent::Gone(Departure::Removed));
     let waiting =
-        WatchState::Pending { awaits: "log".into(), under: path("/srv/a"), unwatchable: None };
+        StateAccount::Pending { awaits: "log".into(), under: path("/srv/a"), unwatchable: None };
     assert_eq!(harness.watch("disc@/srv/a/log").state(harness.now()), waiting);
     harness.advance(Duration::ZERO);
     let read = harness.request("disc");
@@ -1019,10 +1014,7 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
 fn terminus_replace_keeps_minted_watch_and_re_fires() {
     let mut harness = Harness::new(["/data/x.log"]);
     // The matches hear their files' content, so a write wakes one.
-    harness.attach(SubAttachRequest {
-        events: DEFAULT_EVENTS,
-        ..discovery_request("disc", "/data/*")
-    });
+    harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") });
     harness.read("disc");
     harness.read("disc@/data/x.log");
     harness.disk_mut().write("/data/x.log", 1);
@@ -1124,7 +1116,7 @@ fn prefix_rm_rf_recovery_preserves_minted_watch() {
         harness.inject(gone, FsEvent::Gone(Departure::Removed));
     }
     let waiting =
-        WatchState::Pending { awaits: "data".into(), under: path("/"), unwatchable: None };
+        StateAccount::Pending { awaits: "data".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("disc").state(harness.now()), waiting);
     assert_eq!(harness.watch("disc@/data/x").state(harness.now()), waiting);
     assert_eq!(harness.watch("disc@/data/x").id(), match_watch, "its watch stands");
@@ -1158,7 +1150,7 @@ fn a_tree_removed_above_the_anchor_is_waited_for_where_its_path_stops() {
     harness.read("disc");
     harness.read("disc@/a/b/c/x");
     let match_watch = harness.watch("disc@/a/b/c/x").id();
-    let waiting = WatchState::Pending { awaits: "a".into(), under: path("/"), unwatchable: None };
+    let waiting = StateAccount::Pending { awaits: "a".into(), under: path("/"), unwatchable: None };
 
     harness.disk_mut().remove("/a");
     for gone in ["/a/b/c/x", "/a/b/c"] {
@@ -1216,7 +1208,8 @@ fn a_prefix_lost_with_its_matches_leaves_each_waiting_under_the_directory_above(
     }
 
     assert_eq!(harness.watcher().looks()[looked..], ["/p", "/p/w"].repeat(4), "a descent each");
-    let waiting = WatchState::Pending { awaits: "w".into(), under: path("/p"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "w".into(), under: path("/p"), unwatchable: None };
     for name in std::iter::once("disc").chain(matches) {
         assert_eq!(harness.watch(name).state(harness.now()), waiting, "{name}");
     }

@@ -5,6 +5,7 @@
 
 mod account;
 mod burst;
+mod claim;
 mod counter;
 mod coverage;
 mod descent;
@@ -20,9 +21,8 @@ mod probe;
 mod timer;
 mod transitions;
 mod wanted;
-mod watch;
 
-pub use account::{Watch, WatchReaction};
+pub use account::{ReactionAccount, WatchAccount};
 pub use engine::Engine;
 pub use input::Input;
 pub use model::{AbsorbWindow, Baseline, FireHistory, RunEnd, TimerKind, TreeSnapshot};

@@ -2,7 +2,7 @@
 //!
 //! Two families share this module, each with its own discipline:
 //!
-//! - **Slotmap keys.** [`ResourceId`], [`ProfileId`], [`SubId`] are generational handles minted by
+//! - **Slotmap keys.** [`ResourceId`], [`WatchId`], [`SubId`] are generational handles minted by
 //!   [`slotmap::SlotMap`]; a stale id looks up to `None`. Reused slot indices carry distinct
 //!   generations, so equality is exact identity over the slot's lifetime, not over the underlying
 //!   index.
@@ -25,7 +25,7 @@
 
 slotmap::new_key_type! {
     pub struct ResourceId;
-    pub struct ProfileId;
+    pub struct WatchId;
     pub struct SubId;
 }
 
@@ -75,7 +75,7 @@ macro_rules! key_number {
     )+};
 }
 
-key_number!(ResourceId, ProfileId, SubId);
+key_number!(ResourceId, WatchId, SubId);
 
 /// Declare a strongly-typed monotonic correlation token.
 ///
@@ -102,7 +102,7 @@ key_number!(ResourceId, ProfileId, SubId);
 /// **Derive-set rationale.** `Eq`/`PartialEq` is the load-bearing member — response demux and lazy
 /// invalidation gate on token *equality* (a stale echo is one whose token no longer equals the
 /// in-flight token). `Ord`/`PartialOrd` backs total-order participation: a timer token is the final
-/// tie-breaker in the timer heap's `(deadline, profile, id)` order. `Hash` is deliberately **not**
+/// tie-breaker in the timer heap's `(deadline, watch, id)` order. `Hash` is deliberately **not**
 /// derived — every engine-side map keyed by these ids is a `slotmap` or a `BTreeMap` (deterministic
 /// iteration is the floor for replay), so a `Hash` impl would be dead surface. `Copy`/`Clone` give
 /// cheap value semantics; `Debug` serves diagnostics; `Default` is the never-minted sentinel below;
@@ -184,7 +184,7 @@ monotonic_id! {
 
 #[cfg(test)]
 mod tests {
-    use super::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
+    use super::{CorrelationId, ProbeCorrelation, ResourceId, SubId, TimerId, WatchId};
     use serde::Deserialize;
     use serde::de::IntoDeserializer;
     use serde::de::value::Error;
@@ -198,7 +198,7 @@ mod tests {
         let key = KeyData::from_ffi(5);
         let keys = [
             ResourceId::from(key).to_string(),
-            ProfileId::from(key).to_string(),
+            WatchId::from(key).to_string(),
             SubId::from(key).to_string(),
         ];
         assert_eq!(keys, ["4294967301"; 3]);

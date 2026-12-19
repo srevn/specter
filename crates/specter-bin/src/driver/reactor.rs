@@ -518,7 +518,7 @@ mod tests {
     use crossbeam::channel::unbounded;
     use specter_core::{
         ClassSet, CorrelationId, EffectCompletion, EffectKey, EffectOutcome, FsEvent, LookOutcome,
-        ProbeCorrelation, ProbeOutcome, ProbeResponse, ProfileId, ResourceId, SubId, WatchOutcome,
+        ProbeCorrelation, ProbeOutcome, ProbeResponse, ResourceId, SubId, WatchId, WatchOutcome,
     };
     use specter_sensor::testkit::{MockFsWatcher, PacedMockFsWatcher};
     use specter_sensor::{WatchCount, Watcher};
@@ -600,7 +600,7 @@ mod tests {
 
         effect_tx
             .send(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
+                key: EffectKey::Subtree { sub: SubId::default(), profile: WatchId::default() },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             })
@@ -640,7 +640,7 @@ mod tests {
         // helper try_recv's the message.
         prober_tx
             .send(ProbeResponse {
-                owner: ProfileId::default(),
+                owner: WatchId::default(),
                 correlation: ProbeCorrelation::default(),
                 outcome: ProbeOutcome::Vanished,
             })
@@ -727,14 +727,14 @@ mod tests {
 
         prober_tx
             .send(ProbeResponse {
-                owner: ProfileId::default(),
+                owner: WatchId::default(),
                 correlation: ProbeCorrelation::default(),
                 outcome: ProbeOutcome::Vanished,
             })
             .expect("send a probe answer");
         effect_tx
             .send(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
+                key: EffectKey::Subtree { sub: SubId::default(), profile: WatchId::default() },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             })

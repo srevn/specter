@@ -3,19 +3,18 @@
 //! Six streams ride one value; shapes and seal mechanisms differ because the consumers and roles
 //! differ:
 //!
-//! - **`asks`** — the crate's `BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>`, the round's level:
+//! - **`asks`** — the crate's `BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>`, the round's level:
 //!   the slots a step owes the sensor a word on, each beside the claims that asked. Order is
 //!   intrinsic to the [`ResourceId`] key, and a slot is owed once however many edges owe it. The
 //!   round takes the least slot until none is left ([`crate::Engine::answer_watches`]), so no output
 //!   [`crate::Engine::step`] hands on holds one.
-//! - **`descents`** and **`doubts`** — the crate's `BTreeSet<ProfileId>`s, the round's too: the
-//!   watches that look down their paths once no ask is left, a watch once a set however many handlers
-//!   send it — to find its anchor, or to say whether it still holds it. The round takes both whole,
-//!   a batch, so no output [`crate::Engine::step`] hands on holds one either.
-//! - **`probe_ops`** — private `BTreeMap<ProfileId, ProbeOp>`. Order is intrinsic to the
-//!   [`ProfileId`] key; sealed structurally — a per-owner last-writer-wins upsert
-//!   ([`StepOutput::push_probe_op`]) makes "at most one op per owner, in owner order" unrepresentable
-//!   to violate.
+//! - **`descents`** and **`doubts`** — the crate's `BTreeSet<WatchId>`s, the round's too: the watches
+//!   that look down their paths once no ask is left, a watch once a set however many handlers send
+//!   it — to find its anchor, or to say whether it still holds it. The round takes both whole, a
+//!   batch, so no output [`crate::Engine::step`] hands on holds one either.
+//! - **`probe_ops`** — private `BTreeMap<WatchId, ProbeOp>`. Order is intrinsic to the [`WatchId`]
+//!   key; sealed structurally — a per-owner last-writer-wins upsert ([`StepOutput::push_probe_op`])
+//!   makes "at most one op per owner, in owner order" unrepresentable to violate.
 //! - **`effects`** — private `SmallVec<[Effect; 2]>`, resealed at the boundary by
 //!   [`StepOutput::sort_for_emission`].
 //! - **`diagnostics`** — `pub SmallVec<[Diagnostic; 2]>`. Insertion order, intentionally unsealed:
@@ -30,10 +29,10 @@
 //! [`StepOutput::sort_for_emission`] before returning, and so does the round,
 //! [`crate::Engine::answer_watches`], which writes answers into one.
 
-use crate::model::ContribKey;
+use crate::model::ClaimKey;
 use crate::probe::ProbeOp;
 use smallvec::SmallVec;
-use specter_core::{Diagnostic, Effect, ProfileId, ResourceId};
+use specter_core::{Diagnostic, Effect, ResourceId, WatchId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The streams a step hands on, owned ([`StepOutput::into_parts`]): its consumers name every field,
@@ -41,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug)]
 pub struct StepOutputParts {
     /// The reads the step sends and cancels, by their owner.
-    pub probe_ops: BTreeMap<ProfileId, ProbeOp>,
+    pub probe_ops: BTreeMap<WatchId, ProbeOp>,
     /// The Effects the step runs, in emission order ([`Effect::resource`]).
     pub effects: SmallVec<[Effect; 2]>,
     /// The lines the step says, in the order said.
@@ -52,13 +51,13 @@ pub struct StepOutputParts {
 #[derive(Debug, Default)]
 pub struct StepOutput {
     /// The slots the sensor is owed a word on, each beside the claims that asked for its watch.
-    pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ContribKey; 1]>>,
+    pub(crate) asks: BTreeMap<ResourceId, SmallVec<[ClaimKey; 1]>>,
     /// The watches without their anchor that look down their paths once no ask is left.
-    pub(crate) descents: BTreeSet<ProfileId>,
+    pub(crate) descents: BTreeSet<WatchId>,
     /// The watches that hold their anchor, news of the directory each stands on having put that hold
     /// in doubt, that look down their paths once no ask is left.
-    pub(crate) doubts: BTreeSet<ProfileId>,
-    probe_ops: BTreeMap<ProfileId, ProbeOp>,
+    pub(crate) doubts: BTreeSet<WatchId>,
+    probe_ops: BTreeMap<WatchId, ProbeOp>,
     effects: SmallVec<[Effect; 2]>,
     pub diagnostics: SmallVec<[Diagnostic; 2]>,
 }
@@ -92,7 +91,7 @@ impl StepOutput {
 
     /// The reads the step sends and cancels, by their owner.
     #[must_use]
-    pub const fn probe_ops(&self) -> &BTreeMap<ProfileId, ProbeOp> {
+    pub const fn probe_ops(&self) -> &BTreeMap<WatchId, ProbeOp> {
         &self.probe_ops
     }
 
@@ -127,20 +126,20 @@ mod tests {
     /// violation is unrepresentable, not asserted-against.
     #[test]
     fn push_probe_op_replaces_prior_op_for_same_owner() {
-        let profile = key(1);
+        let watch = key(1);
         let mut out = StepOutput::default();
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
-                owner: profile,
+                owner: watch,
                 correlation: ProbeCorrelation::from(7),
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
         });
-        out.push_probe_op(ProbeOp::Cancel { owner: profile });
+        out.push_probe_op(ProbeOp::Cancel { owner: watch });
 
         assert_eq!(out.probe_ops().len(), 1);
         assert!(
-            matches!(out.probe_ops().get(&profile), Some(ProbeOp::Cancel { .. })),
+            matches!(out.probe_ops().get(&watch), Some(ProbeOp::Cancel { .. })),
             "the later Cancel must replace the earlier Probe (last-writer-wins)",
         );
     }
@@ -150,20 +149,20 @@ mod tests {
     /// collapse different owners.
     #[test]
     fn push_probe_op_keeps_distinct_owners() {
-        let profile1 = key(1);
-        let profile2 = key(2);
+        let watch1 = key(1);
+        let watch2 = key(2);
         let mut out = StepOutput::default();
-        out.push_probe_op(ProbeOp::Cancel { owner: profile2 });
+        out.push_probe_op(ProbeOp::Cancel { owner: watch2 });
         out.push_probe_op(ProbeOp::Probe {
             request: ProbeRequest::AnchorFile {
-                owner: profile1,
+                owner: watch1,
                 correlation: ProbeCorrelation::from(7),
                 target_path: Arc::from(std::path::Path::new("/y")),
             },
         });
 
         assert_eq!(out.probe_ops().len(), 2);
-        let owners: Vec<ProfileId> = out.probe_ops().values().map(ProbeOp::owner).collect();
-        assert_eq!(owners, vec![profile1, profile2]);
+        let owners: Vec<WatchId> = out.probe_ops().values().map(ProbeOp::owner).collect();
+        assert_eq!(owners, vec![watch1, watch2]);
     }
 }

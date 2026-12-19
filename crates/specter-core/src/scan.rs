@@ -624,8 +624,8 @@ mod tests {
         }
 
         fn verdicts(scan: SubtreeScan, probes: &[(&str, ResourceKind)]) -> Vec<bool> {
-            let config = ScanConfig::from(scan);
-            probes.iter().map(|(path, kind)| config.accepts(&relative(path), *kind)).collect()
+            let scan_config = ScanConfig::from(scan);
+            probes.iter().map(|(path, kind)| scan_config.accepts(&relative(path), *kind)).collect()
         }
 
         // Grid of probes: (path, kind). Each probe is chosen so a *single* field toggle shifts its

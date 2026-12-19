@@ -336,8 +336,8 @@ mod tests {
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason,
-        EffectScope, MintEntry, ProfileStateDiscriminant, ReapTrigger, ResourceKind, StateLabel,
-        UnwatchableKind, WindowTrigger,
+        EffectScope, MintEntry, ReapTrigger, ResourceKind, StateLabel, UnwatchableKind,
+        WatchStateDiscriminant, WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -539,12 +539,12 @@ mod tests {
         );
         assert_words(
             [
-                (ProfileStateDiscriminant::Idle, "idle"),
-                (ProfileStateDiscriminant::Pending, "pending"),
-                (ProfileStateDiscriminant::ActivePreFire, "active_pre_fire"),
-                (ProfileStateDiscriminant::ActivePostFire, "active_post_fire"),
+                (WatchStateDiscriminant::Idle, "idle"),
+                (WatchStateDiscriminant::Pending, "pending"),
+                (WatchStateDiscriminant::ActivePreFire, "active_pre_fire"),
+                (WatchStateDiscriminant::ActivePostFire, "active_post_fire"),
             ],
-            ProfileStateDiscriminant::ALL,
+            WatchStateDiscriminant::ALL,
         );
         assert_words(
             [

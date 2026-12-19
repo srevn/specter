@@ -25,18 +25,18 @@ mod watcher;
 mod words;
 
 pub use account::{
-    BurstAccount, Holder, Sample, ScopeAccount, StateLabel, UnwatchedAccount, WatchState,
+    BurstAccount, Holder, Sample, ScopeAccount, StateAccount, StateLabel, UnwatchedAccount,
     WindowAccount, millis,
 };
 pub use diagnostic::{
     AbsorbMode, BurstHelper, ClaimKind, DescentWitness, DetachReason, Diagnostic, ForcedWindow,
-    LossyPath, MintEntry, ProfileStateDiscriminant, ReapTrigger, SubRef, WindowTrigger,
+    LossyPath, MintEntry, ReapTrigger, SubRef, WatchStateDiscriminant, WindowTrigger,
 };
 pub use diff::{Diff, EntryRef, Rename};
 pub use effect::{
     Effect, EffectCompletion, EffectKey, EffectOutcome, EffectTarget, Failures, Termination,
 };
-pub use ids::{CorrelationId, ProbeCorrelation, ProfileId, ResourceId, SubId, TimerId};
+pub use ids::{CorrelationId, ProbeCorrelation, ResourceId, SubId, TimerId, WatchId};
 pub use inode::FsIdentity;
 pub use path::{AttachPath, AttachPathError};
 pub use pattern::{MatchChain, PatternError, PatternSpec};
@@ -45,9 +45,7 @@ pub use prober::{
     ProofObligation,
 };
 pub use program::{ActionProgram, ArgPart, ArgTemplate, ExecAction, Placeholder};
-pub use request::{
-    EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, WatchSet,
-};
+pub use request::{EffectScope, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget};
 pub use scan::{
     Denial, GlobError, GlobPattern, ScanConfig, ScanPath, SubtreeScan, SubtreeScanBuilder,
 };

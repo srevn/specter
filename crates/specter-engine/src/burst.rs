@@ -2,16 +2,16 @@
 
 use crate::Engine;
 use crate::model::{
-    ActiveBurst, ContribKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
-    PreFireBurst, PreFirePhase, ProbeSlot, Profile, ProfileState, Reach, Run, StableReason,
-    TimerKind, Tree, WindowOpening, WindowReopening,
+    ActiveBurst, ClaimKey, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
+    PreFireBurst, PreFirePhase, ProbeSlot, Reach, Run, StableReason, TimerKind, Tree, Watch,
+    WatchState, WindowOpening, WindowReopening,
 };
 use crate::output::StepOutput;
 use crate::transitions::{DriveOutcome, NoteOrigin};
 use smallvec::SmallVec;
 use specter_core::{
-    BurstHelper, ClassSet, Diagnostic, DirSnapshot, NonEmptyPathSet, ProfileId,
-    ProfileStateDiscriminant, ProofObligation, ResourceId, WindowTrigger,
+    BurstHelper, ClassSet, Diagnostic, DirSnapshot, NonEmptyPathSet, ProofObligation, ResourceId,
+    WatchId, WatchStateDiscriminant, WindowTrigger,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use std::time::Instant;
 /// classes no watch speaks for at any entry, and the entries whose own watch the Tree holds unbound.
 #[derive(Debug)]
 pub(crate) struct UnwatchedEntries<I> {
-    /// The classes of the shape's proof the mask leaves unannounced ([`Profile::unannounced`]).
+    /// The classes of the shape's proof the mask leaves unannounced ([`Watch::unannounced`]).
     pub(crate) unannounced: ClassSet,
     /// The paths of the view's entries on slots the Tree holds unbound — a watch the sensor refused,
     /// or one that left with its object — scanned as they are read: every unbound slot of the Tree,
@@ -50,7 +50,7 @@ const LOOK_REST: u32 = 20;
 impl Engine {
     /// Precondition gate for the phase writers. Returns `true` iff `id` is live and in a state
     /// `helper` may be called in ([`admits`]); on a state mismatch emits
-    /// [`Diagnostic::InvalidBurstTransition`] and returns `false`. A stale `ProfileId` (no live slot)
+    /// [`Diagnostic::InvalidBurstTransition`] and returns `false`. A stale `WatchId` (no live slot)
     /// is a benign post-detach race and returns `false` silently — the diagnostic is reserved for
     /// genuine state-machine routing breaches.
     ///
@@ -70,11 +70,11 @@ impl Engine {
     /// — a referenced timer's expiry, an overflow's snapshot, a probe response the gate routed, a
     /// conclusion — already proved the state, so a routing diagnostic there would be spurious; they
     /// silently no-op instead.
-    fn require(&self, id: ProfileId, helper: BurstHelper, out: &mut StepOutput) -> bool {
-        let Some(profile) = self.profiles.get(id) else {
+    fn require(&self, id: WatchId, helper: BurstHelper, out: &mut StepOutput) -> bool {
+        let Some(watch) = self.watches.get(id) else {
             return false;
         };
-        let observed = profile.state().discriminant();
+        let observed = watch.state().discriminant();
         if admits(helper, observed) {
             return true;
         }
@@ -107,13 +107,13 @@ impl Engine {
     /// An event during a read is noted ([`Self::note`]): the read is kept, and its answer meets the
     /// window the event opened, so the burst rests until that window closes and reads again.
     pub(crate) fn start_seed_burst(
-        &mut self, id: ProfileId, trigger: Option<EntryNote>, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, trigger: Option<EntryNote>, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require(id, BurstHelper::StartSeedBurst, out) {
             return;
         }
         // `require` proved the Profile live and Idle, so its Sub is on it: a settle to rest on.
-        let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
+        let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             return;
         };
         // A Profile at rest holds its anchor, and its claim on it with it: the claim is made before
@@ -121,20 +121,20 @@ impl Engine {
         // none was held by a consumer that claimed nothing — tripped in CI instead of fabricating a
         // baseline over a tree no watch speaks for.
         debug_assert!(
-            self.tree.get(profile.resource()).is_some_and(|anchor| {
-                anchor.contributions().contains_key(&crate::model::ContribKey::Anchor(id))
+            self.tree.get(watch.anchor()).is_some_and(|anchor| {
+                anchor.claims().contains_key(&crate::model::ClaimKey::Anchor(id))
             }),
             "start_seed_burst: a Profile at rest with no claim on its anchor (profile = {id:?})",
         );
         // Birth consult: a Seed burst born under a live `absorb` window freezes the fold latch, so
         // a conclusion that would have run folds instead.
-        let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
+        let (max_settle, fold_latched) = (watch.max_settle(), watch.is_absorb_window_live(now));
         // Every pre-fire burst birth begins from the drained standing obligation — a semantic feature
         // on the Seed path, not defensive padding: what was parked testifies to activity no run
         // answered, so it asks this Seed for quiet — preserving the testimony across an Abandon →
         // anchor-loss → recovery chain. The whole subtree it owes holds whatever was parked. A
         // genuinely cold attach has nothing parked (fresh Profile).
-        let parked = profile.take_standing_obligation();
+        let parked = watch.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let path = trigger.as_ref().map(|trigger| Arc::clone(trigger.path()));
         let opened = (path.is_some() || !parked.is_empty()).then_some(WindowOpening {
@@ -147,7 +147,7 @@ impl Engine {
             named.note(trigger);
         }
 
-        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+        watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
             PreFireBurst::new(
                 deadline,
                 named,
@@ -172,22 +172,22 @@ impl Engine {
     /// query ([`crate::coverage::is_held`]) over the live tree, so a burst start contributes nothing
     /// to maintain.
     pub(crate) fn start_standard_burst(
-        &mut self, id: ProfileId, trigger: EntryNote, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, trigger: EntryNote, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require(id, BurstHelper::StartStandardBurst, out) {
             return;
         }
         // `require` proved the Profile live and Idle, so its Sub is on it: a settle to rest on.
-        let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
+        let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             return;
         };
         // Birth consult: a Standard burst born under a live `absorb` window freezes the fold latch,
         // so its eventual fire folds into the baseline instead.
-        let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
+        let (max_settle, fold_latched) = (watch.max_settle(), watch.is_absorb_window_live(now));
         // Every pre-fire burst birth begins from the drained standing obligation: what a prior
         // terminal that read nothing parked is owed every closing read of this burst, so the region
         // it named cannot mtime-skip against the stale baseline.
-        let parked = profile.take_standing_obligation();
+        let parked = watch.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         let opened = WindowOpening {
             at: now,
@@ -197,7 +197,7 @@ impl Engine {
         let mut named = EntryNotes::default();
         named.note(trigger);
 
-        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+        watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
             PreFireBurst::new(
                 deadline,
                 named,
@@ -211,7 +211,7 @@ impl Engine {
         ))));
     }
 
-    /// `note` was said, from `origin`, while `profile`'s burst is in flight.
+    /// `note` was said, from `origin`, while `watch`'s burst is in flight.
     ///
     /// Before its fire the burst is told it, however it was said, and the window opens at `now`, by
     /// an event, at its entry. A walk in flight is kept, and its answer meets the window open. A
@@ -226,13 +226,13 @@ impl Engine {
     /// restarts is told it, no window opening: no window crosses a run. Once the run is over nothing
     /// is the command's, so what an event says is that burst's too, its window opening at `now`.
     pub(crate) fn note(
-        &mut self, profile: ProfileId, note: &EntryNote, origin: NoteOrigin, now: Instant,
+        &mut self, watch: WatchId, note: &EntryNote, origin: NoteOrigin, now: Instant,
         out: &mut StepOutput,
     ) -> DriveOutcome {
-        if !self.require(profile, BurstHelper::Note, out) {
+        if !self.require(watch, BurstHelper::Note, out) {
             return DriveOutcome::Dropped;
         }
-        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut) {
+        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) {
             return match (origin, &burst.phase) {
                 (NoteOrigin::Event, PostFirePhase::Awaiting(_)) | (NoteOrigin::Other, _) => {
                     burst.absorb(note);
@@ -253,12 +253,11 @@ impl Engine {
                 }
             };
         }
-        let Some(settle) = self.settle(profile) else {
+        let Some(settle) = self.settle(watch) else {
             return DriveOutcome::Dropped;
         };
-        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
-        else {
-            unreachable!("note: Profile {profile:?} not Active after require proved it");
+        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
+            unreachable!("note: Profile {watch:?} not Active after require proved it");
         };
         burst.named.note(note.clone());
         burst.opened = Some(WindowOpening {
@@ -276,7 +275,7 @@ impl Engine {
             }
         };
         if rests_again {
-            self.transition_to_batching(profile, out);
+            self.transition_to_batching(watch, out);
         }
         DriveOutcome::Joined
     }
@@ -290,23 +289,22 @@ impl Engine {
     ///
     /// No walk is in flight when it is called: a `Verifying` slot reaching the phase overwrite armed
     /// would orphan its correlation.
-    pub(crate) fn transition_to_batching(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        if !self.require(profile, BurstHelper::TransitionToBatching, out) {
+    pub(crate) fn transition_to_batching(&mut self, watch: WatchId, out: &mut StepOutput) {
+        if !self.require(watch, BurstHelper::TransitionToBatching, out) {
             return;
         }
         debug_assert!(
-            self.probe_correlation(profile).is_none(),
-            "transition_to_batching with a probe in flight (profile = {profile:?})",
+            self.probe_correlation(watch).is_none(),
+            "transition_to_batching with a probe in flight (profile = {watch:?})",
         );
-        let Some(settle) = self.settle(profile) else {
+        let Some(settle) = self.settle(watch) else {
             return;
         };
-        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
-        else {
+        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
             return;
         };
         let (reach, at) = burst.rest(settle);
-        let timer = self.timers.schedule(at, profile, TimerKind::Settle);
+        let timer = self.timers.schedule(at, watch, TimerKind::Settle);
         burst.phase = PreFirePhase::Batching { reach, timer };
     }
 
@@ -316,10 +314,9 @@ impl Engine {
     /// holds the burst's next read [`LOOK_REST`] times what it cost, from its answer; a closing read
     /// clears `unread`, so a directory that closes again is named again.
     pub(crate) fn note_walk_read(
-        &mut self, profile: ProfileId, reopening: Option<WindowReopening>, now: Instant,
+        &mut self, watch: WatchId, reopening: Option<WindowReopening>, now: Instant,
     ) {
-        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
-        else {
+        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
             return;
         };
         if let PreFirePhase::Verifying { reach, covers, sent, .. } = &mut burst.phase {
@@ -347,14 +344,13 @@ impl Engine {
     /// ([`Diagnostic::QuiescenceUnreadable`]), and the next read waits a `settle`. A read that could
     /// not be taken asks for a read, not for quiet: the window stays as it was.
     pub(crate) fn note_walk_unread<'a>(
-        &mut self, profile: ProfileId, unread: impl IntoIterator<Item = &'a Arc<Path>>,
-        now: Instant, out: &mut StepOutput,
+        &mut self, watch: WatchId, unread: impl IntoIterator<Item = &'a Arc<Path>>, now: Instant,
+        out: &mut StepOutput,
     ) {
-        let Some(settle) = self.settle(profile) else {
+        let Some(settle) = self.settle(watch) else {
             return;
         };
-        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut)
-        else {
+        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) else {
             return;
         };
         if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
@@ -363,7 +359,7 @@ impl Engine {
         for dir in unread {
             if burst.unread.insert(Arc::clone(dir)) {
                 out.diagnostics.push(Diagnostic::QuiescenceUnreadable {
-                    profile,
+                    profile: watch,
                     unread: Arc::clone(dir).into(),
                 });
             }
@@ -373,8 +369,8 @@ impl Engine {
 
     /// The burst's deadline is reached: its next closing read's answer that read is its last. Field
     /// write only — the caller decides whether to read now.
-    pub(crate) fn reach_deadline(&mut self, profile: ProfileId) {
-        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+    pub(crate) fn reach_deadline(&mut self, watch: WatchId) {
+        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
             burst.deadline = Deadline::Reached;
         }
     }
@@ -384,13 +380,13 @@ impl Engine {
     /// whole subtree, which its rebase reads, and where the rebase is in flight, a walk that may
     /// have read before the loss, the burst it restarts owes it. Field write only — the caller
     /// decides when that read is taken.
-    pub(crate) fn owe_whole_subtree(&mut self, id: ProfileId) {
-        let Some(profile) = self.profiles.get_mut(id) else {
+    pub(crate) fn owe_whole_subtree(&mut self, id: WatchId) {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        if let Some(burst) = profile.pre_fire_burst_mut() {
+        if let Some(burst) = watch.pre_fire_burst_mut() {
             burst.owed = PathScope::Whole;
-        } else if let Some(burst) = profile.post_fire_burst_mut() {
+        } else if let Some(burst) = watch.post_fire_burst_mut() {
             match burst.phase {
                 PostFirePhase::Awaiting(_) => burst.absorbed = PathScope::Whole,
                 PostFirePhase::Rebasing { .. } => burst.residual.owed = PathScope::Whole,
@@ -404,25 +400,25 @@ impl Engine {
     /// told again; no wire `Cancel` goes, for the read sent here supersedes it at the prober, which
     /// holds one expectation per owner. What the burst was told, its window and its deadline stand:
     /// a loss hides what changed, never when the burst was last asked for quiet.
-    pub(crate) fn reseed_burst(&mut self, profile: ProfileId, now: Instant, out: &mut StepOutput) {
-        if !self.require(profile, BurstHelper::ReseedBurst, out) {
+    pub(crate) fn reseed_burst(&mut self, watch: WatchId, now: Instant, out: &mut StepOutput) {
+        if !self.require(watch, BurstHelper::ReseedBurst, out) {
             return;
         }
-        let _ = self.take_owner_probe(profile);
-        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+        let _ = self.take_owner_probe(watch);
+        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
             if let PreFirePhase::Verifying { covers, .. } = &mut burst.phase {
                 burst.named.union(std::mem::take(covers));
             }
             burst.owed = PathScope::Whole;
         }
-        self.transition_to_verifying(profile, Reach::Close, now, out);
+        self.transition_to_verifying(watch, Reach::Close, now, out);
     }
 
     /// The burst concluded by `reason`, and ends: what its closing read proved, it owes no more
     /// ([`crate::model::PreFireBurst::discharge`]). Field write only — the caller fires or ends the
     /// burst, either of which carries what is left.
-    pub(crate) fn discharge(&mut self, profile: ProfileId, reason: StableReason) {
-        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+    pub(crate) fn discharge(&mut self, watch: WatchId, reason: StableReason) {
+        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
             burst.discharge(reason);
         }
     }
@@ -443,7 +439,7 @@ impl Engine {
     /// ([`crate::model::EntryNotes::take`]), and what is noted while it runs is named again
     /// ([`Self::note`]).
     pub(crate) fn transition_to_verifying(
-        &mut self, id: ProfileId, reach: Reach, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, reach: Reach, now: Instant, out: &mut StepOutput,
     ) {
         if !self.require(id, BurstHelper::TransitionToVerifying, out) {
             return;
@@ -462,21 +458,21 @@ impl Engine {
         // between the gate and here, so a `None` is a broken state machine, not a silent no-probe
         // wedge.
         let tree = &self.tree;
-        let Some((target, obligation)) = self.profiles.get(id).and_then(|profile| {
-            let burst = profile.pre_fire_burst()?;
+        let Some((target, obligation)) = self.watches.get(id).and_then(|watch| {
+            let burst = watch.pre_fire_burst()?;
             let read = match reach {
                 Reach::Look => burst.look(),
                 Reach::Close => burst.closing_read(|| self.unwatched_entries(id).into_scope()),
             };
             // A burst names something at its birth or owes the whole subtree, and what it owes only
             // grows: a read of nothing is a should-never, which degrades to the whole subtree.
-            Some(walk(profile, read, tree).unwrap_or_else(|| {
+            Some(walk(watch, read, tree).unwrap_or_else(|| {
                 debug_assert!(
                     false,
                     "transition_to_verifying: nothing to read for Profile {id:?}; \
                      degrading to the whole subtree",
                 );
-                (profile.resource(), ProofObligation::WholeSubtree)
+                (watch.anchor(), ProofObligation::WholeSubtree)
             }))
         }) else {
             unreachable!(
@@ -489,7 +485,7 @@ impl Engine {
         // `transition_to_rebasing`'s single arm. Both loud resolutions and the choke's correlation
         // read-back are co-required: read-back stops an orphaned wire, the loud resolutions stop a
         // silent no-probe wedge — neither subsumes the others.
-        let Some(burst) = self.profiles.get_mut(id).and_then(Profile::pre_fire_burst_mut) else {
+        let Some(burst) = self.watches.get_mut(id).and_then(Watch::pre_fire_burst_mut) else {
             unreachable!(
                 "transition_to_verifying: Profile {id:?} not \
                  Active(PreFire) after require proved it"
@@ -509,20 +505,20 @@ impl Engine {
         self.emit_owner_probe(id, out);
     }
 
-    /// What `profile`'s view holds that no kernel watch speaks for. Every closing read reads it, so
+    /// What `watch`'s view holds that no kernel watch speaks for. Every closing read reads it, so
     /// an entry no event can name is quiet on two reads that bracket the window: the view before
     /// it, and the closing read at its end. A rebase reads it too: no event names what such an entry
     /// did while the command ran.
     #[must_use]
     pub(crate) fn unwatched_entries(
-        &self, profile: ProfileId,
+        &self, watch: WatchId,
     ) -> UnwatchedEntries<impl Iterator<Item = &Arc<Path>> + '_> {
-        let key = ContribKey::Descendant(profile);
+        let key = ClaimKey::Descendant(watch);
         UnwatchedEntries {
-            unannounced: self.profiles.get(profile).map_or(ClassSet::EMPTY, Profile::unannounced),
+            unannounced: self.watches.get(watch).map_or(ClassSet::EMPTY, Watch::unannounced),
             entries: self.tree.unbound().filter_map(move |id| {
                 let resource = self.tree.get(id)?;
-                resource.contributions().contains_key(&key).then_some(resource.path())
+                resource.claims().contains_key(&key).then_some(resource.path())
             }),
         }
     }
@@ -533,36 +529,36 @@ impl Engine {
     /// nothing. Asked at the run's last completion, where the Profile is past its fire: a miss there
     /// is a broken state machine, never a run that left nothing to read.
     #[must_use]
-    pub(crate) fn rebase_walk(&self, id: ProfileId) -> Option<(ResourceId, ProofObligation)> {
-        let Some((profile, burst)) =
-            self.profiles.get(id).and_then(|p| Some((p, p.post_fire_burst()?)))
+    pub(crate) fn rebase_walk(&self, id: WatchId) -> Option<(ResourceId, ProofObligation)> {
+        let Some((watch, burst)) =
+            self.watches.get(id).and_then(|w| Some((w, w.post_fire_burst()?)))
         else {
             unreachable!(
                 "rebase_walk: Profile {id:?} not Active(PostFire) at its run's last completion"
             );
         };
-        walk(profile, burst.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
+        walk(watch, burst.rebase(|| self.unwatched_entries(id).into_scope()), &self.tree)
     }
 
     /// Phase: `Verifying` → `Draining`. Phase swap only — a sweep rests the burst once nothing holds
     /// it ([`Self::sweep_draining`]), and its timer, already due, takes the reconfirm read.
     ///
-    /// `Draining` is a unit variant: the stable snapshot lives on `Profile::view`, where the
-    /// concluding answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on
-    /// the phase variant.
+    /// `Draining` is a unit variant: the stable snapshot lives on `Watch::view`, where the concluding
+    /// answer was committed when it arrived, so no `Arc<TreeSnapshot>` is duplicated on the phase
+    /// variant.
     ///
     /// The sole caller (`Engine::conclude`, on the deferred fire branch) is reached only from the
     /// Verifying probe response (slot disarmed before dispatch), so the prior phase is always
     /// `Verifying`. The unit `Draining` has no `ProbeSlot::Drop` tripwire like its slot-bearing
     /// peers; the `debug_assert!` is the symmetric backstop.
-    pub(crate) fn transition_to_draining(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        if !self.require(profile, BurstHelper::TransitionToDraining, out) {
+    pub(crate) fn transition_to_draining(&mut self, watch: WatchId, out: &mut StepOutput) {
+        if !self.require(watch, BurstHelper::TransitionToDraining, out) {
             return;
         }
-        if let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::pre_fire_burst_mut) {
+        if let Some(burst) = self.watches.get_mut(watch).and_then(Watch::pre_fire_burst_mut) {
             debug_assert!(
                 matches!(burst.phase, PreFirePhase::Verifying { .. }),
-                "transition_to_draining off a non-Verifying phase (profile = {profile:?})",
+                "transition_to_draining off a non-Verifying phase (profile = {watch:?})",
             );
             burst.phase = PreFirePhase::Draining;
         }
@@ -579,22 +575,21 @@ impl Engine {
     /// by no post-fire field — `is_timer_referenced` filters it out of the post-fire phases, so a
     /// late expiry is dropped silently by `pop_expired`. We do not cancel it eagerly: lazy
     /// invalidation is the cheaper path and `BurstDeadline` carries no payload that would leak.
-    pub(crate) fn transition_to_awaiting(&mut self, id: ProfileId, run: Run, out: &mut StepOutput) {
+    pub(crate) fn transition_to_awaiting(&mut self, id: WatchId, run: Run, out: &mut StepOutput) {
         if !self.require(id, BurstHelper::TransitionToAwaiting, out) {
             return;
         }
-        let Some(profile) = self.profiles.get_mut(id) else {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
         // The fire's typed move: `into_post_fire` consumes the pre-fire burst by value, so
         // `map_state` extracts the prior and installs the post-fire burst in one move. Any other
         // state is impossible past the gate: its arm `debug_assert`s and reinstalls the prior, never
         // panicking a release daemon.
-        profile.map_state(|prior| match prior {
-            ProfileState::Active(ActiveBurst::PreFire(burst)) => (
-                ProfileState::Active(ActiveBurst::PostFire(Box::new(burst.into_post_fire(run)))),
-                (),
-            ),
+        watch.map_state(|prior| match prior {
+            WatchState::Active(ActiveBurst::PreFire(burst)) => {
+                (WatchState::Active(ActiveBurst::PostFire(Box::new(burst.into_post_fire(run)))), ())
+            }
             other => {
                 debug_assert!(
                     false,
@@ -619,26 +614,25 @@ impl Engine {
     /// Probe op while failing to write the phase — orphaning the correlation, whose late response
     /// would stale-detect against an unarmed state.
     pub(crate) fn transition_to_rebasing(
-        &mut self, profile: ProfileId, target: ResourceId, obligation: ProofObligation,
-        now: Instant, out: &mut StepOutput,
+        &mut self, watch: WatchId, target: ResourceId, obligation: ProofObligation, now: Instant,
+        out: &mut StepOutput,
     ) {
-        if !self.require(profile, BurstHelper::TransitionToRebasing, out) {
+        if !self.require(watch, BurstHelper::TransitionToRebasing, out) {
             return;
         }
         debug_assert!(
-            self.probe_correlation(profile).is_none(),
+            self.probe_correlation(watch).is_none(),
             "transition_to_rebasing with a probe already in flight \
              (the construct-armed slot would orphan the prior correlation, \
-             profile = {profile:?})",
+             profile = {watch:?})",
         );
 
         // Loud arm. `require` proved `Active(PostFire)`, so `post_fire_burst_mut` resolving `None`
         // means the state machine broke between the gate and the arm — loud crash, not a silent
         // no-probe wedge (co-required with the choke's read-back).
-        let Some(burst) = self.profiles.get_mut(profile).and_then(Profile::post_fire_burst_mut)
-        else {
+        let Some(burst) = self.watches.get_mut(watch).and_then(Watch::post_fire_burst_mut) else {
             unreachable!(
-                "transition_to_rebasing: Profile {profile:?} not \
+                "transition_to_rebasing: Profile {watch:?} not \
                  Active(PostFire) after require proved it"
             );
         };
@@ -652,7 +646,7 @@ impl Engine {
         };
 
         // The choke reads the correlation, the root and the obligation back off the `Rebasing` phase.
-        self.emit_owner_probe(profile, out);
+        self.emit_owner_probe(watch, out);
     }
 
     /// Active → Idle: the burst ends, and the draining watches are swept, a hold dropping where its
@@ -660,11 +654,11 @@ impl Engine {
     /// cancelled — lazy invalidation in `pop_expired` drops them when they fire. Idempotent: a
     /// Profile at rest or without its anchor finishes nothing and sweeps nothing.
     ///
-    /// **Cancel-first entry precondition.** No caller may reach here with `profile`'s `ProbeSlot`
-    /// still armed — the burst it ends is dropped, and an armed Verifying/Rebasing slot reaching
-    /// that drop trips `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that
-    /// all callers satisfy it lives at the assert.
-    pub(crate) fn finish_burst_to_idle(&mut self, id: ProfileId, out: &mut StepOutput) {
+    /// **Cancel-first entry precondition.** No caller may reach here with `watch`'s `ProbeSlot` still
+    /// armed — the burst it ends is dropped, and an armed Verifying/Rebasing slot reaching that drop
+    /// trips `ProbeSlot`'s linearity tripwire. Debug-asserted at entry; the proof that all callers
+    /// satisfy it lives at the assert.
+    pub(crate) fn finish_burst_to_idle(&mut self, id: WatchId, out: &mut StepOutput) {
         // Cancel-first entry precondition (debug). The swap below drops the prior burst; an armed
         // Verifying/Rebasing slot reaching that drop trips ProbeSlot's linearity tripwire. Every
         // production caller consumes the slot first by structural category — the categories are
@@ -688,16 +682,14 @@ impl Engine {
              must consume it first (cancel_owner_probe on an anchor's loss; \
              take_owner_probe on a response path); profile = {id:?}",
         );
-        let Some(profile) = self
-            .profiles
-            .get_mut(id)
-            .filter(|profile| matches!(profile.state(), ProfileState::Active(_)))
+        let Some(watch) =
+            self.watches.get_mut(id).filter(|watch| matches!(watch.state(), WatchState::Active(_)))
         else {
             return;
         };
         // At rest before the sweep, whose query it leaves: a Profile at rest holds no one. Its burst
         // drops here, the slot disarmed.
-        profile.transition_state(ProfileState::Idle);
+        watch.transition_state(WatchState::Idle);
         self.sweep_draining(out);
     }
 
@@ -709,16 +701,16 @@ impl Engine {
     /// dropped: the removal of a watch between them takes a draining watch off that chain, and a
     /// run kept past a watch holds a watch of its name wherever that one stands.
     pub(crate) fn sweep_draining(&mut self, out: &mut StepOutput) {
-        let reconfirm: SmallVec<[ProfileId; 4]> = self
-            .profiles
+        let reconfirm: SmallVec<[WatchId; 4]> = self
+            .watches
             .iter()
-            .filter_map(|(id, profile)| {
-                (profile.state().is_draining()
+            .filter_map(|(id, watch)| {
+                (watch.state().is_draining()
                     && !self.subs.at(id).is_some_and(|(_, sub)| {
                         crate::coverage::is_held(
                             &self.tree,
-                            &self.profiles,
-                            profile,
+                            &self.watches,
+                            watch,
                             &sub.name,
                             &mut self.coverage_scratch,
                         )
@@ -733,46 +725,46 @@ impl Engine {
 
     /// The burst ends where a walk's answer, a conclusion that started no run, or a run that left
     /// nothing to read ended it — never a teardown, whose world changed under it. What it leaves
-    /// the next ([`Profile::take_burst_residual`]) restarts a burst in place, where it holds
-    /// anything; otherwise the burst finishes ([`Self::finish_burst_to_idle`]).
+    /// the next ([`Watch::take_burst_residual`]) restarts a burst in place, where it holds anything;
+    /// otherwise the burst finishes ([`Self::finish_burst_to_idle`]).
     ///
     /// The restart is born as every pre-fire burst is, from the drained standing obligation, which
     /// it owes (`Residual::into_pre_fire`): a rebase that could not read has just parked what its
     /// run absorbed. The move is in place — the burst, on either side of the fire, replaced by a
     /// pre-fire one — so no claim is released or installed. A restart born under `absorb` holds
-    /// nothing back ([`Profile::holds_ancestors`]): the draining watches are swept once it stands
+    /// nothing back ([`Watch::holds_ancestors`]): the draining watches are swept once it stands
     /// ([`Self::sweep_draining`]). The restart rests for its first read, settle-debounced and
     /// deadline-bounded as any burst, so it cannot livelock.
     ///
     /// Idempotent as [`Self::finish_burst_to_idle`] is: a Profile with no burst leaves nothing and
     /// finishes nothing. A walk's slot is consumed first, as that helper asks.
-    pub(crate) fn restart_or_finish(&mut self, id: ProfileId, now: Instant, out: &mut StepOutput) {
+    pub(crate) fn restart_or_finish(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
         debug_assert!(
             self.probe_correlation(id).is_none(),
             "restart_or_finish: probe slot still armed — the caller must consume it first \
              (take_owner_probe on a response path); profile = {id:?}",
         );
-        let Some(profile) = self.profiles.get_mut(id) else {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let residual = profile.take_burst_residual();
+        let residual = watch.take_burst_residual();
         if residual.is_empty() {
             self.finish_burst_to_idle(id, out);
             return;
         }
         // A burst's Profile holds its Sub, which `settle` asserts: a breach has no settle to rest a
         // restart on, and the burst finishes.
-        let (Some(settle), Some(profile)) = (self.settle(id), self.profiles.get_mut(id)) else {
+        let (Some(settle), Some(watch)) = (self.settle(id), self.watches.get_mut(id)) else {
             self.finish_burst_to_idle(id, out);
             return;
         };
         // The restart's birth consult: an `absorb` window armed while the burst ran, and still live,
         // folds the burst it restarts.
-        let (max_settle, fold_latched) = (profile.max_settle(), profile.is_absorb_window_live(now));
-        let parked = profile.take_standing_obligation();
+        let (max_settle, fold_latched) = (watch.max_settle(), watch.is_absorb_window_live(now));
+        let parked = watch.take_standing_obligation();
         let deadline = self.timers.schedule(now + max_settle, id, TimerKind::BurstDeadline);
         // A residual that holds anything is a burst's, which drops here.
-        profile.transition_state(ProfileState::Active(ActiveBurst::PreFire(Box::new(
+        watch.transition_state(WatchState::Active(ActiveBurst::PreFire(Box::new(
             residual.into_pre_fire(parked, deadline, now, fold_latched, settle, |at| {
                 self.timers.schedule(at, id, TimerKind::Settle)
             }),
@@ -781,11 +773,11 @@ impl Engine {
     }
 
     /// The burst ends over a walk that read nothing into the view: what it owes a read is parked,
-    /// for the next burst to re-prove ([`Profile::park_burst_evidence`]), and it restarts or finishes
+    /// for the next burst to re-prove ([`Watch::park_burst_evidence`]), and it restarts or finishes
     /// ([`Self::restart_or_finish`]), whose contract on the walk's slot is this one's.
-    pub(crate) fn abandon_burst(&mut self, id: ProfileId, now: Instant, out: &mut StepOutput) {
-        if let Some(profile) = self.profiles.get_mut(id) {
-            profile.park_burst_evidence();
+    pub(crate) fn abandon_burst(&mut self, id: WatchId, now: Instant, out: &mut StepOutput) {
+        if let Some(watch) = self.watches.get_mut(id) {
+            watch.park_burst_evidence();
         }
         self.restart_or_finish(id, now, out);
     }
@@ -795,24 +787,24 @@ impl Engine {
 /// Profile at rest, noted on either side of its fire, written before it by every pre-fire writer,
 /// and rebased past it. Total over [`BurstHelper`], so a writer has its precondition from the commit
 /// that adds it.
-const fn admits(helper: BurstHelper, observed: ProfileStateDiscriminant) -> bool {
+const fn admits(helper: BurstHelper, observed: WatchStateDiscriminant) -> bool {
     match helper {
         BurstHelper::StartSeedBurst | BurstHelper::StartStandardBurst => {
-            matches!(observed, ProfileStateDiscriminant::Idle)
+            matches!(observed, WatchStateDiscriminant::Idle)
         }
         BurstHelper::Note => matches!(
             observed,
-            ProfileStateDiscriminant::ActivePreFire | ProfileStateDiscriminant::ActivePostFire
+            WatchStateDiscriminant::ActivePreFire | WatchStateDiscriminant::ActivePostFire
         ),
         BurstHelper::ReseedBurst
         | BurstHelper::TransitionToBatching
         | BurstHelper::TransitionToVerifying
         | BurstHelper::TransitionToDraining
         | BurstHelper::TransitionToAwaiting => {
-            matches!(observed, ProfileStateDiscriminant::ActivePreFire)
+            matches!(observed, WatchStateDiscriminant::ActivePreFire)
         }
         BurstHelper::TransitionToRebasing => {
-            matches!(observed, ProfileStateDiscriminant::ActivePostFire)
+            matches!(observed, WatchStateDiscriminant::ActivePostFire)
         }
     }
 }
@@ -866,14 +858,14 @@ fn listed_ancestor(
 ///   so a slot reaped mid-burst cannot collapse the scope below where something was named; the
 ///   descent moves the root only up from it, so no chain is clipped.
 pub(crate) fn walk(
-    profile: &Profile, read: PathScope, tree: &Tree,
+    watch: &Watch, read: PathScope, tree: &Tree,
 ) -> Option<(ResourceId, ProofObligation)> {
-    let anchor = profile.resource();
+    let anchor = watch.anchor();
     let PathScope::Paths(paths) = read else {
         return Some((anchor, ProofObligation::WholeSubtree));
     };
     let chains = NonEmptyPathSet::new(paths.into())?;
-    Some(match profile.view_dir() {
+    Some(match watch.view_dir() {
         Some(listing) => (
             listed_ancestor(anchor, listing, chains.lowest_common_ancestor(), tree),
             ProofObligation::Chains(chains),
@@ -888,7 +880,7 @@ mod tests {
     use crate::Engine;
     use crate::input::Input;
     use crate::model::{
-        Deadline, EntryNote, PathScope, PreFirePhase, Profile, ProfileState, Reach, TimerKind,
+        Deadline, EntryNote, PathScope, PreFirePhase, Reach, TimerKind, Watch, WatchState,
         WindowOpening, WindowReopening,
     };
     use crate::output::StepOutput;
@@ -902,8 +894,8 @@ mod tests {
     };
     use specter_core::{
         ChildEntry, ClassSet, Departure, DirSnapshot, EntryKind, FsEvent, FsIdentity, LeafEntry,
-        ProbeFailure, ProbeOutcome, ProbeRequest, ProfileId, ProofAuthority, ProofObligation,
-        ResourceId, SubAttachRequest, SubtreeScan, WindowTrigger,
+        ProbeFailure, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, ResourceId,
+        SubtreeScan, WatchId, WatchRequest, WindowTrigger,
     };
     use std::collections::BTreeSet;
     use std::num::NonZeroU32;
@@ -921,18 +913,18 @@ mod tests {
     /// answers a cell builds by hand agree with.
     fn seeded(
         anchor: &str, scan: SubtreeScan, events: ClassSet, seed: ProbeOutcome,
-    ) -> (Engine, ProfileId) {
+    ) -> (Engine, WatchId) {
         let mut harness = Harness::new([anchor]);
         let path = anchor.trim_end_matches('/');
-        harness.attach(SubAttachRequest { scan, events, ..anchor_request("w", path) });
-        let (profile, now) = (harness.watch("w").profile(), harness.now());
+        harness.attach(WatchRequest { scan, events, ..anchor_request("w", path) });
+        let (watch, now) = (harness.watch("w").profile(), harness.now());
         let mut engine = harness.into_engine();
-        let _ = seed_to_idle_with(&mut engine, profile, seed, now);
-        (engine, profile)
+        let _ = seed_to_idle_with(&mut engine, watch, seed, now);
+        (engine, watch)
     }
 
     /// `w` on `/anchor`, at rest over an empty directory.
-    fn engine_with_profile() -> (Engine, ProfileId) {
+    fn engine_with_watch() -> (Engine, WatchId) {
         let empty = proven(dir_snapshot(&[]));
         seeded("/anchor/", SubtreeScan::builder().build(), EVENTS_COMPLETE, empty)
     }
@@ -942,21 +934,20 @@ mod tests {
     /// whole subtree to every close. Hands back the slots of `/root`, `a` and `b`.
     fn engine_with_two_children_masked(
         mask: ClassSet,
-    ) -> (Engine, ProfileId, ResourceId, ResourceId, ResourceId) {
+    ) -> (Engine, WatchId, ResourceId, ResourceId, ResourceId) {
         let view = dir_snapshot_nested(&[
             ("a", covered(dir_snapshot(&[]))),
             ("b", covered(dir_snapshot(&[]))),
         ]);
-        let (engine, profile) =
-            seeded("/root/", SubtreeScan::builder().build(), mask, proven(view));
-        let root = engine.profiles.get(profile).expect("at rest").resource();
+        let (engine, watch) = seeded("/root/", SubtreeScan::builder().build(), mask, proven(view));
+        let root = engine.watches.get(watch).expect("at rest").anchor();
         let child = |name| engine.tree.find(root, name).expect("its view lists it");
         let (a, b) = (child("a"), child("b"));
-        (engine, profile, root, a, b)
+        (engine, watch, root, a, b)
     }
 
     /// [`engine_with_two_children_masked`] with the mask that hears both classes — the common case.
-    fn engine_with_two_children() -> (Engine, ProfileId, ResourceId, ResourceId, ResourceId) {
+    fn engine_with_two_children() -> (Engine, WatchId, ResourceId, ResourceId, ResourceId) {
         engine_with_two_children_masked(EVENTS_COMPLETE)
     }
 
@@ -965,9 +956,9 @@ mod tests {
     /// commit claimed.
     fn engine_listing(
         scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
-    ) -> (Engine, ProfileId, ResourceId, Vec<ResourceId>) {
-        let (engine, profile) = seeded("/root/", scan, EVENTS_COMPLETE, proven(snapshot));
-        let root = engine.profiles.get(profile).expect("at rest").resource();
+    ) -> (Engine, WatchId, ResourceId, Vec<ResourceId>) {
+        let (engine, watch) = seeded("/root/", scan, EVENTS_COMPLETE, proven(snapshot));
+        let root = engine.watches.get(watch).expect("at rest").anchor();
         let slots = slots
             .iter()
             .map(|relative| {
@@ -977,16 +968,16 @@ mod tests {
                     .expect("its view's commit claimed it")
             })
             .collect();
-        (engine, profile, root, slots)
+        (engine, watch, root, slots)
     }
 
     /// `w` on the file `/parentdir/main.rs`, at rest over its read: hands back the file's slot.
-    fn engine_with_file_anchor() -> (Engine, ProfileId, ResourceId) {
+    fn engine_with_file_anchor() -> (Engine, WatchId, ResourceId) {
         let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
         let read = anchor_ok(file_leaf(EntryKind::File, 1));
-        let (engine, profile) = seeded("/parentdir/main.rs", one_level, EVENTS_COMPLETE, read);
-        let file_anchor = engine.profiles.get(profile).expect("at rest").resource();
-        (engine, profile, file_anchor)
+        let (engine, watch) = seeded("/parentdir/main.rs", one_level, EVENTS_COMPLETE, read);
+        let file_anchor = engine.watches.get(watch).expect("at rest").anchor();
+        (engine, watch, file_anchor)
     }
 
     /// The live resource's materialised path — the chain a change at it is noted by, and what
@@ -1008,15 +999,14 @@ mod tests {
 
     #[test]
     fn start_seed_burst_cold_reads_at_birth_and_emits_probe() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
         let now = Instant::now();
-        engine.start_seed_burst(profile, None, now, &mut out);
+        engine.start_seed_burst(watch, None, now, &mut out);
 
         // A Seed reads at its birth: Verifying at construction, ProbeSlot armed. Told nothing, owing
         // the whole subtree, and no window: nothing asked the burst for quiet.
-        let burst =
-            engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Verifying { .. }));
         assert!(burst.named.is_empty(), "nothing was said to a cold Seed");
         assert!(matches!(burst.owed, PathScope::Whole), "a Seed owes the whole subtree");
@@ -1032,19 +1022,18 @@ mod tests {
 
     #[test]
     fn start_standard_burst_schedules_two_timers_no_probe() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
+        let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
         engine.start_standard_burst(
-            profile,
+            watch,
             EntryNote::Listing(Arc::clone(&resource_path)),
             Instant::now(),
             &mut out,
         );
 
-        let burst =
-            engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Batching { reach: Reach::Look, .. }));
 
         assert_eq!(take_timers(&mut engine), [TimerKind::Settle, TimerKind::BurstDeadline]);
@@ -1055,30 +1044,26 @@ mod tests {
 
     #[test]
     fn transition_to_verifying_mints_correlation_and_emits_probe() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
+        let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
         engine.start_standard_burst(
-            profile,
+            watch,
             EntryNote::Listing(Arc::clone(&resource_path)),
             Instant::now(),
             &mut out,
         );
         let mut out = StepOutput::default();
 
-        engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
 
         assert!(matches!(
-            engine
-                .profiles
-                .get(profile)
-                .and_then(Profile::pre_fire_burst)
-                .map(|burst| &burst.phase),
+            engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(|burst| &burst.phase),
             Some(PreFirePhase::Verifying { .. })
         ));
         let correlation =
-            engine.probe_correlation(profile).expect("Verifying probe in flight on the state slot");
+            engine.probe_correlation(watch).expect("Verifying probe in flight on the state slot");
 
         // Output: one Probe whose correlation matches.
         assert_eq!(first_probe_correlation(&out), Some(correlation));
@@ -1090,20 +1075,20 @@ mod tests {
     /// the burst [`LOOK_REST`] times what the look cost, counted from the answer.
     #[test]
     fn a_look_takes_its_drains_listings_and_rests_twenty_times_its_cost() {
-        let (mut engine, profile, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (root_path, path_a, path_b) =
             (rpath(&engine, root), rpath(&engine, a), rpath(&engine, b));
         let (t0, mut out) = (Instant::now(), StepOutput::default());
-        engine.start_standard_burst(profile, EntryNote::Listing(Arc::clone(&path_a)), t0, &mut out);
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), t0, &mut out);
         engine.note(
-            profile,
+            watch,
             &EntryNote::File(Arc::from(root_path.join("f"))),
             NoteOrigin::Event,
             t0,
             &mut out,
         );
         engine.note(
-            profile,
+            watch,
             &EntryNote::Gone(Arc::from(path_b.join("x"))),
             NoteOrigin::Event,
             t0,
@@ -1111,9 +1096,9 @@ mod tests {
         );
         assert_eq!(take_timers(&mut engine), [TimerKind::Settle, TimerKind::BurstDeadline]);
 
-        let look = crate::testkit::settle_timer(&engine, profile);
+        let look = crate::testkit::settle_timer(&engine, watch);
         let out =
-            engine.dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+            engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
         match probe_requests(&out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
                 let read: Vec<&Path> = chains.iter().map(AsRef::as_ref).collect();
@@ -1131,10 +1116,10 @@ mod tests {
             ("a", covered(dir_snapshot(&[]))),
             ("b", covered(dir_snapshot(&[]))),
         ]);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(view), t0 + cost);
+        let _ = crate::testkit::answer_probe(&mut engine, watch, proven(view), t0 + cost);
         let mut out = StepOutput::default();
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&path_a)),
             NoteOrigin::Event,
             t0 + cost,
@@ -1165,30 +1150,30 @@ mod tests {
         let view = |size| {
             dir_snapshot_nested(&[("a", covered(file(size))), ("b", covered(dir_snapshot(&[])))])
         };
-        let (mut engine, profile, root, _) =
+        let (mut engine, watch, root, _) =
             engine_listing(SubtreeScan::builder().build(), view(0), &["a", "b"]);
         let root_path = rpath(&engine, root);
         let (t0, mut out) = (Instant::now(), StepOutput::default());
         engine.start_standard_burst(
-            profile,
+            watch,
             EntryNote::File(Arc::from(root_path.join("a/f"))),
             t0,
             &mut out,
         );
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::from(root_path.join("b"))),
             NoteOrigin::Event,
             t0,
             &mut out,
         );
-        let look = crate::testkit::settle_timer(&engine, profile);
+        let look = crate::testkit::settle_timer(&engine, watch);
         let _ =
-            engine.dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
-        let _ = crate::testkit::answer_probe(&mut engine, profile, proven(dir_snapshot(&[])), t0);
+            engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
+        let _ = crate::testkit::answer_probe(&mut engine, watch, proven(dir_snapshot(&[])), t0);
 
         crate::testkit::drain_due(&mut engine, t0 + SETTLE);
-        let out = crate::testkit::answer_probe(&mut engine, profile, proven(view(5)), t0 + SETTLE);
+        let out = crate::testkit::answer_probe(&mut engine, watch, proven(view(5)), t0 + SETTLE);
 
         assert_eq!(out.effects().len(), 1, "the write the burst was told is no surprise");
         let _ = engine.cancel_all_probes();
@@ -1198,30 +1183,26 @@ mod tests {
     /// first time, fires nothing, and the closing read the reached deadline owes goes at once.
     #[test]
     fn a_look_answered_at_a_reached_deadline_is_followed_by_the_closing_read() {
-        let (mut engine, profile, _root, a, _b) = engine_with_two_children();
+        let (mut engine, watch, _root, a, _b) = engine_with_two_children();
         let (t0, mut out) = (Instant::now(), StepOutput::default());
-        engine.start_standard_burst(profile, EntryNote::Listing(rpath(&engine, a)), t0, &mut out);
-        let look = crate::testkit::settle_timer(&engine, profile);
+        engine.start_standard_burst(watch, EntryNote::Listing(rpath(&engine, a)), t0, &mut out);
+        let look = crate::testkit::settle_timer(&engine, watch);
         let _ =
-            engine.dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
+            engine.dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
         let reached = t0 + MAX_SETTLE;
-        let deadline = crate::testkit::deadline_timer(&engine, profile);
+        let deadline = crate::testkit::deadline_timer(&engine, watch);
         let _ = engine.dispatch(
-            Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
+            Input::TimerExpired { watch, kind: TimerKind::BurstDeadline, id: deadline },
             reached,
         );
 
         let shown = dir_snapshot(&[("new", EntryKind::File, 1)]);
-        let out = crate::testkit::answer_probe(&mut engine, profile, proven(shown), reached);
+        let out = crate::testkit::answer_probe(&mut engine, watch, proven(shown), reached);
 
         assert!(out.effects().is_empty(), "a look's answer concludes nothing");
         assert!(
             matches!(
-                engine
-                    .profiles
-                    .get(profile)
-                    .and_then(Profile::pre_fire_burst)
-                    .map(|burst| &burst.phase),
+                engine.watches.get(watch).and_then(Watch::pre_fire_burst).map(|burst| &burst.phase),
                 Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
             ),
             "the deadline's closing read follows at once",
@@ -1240,32 +1221,27 @@ mod tests {
         };
         let wanting = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
         for answer in [unread, wanting] {
-            let (mut engine, profile, _root, a, _b) = engine_with_two_children();
+            let (mut engine, watch, _root, a, _b) = engine_with_two_children();
             let (t0, mut out) = (Instant::now(), StepOutput::default());
-            engine.start_standard_burst(
-                profile,
-                EntryNote::Listing(rpath(&engine, a)),
-                t0,
-                &mut out,
-            );
-            let look = crate::testkit::settle_timer(&engine, profile);
+            engine.start_standard_burst(watch, EntryNote::Listing(rpath(&engine, a)), t0, &mut out);
+            let look = crate::testkit::settle_timer(&engine, watch);
             let _ = engine
-                .dispatch(Input::TimerExpired { profile, kind: TimerKind::Settle, id: look }, t0);
-            let deadline = crate::testkit::deadline_timer(&engine, profile);
+                .dispatch(Input::TimerExpired { watch, kind: TimerKind::Settle, id: look }, t0);
+            let deadline = crate::testkit::deadline_timer(&engine, watch);
             let reached = t0 + MAX_SETTLE;
             let _ = engine.dispatch(
-                Input::TimerExpired { profile, kind: TimerKind::BurstDeadline, id: deadline },
+                Input::TimerExpired { watch, kind: TimerKind::BurstDeadline, id: deadline },
                 reached,
             );
 
-            let _ = crate::testkit::answer_probe(&mut engine, profile, answer, reached);
+            let _ = crate::testkit::answer_probe(&mut engine, watch, answer, reached);
 
             assert!(
                 matches!(
                     engine
-                        .profiles
-                        .get(profile)
-                        .and_then(Profile::pre_fire_burst)
+                        .watches
+                        .get(watch)
+                        .and_then(Watch::pre_fire_burst)
                         .map(|burst| &burst.phase),
                     Some(PreFirePhase::Verifying { reach: Reach::Close, .. })
                 ),
@@ -1280,29 +1256,28 @@ mod tests {
     /// again.
     #[test]
     fn only_a_closing_read_clears_what_the_burst_could_not_read() {
-        let (mut engine, profile, root, _a, b) = engine_with_two_children();
+        let (mut engine, watch, root, _a, b) = engine_with_two_children();
         let (root_path, path_b) = (rpath(&engine, root), rpath(&engine, b));
         let (now, mut out) = (Instant::now(), StepOutput::default());
         let unread = |engine: &Engine| {
-            let burst =
-                engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
+            let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
             burst.unread.iter().map(Arc::clone).collect::<Vec<_>>()
         };
-        engine.start_standard_burst(profile, EntryNote::Listing(root_path), now, &mut out);
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut out);
-        let _ = engine.take_owner_probe(profile);
-        engine.note_walk_unread(profile, [&path_b], now, &mut out);
-        engine.transition_to_batching(profile, &mut out);
+        engine.start_standard_burst(watch, EntryNote::Listing(root_path), now, &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
+        let _ = engine.take_owner_probe(watch);
+        engine.note_walk_unread(watch, [&path_b], now, &mut out);
+        engine.transition_to_batching(watch, &mut out);
 
-        engine.transition_to_verifying(profile, Reach::Look, now, &mut out);
-        let _ = engine.take_owner_probe(profile);
-        engine.note_walk_read(profile, None, now);
+        engine.transition_to_verifying(watch, Reach::Look, now, &mut out);
+        let _ = engine.take_owner_probe(watch);
+        engine.note_walk_read(watch, None, now);
         assert_eq!(unread(&engine), [Arc::clone(&path_b)], "a look leaves it");
 
-        engine.transition_to_batching(profile, &mut out);
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut out);
-        let _ = engine.take_owner_probe(profile);
-        engine.note_walk_read(profile, None, now);
+        engine.transition_to_batching(watch, &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
+        let _ = engine.take_owner_probe(watch);
+        engine.note_walk_read(watch, None, now);
         assert!(unread(&engine).is_empty(), "a closing read that read clears it");
     }
 
@@ -1317,21 +1292,21 @@ mod tests {
     )]
     #[cfg_attr(not(debug_assertions), should_panic(expected = "ProbeSlot dropped while armed"))]
     fn finish_burst_to_idle_armed_slot_panics_in_either_build() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
+        let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
         engine.start_standard_burst(
-            profile,
+            watch,
             EntryNote::Listing(Arc::clone(&resource_path)),
             Instant::now(),
             &mut out,
         );
-        engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
         // Genuinely armed: NO `take_owner_probe` pre-consume. This is the whole point — the slot
         // reaches finish_burst_to_idle armed.
         assert!(
-            engine.probe_correlation(profile).is_some(),
+            engine.probe_correlation(watch).is_some(),
             "fixture: Verifying slot genuinely armed (NOT pre-consumed)",
         );
 
@@ -1339,7 +1314,7 @@ mod tests {
         // slot is never disarmed, so no `cancel_all_probes` teardown is reachable (and unwinding
         // through it would itself trip the ProbeSlot Drop tripwire) — `#[should_panic]` is the
         // contract.
-        engine.finish_burst_to_idle(profile, &mut out);
+        engine.finish_burst_to_idle(watch, &mut out);
     }
 
     /// The legitimate caller path — a probe response that already disarmed the slot via
@@ -1348,29 +1323,29 @@ mod tests {
     /// the function.
     #[test]
     fn finish_burst_to_idle_after_disarm_returns_to_idle() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
+        let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
         engine.start_standard_burst(
-            profile,
+            watch,
             EntryNote::Listing(Arc::clone(&resource_path)),
             Instant::now(),
             &mut out,
         );
-        engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
         // Mirror the real response path: the Verifying slot is disarmed via `take_owner_probe` before
         // burst-end.
-        let _ = engine.take_owner_probe(profile);
+        let _ = engine.take_owner_probe(watch);
         assert!(
-            engine.probe_correlation(profile).is_none(),
+            engine.probe_correlation(watch).is_none(),
             "slot consumed, mirroring on_probe_response"
         );
 
-        engine.finish_burst_to_idle(profile, &mut out);
+        engine.finish_burst_to_idle(watch, &mut out);
 
         assert!(
-            matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
+            matches!(engine.watches.get(watch).unwrap().state(), WatchState::Idle),
             "legitimate disarmed caller path returns the Profile to Idle",
         );
     }
@@ -1380,12 +1355,12 @@ mod tests {
         // A storm of a file's notes during Batching inserts no timer: each moves the window alone,
         // and the timer's pop re-arms where the window's close moved, otherwise reads. The heap's
         // inserts are bounded by reads, not by events.
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        let resource = engine.profiles.get(profile).unwrap().resource();
+        let resource = engine.watches.get(watch).unwrap().anchor();
         let file: Arc<Path> = Arc::from(rpath(&engine, resource).join("f"));
         let t0 = Instant::now();
-        engine.start_standard_burst(profile, EntryNote::File(Arc::clone(&file)), t0, &mut out);
+        engine.start_standard_burst(watch, EntryNote::File(Arc::clone(&file)), t0, &mut out);
 
         // Ten notes at 50 ms intervals during the Standard burst.
         let mut last_event = t0;
@@ -1393,7 +1368,7 @@ mod tests {
             last_event = t0 + Duration::from_millis(50 * index);
             let mut out = StepOutput::default();
             engine.note(
-                profile,
+                watch,
                 &EntryNote::File(Arc::clone(&file)),
                 NoteOrigin::Event,
                 last_event,
@@ -1402,8 +1377,7 @@ mod tests {
         }
 
         // ── Invariant 1: the window opened at the latest note, at its entry.
-        let burst =
-            engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert_eq!(
             burst.opened,
             Some(WindowOpening {
@@ -1413,7 +1387,7 @@ mod tests {
             }),
             "the window opened at the most recent note",
         );
-        let initial_settle_timer = crate::testkit::settle_timer(&engine, profile);
+        let initial_settle_timer = crate::testkit::settle_timer(&engine, watch);
 
         // ── Invariant 2: the storm inserted no timer. The heap holds what `start_standard_burst`
         // armed, one settle timer and the deadline, taken off it here so that what the reschedule
@@ -1428,11 +1402,11 @@ mod tests {
         // settle`: `on_settle_expired` re-arms a fresh timer there, and the phase stays Batching.
         let expiry_now = t0 + SETTLE; // initial timer's deadline
         let _ = engine.dispatch(
-            Input::TimerExpired { profile, kind: TimerKind::Settle, id: initial_settle_timer },
+            Input::TimerExpired { watch, kind: TimerKind::Settle, id: initial_settle_timer },
             expiry_now,
         );
 
-        let rescheduled_timer = crate::testkit::settle_timer(&engine, profile);
+        let rescheduled_timer = crate::testkit::settle_timer(&engine, watch);
         assert_ne!(
             rescheduled_timer, initial_settle_timer,
             "the re-arm mints a fresh TimerId; the initial id is no longer referenced",
@@ -1449,11 +1423,11 @@ mod tests {
         // window has closed and on_settle_expired reads.
         let final_expiry = last_event + SETTLE;
         let _ = engine.dispatch(
-            Input::TimerExpired { profile, kind: TimerKind::Settle, id: rescheduled_timer },
+            Input::TimerExpired { watch, kind: TimerKind::Settle, id: rescheduled_timer },
             final_expiry,
         );
         let final_phase =
-            &engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst").phase;
+            &engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst").phase;
         assert!(
             matches!(final_phase, PreFirePhase::Verifying { .. }),
             "after quiet ≥ settle, on_settle_expired reads; got {final_phase:?}",
@@ -1463,57 +1437,51 @@ mod tests {
 
     #[test]
     fn finish_burst_to_idle_on_idle_is_noop() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        engine.finish_burst_to_idle(profile, &mut out);
+        engine.finish_burst_to_idle(watch, &mut out);
         assert!(out.asks.is_empty());
         assert!(out.probe_ops().is_empty());
     }
 
     #[test]
     fn burst_deadline_unchanged_across_phase_transitions() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        engine.start_seed_burst(profile, None, Instant::now(), &mut out);
+        engine.start_seed_burst(watch, None, Instant::now(), &mut out);
         let deadline = |engine: &Engine| {
-            engine
-                .profiles
-                .get(profile)
-                .and_then(Profile::pre_fire_burst)
-                .expect("a burst")
-                .deadline
+            engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst").deadline
         };
         let armed = deadline(&engine);
         assert!(matches!(armed, Deadline::Armed(_)), "a burst arms its deadline at its birth");
-        let resource = engine.profiles.get(profile).unwrap().resource();
+        let resource = engine.watches.get(watch).unwrap().anchor();
         let resource_path = rpath(&engine, resource);
 
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(resource_path),
             NoteOrigin::Event,
             Instant::now(),
             &mut out,
         );
-        let _ = engine.take_owner_probe(profile);
-        engine.transition_to_batching(profile, &mut out);
+        let _ = engine.take_owner_probe(watch);
+        engine.transition_to_batching(watch, &mut out);
         assert_eq!(armed, deadline(&engine), "no note and no rest arms the deadline again");
     }
 
     #[test]
     fn transition_to_draining_swaps_phase_only() {
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        engine.start_seed_burst(profile, None, Instant::now(), &mut out);
+        engine.start_seed_burst(watch, None, Instant::now(), &mut out);
         // A Seed is Verifying at its birth. Production reaches `transition_to_draining` only from a
         // Verifying probe response, which has already disarmed the slot via `take_owner_probe`.
         // Mirror that consume here.
-        let _ = engine.take_owner_probe(profile);
+        let _ = engine.take_owner_probe(watch);
 
-        engine.transition_to_draining(profile, &mut out);
+        engine.transition_to_draining(watch, &mut out);
 
-        let burst =
-            engine.profiles.get(profile).and_then(Profile::pre_fire_burst).expect("a burst");
+        let burst = engine.watches.get(watch).and_then(Watch::pre_fire_burst).expect("a burst");
         assert!(matches!(burst.phase, PreFirePhase::Draining));
         assert!(matches!(burst.owed, PathScope::Whole), "the rest of the burst stands");
     }
@@ -1531,10 +1499,10 @@ mod tests {
         // `transition_to_verifying` requires `Active(PreFire(_))`. Calling it on a fresh Idle Profile
         // triggers the precondition: the helper bails without minting a correlation, without emitting
         // a Probe, and surfaces `InvalidBurstTransition` tagged with `observed: Idle`.
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
 
-        engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
 
         assert!(out.probe_ops().is_empty(), "helper bails before any probe-side side effects");
         let saw = out.diagnostics.iter().any(|diagnostic| {
@@ -1543,8 +1511,8 @@ mod tests {
                 specter_core::Diagnostic::InvalidBurstTransition {
                     profile: p,
                     helper: specter_core::BurstHelper::TransitionToVerifying,
-                    observed: specter_core::ProfileStateDiscriminant::Idle,
-                } if *p == profile,
+                    observed: specter_core::WatchStateDiscriminant::Idle,
+                } if *p == watch,
             )
         });
         assert!(
@@ -1560,13 +1528,13 @@ mod tests {
         // precondition: the helper bails before re-scheduling timers or re-minting a probe, and
         // surfaces `InvalidBurstTransition` with `observed: ActivePreFire` in both dev/CI and release
         // builds.
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let mut out = StepOutput::default();
-        engine.start_seed_burst(profile, None, Instant::now(), &mut out);
+        engine.start_seed_burst(watch, None, Instant::now(), &mut out);
         // Drop the first burst's emissions; only the second call is under test.
         let mut out = StepOutput::default();
 
-        engine.start_seed_burst(profile, None, Instant::now(), &mut out);
+        engine.start_seed_burst(watch, None, Instant::now(), &mut out);
 
         assert!(
             out.probe_ops().is_empty(),
@@ -1578,8 +1546,8 @@ mod tests {
                 specter_core::Diagnostic::InvalidBurstTransition {
                     profile: p,
                     helper: specter_core::BurstHelper::StartSeedBurst,
-                    observed: specter_core::ProfileStateDiscriminant::ActivePreFire,
-                } if *p == profile,
+                    observed: specter_core::WatchStateDiscriminant::ActivePreFire,
+                } if *p == watch,
             )
         });
         assert!(
@@ -1592,18 +1560,18 @@ mod tests {
     }
 
     #[test]
-    fn precondition_on_stale_profile_is_silent() {
-        // Stale `ProfileId` is a benign post-detach race — no diagnostic. The precondition
+    fn precondition_on_stale_watch_is_silent() {
+        // Stale `WatchId` is a benign post-detach race — no diagnostic. The precondition
         // discriminates "live but wrong state" (loud) from "no longer exists" (silent).
-        let (mut engine, profile) = engine_with_profile();
+        let (mut engine, watch) = engine_with_watch();
         let _ = engine.dispatch(watches([]), Instant::now());
         let mut out = StepOutput::default();
 
-        engine.transition_to_verifying(profile, Reach::Close, Instant::now(), &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, Instant::now(), &mut out);
 
         assert!(
             out.diagnostics.is_empty(),
-            "stale ProfileId triggers no diagnostic; got {:?}",
+            "stale WatchId triggers no diagnostic; got {:?}",
             out.diagnostics,
         );
     }
@@ -1618,20 +1586,15 @@ mod tests {
         // File-anchored Profile: a Standard burst's walk roots at the anchor itself, not the parent
         // dir. The walk rule reads a File-kind anchor whole before any path-LCA resolution. This
         // test pins that through the emission path — rooting past the anchor would route the probe
-        // outside the Profile's coverage and (downstream) wholesale-replace `Profile::view` with a
+        // outside the Profile's coverage and (downstream) wholesale-replace `Watch::view` with a
         // Dir snapshot at the parent.
-        let (mut engine, profile, file_anchor) = engine_with_file_anchor();
+        let (mut engine, watch, file_anchor) = engine_with_file_anchor();
         let mut start_out = StepOutput::default();
         let (file_anchor_path, now) = (rpath(&engine, file_anchor), Instant::now());
-        engine.start_standard_burst(
-            profile,
-            EntryNote::File(file_anchor_path),
-            now,
-            &mut start_out,
-        );
+        engine.start_standard_burst(watch, EntryNote::File(file_anchor_path), now, &mut start_out);
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(file_anchor).expect("anchor path resolves");
@@ -1652,26 +1615,21 @@ mod tests {
         // subtree-of-root filter (the root is an ancestor-or-equal of every chain by construction).
         // A listing named at an ancestor (`/root`) and one at a sibling (`/root/b`) both stay beside
         // `/root/a` — none is dropped.
-        let (mut engine, profile, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (root_path, path_a, path_b) =
             (rpath(&engine, root), rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&path_a)),
-            now,
-            &mut out,
-        );
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&root_path)),
             NoteOrigin::Event,
             now,
             &mut out,
         );
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&path_b)),
             NoteOrigin::Event,
             now,
@@ -1679,7 +1637,7 @@ mod tests {
         );
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree { obligation: ProofObligation::Chains(chains), .. } => {
@@ -1694,15 +1652,15 @@ mod tests {
         let _ = engine.cancel_all_probes();
     }
 
-    /// Begin a Standard burst at `profile` told `trigger`, take its closing read, and finish the
-    /// burst: where the read rooted and the chains it read.
+    /// Begin a Standard burst at `watch` told `trigger`, take its closing read, and finish the burst:
+    /// where the read rooted and the chains it read.
     fn closing_read(
-        engine: &mut Engine, profile: specter_core::ProfileId, trigger: EntryNote,
+        engine: &mut Engine, watch: specter_core::WatchId, trigger: EntryNote,
     ) -> (Arc<Path>, Vec<Arc<Path>>) {
         let (now, mut out) = (Instant::now(), StepOutput::default());
-        engine.start_standard_burst(profile, trigger, now, &mut out);
+        engine.start_standard_burst(watch, trigger, now, &mut out);
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
         let read = match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree {
                 target_path,
@@ -1712,7 +1670,7 @@ mod tests {
             other => panic!("a closing read over chains; got {other:?}"),
         };
         let _ = engine.cancel_all_probes();
-        engine.finish_burst_to_idle(profile, &mut out);
+        engine.finish_burst_to_idle(watch, &mut out);
         read
     }
 
@@ -1722,36 +1680,31 @@ mod tests {
     /// ancestor of all it owes — not at `b` alone.
     #[test]
     fn a_closing_read_reads_again_all_the_burst_owes() {
-        let (mut engine, profile, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (root_path, path_a, path_b) =
             (rpath(&engine, root), rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&path_a)),
-            now,
-            &mut out,
-        );
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut out);
-        let _ = engine.take_owner_probe(profile);
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut out);
+        let _ = engine.take_owner_probe(watch);
         let surprise = WindowReopening {
             by: WindowTrigger::Surprise,
             owed: std::iter::once(Arc::clone(&root_path)).collect(),
             path: Some(Arc::clone(&root_path)),
         };
-        engine.note_walk_read(profile, Some(surprise), now);
+        engine.note_walk_read(watch, Some(surprise), now);
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&path_b)),
             NoteOrigin::Event,
             now,
             &mut out,
         );
-        engine.transition_to_batching(profile, &mut out);
+        engine.transition_to_batching(watch, &mut out);
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
         match probe_requests(&probe_out).next().expect("a probe emitted") {
             ProbeRequest::Subtree {
                 target_path,
@@ -1777,19 +1730,19 @@ mod tests {
     /// that opens on it is finished unread.
     #[test]
     fn a_closing_read_reads_every_unbound_slot_of_its_view() {
-        let (mut engine, profile, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         assert_eq!(
-            closing_read(&mut engine, profile, EntryNote::Listing(Arc::clone(&path_a))),
+            closing_read(&mut engine, watch, EntryNote::Listing(Arc::clone(&path_a))),
             (Arc::clone(&path_a), vec![Arc::clone(&path_a)]),
             "b's watch speaks for it",
         );
 
         let gone = FsEvent::Gone(Departure::Removed);
         let _ = engine.dispatch(Input::FsEvent { resource: b, event: gone }, Instant::now());
-        engine.finish_burst_to_idle(profile, &mut StepOutput::default());
+        engine.finish_burst_to_idle(watch, &mut StepOutput::default());
         assert_eq!(
-            closing_read(&mut engine, profile, EntryNote::Listing(Arc::clone(&path_a))),
+            closing_read(&mut engine, watch, EntryNote::Listing(Arc::clone(&path_a))),
             (rpath(&engine, root), vec![path_a, path_b]),
             "b's watch left with its object: the close reads it beside what it was told",
         );
@@ -1797,20 +1750,15 @@ mod tests {
 
     #[test]
     fn transition_to_verifying_standard_uses_lowest_common_ancestor() {
-        let (mut engine, profile, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         // Standard burst told two siblings → component-LCA of `/root/a` + `/root/b` is `/root`,
         // resolving to the anchor.
         let mut out = StepOutput::default();
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&path_a)),
-            now,
-            &mut out,
-        );
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&path_b)),
             NoteOrigin::Event,
             now,
@@ -1818,7 +1766,7 @@ mod tests {
         );
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         // Subtree variant carries `target_path` and the proof `obligation`; a Standard burst on a
@@ -1846,19 +1794,14 @@ mod tests {
         // whose mtime held from the view unread, and a root below the anchor leaves what lies outside
         // it unread. (The control that hears both classes reads chains:
         // `transition_to_verifying_standard_uses_lowest_common_ancestor`.)
-        let (mut engine, profile, root, a, _b) = engine_with_two_children_masked(NO_EVENTS);
+        let (mut engine, watch, root, a, _b) = engine_with_two_children_masked(NO_EVENTS);
         let path_a = rpath(&engine, a);
         let now = Instant::now();
         let mut out = StepOutput::default();
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&path_a)),
-            now,
-            &mut out,
-        );
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
@@ -1881,7 +1824,7 @@ mod tests {
         // desync exclude/pattern/depth from the engine's coverage for any burst whose LCA sits below
         // the anchor. (transition_to_verifying_standard_uses_lowest_common_ancestor covers only the
         // sibling-LCA==anchor case; this pins the genuine split.)
-        let (mut engine, profile, root, slots) = engine_listing(
+        let (mut engine, watch, root, slots) = engine_listing(
             SubtreeScan::builder().build(),
             dir_snapshot_nested(&[(
                 "sub",
@@ -1896,14 +1839,9 @@ mod tests {
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&path_a)),
-            now,
-            &mut out,
-        );
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&path_b)),
             NoteOrigin::Event,
             now,
@@ -1911,7 +1849,7 @@ mod tests {
         );
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let sub_path = engine.tree.path_of(sub).expect("sub path resolves");
@@ -1933,18 +1871,13 @@ mod tests {
         // Sibling-LCA resolves to the anchor (target == anchor), so the producer takes the
         // `Arc::clone(&target_path)` fast path: the emitted anchor_path is byte-equal to target_path
         // AND the same allocation — a refcount bump, not a second `path_of` walk.
-        let (mut engine, profile, root, a, b) = engine_with_two_children();
+        let (mut engine, watch, root, a, b) = engine_with_two_children();
         let (path_a, path_b) = (rpath(&engine, a), rpath(&engine, b));
         let now = Instant::now();
         let mut out = StepOutput::default();
-        engine.start_standard_burst(
-            profile,
-            EntryNote::Listing(Arc::clone(&path_a)),
-            now,
-            &mut out,
-        );
+        engine.start_standard_burst(watch, EntryNote::Listing(Arc::clone(&path_a)), now, &mut out);
         engine.note(
-            profile,
+            watch,
             &EntryNote::Listing(Arc::clone(&path_b)),
             NoteOrigin::Event,
             now,
@@ -1952,7 +1885,7 @@ mod tests {
         );
 
         let mut probe_out = StepOutput::default();
-        engine.transition_to_verifying(profile, Reach::Close, now, &mut probe_out);
+        engine.transition_to_verifying(watch, Reach::Close, now, &mut probe_out);
 
         let request = probe_requests(&probe_out).next().expect("Standard probe emitted");
         let anchor_path = engine.tree.path_of(root).expect("anchor path resolves");
@@ -1976,7 +1909,7 @@ mod tests {
     /// is no walk.
     mod walk {
         use crate::burst::walk;
-        use crate::model::{PathScope, PathSet, Profile, ProfileIdentity, Tree};
+        use crate::model::{PathScope, PathSet, ProfileIdentity, Tree, Watch};
         use crate::testkit::{MAX_SETTLE, path_set};
         use specter_core::testkit::{covered, denied, dir_snapshot, dir_snapshot_nested};
         use specter_core::{
@@ -1990,9 +1923,9 @@ mod tests {
         /// `slots` (returned in order), and a Profile on `/root` under `scan` whose view is
         /// `snapshot`. The slots only name what an event can land on: the root is read off the view
         /// alone.
-        fn profile_listing(
+        fn watch_listing(
             scan: SubtreeScan, snapshot: Arc<DirSnapshot>, slots: &[&str],
-        ) -> (Tree, Profile, ResourceId, Vec<ResourceId>) {
+        ) -> (Tree, Watch, ResourceId, Vec<ResourceId>) {
             let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
             let root = tree.ensure_child(fs_root, "root").expect("a live /");
@@ -2006,26 +1939,26 @@ mod tests {
                 })
                 .collect();
             let identity = ProfileIdentity::new(scan, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
-            let mut profile = Profile::new(root, identity, DescentWitness::Unobserved);
-            let _ = profile.materialize_anchor(ResourceKind::Dir);
-            profile.install_view_dir(snapshot);
-            (tree, profile, root, slots)
+            let mut watch = Watch::new(root, identity, DescentWitness::Unobserved);
+            let _ = watch.materialize_anchor(ResourceKind::Dir);
+            watch.install_view_dir(snapshot);
+            (tree, watch, root, slots)
         }
 
-        /// [`profile_listing`] of the two read directories `a` and `b`, each slotted.
-        fn profile_with_two_children() -> (Tree, Profile, ResourceId, ResourceId, ResourceId) {
+        /// [`watch_listing`] of the two read directories `a` and `b`, each slotted.
+        fn watch_with_two_children() -> (Tree, Watch, ResourceId, ResourceId, ResourceId) {
             let view = dir_snapshot_nested(&[
                 ("a", covered(dir_snapshot(&[]))),
                 ("b", covered(dir_snapshot(&[]))),
             ]);
-            let (tree, profile, root, slots) =
-                profile_listing(SubtreeScan::builder().build(), view, &["a", "b"]);
-            (tree, profile, root, slots[0], slots[1])
+            let (tree, watch, root, slots) =
+                watch_listing(SubtreeScan::builder().build(), view, &["a", "b"]);
+            (tree, watch, root, slots[0], slots[1])
         }
 
         /// A Tree under `/` holding `/parentdir/main.rs`, and a Profile that holds the file as its
         /// anchor: hands back the file's slot.
-        fn profile_with_file_anchor() -> (Tree, Profile, ResourceId) {
+        fn watch_with_file_anchor() -> (Tree, Watch, ResourceId) {
             let mut tree = Tree::default();
             let fs_root = tree.ensure_root();
             let parent = tree.ensure_child(fs_root, "parentdir").expect("a live /");
@@ -2034,23 +1967,23 @@ mod tests {
             tree.set_kind(file, ResourceKind::File);
             let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
             let identity = ProfileIdentity::new(one_level, MAX_SETTLE, ClassSet::SUBTREE_CHANGES);
-            let mut profile = Profile::new(file, identity, DescentWitness::Unobserved);
-            let _ = profile.materialize_anchor(ResourceKind::File);
-            (tree, profile, file)
+            let mut watch = Watch::new(file, identity, DescentWitness::Unobserved);
+            let _ = watch.materialize_anchor(ResourceKind::File);
+            (tree, watch, file)
         }
 
-        /// Where a walk over `paths` roots for `profile`.
-        fn root_of(tree: &Tree, profile: &Profile, paths: PathSet) -> ResourceId {
-            walk(profile, PathScope::Paths(paths), tree).expect("paths to read").0
+        /// Where a walk over `paths` roots for `watch`.
+        fn root_of(tree: &Tree, watch: &Watch, paths: PathSet) -> ResourceId {
+            walk(watch, PathScope::Paths(paths), tree).expect("paths to read").0
         }
 
         #[test]
         fn over_no_paths_is_no_walk() {
             // Nothing to read is no walk, asked before the listing: a file anchor, which holds none,
             // takes no read for an empty one either.
-            let (tree, profile, ..) = profile_with_two_children();
-            assert!(walk(&profile, PathScope::Paths(PathSet::new()), &tree).is_none());
-            let (tree, file, _) = profile_with_file_anchor();
+            let (tree, watch, ..) = watch_with_two_children();
+            assert!(walk(&watch, PathScope::Paths(PathSet::new()), &tree).is_none());
+            let (tree, file, _) = watch_with_file_anchor();
             assert!(walk(&file, PathScope::Paths(PathSet::new()), &tree).is_none());
         }
 
@@ -2058,16 +1991,16 @@ mod tests {
         fn one_path_at_the_anchor_roots_at_the_anchor() {
             // One path equal to the anchor: the lone-path LCA is the anchor itself, and the descent
             // never leaves it.
-            let (tree, profile, root, _a, _b) = profile_with_two_children();
-            assert_eq!(root_of(&tree, &profile, path_set(&["/root"])), root);
+            let (tree, watch, root, _a, _b) = watch_with_two_children();
+            assert_eq!(root_of(&tree, &watch, path_set(&["/root"])), root);
         }
 
         #[test]
         fn one_deep_path_roots_at_itself() {
             // One path at a deeper directory the listing holds as read: the lone-path LCA is that
             // path, and the descent reaches its slot.
-            let (tree, profile, _root, a, _b) = profile_with_two_children();
-            assert_eq!(root_of(&tree, &profile, path_set(&["/root/a"])), a);
+            let (tree, watch, _root, a, _b) = watch_with_two_children();
+            assert_eq!(root_of(&tree, &watch, path_set(&["/root/a"])), a);
         }
 
         #[test]
@@ -2076,13 +2009,13 @@ mod tests {
             // is the file itself. The listing holds it as a leaf, not as a directory it read, so
             // the descent stops at the directory that lists it. A walk reads directories — a
             // File-rooted walk is misread downstream as the anchor's removal.
-            let (tree, profile, root, _slots) = profile_listing(
+            let (tree, watch, root, _slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot(&[("f", EntryKind::File, 1)]),
                 &["f"],
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/f"])),
+                root_of(&tree, &watch, path_set(&["/root/f"])),
                 root,
                 "a lone File leaf roots the walk at the directory that lists it, not the File slot",
             );
@@ -2091,8 +2024,8 @@ mod tests {
         #[test]
         fn two_siblings_root_at_their_parent() {
             // Two sibling paths: their component-LCA is the parent (`/root` here), the anchor.
-            let (tree, profile, root, _a, _b) = profile_with_two_children();
-            assert_eq!(root_of(&tree, &profile, path_set(&["/root/a", "/root/b"])), root);
+            let (tree, watch, root, _a, _b) = watch_with_two_children();
+            assert_eq!(root_of(&tree, &watch, path_set(&["/root/a", "/root/b"])), root);
         }
 
         #[test]
@@ -2100,7 +2033,7 @@ mod tests {
             // Two leaves under disjoint depth-3 branches share a depth-2 ancestor (`l2`). The
             // component-LCA of their paths is `/root/l1/l2`, a directory the listing holds as read;
             // the descent reaches it — not collapsing to the anchor and not returning either leaf.
-            let (tree, profile, _root, slots) = profile_listing(
+            let (tree, watch, _root, slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[(
                     "l1",
@@ -2115,7 +2048,7 @@ mod tests {
                 &["l1/l2", "l1/l2/a/x", "l1/l2/b/y"],
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
+                root_of(&tree, &watch, path_set(&["/root/l1/l2/a/x", "/root/l1/l2/b/y"])),
                 slots[0],
                 "component-LCA of leaves under a and b is l2",
             );
@@ -2128,13 +2061,13 @@ mod tests {
             // of the dir, observed through co-located demand) can still name it. The descent stops
             // above it, at `l1`, whose read observes the boundary's identity. Rooted at `l2` the
             // commit's splice — unable to look `l2` up as a read directory — would refuse.
-            let (tree, profile, _root, slots) = profile_listing(
+            let (tree, watch, _root, slots) = watch_listing(
                 SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build(),
                 dir_snapshot_nested(&[("l1", covered(dir_snapshot(&[("l2", EntryKind::Dir, 2)])))]),
                 &["l1", "l1/l2"],
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/l1/l2"])),
+                root_of(&tree, &watch, path_set(&["/root/l1/l2"])),
                 slots[0],
                 "a boundary Dir roots the walk at the directory that lists it",
             );
@@ -2144,12 +2077,12 @@ mod tests {
         fn recursive_false_roots_at_the_anchor() {
             // recursive=false: every depth-1 Dir is a boundary the listing holds by identity alone,
             // so the descent never leaves the anchor — the wholesale-replace arm that always grafts.
-            let (tree, profile, root, _slots) = profile_listing(
+            let (tree, watch, root, _slots) = watch_listing(
                 SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build(),
                 dir_snapshot(&[("a", EntryKind::Dir, 1)]),
                 &["a"],
             );
-            assert_eq!(root_of(&tree, &profile, path_set(&["/root/a"])), root);
+            assert_eq!(root_of(&tree, &watch, path_set(&["/root/a"])), root);
         }
 
         #[test]
@@ -2159,13 +2092,13 @@ mod tests {
             // own churn names it; but the walker stopped at the device boundary and listed it
             // `Uncovered`. The descent reads the listing, not the shape: it stops at the anchor,
             // which lists `mnt`. A walk rooted at `mnt` would carry no prior and could not graft.
-            let (tree, profile, root, _slots) = profile_listing(
+            let (tree, watch, root, _slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot(&[("mnt", EntryKind::Dir, 1)]),
                 &["mnt"],
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/mnt"])),
+                root_of(&tree, &watch, path_set(&["/root/mnt"])),
                 root,
                 "a mount root roots the walk at the directory that lists it",
             );
@@ -2178,13 +2111,13 @@ mod tests {
             // by scope. The descent stops at `a`, the deepest directory the listing holds on the
             // way: rooted at `c` the walk would carry no prior, and the splice could not find `c`
             // in the listing it splices into.
-            let (tree, profile, _root, slots) = profile_listing(
+            let (tree, watch, _root, slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[("a", covered(dir_snapshot(&[])))]),
                 &["a", "a/c"],
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/a/c"])),
+                root_of(&tree, &watch, path_set(&["/root/a/c"])),
                 slots[0],
                 "an unlisted slot roots the walk at the nearest directory the listing holds",
             );
@@ -2196,13 +2129,13 @@ mod tests {
             // anchored beneath it keeps the slots alive and an event there reaches this Profile by
             // scope. The descent stops at the anchor, which lists `a`: a walk rooted at `a` would
             // have no prior to stand on.
-            let (tree, profile, root, _slots) = profile_listing(
+            let (tree, watch, root, _slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[("a", denied(1))]),
                 &["a", "a/x"],
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/a/x"])),
+                root_of(&tree, &watch, path_set(&["/root/a/x"])),
                 root,
                 "a denied directory roots the walk at the directory that lists it",
             );
@@ -2214,7 +2147,7 @@ mod tests {
             // there: the descent stops one level up, at `a` — not at the anchor. The path stays the
             // basis and the stop moves the root only up; silently (no diagnostic — delete-recreate
             // churn would flood logs).
-            let (mut tree, profile, _root, slots) = profile_listing(
+            let (mut tree, watch, _root, slots) = watch_listing(
                 SubtreeScan::builder().build(),
                 dir_snapshot_nested(&[(
                     "a",
@@ -2232,7 +2165,7 @@ mod tests {
                 "fixture: the sibling slot keeps `a` live across the reap's upward cascade",
             );
             assert_eq!(
-                root_of(&tree, &profile, path_set(&["/root/a/gone"])),
+                root_of(&tree, &watch, path_set(&["/root/a/gone"])),
                 a,
                 "a reaped slot stops the descent one level up, not at the anchor",
             );
@@ -2245,7 +2178,7 @@ mod tests {
             // coverage. The whole subtree owed reads the anchor whole, whatever paths a directory
             // anchor names, and so does a walk over no view, which has nothing to root at or skip
             // against.
-            let (tree, file, file_anchor) = profile_with_file_anchor();
+            let (tree, file, file_anchor) = watch_with_file_anchor();
             for read in [PathScope::Paths(path_set(&["/parentdir/main.rs"])), PathScope::Whole] {
                 assert!(matches!(
                     walk(&file, read, &tree),
@@ -2253,16 +2186,16 @@ mod tests {
                 ));
             }
 
-            let (tree, mut profile, root, _a, _b) = profile_with_two_children();
+            let (tree, mut watch, root, _a, _b) = watch_with_two_children();
             assert!(matches!(
-                walk(&profile, PathScope::Whole, &tree),
+                walk(&watch, PathScope::Whole, &tree),
                 Some((resource, ProofObligation::WholeSubtree)) if resource == root,
             ));
-            let _ = profile.take_view();
+            let _ = watch.take_view();
             let paths = PathScope::Paths(path_set(&["/root/a"]));
             assert!(
                 matches!(
-                    walk(&profile, paths, &tree),
+                    walk(&watch, paths, &tree),
                     Some((resource, ProofObligation::WholeSubtree)) if resource == root,
                 ),
                 "over no view",

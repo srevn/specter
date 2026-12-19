@@ -4,7 +4,7 @@
 //! `settle` after the storm stops, unforced.
 
 use super::{path, read_ms, request, undischarged};
-use specter_core::{ClassSet, FsEvent, StateLabel, WatchState, WindowAccount, WindowTrigger};
+use specter_core::{ClassSet, FsEvent, StateAccount, StateLabel, WindowAccount, WindowTrigger};
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
 use std::time::Duration;
 
@@ -54,7 +54,7 @@ fn an_event_during_a_walk_keeps_the_walk() {
         seed,
         "the Seed's read stands, the one sent"
     );
-    let WatchState::Verifying { burst, .. } = harness.watch("build").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("build").state(harness.now()) else {
         panic!("it reads: {:?}", harness.watch("build").state(harness.now()))
     };
     let opened = WindowAccount {

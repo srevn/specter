@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use specter_core::millis;
-use specter_engine::{AbsorbWindow, Engine, Watch, WatchReaction};
+use specter_engine::{AbsorbWindow, Engine, ReactionAccount, WatchAccount};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::{
@@ -41,9 +41,9 @@ pub(crate) fn show(
 
 /// The block of `watch` at `now`: what it says of itself, with what the engine cannot say — an
 /// instant on the wall clock, and a program as the config spells it.
-fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDetails {
+fn details(watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant) -> SubDetails {
     let reaction = match watch.reaction() {
-        WatchReaction::Spawn {
+        ReactionAccount::Spawn {
             parameters,
             max_settle,
             events,
@@ -65,7 +65,7 @@ fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDet
                 .map(|window| wire_window(driver_state, window)),
             absorb_count,
         },
-        WatchReaction::Mint { parameters, max_settle, events, minted_count } => {
+        ReactionAccount::Mint { parameters, max_settle, events, minted_count } => {
             WireReaction::Mint {
                 minted_settle_ms: millis(parameters.settle),
                 minted_max_settle_ms: millis(max_settle),
@@ -85,7 +85,7 @@ fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDet
         anchor: watch.anchor().into(),
         unwatched: watch.unwatched(),
         settle_ms: millis(watch.settle()),
-        minted_by: watch.template().map(Watch::id),
+        minted_by: watch.template().map(WatchAccount::id),
         reaction,
     }
 }
@@ -93,7 +93,7 @@ fn details(watch: Watch<'_>, driver_state: &DriverState, now: Instant) -> SubDet
 /// How many of a dynamic watch's matches hold a live `absorb` window, and the window that lapses
 /// last; `None` while none does.
 fn minted_absorbing(
-    watch: Watch<'_>, driver_state: &DriverState, now: Instant,
+    watch: WatchAccount<'_>, driver_state: &DriverState, now: Instant,
 ) -> Option<WireMintedAbsorbing> {
     let last = watch.absorb_windows(now).max_by_key(|window| window.expiry)?;
     Some(WireMintedAbsorbing {
@@ -114,8 +114,8 @@ mod tests {
     };
     use crate::testkit::{attached, config_from_watches, fresh_loader, fresh_state, minted, ran};
     use specter_config::Config;
-    use specter_core::{AbsorbMode, ClassSet, EffectOutcome, Failures, Termination, WatchState};
-    use specter_engine::{Engine, Input, WatchReaction};
+    use specter_core::{AbsorbMode, ClassSet, EffectOutcome, Failures, StateAccount, Termination};
+    use specter_engine::{Engine, Input, ReactionAccount};
     use std::num::NonZeroU32;
     use std::str::FromStr;
     use std::time::{Duration, Instant};
@@ -337,7 +337,7 @@ mod tests {
         };
         assert_eq!((details.sub, details.minted_by), (a, Some(template)));
         assert!(
-            matches!(details.state, WatchState::Verifying { .. }),
+            matches!(details.state, StateAccount::Verifying { .. }),
             "its own Seed reads: {:?}",
             details.state,
         );
@@ -355,7 +355,7 @@ mod tests {
         let config = config_from_watches(&[("disc", "/srv/{a,b}/access.log", true)]);
         let harness = attached(&config);
         assert!(
-            matches!(harness.watch("disc").reaction(), WatchReaction::Mint { .. }),
+            matches!(harness.watch("disc").reaction(), ReactionAccount::Mint { .. }),
             "fixture lowered to a template (load-bearing precondition)",
         );
 

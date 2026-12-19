@@ -2,14 +2,14 @@
 //! watcher it lends a step's round ([`DiskWatcher`]), which answers a watch ask as a kernel binds.
 
 use crate::testkit::assert_invariants;
-use crate::{Engine, Input, ProbeOp, StepOutput, Watch};
+use crate::{Engine, Input, ProbeOp, StepOutput, WatchAccount};
 use compact_str::CompactString;
 use specter_core::testkit::{anchor_ok, proven};
 use specter_core::{
     ChildEntry, ClassSet, DirChild, DirMetadata, DirSnapshot, EntryKind, EntryStat, FsEvent,
     FsIdentity, LeafEntry, LookOutcome, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ProfileId, ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, SubAttachRequest, WatchFailure,
-    WatchOutcome, WatchSet, Watcher,
+    ResourceId, ScanConfig, ScanPath, Stamp, StateLabel, WatchFailure, WatchId, WatchOutcome,
+    WatchRequest, WatchSet, Watcher,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -32,7 +32,7 @@ pub struct Harness {
     engine: Engine,
     watcher: DiskWatcher,
     /// The read each Profile has in flight, keyed as the prober keys it.
-    reads: BTreeMap<ProfileId, ProbeRequest>,
+    reads: BTreeMap<WatchId, ProbeRequest>,
     /// The watches last stepped as wanted: what [`Self::attach`] and [`Self::detach`] each step one
     /// request off.
     wanted: WatchSet,
@@ -131,7 +131,7 @@ impl Harness {
     /// for the test, and where the disk lacks a name, or a refusal stops it, it rests. Panics where
     /// a watch of its name is wanted already: an edit of a watch states the set it means
     /// ([`watches`]).
-    pub fn attach(&mut self, request: SubAttachRequest) -> StepOutput {
+    pub fn attach(&mut self, request: WatchRequest) -> StepOutput {
         let name = &request.name;
         assert!(self.wanted.get(name).is_none(), "a watch named {name} is wanted already");
         let wanted = self.wanted.iter().cloned().chain([Arc::new(request)]).collect();
@@ -234,7 +234,7 @@ impl Harness {
         let until = self.now + by;
         while let Some(due) = self.engine.pop_expired(until) {
             self.now = self.now.max(due.deadline);
-            self.step(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id });
+            self.step(Input::TimerExpired { watch: due.watch, kind: due.kind, id: due.id });
         }
         self.now = until;
     }
@@ -247,7 +247,7 @@ impl Harness {
 
     /// The door: the watch `name` names. Panics where none does.
     #[must_use]
-    pub fn watch(&self, name: &str) -> Watch<'_> {
+    pub fn watch(&self, name: &str) -> WatchAccount<'_> {
         self.engine.watch(name).unwrap_or_else(|| panic!("no watch is named {name}"))
     }
 }
@@ -270,7 +270,7 @@ pub const fn probe_response(read: &ProbeRequest, outcome: ProbeOutcome) -> Input
 /// The watches `requests` say, as the input that hands them whole: a set a test states, where
 /// [`Harness::attach`] and [`Harness::detach`] step one request off the last.
 #[must_use]
-pub fn watches(requests: impl IntoIterator<Item = SubAttachRequest>) -> Input {
+pub fn watches(requests: impl IntoIterator<Item = WatchRequest>) -> Input {
     Input::Watches(requests.into_iter().map(Arc::new).collect())
 }
 
@@ -762,7 +762,7 @@ fn names(path: &str) -> Option<impl Iterator<Item = &str>> {
 mod tests {
     use super::{Disk, DiskWatcher, Harness, Object};
     use crate::testkit::{DEFAULT_EVENTS, anchor_request};
-    use specter_core::{ClassSet, FsEvent, SubAttachRequest, WatchOutcome};
+    use specter_core::{ClassSet, FsEvent, WatchOutcome, WatchRequest};
     use std::path::Path;
 
     /// An answer set where one waits would leave the first to no ask, and the drop to no word of it.
@@ -803,7 +803,7 @@ mod tests {
     /// `w` on `/w`, at rest over its file `a`: hearing its listing and its file's content.
     fn watching() -> Harness {
         let mut harness = Harness::new(["/w/a"]);
-        harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
+        harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("w", "/w") });
         harness.read("w");
         harness
     }

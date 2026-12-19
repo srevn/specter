@@ -15,12 +15,12 @@
 
 mod resource;
 
-pub(crate) use resource::{ContribKey, Resource};
+pub(crate) use resource::{ClaimKey, Resource};
 
 use compact_str::CompactString;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
-use specter_core::{AttachPath, ClassSet, ProfileId, ResourceId, ResourceKind};
+use specter_core::{AttachPath, ClassSet, ResourceId, ResourceKind, WatchId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,12 +123,12 @@ impl Tree {
 
     /// `key` claims `id`'s watch with `mask`, in place of what it claimed there before. Returns
     /// whether the sensor is owed a word of the slot — it held no claim or is unbound, the union
-    /// moved, or `key` has just arrived and its holder reads the slot's entry ([`ContribKey::reads`])
+    /// moved, or `key` has just arrived and its holder reads the slot's entry ([`ClaimKey::reads`])
     /// — and the slot is then bound, until its object leaves its name, the sensor refuses its watch,
     /// or an overflow loses word of it ([`Self::depart`], [`Self::refuse`], [`Self::reask`]). A stale
     /// `id` owes nothing.
     #[must_use]
-    pub(crate) fn claim(&mut self, id: ResourceId, key: ContribKey, mask: ClassSet) -> bool {
+    pub(crate) fn claim(&mut self, id: ResourceId, key: ClaimKey, mask: ClassSet) -> bool {
         let Some(resource) = self.resources.get_mut(id) else {
             return false;
         };
@@ -136,7 +136,7 @@ impl Tree {
         // unbound, its mark going with this claim, which then asks.
         let held = (self.unbound.remove(&id).is_none() && resource.is_claimed())
             .then(|| resource.events_union());
-        let arrived = resource.contributions.insert(key, mask).is_none();
+        let arrived = resource.claims.insert(key, mask).is_none();
         // Another claim's watch may be on an object the name no longer holds, its departure still
         // to be told, and only a bind compares the two: a claim whose holder reads the entry asks
         // for itself, so the read follows a watch on the object the name holds.
@@ -147,12 +147,12 @@ impl Tree {
     /// is left, and the watch goes, whatever object it is on; or the union narrowed on a bound slot,
     /// and the watch is asked for with it. A key `id` does not hold, or a stale `id`, owes nothing.
     #[must_use]
-    pub(crate) fn release(&mut self, id: ResourceId, key: ContribKey) -> bool {
+    pub(crate) fn release(&mut self, id: ResourceId, key: ClaimKey) -> bool {
         let Some(resource) = self.resources.get_mut(id) else {
             return false;
         };
         let held = resource.events_union();
-        if resource.contributions.remove(&key).is_none() {
+        if resource.claims.remove(&key).is_none() {
             return false;
         }
         if !resource.is_claimed() {
@@ -195,7 +195,7 @@ impl Tree {
         else {
             return false;
         };
-        if resource.contributions.keys().all(|key| key.reads_first()) {
+        if resource.claims.keys().all(|key| key.reads_first()) {
             self.unbound.insert(id, UnboundReason::Departed);
             return false;
         }
@@ -221,16 +221,16 @@ impl Tree {
         })
     }
 
-    /// Remove the slot where nothing holds it ([`Resource::has_anchors`]), then each ancestor its
-    /// removal leaves held by nothing. The slot of `/` stands, held or not. Returns whether the
-    /// caller's slot went, its id then stale.
+    /// Remove the slot where nothing holds it ([`Resource::is_held`]), then each ancestor its removal
+    /// leaves held by nothing. The slot of `/` stands, held or not. Returns whether the caller's
+    /// slot went, its id then stale.
     pub(crate) fn try_reap(&mut self, id: ResourceId) -> bool {
         let mut current = id;
         // One gate, for the caller's slot and for each ancestor. Its last clause is the root's: a
         // slot is reaped off its parent, and `/` has none, so no step makes it again under another
         // number and asks its watch there before the first number's let-go.
         while let Some(resource) = self.resources.get(current)
-            && !resource.has_anchors()
+            && !resource.is_held()
             && let Some(parent) = resource.parent
         {
             let removed = self.resources.remove(current).expect("the gate read it live");
@@ -255,27 +255,23 @@ impl Tree {
         std::iter::successors(self.parent(id), move |&ancestor| self.parent(ancestor))
     }
 
-    /// Record `profile`, founded at `id`, after every number listed there. Panics where `id` is no
+    /// Record `watch`, founded at `id`, after every number listed there. Panics where `id` is no
     /// live slot.
-    pub(super) fn attach_profile(&mut self, id: ResourceId, profile: ProfileId) {
-        self.resources
-            .get_mut(id)
-            .expect("a Profile attaches at a live slot")
-            .profiles
-            .push(profile);
+    pub(super) fn attach_watch(&mut self, id: ResourceId, watch: WatchId) {
+        self.resources.get_mut(id).expect("a Profile attaches at a live slot").anchored.push(watch);
     }
 
-    /// Forget `profile` at `id`; nothing where the slot is gone.
-    pub(super) fn detach_profile(&mut self, id: ResourceId, profile: ProfileId) {
+    /// Forget `watch` at `id`; nothing where the slot is gone.
+    pub(super) fn detach_watch(&mut self, id: ResourceId, watch: WatchId) {
         if let Some(resource) = self.resources.get_mut(id) {
-            resource.profiles.retain(|&mut anchored| anchored != profile);
+            resource.anchored.retain(|&mut anchored| anchored != watch);
         }
     }
 
     /// The numbers listed at `id`, in attach order: each Profile anchored there, and each run kept
     /// past its watch there until it ends.
-    pub(super) fn profiles(&self, id: ResourceId) -> impl Iterator<Item = ProfileId> + '_ {
-        self.resources.get(id).into_iter().flat_map(|resource| resource.profiles.iter().copied())
+    pub(super) fn anchored(&self, id: ResourceId) -> impl Iterator<Item = WatchId> + '_ {
+        self.resources.get(id).into_iter().flat_map(|resource| resource.anchored.iter().copied())
     }
 
     /// Segment string of `id`, if the slot exists.
@@ -331,9 +327,9 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContribKey, Resource, Tree};
+    use super::{ClaimKey, Resource, Tree};
     use proptest::prelude::*;
-    use specter_core::{AttachPath, ClassSet, ProfileId, ResourceId};
+    use specter_core::{AttachPath, ClassSet, ResourceId, WatchId};
     use std::path::PathBuf;
 
     #[test]
@@ -384,8 +380,8 @@ mod tests {
     fn a_claim_asks_where_no_bound_watch_stands() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let profile = ProfileId::default();
-        let (anchor, prefix) = (ContribKey::Anchor(profile), ContribKey::Prefix(profile));
+        let watch = WatchId::default();
+        let (anchor, prefix) = (ClaimKey::Anchor(watch), ClaimKey::Prefix(watch));
         let none = ClassSet::EMPTY;
         assert!(tree.claim(resource, anchor, none), "a slot no claim held");
         assert!(!tree.claim(resource, prefix, none), "a bound watch, its union standing");
@@ -401,8 +397,8 @@ mod tests {
     fn a_claim_asks_where_the_union_moves() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let profile = ProfileId::default();
-        let (anchor, prefix) = (ContribKey::Anchor(profile), ContribKey::Prefix(profile));
+        let watch = WatchId::default();
+        let (anchor, prefix) = (ClaimKey::Anchor(watch), ClaimKey::Prefix(watch));
         let union = |tree: &Tree| tree.get(resource).map(Resource::events_union);
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
         assert!(tree.claim(resource, prefix, ClassSet::STRUCTURE));
@@ -417,9 +413,9 @@ mod tests {
     fn a_claim_that_reads_its_entry_asks_when_it_arrives() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let profile = ProfileId::default();
-        let _ = tree.claim(resource, ContribKey::Prefix(profile), ClassSet::CONTENT);
-        for key in [ContribKey::Anchor(profile), ContribKey::Descendant(profile)] {
+        let watch = WatchId::default();
+        let _ = tree.claim(resource, ClaimKey::Prefix(watch), ClassSet::CONTENT);
+        for key in [ClaimKey::Anchor(watch), ClaimKey::Descendant(watch)] {
             assert!(tree.claim(resource, key, ClassSet::CONTENT), "{key:?} arrives");
             assert!(!tree.claim(resource, key, ClassSet::CONTENT), "{key:?} again");
         }
@@ -431,12 +427,9 @@ mod tests {
     fn a_release_narrows_only_a_bound_slot() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let profile = ProfileId::default();
-        let (anchor, prefix, view) = (
-            ContribKey::Anchor(profile),
-            ContribKey::Prefix(profile),
-            ContribKey::Descendant(profile),
-        );
+        let watch = WatchId::default();
+        let (anchor, prefix, view) =
+            (ClaimKey::Anchor(watch), ClaimKey::Prefix(watch), ClaimKey::Descendant(watch));
         let _ = tree.claim(resource, anchor, ClassSet::CONTENT);
         let _ = tree.claim(resource, prefix, ClassSet::STRUCTURE);
         let _ = tree.claim(resource, view, ClassSet::STRUCTURE);
@@ -455,7 +448,7 @@ mod tests {
     fn the_last_release_lets_the_watch_go_whatever_the_mark() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let key = ContribKey::Anchor(ProfileId::default());
+        let key = ClaimKey::Anchor(WatchId::default());
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
         assert!(tree.release(resource, key), "a bound slot");
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
@@ -469,7 +462,7 @@ mod tests {
     fn a_slot_is_departed_until_an_ask_or_its_last_release() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let key = ContribKey::Descendant(ProfileId::default());
+        let key = ClaimKey::Descendant(WatchId::default());
         let departed = |tree: &Tree| tree.departed().collect::<Vec<_>>();
         tree.depart(resource);
         assert_eq!(departed(&tree), [], "a slot no claim holds");
@@ -489,7 +482,7 @@ mod tests {
     fn a_claimed_slot_is_bound_until_a_departure_or_a_refusal() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let key = ContribKey::Descendant(ProfileId::default());
+        let key = ClaimKey::Descendant(WatchId::default());
         let bound = |tree: &Tree| tree.bound().collect::<Vec<_>>();
         assert_eq!(bound(&tree), [], "a slot no claim holds");
         let _ = tree.claim(resource, key, ClassSet::CONTENT);
@@ -511,9 +504,9 @@ mod tests {
         let root = tree.ensure_root();
         let [anchored, viewed] =
             ["a", "v"].map(|name| tree.ensure_child(root, name).expect("a live /"));
-        let profile = ProfileId::default();
-        let view = ContribKey::Descendant(profile);
-        let _ = tree.claim(anchored, ContribKey::Anchor(profile), ClassSet::CONTENT);
+        let watch = WatchId::default();
+        let view = ClaimKey::Descendant(watch);
+        let _ = tree.claim(anchored, ClaimKey::Anchor(watch), ClassSet::CONTENT);
         let _ = tree.claim(anchored, view, ClassSet::STRUCTURE);
         let _ = tree.claim(viewed, view, ClassSet::CONTENT);
         assert!(tree.reask(anchored));
@@ -534,8 +527,7 @@ mod tests {
     fn a_refusal_overwrites_a_departure_and_a_departure_no_refusal() {
         let mut tree = Tree::default();
         let resource = tree.ensure_root();
-        let _ =
-            tree.claim(resource, ContribKey::Descendant(ProfileId::default()), ClassSet::CONTENT);
+        let _ = tree.claim(resource, ClaimKey::Descendant(WatchId::default()), ClassSet::CONTENT);
         tree.depart(resource);
         assert_eq!(tree.departed().count(), 1);
         tree.refuse(resource);
@@ -549,7 +541,7 @@ mod tests {
         let mut tree = Tree::default();
         let resource = tree.ensure_path(&tree_path("/a"));
         assert!(tree.try_reap(resource));
-        let key = ContribKey::Anchor(ProfileId::default());
+        let key = ClaimKey::Anchor(WatchId::default());
         tree.depart(resource);
         tree.refuse(resource);
         assert!(!tree.reask(resource));
@@ -629,7 +621,7 @@ mod tests {
             let parent = tree.ensure_path(&tree_path("/p"));
             let _ = tree.claim(
                 parent,
-                ContribKey::Anchor(ProfileId::default()),
+                ClaimKey::Anchor(WatchId::default()),
                 ClassSet::STRUCTURE,
             );
             let base_len = tree.len(); // `/` and the parent
@@ -668,7 +660,7 @@ mod tests {
     /// chain to it, the cascade frees every slot of the chain on a single `try_reap` of the leaf,
     /// and `/` stands.
     #[test]
-    fn try_reap_cascades_through_unanchored_ancestors() {
+    fn try_reap_cascades_through_ancestors_held_by_nothing() {
         let mut tree = Tree::default();
         let leaf = tree.ensure_path(&tree_path("/a/b"));
         let a = tree.parent(leaf).unwrap();
@@ -701,10 +693,10 @@ mod tests {
     /// Multi-claimant retention: a slot anchored only by a co-resident contribution survives the
     /// reap of one claim. The cascade does not fire because the slot itself never becomes empty.
     #[test]
-    fn try_reap_refused_with_live_contribution() {
+    fn try_reap_refused_with_live_claim() {
         let mut tree = Tree::default();
         let id = tree.ensure_path(&tree_path("/a"));
-        let _ = tree.claim(id, ContribKey::Anchor(ProfileId::default()), ClassSet::STRUCTURE);
+        let _ = tree.claim(id, ClaimKey::Anchor(WatchId::default()), ClassSet::STRUCTURE);
         assert!(!tree.try_reap(id), "live contribution is itself a retention anchor");
         assert!(tree.get(id).is_some());
     }

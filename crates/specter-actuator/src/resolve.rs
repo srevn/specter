@@ -254,9 +254,9 @@ fn render_target_paths(target_path: Cow<'_, Path>) -> (Cow<'_, str>, Cow<'_, str
 /// a future cwd-relevant Effect field (e.g. an explicit `working_dir` override) would otherwise force
 /// a signature churn.
 ///
-/// **`ResourceKind::Unknown` is unreachable.** The engine's emission reads `Profile.kind` via
+/// **`ResourceKind::Unknown` is unreachable.** The engine's emission reads `Watch.kind` via
 /// `unwrap_or(ResourceKind::Dir)` (see `fire.rs::Engine::emit`); Pending Profiles whose anchor has
-/// not classified are additionally filtered at `covering_profiles` before any Effect is constructed.
+/// not classified are additionally filtered at `covering_watches` before any Effect is constructed.
 /// Together these guarantee that every Effect reaching the actuator carries `anchor_kind ∈ { File,
 /// Dir }`. The `Unknown` arm of this match exists as a typed tripwire — a future emit path that
 /// forgets the `unwrap_or` will panic here in dev rather than surface as an opaque `ENOTDIR` at spawn
@@ -272,7 +272,7 @@ pub(crate) fn resolve_cwd(effect: &Effect) -> &Path {
         ResourceKind::Unknown => unreachable!(
             "Effect.anchor_kind is structurally constrained to File or Dir: \
              the engine's emission defaults the Profile's kind via unwrap_or(Dir), and \
-             Pending Profiles are filtered at covering_profiles before any \
+             Pending Profiles are filtered at covering_watches before any \
              Effect is constructed",
         ),
     }

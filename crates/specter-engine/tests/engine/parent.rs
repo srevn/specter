@@ -5,8 +5,8 @@
 
 use super::{path, said};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, LookOutcome, ProbeFailure, StateLabel,
-    SubAttachRequest, WatchOutcome, WatchState,
+    ClassSet, Departure, Diagnostic, FsEvent, LookOutcome, ProbeFailure, StateAccount, StateLabel,
+    WatchOutcome, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS, PRESSURE, anchor_request};
 use specter_engine::{Input, StepOutput};
@@ -75,7 +75,7 @@ fn a_parent_renamed_away_under_a_held_anchor_takes_the_anchor_with_it() {
     let moved = harness.inject("/p", FsEvent::Gone(Departure::Renamed));
 
     assert!(!unconsumed(&moved), "the watch consumes it: {:?}", moved.diagnostics);
-    let waiting = WatchState::Pending { awaits: "p".into(), under: path("/"), unwatchable: None };
+    let waiting = StateAccount::Pending { awaits: "p".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/"], "the moved tree's watches let go");
 }
@@ -122,7 +122,8 @@ fn a_directory_placed_anew_under_a_held_watch_has_it_look_down_its_path() {
 
     harness.attach(anchor_request("outer", "/p"));
 
-    let waiting = WatchState::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
     assert_eq!(harness.watch("inner").state(harness.now()), waiting);
 }
 
@@ -140,9 +141,10 @@ fn a_stand_a_kept_answer_moved_is_put_in_doubt_when_placed_anew() {
     harness.disk_mut().rename("/p", "/q");
     harness.disk_mut().create("/p/");
 
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") });
+    harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..anchor_request("outer", "/p") });
 
-    let waiting = WatchState::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
     assert_eq!(harness.watch("inner").state(harness.now()), waiting);
 }
 
@@ -206,7 +208,8 @@ fn a_listing_above_a_refusing_directory_has_a_held_watch_look_down_its_path() {
     harness.disk_mut().rename("/g/p", "/g/q");
     harness.inject("/g", FsEvent::Changed(ClassSet::STRUCTURE));
 
-    let waiting = WatchState::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "p".into(), under: path("/g"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
 }
 

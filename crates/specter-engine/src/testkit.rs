@@ -27,8 +27,8 @@ pub use harness::{Disk, DiskWatcher, Harness, probe_response, watches};
 pub use invariants::assert_invariants;
 
 use specter_core::{
-    AttachPath, ClassSet, EffectScope, PatternSpec, SpawnSpec, SubAttachRequest, SubAttachTarget,
-    SubParameters, SubtreeScan, WatchFailure,
+    AttachPath, ClassSet, EffectScope, PatternSpec, SpawnSpec, SubtreeScan, WatchFailure,
+    WatchParameters, WatchRequest, WatchTarget,
 };
 use std::time::Duration;
 
@@ -54,14 +54,14 @@ pub const PRESSURE: WatchFailure = WatchFailure::Pressure { errno: 24 };
 /// debounced at [`SETTLE`], and launches `/bin/true` for the subtree. A request is plain fields: a
 /// pin that needs another value writes it over this one.
 #[must_use]
-pub fn anchor_request(name: &str, anchor: &str) -> SubAttachRequest {
-    SubAttachRequest {
+pub fn anchor_request(name: &str, anchor: &str) -> WatchRequest {
+    WatchRequest {
         name: name.into(),
-        target: SubAttachTarget::Path(AttachPath::parse(anchor).expect("valid test path")),
+        target: WatchTarget::Path(AttachPath::parse(anchor).expect("valid test path")),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,
-        parameters: SubParameters {
+        parameters: WatchParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },
@@ -75,14 +75,14 @@ pub fn anchor_request(name: &str, anchor: &str) -> SubAttachRequest {
 /// the pattern's identity. A request is plain fields: a pin that needs another scope, mask, scan or
 /// program writes it over this one.
 #[must_use]
-pub fn discovery_request(name: &str, pattern: &str) -> SubAttachRequest {
-    SubAttachRequest {
+pub fn discovery_request(name: &str, pattern: &str) -> WatchRequest {
+    WatchRequest {
         name: name.into(),
-        target: SubAttachTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),
+        target: WatchTarget::Pattern(PatternSpec::parse(pattern).expect("valid test pattern")),
         scan: SubtreeScan::builder().build(),
         max_settle: MAX_SETTLE,
         events: NO_EVENTS,
-        parameters: SubParameters {
+        parameters: WatchParameters {
             settle: SETTLE,
             spawn: SpawnSpec::new(specter_core::testkit::true_program(), EffectScope::SubtreeRoot),
         },

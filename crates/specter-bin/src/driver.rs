@@ -320,12 +320,12 @@ mod tests {
     use specter_core::testkit::{key, true_program};
     use specter_core::{
         ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectScope, EntryStat, FsEvent,
-        LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-        ResourceId, SpawnSpec, StateLabel, SubAttachRequest, SubId, SubParameters, SubRef,
-        WatchFailure, WatchOutcome,
+        LossyPath, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ResourceId,
+        SpawnSpec, StateLabel, SubId, SubRef, WatchFailure, WatchId, WatchOutcome, WatchParameters,
+        WatchRequest,
     };
     use specter_engine::testkit::{DEFAULT_EVENTS, Harness, anchor_request};
-    use specter_engine::{Engine, Input, StepOutput, TreeSnapshot, Watch, WatchReaction};
+    use specter_engine::{Engine, Input, ReactionAccount, StepOutput, TreeSnapshot, WatchAccount};
     use specter_sensor::testkit::{MockFsWatcher, MockProber, PacedMockFsWatcher, UNSERVED_STAT};
     use specter_sensor::{FsWatcher, Watcher};
     use std::io::{Read, Write};
@@ -504,8 +504,8 @@ settle    = "50ms"
     }
 
     /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
-    fn request(name: &str, anchor: &str) -> SubAttachRequest {
-        SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
+    fn request(name: &str, anchor: &str) -> WatchRequest {
+        WatchRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
     }
 
     /// Connect a [`UnixStream`] client to the rig's bound socket. The stream is left in blocking
@@ -1039,30 +1039,32 @@ actions = [{{ exec = ["true"] }}]
         }
 
         /// The watch `name` the rig's engine holds. Panics where it holds none.
-        fn watch<'r>(rig: &'r TestRig, name: &str) -> Watch<'r> {
+        fn watch<'r>(rig: &'r TestRig, name: &str) -> WatchAccount<'r> {
             rig.driver.engine.watch(name).unwrap_or_else(|| panic!("no watch is named {name}"))
         }
 
         /// The watch's `scope`.
-        fn scope(watch: Watch<'_>) -> EffectScope {
+        fn scope(watch: WatchAccount<'_>) -> EffectScope {
             match watch.reaction() {
-                WatchReaction::Spawn { parameters, .. }
-                | WatchReaction::Mint { parameters, .. } => parameters.spawn.scope(),
+                ReactionAccount::Spawn { parameters, .. }
+                | ReactionAccount::Mint { parameters, .. } => parameters.spawn.scope(),
             }
         }
 
         /// The watch's `max_settle`.
-        fn max_settle(watch: Watch<'_>) -> Duration {
+        fn max_settle(watch: WatchAccount<'_>) -> Duration {
             match watch.reaction() {
-                WatchReaction::Spawn { max_settle, .. }
-                | WatchReaction::Mint { max_settle, .. } => max_settle,
+                ReactionAccount::Spawn { max_settle, .. }
+                | ReactionAccount::Mint { max_settle, .. } => max_settle,
             }
         }
 
         /// The watch's `events`.
-        fn events(watch: Watch<'_>) -> ClassSet {
+        fn events(watch: WatchAccount<'_>) -> ClassSet {
             match watch.reaction() {
-                WatchReaction::Spawn { events, .. } | WatchReaction::Mint { events, .. } => events,
+                ReactionAccount::Spawn { events, .. } | ReactionAccount::Mint { events, .. } => {
+                    events
+                }
             }
         }
 
@@ -1288,7 +1290,7 @@ actions = [{{ exec = ["{exec}"] }}]
                 engine
                     .watches()
                     .filter(|watch| watch.template().is_some_and(|logs| logs.id() == template))
-                    .map(Watch::id)
+                    .map(WatchAccount::id)
                     .collect()
             };
             let minted = matches(&rig.driver.engine);
@@ -1309,9 +1311,9 @@ actions = [{{ exec = ["{exec}"] }}]
                 .spawn
                 .program();
             // What a match runs, and what its template stamps on each.
-            let runs_new = |watch: Watch<'_>| match watch.reaction() {
-                WatchReaction::Spawn { parameters, .. }
-                | WatchReaction::Mint { parameters, .. } => {
+            let runs_new = |watch: WatchAccount<'_>| match watch.reaction() {
+                ReactionAccount::Spawn { parameters, .. }
+                | ReactionAccount::Mint { parameters, .. } => {
                     parameters.spawn.program() == new_program
                 }
             };
@@ -1335,7 +1337,7 @@ actions = [{{ exec = ["{exec}"] }}]
                 reload_to(&mut rig, &block("w", path, &[]));
                 let w = watch(&rig, "w");
                 assert_eq!(
-                    (w.id() == held, matches!(w.reaction(), WatchReaction::Mint { .. })),
+                    (w.id() == held, matches!(w.reaction(), ReactionAccount::Mint { .. })),
                     (false, dynamic),
                     "edited to {path}, the watch is replaced by the other kind"
                 );
@@ -1623,9 +1625,9 @@ actions   = [{{ exec = ["true"] }}]
         let spawn = SpawnSpec::new(true_program(), EffectScope::PerStableFile);
         // Under a mask that hears listings alone no file holds a watch: the checkout's files ask
         // the watcher nothing.
-        let per_file = SubAttachRequest {
+        let per_file = WatchRequest {
             events: ClassSet::STRUCTURE,
-            parameters: SubParameters { spawn, ..request.parameters },
+            parameters: WatchParameters { spawn, ..request.parameters },
             ..request
         };
         let mut harness = Harness::new(["/w/"]);
@@ -1751,7 +1753,7 @@ actions   = [{{ exec = ["true"] }}]
 
         assert_eq!(rig.driver.driver_state.reload_count, 0, "nothing is taken");
         assert_eq!(
-            rig.driver.engine.watch(CONFIG_WATCH).map(Watch::label),
+            rig.driver.engine.watch(CONFIG_WATCH).map(WatchAccount::label),
             Some(StateLabel::Rebasing),
             "the run is completed"
         );
@@ -1775,12 +1777,12 @@ actions   = [{{ exec = ["true"] }}]
         let rig = rig_started(config_with_one_watch(temp_dir.path()), config_path);
         let build = rig.driver.engine.watch("build").expect("the watch attached");
         assert!(build.is_probing(), "the start's step sends the watch's first read");
-        let profile = build.profile();
+        let watch = build.profile();
 
         let TestRig { driver, prober, .. } = rig;
         drop(driver);
 
-        assert_eq!(prober.take_cancelled(), [profile], "the prober is told");
+        assert_eq!(prober.take_cancelled(), [watch], "the prober is told");
     }
 
     // ============================================================
@@ -1799,7 +1801,7 @@ actions   = [{{ exec = ["true"] }}]
         let mut harness = Harness::new(["/a/"]);
         harness.attach(request("a", "/a"));
         harness.read("a");
-        let profile = harness.watch("a").profile();
+        let watch = harness.watch("a").profile();
         rig.driver.engine = harness.into_engine();
         let watcher = rig.driver.reactor.watcher_mut();
         watcher.answer_next_watch(WatchOutcome::Placed(UNSERVED_STAT));
@@ -1810,10 +1812,10 @@ actions   = [{{ exec = ["true"] }}]
         assert!(rig.prober.take_submitted().is_empty(), "the reseed's walk is never submitted");
         assert_eq!(
             rig.prober.take_cancelled(),
-            [profile],
+            [watch],
             "its cancel reaches the prober in its place"
         );
-        assert_eq!(rig.driver.engine.watch("a").map(Watch::label), Some(StateLabel::Parked));
+        assert_eq!(rig.driver.engine.watch("a").map(WatchAccount::label), Some(StateLabel::Parked));
     }
 
     // ============================================================
@@ -2232,7 +2234,7 @@ actions   = [{{ exec = ["true"] }}]
         let at_drop = WireTime::from(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
         let diagnostic = Diagnostic::SubAttached {
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
-            profile: ProfileId::default(),
+            profile: WatchId::default(),
         };
         let line = |at: &WireTime| WireLine::new(at.clone(), &diagnostic);
         rig.driver.ipc.dispatch_to_subscribers(&line(&at_drop), None);
@@ -2340,7 +2342,7 @@ actions = [{ exec = ["true"] }]
         }
 
         assert_eq!(rig.driver.loader.current_config(), &config);
-        assert_eq!(rig.driver.engine.watch("w").map(Watch::id), Some(held));
+        assert_eq!(rig.driver.engine.watch("w").map(WatchAccount::id), Some(held));
         assert_eq!(rig.driver.driver_state.reload_count, 0);
     }
 
@@ -2437,7 +2439,7 @@ actions = [{ exec = ["true"] }]
             other => panic!("expected Err, got {other:?}"),
         }
         assert!(rig.driver.loader.disabled_runtime().is_empty());
-        assert_eq!(rig.driver.engine.watch(&name).map(Watch::id), Some(a));
+        assert_eq!(rig.driver.engine.watch(&name).map(WatchAccount::id), Some(a));
     }
 
     /// A discovery **template** is an operator-declared Sub and carries the full disable/enable
@@ -2452,7 +2454,7 @@ actions = [{ exec = ["true"] }]
         let mut rig = rig_started(config, config_path);
         let logs = rig.driver.engine.watch("logs").expect("template attached");
         assert!(
-            matches!(logs.reaction(), WatchReaction::Mint { .. }),
+            matches!(logs.reaction(), ReactionAccount::Mint { .. }),
             "fixture lowered to a template",
         );
         assert!(logs.template().is_none(), "a template is operator-declared");
@@ -2477,7 +2479,7 @@ actions = [{ exec = ["true"] }]
         assert!(rig.driver.loader.disabled_runtime().is_empty());
         let logs = rig.driver.engine.watch("logs").expect("template re-attached");
         assert!(
-            matches!(logs.reaction(), WatchReaction::Mint { .. }),
+            matches!(logs.reaction(), ReactionAccount::Mint { .. }),
             "re-attach went through the discovery lowering",
         );
     }
@@ -2772,7 +2774,7 @@ actions = [{ exec = ["true"] }]
         let mut out = StepOutput::default();
         out.diagnostics.push(specter_core::Diagnostic::SubAttached {
             sub: SubRef { id: sub, name: CompactString::const_new("build"), minted_by: None },
-            profile: ProfileId::default(),
+            profile: WatchId::default(),
         });
         rig.driver.forward(out, Instant::now());
 
@@ -2826,7 +2828,7 @@ actions = [{ exec = ["true"] }]
 
         rig.prober_sink
             .send(ProbeResponse {
-                owner: ProfileId::default(),
+                owner: WatchId::default(),
                 correlation: ProbeCorrelation::default(),
                 outcome: ProbeOutcome::Vanished,
             })
@@ -2856,7 +2858,7 @@ actions = [{ exec = ["true"] }]
             .send(EffectCompletion {
                 key: specter_core::EffectKey::Subtree {
                     sub: SubId::default(),
-                    profile: ProfileId::default(),
+                    profile: WatchId::default(),
                 },
                 correlation: specter_core::CorrelationId::default(),
                 outcome: specter_core::EffectOutcome::Ok,
@@ -2901,7 +2903,7 @@ actions = [{ exec = ["true"] }]
             .send(EffectCompletion {
                 key: specter_core::EffectKey::Subtree {
                     sub: SubId::default(),
-                    profile: ProfileId::default(),
+                    profile: WatchId::default(),
                 },
                 correlation: specter_core::CorrelationId::default(),
                 outcome: specter_core::EffectOutcome::Ok,
@@ -2926,7 +2928,7 @@ actions = [{ exec = ["true"] }]
         harness.attach(request("w", "/w"));
         harness.read("w");
         let w = harness.watch("w");
-        let profile = w.profile();
+        let watch = w.profile();
         let Some(TreeSnapshot::Dir(listing)) = w.view() else { panic!("w read its listing") };
         // The overflow asks again for the watch the harness's watcher placed on `/w`, which the rig's
         // never did: it finds there the object `w` read.
@@ -2939,7 +2941,7 @@ actions = [{ exec = ["true"] }]
 
         let walks = rig.prober.take_submitted();
         assert!(
-            matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == profile),
+            matches!(walks.as_slice(), [ProbeRequest::Subtree { owner, .. }] if *owner == watch),
             "w reads its tree again: {walks:?}",
         );
     }

@@ -120,12 +120,12 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
         Diagnostic::StaleTimer { id } => field(out, styler, "id", id),
         Diagnostic::EffectCompleteUnawaited {
             sub: SubRef { name, .. },
-            profile,
+            profile: watch,
             correlation,
             outcome,
         } => {
             field(out, styler, "watch", name)?;
-            field(out, styler, "profile", profile)?;
+            field(out, styler, "profile", watch)?;
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
@@ -134,16 +134,16 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "correlation", correlation)?;
             field(out, styler, "outcome", outcome_token(*outcome))
         }
-        Diagnostic::ProbeVanished { profile } => field(out, styler, "profile", profile),
-        Diagnostic::ProbeFailed { profile, failure } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::ProbeVanished { profile: watch } => field(out, styler, "profile", watch),
+        Diagnostic::ProbeFailed { profile: watch, failure } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::EventClassDropped { resource, event, profile }
-        | Diagnostic::EventOutsideProofObject { resource, event, profile } => {
+        Diagnostic::EventClassDropped { resource, event, profile: watch }
+        | Diagnostic::EventOutsideProofObject { resource, event, profile: watch } => {
             field(out, styler, "resource", resource)?;
             field(out, styler, "event", event)?;
-            field(out, styler, "profile", profile)
+            field(out, styler, "profile", watch)
         }
         Diagnostic::EventOnUnwatchedResource { resource }
         | Diagnostic::EventNoConsumer { resource } => field(out, styler, "resource", resource),
@@ -151,101 +151,101 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
-        Diagnostic::BoundNotAsRead { profile, resource } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::BoundNotAsRead { profile: watch, resource } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "resource", resource)
         }
-        Diagnostic::PendingPathLookFailed { profile, prefix, failure } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::PendingPathLookFailed { profile: watch, prefix, failure } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "failure", probe_failure_token(*failure))
         }
-        Diagnostic::PendingPathAwaitingSegment { profile, prefix, segment } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::PendingPathAwaitingSegment { profile: watch, prefix, segment } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "segment", segment)
         }
-        Diagnostic::PendingPathUnwatchable { profile, prefix, segment, kind } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::PendingPathUnwatchable { profile: watch, prefix, segment, kind } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "prefix", prefix)?;
             field(out, styler, "segment", segment)?;
             field(out, styler, "kind", kind)
         }
-        Diagnostic::PendingPathMaterialized { profile, anchor, prior, witness } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::PendingPathMaterialized { profile: watch, anchor, prior, witness } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "anchor", anchor)?;
             field(out, styler, "prior", prior)?;
             field(out, styler, "witness", witness)
         }
-        Diagnostic::QuiescenceAbsorbed { profile } => field(out, styler, "profile", profile),
-        Diagnostic::AbsorbArmed { profile, mode } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::QuiescenceAbsorbed { profile: watch } => field(out, styler, "profile", watch),
+        Diagnostic::AbsorbArmed { profile: watch, mode } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "mode", mode)
         }
-        Diagnostic::ProfileReaped { profile, via } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::ProfileReaped { profile: watch, via } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "via", via)
         }
-        Diagnostic::ProfileParked { profile, recovery } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::ProfileParked { profile: watch, recovery } => {
+            field(out, styler, "profile", watch)?;
             optional_field(out, styler, "recovery", *recovery)
         }
-        Diagnostic::ProfileClaimPurged { profile, claim, resource, failure } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::ProfileClaimPurged { profile: watch, claim, resource, failure } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "claim", claim)?;
             field(out, styler, "resource", resource)?;
             field(out, styler, "failure", watch_failure_token(*failure))
         }
-        Diagnostic::AnchorKindMismatch { profile, prior_kind, response_kind } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::AnchorKindMismatch { profile: watch, prior_kind, response_kind } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "prior_kind", prior_kind)?;
             field(out, styler, "response_kind", response_kind)
         }
-        Diagnostic::SpliceCrossedUncovered { profile, target } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::SpliceCrossedUncovered { profile: watch, target } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "target", target)
         }
-        Diagnostic::EventAbsorbedByRun { profile, resource, event } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::EventAbsorbedByRun { profile: watch, resource, event } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "resource", resource)?;
             field(out, styler, "event", event)
         }
-        Diagnostic::QuiescenceCeilingUnreadable { profile, first_unread } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::QuiescenceCeilingUnreadable { profile: watch, first_unread } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "first_unread", first_unread)
         }
-        Diagnostic::QuiescenceUnreadable { profile, unread } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::QuiescenceUnreadable { profile: watch, unread } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "unread", unread)
         }
         Diagnostic::SensorOverflow => Ok(()),
-        Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile } => {
+        Diagnostic::SubAttached { sub: SubRef { id, name, minted_by }, profile: watch } => {
             field(out, styler, "watch", name)?;
             field(out, styler, "sub", id)?;
-            field(out, styler, "profile", profile)?;
+            field(out, styler, "profile", watch)?;
             optional_field(out, styler, "minted_by", *minted_by)
         }
-        Diagnostic::SubFired { sub: SubRef { name, .. }, profile, count, forced } => {
+        Diagnostic::SubFired { sub: SubRef { name, .. }, profile: watch, count, forced } => {
             field(out, styler, "watch", name)?;
-            field(out, styler, "profile", profile)?;
+            field(out, styler, "profile", watch)?;
             field(out, styler, "count", count)?;
             optional_field(out, styler, "forced", forced.as_ref().map(forced_window_token))
         }
         Diagnostic::RunFailed {
             sub: SubRef { name, .. },
-            profile,
+            profile: watch,
             commands,
             failures: Failures { count, last },
         } => {
             field(out, styler, "watch", name)?;
-            field(out, styler, "profile", profile)?;
+            field(out, styler, "profile", watch)?;
             field(out, styler, "commands", commands)?;
             field(out, styler, "failed", count)?;
             field(out, styler, "last", termination_token(*last))
         }
-        Diagnostic::SubDetached { sub: SubRef { name, .. }, profile, reason } => {
+        Diagnostic::SubDetached { sub: SubRef { name, .. }, profile: watch, reason } => {
             field(out, styler, "watch", name)?;
-            field(out, styler, "profile", profile)?;
+            field(out, styler, "profile", watch)?;
             field(out, styler, "reason", reason)
         }
         Diagnostic::SubRebound { sub: SubRef { name, .. } } => field(out, styler, "watch", name),
@@ -273,8 +273,8 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "template", template)?;
             field(out, styler, "path", path)
         }
-        Diagnostic::InvalidBurstTransition { profile, helper, observed } => {
-            field(out, styler, "profile", profile)?;
+        Diagnostic::InvalidBurstTransition { profile: watch, helper, observed } => {
+            field(out, styler, "profile", watch)?;
             field(out, styler, "helper", helper)?;
             field(out, styler, "observed", observed)
         }

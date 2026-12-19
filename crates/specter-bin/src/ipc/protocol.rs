@@ -28,8 +28,8 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use specter_core::{
-    AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, ProfileId, StateLabel, SubId,
-    UnwatchableKind, UnwatchedAccount, WatchState,
+    AbsorbMode, ClassSet, EffectScope, Failures, LossyPath, StateAccount, StateLabel, SubId,
+    UnwatchableKind, UnwatchedAccount, WatchId,
 };
 
 use super::framing::InfallibleSerialize;
@@ -300,9 +300,9 @@ specter_core::words!(ReloadTrigger { Sighup: "sighup", Auto: "auto", Ipc: "ipc" 
 pub(crate) enum WireConfigWatch {
     /// It stands, at rest or in a burst, its first read among them.
     Watched,
-    /// Its path is not there yet, as [`WatchState::Pending`] says it.
+    /// Its path is not there yet, as [`StateAccount::Pending`] says it.
     Pending { awaits: CompactString, under: LossyPath, unwatchable: Option<UnwatchableKind> },
-    /// A refusal stopped it, as [`WatchState::Parked`] says it.
+    /// A refusal stopped it, as [`StateAccount::Parked`] says it.
     Parked { resumes_at: Option<LossyPath> },
     /// `--no-config-watch`.
     Off,
@@ -351,8 +351,8 @@ pub(crate) struct ListRow {
     /// Cumulative bursts that woke and owed no run, the view equal to the baseline. `None` for `mint`
     /// rows and non-attached rows.
     pub(crate) dedup_suppressed_count: Option<u64>,
-    /// Its own settle in milliseconds ([`specter_engine::Watch::settle`]). `None` for non-attached
-    /// rows.
+    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle`]). `None` for
+    /// non-attached rows.
     pub(crate) settle_ms: Option<u64>,
     /// Which reaction kind this row's Sub carries — `spawn` (fires a program) or `mint` (a discovery
     /// template; its row's fire-stat `None`s are structural, not "never fired"). `None` for
@@ -363,9 +363,10 @@ pub(crate) struct ListRow {
     /// The Sub, by its number. `None` for non-attached rows.
     pub(crate) sub: Option<SubId>,
     /// The Sub's hosting Profile. `None` for non-attached rows.
-    pub(crate) profile: Option<ProfileId>,
-    /// The dynamic watch a match was minted by, by its number ([`specter_engine::Watch::template`]);
-    /// `None` for a declared watch and for non-attached rows.
+    pub(crate) profile: Option<WatchId>,
+    /// The dynamic watch a match was minted by, by its number
+    /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch and for non-attached
+    /// rows.
     pub(crate) minted_by: Option<SubId>,
 }
 
@@ -415,22 +416,22 @@ pub(crate) struct SubDetails {
     /// The Sub, by its number.
     pub(crate) sub: SubId,
     /// The Sub's hosting Profile.
-    pub(crate) profile: ProfileId,
-    /// The state and what it waits for, flattened — see [`WatchState`].
+    pub(crate) profile: WatchId,
+    /// The state and what it waits for, flattened — see [`StateAccount`].
     #[serde(flatten)]
-    pub(crate) state: WatchState,
+    pub(crate) state: StateAccount,
     /// The path it watches, there or not: a pending watch's and a lost one's are said as a present
     /// one's.
     pub(crate) anchor: LossyPath,
     /// What no kernel watch speaks for on the Profile's tree. On a `mint` row the tree is the
     /// discovery walk's; each match says its own.
     pub(crate) unwatched: UnwatchedAccount,
-    /// Its own settle in milliseconds ([`specter_engine::Watch::settle`]); on a `mint` row, distinct
-    /// from `minted_settle_ms`, which its matches take.
+    /// Its own settle in milliseconds ([`specter_engine::WatchAccount::settle`]); on a `mint` row,
+    /// distinct from `minted_settle_ms`, which its matches take.
     pub(crate) settle_ms: u64,
-    /// The dynamic watch a match was minted by, by its number ([`specter_engine::Watch::template`]);
-    /// `None` for a declared watch. Top-level rather than in the `spawn` payload: it is the watch's
-    /// identity, not its reaction.
+    /// The dynamic watch a match was minted by, by its number
+    /// ([`specter_engine::WatchAccount::template`]); `None` for a declared watch. Top-level rather
+    /// than in the `spawn` payload: it is the watch's identity, not its reaction.
     pub(crate) minted_by: Option<SubId>,
     /// Per-reaction payload, flattened — see [`WireReaction`].
     #[serde(flatten)]
@@ -438,7 +439,7 @@ pub(crate) struct SubDetails {
 }
 
 /// Per-reaction `show` payload — the wire projection of what a watch does
-/// ([`specter_engine::WatchReaction`]), honest per variant: a `spawn` row reports its own program,
+/// ([`specter_engine::ReactionAccount`]), honest per variant: a `spawn` row reports its own program,
 /// fire history and absorb window; a `mint` row (a template) reports the knobs its minted Subs
 /// inherit, how many it holds and the absorb windows across them, and carries no fire or fold stats
 /// of its own — a template fires attachments, never Effects, and its own Profile, which reconciles,
@@ -488,7 +489,7 @@ pub(crate) enum WireReaction {
         minted_events: ClassSet,
         /// Minted Subs' program, rendered like the `spawn` payload's `program`.
         minted_program: Vec<String>,
-        /// How many matches it holds ([`specter_engine::WatchReaction::Mint`]'s `minted_count`).
+        /// How many matches it holds ([`specter_engine::ReactionAccount::Mint`]'s `minted_count`).
         minted_live: usize,
         /// The live `absorb` windows across the matches; `None` while none is.
         minted_absorbing: Option<WireMintedAbsorbing>,
@@ -533,9 +534,9 @@ pub(crate) struct WireLastRun {
 /// through a `From`: the window's expiry is an engine-monotonic [`std::time::Instant`] with no
 /// wall-clock of its own, so the projection threads it through the driver's startup-anchor pair
 /// (`project_wall`) to reach a [`WireTime`]. The door lends a live window alone
-/// ([`specter_engine::Watch::absorb_windows`]): an inert one (`expiry <= now`) is never projected.
-/// Surfaces as a spawn row's `absorb` ([`WireReaction::Spawn`]) and, as the window that lapses last,
-/// in [`WireMintedAbsorbing`].
+/// ([`specter_engine::WatchAccount::absorb_windows`]): an inert one (`expiry <= now`) is never
+/// projected. Surfaces as a spawn row's `absorb` ([`WireReaction::Spawn`]) and, as the window that
+/// lapses last, in [`WireMintedAbsorbing`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct WireAbsorbWindow {
     /// Wall-clock projection of the window's expiry instant.
@@ -572,7 +573,7 @@ mod tests {
     use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,
-        ScopeAccount, StateLabel, Termination, UnwatchableKind, UnwatchedAccount, WatchState,
+        ScopeAccount, StateAccount, StateLabel, Termination, UnwatchableKind, UnwatchedAccount,
         WindowAccount, WindowTrigger,
     };
     use std::ffi::OsStr;
@@ -831,7 +832,7 @@ mod tests {
                 absorb_count: 0,
             },
         };
-        let idle = || WatchState::Idle { left_unread: None };
+        let idle = || StateAccount::Idle { left_unread: None };
         let answer = |details| ResponsePayload::Show(ShowResponse::Active(Box::new(details)));
         let opening =
             |opened_by, opened_path| Some(WindowAccount { quiet_ms: 37, opened_by, opened_path });
@@ -1015,11 +1016,11 @@ mod tests {
             ),
             (answer(details(idle())), block(json!({"state": "idle", "left_unread": null}))),
             (
-                answer(details(WatchState::Idle { left_unread: Some(ScopeAccount::Whole) })),
+                answer(details(StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) })),
                 block(json!({"state": "idle", "left_unread": {"of": "whole"}})),
             ),
             (
-                answer(details(WatchState::Idle {
+                answer(details(StateAccount::Idle {
                     left_unread: Some(ScopeAccount::Paths(paths(
                         5,
                         &[b"/w/a\xff", b"/w/b\xff", b"/w/c\xff"],
@@ -1034,15 +1035,15 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Parked { resumes_at: None })),
+                answer(details(StateAccount::Parked { resumes_at: None })),
                 block(json!({"state": "parked", "resumes_at": null})),
             ),
             (
-                answer(details(WatchState::Parked { resumes_at: Some(path(b"/srv\xff")) })),
+                answer(details(StateAccount::Parked { resumes_at: Some(path(b"/srv\xff")) })),
                 block(json!({"state": "parked", "resumes_at": "/srv\u{fffd}"})),
             ),
             (
-                answer(details(WatchState::Pending {
+                answer(details(StateAccount::Pending {
                     awaits: "incoming".into(),
                     under: path(b"/srv/data\xff"),
                     unwatchable: None,
@@ -1053,7 +1054,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Pending {
+                answer(details(StateAccount::Pending {
                     awaits: "incoming".into(),
                     under: path(b"/srv/data\xff"),
                     unwatchable: Some(UnwatchableKind::Symlink),
@@ -1064,7 +1065,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Batching {
+                answer(details(StateAccount::Batching {
                     burst: burst(
                         opening(WindowTrigger::Event, Some(path(b"/srv/media/new\xff"))),
                         paths(4, &[b"/w/p\xff"]),
@@ -1079,7 +1080,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Batching {
+                answer(details(StateAccount::Batching {
                     burst: burst(None, paths(0, &[])),
                     reads_in_ms: 0,
                 })),
@@ -1089,7 +1090,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Verifying {
+                answer(details(StateAccount::Verifying {
                     burst: burst(opening(WindowTrigger::Surprise, None), paths(0, &[])),
                     read_ms: 3_456,
                 })),
@@ -1100,7 +1101,7 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Draining {
+                answer(details(StateAccount::Draining {
                     burst: burst(None, paths(0, &[])),
                     held_by: Sample {
                         count: 1_000,
@@ -1114,11 +1115,11 @@ mod tests {
                 })),
             ),
             (
-                answer(details(WatchState::Awaiting { commands, ended: 2 })),
+                answer(details(StateAccount::Awaiting { commands, ended: 2 })),
                 block(json!({"state": "awaiting", "commands": 4, "ended": 2})),
             ),
             (
-                answer(details(WatchState::Rebasing { read_ms: 12 })),
+                answer(details(StateAccount::Rebasing { read_ms: 12 })),
                 block(json!({"state": "rebasing", "read_ms": 12})),
             ),
             (

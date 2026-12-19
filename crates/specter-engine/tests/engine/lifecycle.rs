@@ -5,7 +5,7 @@
 use super::{chains, path, request, undischarged, unreadable};
 use specter_core::{
     ClassSet, Diagnostic, EffectCompletion, EffectOutcome, ForcedWindow, FsEvent, LossyPath,
-    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, SubAttachRequest, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProofAuthority, StateLabel, WatchRequest, WindowTrigger,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Input, TreeSnapshot};
@@ -140,7 +140,7 @@ fn an_unread_directory_is_named_once_until_a_full_read() {
 fn force_fire_emits_effect_with_forced_true() {
     let mut harness = Harness::new(["/src/a"]);
     let max_settle = SETTLE * 2;
-    harness.attach(SubAttachRequest {
+    harness.attach(WatchRequest {
         events: DEFAULT_EVENTS,
         max_settle,
         ..anchor_request("build", "/src")
@@ -179,7 +179,7 @@ fn force_fire_emits_effect_with_forced_true() {
 fn a_run_forced_on_a_surprise_names_its_entry_and_leaves_it_owed() {
     let mut harness = Harness::new(["/src/"]);
     // A bound inside the window: the deadline falls before the closing read is due.
-    harness.attach(SubAttachRequest {
+    harness.attach(WatchRequest {
         events: DEFAULT_EVENTS,
         max_settle: SETTLE / 2,
         ..anchor_request("build", "/src")

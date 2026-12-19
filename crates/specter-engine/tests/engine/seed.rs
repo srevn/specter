@@ -1,7 +1,7 @@
 //! A cold Seed pins its baseline on its first read, even on a structure-only mask.
 
 use super::request;
-use specter_core::{ClassSet, WatchState};
+use specter_core::{ClassSet, StateAccount};
 use specter_engine::Baseline;
 use specter_engine::testkit::Harness;
 
@@ -23,6 +23,6 @@ fn cold_seed_on_structure_only_pins_on_one_read() {
     harness.read("build");
 
     let build = harness.watch("build");
-    assert_eq!(build.state(harness.now()), WatchState::Idle { left_unread: None }, "one read");
+    assert_eq!(build.state(harness.now()), StateAccount::Idle { left_unread: None }, "one read");
     assert!(matches!(build.baseline(), Baseline::Snapshot(_)), "the first read is the baseline");
 }

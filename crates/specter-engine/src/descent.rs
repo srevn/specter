@@ -15,17 +15,17 @@
 //! An attach, a loss, a refusal lifted, a directory gone above the watch, an overflow and a hold in
 //! doubt all run that one procedure, and differ in what the watch has seen of its path, or holds,
 //! when it starts. It converges from wherever the watch stands, so nothing of a look is kept between
-//! steps: only where the watch stands ([`Profile::prefix`]), what it came to rest on
+//! steps: only where the watch stands ([`Watch::prefix`]), what it came to rest on
 //! ([`DescentFinding`]) and whether it has seen its path incomplete ([`DescentWitness`]).
 
 use crate::Engine;
-use crate::model::{ContribKey, DescentFinding, EntryNote, Profile};
+use crate::claim::{claim_watch, reask_watch, release_watch};
+use crate::model::{ClaimKey, DescentFinding, EntryNote, Watch};
 use crate::output::StepOutput;
-use crate::watch::{claim_watch, reask_watch, release_watch};
 use smallvec::SmallVec;
 use specter_core::{
-    ClassSet, DescentWitness, Diagnostic, EntryKind, LookOutcome, ProbeFailure, ProfileId,
-    ResourceId, ResourceKind, Watcher,
+    ClassSet, DescentWitness, Diagnostic, EntryKind, LookOutcome, ProbeFailure, ResourceId,
+    ResourceKind, WatchId, Watcher,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -56,16 +56,13 @@ impl Engine {
     /// The round runs a batch only where no ask is left ([`Self::answer_watches`]): every look
     /// follows every bind asked before it, and what a batch claims is asked after it.
     pub(crate) fn descend(
-        &mut self, descents: BTreeSet<ProfileId>, doubts: BTreeSet<ProfileId>,
+        &mut self, descents: BTreeSet<WatchId>, doubts: BTreeSet<WatchId>,
         watcher: &mut impl Watcher, out: &mut StepOutput,
     ) {
         let mut seen = BTreeMap::new();
-        for profile in doubts {
-            let Some(anchor) = self
-                .profiles
-                .get(profile)
-                .filter(|p| p.state().holds_anchor())
-                .map(Profile::resource)
+        for watch in doubts {
+            let Some(anchor) =
+                self.watches.get(watch).filter(|w| w.state().holds_anchor()).map(Watch::anchor)
             else {
                 continue;
             };
@@ -75,32 +72,29 @@ impl Engine {
                 // one. The bind resolves the names above the anchor through a link a look stops at,
                 // so a link left at a moved directory's name keeps the hold to the next doubt.
                 None | Some(DescentFinding::Failed(_, ProbeFailure::Pressure { .. })) => {
-                    self.reask_anchor(profile, out);
+                    self.reask_anchor(watch, out);
                 }
-                Some(finding) if finding.is_refusal() => self.refuse_anchor(profile, finding, out),
+                Some(finding) if finding.is_refusal() => self.refuse_anchor(watch, finding, out),
                 // Unbound and told before the anchor goes, as the anchor's own note does: the read
                 // after a run that takes the departure asks for its watch again, and a watch that
                 // stands on the anchor hears it now. Standing first, the watch keeps a stand where
                 // that run leaves its hold.
                 Some(finding) => {
                     self.depart(anchor, out);
-                    self.stop(profile, finding, out);
-                    self.depart_anchor(profile, out);
+                    self.stop(watch, finding, out);
+                    self.depart_anchor(watch, out);
                 }
             }
         }
-        for profile in descents {
-            let Some(anchor) = self
-                .profiles
-                .get(profile)
-                .filter(|p| !p.state().holds_anchor())
-                .map(Profile::resource)
+        for watch in descents {
+            let Some(anchor) =
+                self.watches.get(watch).filter(|w| !w.state().holds_anchor()).map(Watch::anchor)
             else {
                 continue;
             };
             match self.look_down(anchor, watcher, &mut seen) {
-                None => self.claim_anchor(profile, out),
-                Some(finding) => self.stop(profile, finding, out),
+                None => self.claim_anchor(watch, out),
+                Some(finding) => self.stop(watch, finding, out),
             }
         }
     }
@@ -146,32 +140,31 @@ impl Engine {
         }
     }
 
-    /// `profile`'s anchor is there: a look found it, or a listing says so of a match. The watch
-    /// claims it, which asks whoever else's watch stands there ([`crate::model::Tree::claim`]), and
-    /// is held at the answer, as the kind its stat says, or told the anchor is gone or refused
+    /// `watch`'s anchor is there: a look found it, or a listing says so of a match. The watch claims
+    /// it, which asks whoever else's watch stands there ([`crate::model::Tree::claim`]), and is held
+    /// at the answer, as the kind its stat says, or told the anchor is gone or refused
     /// ([`Self::on_watch_outcome`]).
-    pub(crate) fn claim_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        let Some((anchor, events)) = self.profiles.get(profile).map(|p| (p.resource(), p.events()))
+    pub(crate) fn claim_anchor(&mut self, watch: WatchId, out: &mut StepOutput) {
+        let Some((anchor, events)) = self.watches.get(watch).map(|w| (w.anchor(), w.events()))
         else {
             return;
         };
-        claim_watch(&mut self.tree, anchor, ContribKey::Anchor(profile), events, out);
+        claim_watch(&mut self.tree, anchor, ClaimKey::Anchor(watch), events, out);
     }
 
-    /// `profile` holds its anchor, and a look taken after news of the directory it stands on put
-    /// the hold in doubt found its path reaching it, or could not say: the anchor's watch is asked
-    /// again, by no claim ([`reask_watch`]), and its answer says whether the anchor is the one the
-    /// watch holds — kept where it is, the anchor's departure where it is not
-    /// ([`Self::on_watch_outcome`]). A watch the news took its stand from stands on its anchor's
-    /// directory again, as a hold does ([`Self::stand`]); one that stands keeps where it does, so
-    /// above a directory that refuses its watch it does not meet that refusal again at each change
-    /// of the one it stands on.
+    /// `watch` holds its anchor, and a look taken after news of the directory it stands on put the
+    /// hold in doubt found its path reaching it, or could not say: the anchor's watch is asked again,
+    /// by no claim ([`reask_watch`]), and its answer says whether the anchor is the one the watch
+    /// holds — kept where it is, the anchor's departure where it is not ([`Self::on_watch_outcome`]).
+    /// A watch the news took its stand from stands on its anchor's directory again, as a hold does
+    /// ([`Self::stand`]); one that stands keeps where it does, so above a directory that refuses
+    /// its watch it does not meet that refusal again at each change of the one it stands on.
     ///
     /// Where a run awaited took the anchor's departure, its slot is unbound and nothing is asked:
     /// the read after the run asks for the watch again where it finds the anchor
     /// ([`Self::depart_anchor`]).
-    fn reask_anchor(&mut self, profile: ProfileId, out: &mut StepOutput) {
-        let Some((anchor, prefix)) = self.profiles.get(profile).map(|p| (p.resource(), p.prefix()))
+    fn reask_anchor(&mut self, watch: WatchId, out: &mut StepOutput) {
+        let Some((anchor, prefix)) = self.watches.get(watch).map(|w| (w.anchor(), w.prefix()))
         else {
             return;
         };
@@ -179,7 +172,7 @@ impl Engine {
         if prefix.is_none()
             && let Some(dir) = self.tree.parent(anchor)
         {
-            self.stand(profile, dir, out);
+            self.stand(watch, dir, out);
         }
     }
 
@@ -192,18 +185,18 @@ impl Engine {
     ///
     /// Where its path was seen incomplete the anchor appeared, and the Seed is told so by its two
     /// readers: a template on the Profile closes its enumeration ([`Self::close_enumeration`]), a
-    /// baseline never set is absence ([`Profile::note_appeared`]), and the appearance is the Seed's
+    /// baseline never set is absence ([`Watch::note_appeared`]), and the appearance is the Seed's
     /// trigger, noted as what it is at the anchor — a directory's listing moved, a file changed —
     /// so its window opens. A path never seen incomplete tells the Seed nothing: what a watch
     /// attached over is never run on.
     pub(crate) fn hold_anchor(
-        &mut self, id: ProfileId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
+        &mut self, id: WatchId, kind: ResourceKind, now: Instant, out: &mut StepOutput,
     ) {
-        let Some(profile) = self.profiles.get_mut(id) else {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        let anchor = profile.resource();
-        let Some(descent) = profile.materialize_anchor(kind) else {
+        let anchor = watch.anchor();
+        let Some(descent) = watch.materialize_anchor(kind) else {
             return;
         };
         if descent.finding().is_some() {
@@ -221,8 +214,8 @@ impl Engine {
             DescentWitness::Unobserved => None,
             DescentWitness::Appeared => {
                 self.close_enumeration(id);
-                if let Some(profile) = self.profiles.get_mut(id) {
-                    profile.note_appeared();
+                if let Some(watch) = self.watches.get_mut(id) {
+                    watch.note_appeared();
                 }
                 let note = match kind {
                     ResourceKind::File => EntryNote::File,
@@ -243,11 +236,11 @@ impl Engine {
     /// there, stands on the one above, and where it ends does not turn on where it stood. Where no
     /// directory is above, `/` having refused its watch, it waits standing where it stood, deaf to
     /// its path until an overflow, its anchor's watch placed anew, or a reload that replaces it.
-    pub(crate) fn stop(&mut self, id: ProfileId, finding: DescentFinding, out: &mut StepOutput) {
+    pub(crate) fn stop(&mut self, id: WatchId, finding: DescentFinding, out: &mut StepOutput) {
         if !finding.is_refusal()
-            && let Some(profile) = self.profiles.get_mut(id)
+            && let Some(watch) = self.watches.get_mut(id)
         {
-            profile.note_incomplete();
+            watch.note_incomplete();
         }
         if let Some(dir) = self.tree.parent(finding.resource())
             && !self.stand(id, dir, out)
@@ -278,14 +271,14 @@ impl Engine {
     /// across the move. That is also what ends a refused move: the watch climbs back to a directory
     /// it still stands on, and rests. Let go first, that directory would be asked for again, its
     /// answer would send the watch down, and the refusal would be met again, without end.
-    fn stand(&mut self, id: ProfileId, dir: ResourceId, out: &mut StepOutput) -> bool {
-        let Some(profile) = self.profiles.get(id) else {
+    fn stand(&mut self, id: WatchId, dir: ResourceId, out: &mut StepOutput) -> bool {
+        let Some(watch) = self.watches.get(id) else {
             return false;
         };
-        if profile.prefix() == Some(dir) {
+        if watch.prefix() == Some(dir) {
             return true;
         }
-        claim_watch(&mut self.tree, dir, ContribKey::Prefix(id), ClassSet::STRUCTURE, out);
+        claim_watch(&mut self.tree, dir, ClaimKey::Prefix(id), ClassSet::STRUCTURE, out);
         if out.asks.contains_key(&dir) {
             return false;
         }
@@ -293,29 +286,27 @@ impl Engine {
         true
     }
 
-    /// `profile` comes to stand on `dir`, which its claim holds and an answer bound: its prefix moves
+    /// `watch` comes to stand on `dir`, which its claim holds and an answer bound: its prefix moves
     /// there, and its claim on the directory it leaves is let go.
-    pub(crate) fn move_prefix(
-        &mut self, profile: ProfileId, dir: ResourceId, out: &mut StepOutput,
-    ) {
-        let Some(left) = self.profiles.get_mut(profile).and_then(|p| p.replace_prefix(dir)) else {
+    pub(crate) fn move_prefix(&mut self, watch: WatchId, dir: ResourceId, out: &mut StepOutput) {
+        let Some(left) = self.watches.get_mut(watch).and_then(|w| w.replace_prefix(dir)) else {
             return;
         };
-        release_watch(&mut self.tree, left, ContribKey::Prefix(profile), out);
+        release_watch(&mut self.tree, left, ClaimKey::Prefix(watch), out);
     }
 
     /// `id` comes to rest on `finding`, standing where it does: the one writer of what a watch
-    /// without its anchor rests on ([`Profile::wait_on`]), which says a line where that is news and
+    /// without its anchor rests on ([`Watch::wait_on`]), which says a line where that is news and
     /// nothing where the watch rested on it already. A watch that holds its anchor rests on nothing:
     /// a stop moves where it stands, and no more.
-    fn wait(&mut self, id: ProfileId, finding: DescentFinding, out: &mut StepOutput) {
-        let Some(profile) = self.profiles.get_mut(id) else {
+    fn wait(&mut self, id: WatchId, finding: DescentFinding, out: &mut StepOutput) {
+        let Some(watch) = self.watches.get_mut(id) else {
             return;
         };
-        if !profile.wait_on(finding) {
+        if !watch.wait_on(finding) {
             return;
         }
-        let prefix = profile.prefix();
+        let prefix = watch.prefix();
         // What a look met is at a name below the directory the watch stands on.
         let below = prefix.zip(self.tree.name(finding.resource()));
         match (finding, below) {

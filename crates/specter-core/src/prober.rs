@@ -1,6 +1,6 @@
 //! What the prober is asked and what it answers.
 
-use crate::ids::{ProbeCorrelation, ProfileId};
+use crate::ids::{ProbeCorrelation, WatchId};
 use crate::scan::ScanConfig;
 use crate::snapshot::{DirSnapshot, LeafEntry};
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,7 @@ pub enum ProbeRequest {
     AnchorFile {
         /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
         /// by the Sensor's expectation-map insertion.
-        owner: ProfileId,
+        owner: WatchId,
         /// Engine-monotonic correlation token — pairs request with response.
         correlation: ProbeCorrelation,
         /// Filesystem path of the anchor at probe-emission time. `Arc::clone` of the slot's
@@ -105,7 +105,7 @@ pub enum ProbeRequest {
     Subtree {
         /// Profile the engine demuxes the response back to. Echoed back on `ProbeResponse` and used
         /// by the Sensor's expectation-map insertion.
-        owner: ProfileId,
+        owner: WatchId,
         /// Engine-monotonic correlation token — pairs request with response.
         correlation: ProbeCorrelation,
         /// Filesystem path of the directory to walk — the **recursion root** and graft point. The
@@ -139,7 +139,7 @@ pub enum ProbeRequest {
 impl ProbeRequest {
     /// Profile the engine demuxes the response back to.
     #[must_use]
-    pub const fn owner(&self) -> ProfileId {
+    pub const fn owner(&self) -> WatchId {
         match self {
             Self::AnchorFile { owner, .. } | Self::Subtree { owner, .. } => *owner,
         }
@@ -160,7 +160,7 @@ impl ProbeRequest {
 /// against the read the owner has in flight; `outcome` carries the per-variant payload.
 #[derive(Debug, Clone)]
 pub struct ProbeResponse {
-    pub owner: ProfileId,
+    pub owner: WatchId,
     pub correlation: ProbeCorrelation,
     pub outcome: ProbeOutcome,
 }

@@ -9,13 +9,13 @@ mod discovery;
 mod filtering;
 mod fire;
 mod lifecycle;
+mod nested;
 mod obligation;
 mod overflow;
 mod pacing;
 mod parent;
 mod park;
 mod pending;
-mod profiles;
 mod refusal;
 mod seed;
 mod wanted;
@@ -23,8 +23,8 @@ mod wanted;
 use specter_core::testkit::target_path;
 use specter_core::{
     ChildEntry, ClassSet, DescentWitness, DetachReason, Diagnostic, DirChild, DirSnapshot,
-    LossyPath, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, StateLabel,
-    SubAttachRequest, SubRef, WatchState,
+    LossyPath, ProbeOutcome, ProbeRequest, ProofAuthority, ProofObligation, StateAccount,
+    StateLabel, SubRef, WatchRequest,
 };
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
@@ -37,8 +37,8 @@ fn path(path: &str) -> LossyPath {
 }
 
 /// The fixtures' watch `name` on `anchor`, hearing `events`.
-fn request(name: &str, anchor: &str, events: ClassSet) -> SubAttachRequest {
-    SubAttachRequest { events, ..anchor_request(name, anchor) }
+fn request(name: &str, anchor: &str, events: ClassSet) -> WatchRequest {
+    WatchRequest { events, ..anchor_request(name, anchor) }
 }
 
 /// The chains `name`'s read in flight reads afresh. Panics where it reads the whole subtree, or none
@@ -63,7 +63,7 @@ fn reads_whole(harness: &Harness, name: &str) -> bool {
 /// How long `name`'s read before its run has been in flight. Panics where none is.
 fn read_ms(harness: &Harness, name: &str) -> u64 {
     match harness.watch(name).state(harness.now()) {
-        WatchState::Verifying { read_ms, .. } => read_ms,
+        StateAccount::Verifying { read_ms, .. } => read_ms,
         other => panic!("expected {name} reading, got {other:?}"),
     }
 }

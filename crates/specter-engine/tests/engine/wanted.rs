@@ -9,14 +9,14 @@ use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, ScanConfig, SpawnSpec, StateLabel,
-    SubAttachRequest, SubAttachTarget, SubParameters, SubRef, SubtreeScan, Termination, WatchState,
+    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, ScanConfig, SpawnSpec, StateAccount,
+    StateLabel, SubRef, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
     discovery_request, probe_response, watches,
 };
-use specter_engine::{Input, ProbeOp, Watch, WatchReaction};
+use specter_engine::{Input, ProbeOp, ReactionAccount, WatchAccount};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -24,8 +24,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
+fn request(name: &str, anchor: &str) -> WatchRequest {
+    WatchRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 
 /// A scan one level deep: a knob that moves a watch to another tree.
@@ -41,7 +41,7 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     let mut harness = Harness::new(["/src/a"]);
     harness.attach(request("A", "/src"));
     harness.read("A");
-    let (sub, profile) = (harness.watch("A").id(), harness.watch("A").profile());
+    let (sub, watch) = (harness.watch("A").id(), harness.watch("A").profile());
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("A");
@@ -50,16 +50,16 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     let removal = harness.detach("A");
 
     let sub = SubRef { id: sub, name: "A".into(), minted_by: None };
-    let detached = Diagnostic::SubDetached { sub, profile, reason: DetachReason::Removed };
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    let detached = Diagnostic::SubDetached { sub, profile: watch, reason: DetachReason::Removed };
+    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
     assert_eq!(removal.diagnostics[..], [detached, reaped]);
-    let cancel = removal.probe_ops().get(&profile);
+    let cancel = removal.probe_ops().get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
-    assert_eq!(harness.engine().active_profile_count(), 0);
+    assert_eq!(harness.engine().active_count(), 0);
 
     let late = harness.step(probe_response(&read, harness.disk().probe(&read)));
-    let stale = Diagnostic::StaleProbeResponse { owner: profile, correlation: read.correlation() };
+    let stale = Diagnostic::StaleProbeResponse { owner: watch, correlation: read.correlation() };
     assert_eq!(late.diagnostics[..], [stale]);
 }
 
@@ -76,9 +76,9 @@ fn a_parameters_edit_mid_burst_rebinds_in_place() {
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     let asked = harness.watcher().asks().len();
     let watch = request("A", "/src");
-    let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
+    let parameters = WatchParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
 
-    let edit = harness.step(watches([SubAttachRequest { parameters, ..watch }]));
+    let edit = harness.step(watches([WatchRequest { parameters, ..watch }]));
 
     let rebound =
         Diagnostic::SubRebound { sub: SubRef { id: sub, name: "A".into(), minted_by: None } };
@@ -95,15 +95,15 @@ fn a_settle_edit_moves_the_next_window() {
     harness.attach(request("A", "/src"));
     harness.read("A");
     let watch = request("A", "/src");
-    let parameters = SubParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
-    harness.step(watches([SubAttachRequest { parameters, ..watch }]));
+    let parameters = WatchParameters { settle: SETTLE * 2, ..watch.parameters.clone() };
+    harness.step(watches([WatchRequest { parameters, ..watch }]));
 
     harness.disk_mut().create("/src/x");
     harness.inject("/src", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance(Duration::ZERO);
     harness.read("A");
 
-    let WatchState::Batching { reads_in_ms, .. } = harness.watch("A").state(harness.now()) else {
+    let StateAccount::Batching { reads_in_ms, .. } = harness.watch("A").state(harness.now()) else {
         panic!("its look rests the burst: {:?}", harness.watch("A").state(harness.now()))
     };
     assert_eq!(reads_in_ms, 200, "the window closes the new settle after its look");
@@ -127,7 +127,7 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     harness.step(Input::SensorOverflow);
     assert_eq!(harness.watch("test").label(), StateLabel::Parked);
     harness.detach("test");
-    assert_eq!(harness.engine().active_profile_count(), 0, "the park reaped at once");
+    assert_eq!(harness.engine().active_count(), 0, "the park reaped at once");
 
     let outcome = EffectOutcome::Failed(Termination::Exit { code: 2 });
     let late = harness.step(Input::EffectComplete(EffectCompletion::new(effect, outcome)));
@@ -135,7 +135,7 @@ fn effect_complete_after_its_tree_is_reaped_is_said_unknown() {
     let correlation = effect.correlation;
     let unknown = Diagnostic::EffectCompleteForUnknownSub { sub, correlation, outcome };
     assert_eq!(late.diagnostics[..], [unknown], "its line alone");
-    assert_eq!(harness.engine().active_profile_count(), 0, "it wakes nothing");
+    assert_eq!(harness.engine().active_count(), 0, "it wakes nothing");
 }
 
 /// An edit of a watch's seat at the same path replaces it in one step: the watch removed, its tree
@@ -146,17 +146,16 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
     let mut harness = Harness::new(["/src/"]);
     harness.attach(request("A", "/src"));
     harness.read("A");
-    let (sub, profile) = (harness.watch("A").id(), harness.watch("A").profile());
+    let (sub, watch) = (harness.watch("A").id(), harness.watch("A").profile());
 
-    let edit =
-        harness.step(watches([SubAttachRequest { scan: one_level(), ..request("A", "/src") }]));
+    let edit = harness.step(watches([WatchRequest { scan: one_level(), ..request("A", "/src") }]));
 
     let a = SubRef { id: sub, name: "A".into(), minted_by: None };
     assert_eq!(detached(&edit), [(a, DetachReason::Replaced)]);
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::Immediate };
+    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
     assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
     assert_ne!(harness.watch("A").id(), sub, "another watch under the name");
-    assert_ne!(harness.watch("A").profile(), profile, "on another tree");
+    assert_ne!(harness.watch("A").profile(), watch, "on another tree");
     assert_eq!(harness.watch("A").label(), StateLabel::Verifying, "its Seed reads its anchor");
     assert_eq!(harness.watcher().held(), ["/", "/src"], "each let go, then asked for again");
 }
@@ -171,7 +170,7 @@ fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
     harness.read("disc");
     let (template, minted) = (harness.watch("disc").id(), harness.watch("disc@/data/x").id());
 
-    let edit = harness.step(watches([SubAttachRequest {
+    let edit = harness.step(watches([WatchRequest {
         scan: one_level(),
         ..discovery_request("disc", "/data/*")
     }]));
@@ -233,7 +232,7 @@ fn a_removed_dynamic_watch_cascades() {
 fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
     let mut harness = Harness::new(["/data/a/", "/data/b/"]);
     // The matches hear their tree's listings, so a change in one wakes it.
-    let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
+    let watch = WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/data/*") };
     harness.attach(watch.clone());
     harness.read("disc");
     let matches = ["disc@/data/a", "disc@/data/b"];
@@ -283,19 +282,19 @@ fn a_parameters_edit_rebinds_a_template_and_the_set_it_minted() {
 fn a_dynamic_watchs_settle_edit_moves_its_matches_next_window() {
     let mut harness = Harness::new(["/srv/x/"]);
     // The match hears its tree's listings, so a change in it wakes it.
-    let watch = SubAttachRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
+    let watch = WatchRequest { events: DEFAULT_EVENTS, ..discovery_request("disc", "/srv/*") };
     harness.attach(watch.clone());
     harness.read("disc");
     harness.read("disc@/srv/x");
-    let parameters = SubParameters { settle: SETTLE * 5, ..watch.parameters.clone() };
-    harness.step(watches([SubAttachRequest { parameters, ..watch }]));
+    let parameters = WatchParameters { settle: SETTLE * 5, ..watch.parameters.clone() };
+    harness.step(watches([WatchRequest { parameters, ..watch }]));
 
     harness.disk_mut().create("/srv/x/f");
     harness.inject("/srv/x", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.advance(Duration::ZERO);
     harness.read("disc@/srv/x");
 
-    let WatchState::Batching { reads_in_ms, .. } =
+    let StateAccount::Batching { reads_in_ms, .. } =
         harness.watch("disc@/srv/x").state(harness.now())
     else {
         panic!("its look rests the burst: {:?}", harness.watch("disc@/srv/x").state(harness.now()))
@@ -356,7 +355,7 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
     });
 
     let out = harness.step(watches([
-        SubAttachRequest { scan: one_level(), ..request("a", "/srv/a") },
+        WatchRequest { scan: one_level(), ..request("a", "/srv/a") },
         request("c", "/srv/c"),
     ]));
 
@@ -439,7 +438,7 @@ fn any_set() -> impl Strategy<Value = BTreeMap<&'static str, DrawnWatch>> {
 }
 
 /// The requests a drawn set says, each under its name.
-fn requests(drawn: BTreeMap<&'static str, DrawnWatch>) -> Vec<SubAttachRequest> {
+fn requests(drawn: BTreeMap<&'static str, DrawnWatch>) -> Vec<WatchRequest> {
     drawn
         .into_iter()
         .map(|(name, DrawnWatch { target, scan, max_settle, events, settle })| {
@@ -448,8 +447,8 @@ fn requests(drawn: BTreeMap<&'static str, DrawnWatch>) -> Vec<SubAttachRequest> 
             } else {
                 anchor_request(name, target)
             };
-            let parameters = SubParameters { settle, ..base.parameters };
-            SubAttachRequest { scan, max_settle, events, parameters, ..base }
+            let parameters = WatchParameters { settle, ..base.parameters };
+            WatchRequest { scan, max_settle, events, parameters, ..base }
         })
         .collect()
 }
@@ -493,7 +492,7 @@ proptest! {
             .engine()
             .watches()
             .filter(|watch| watch.template().is_none())
-            .map(Watch::name)
+            .map(WatchAccount::name)
             .collect();
         declared.sort_unstable();
         let named: Vec<&str> = wanted.iter().map(|request| request.name.as_str()).collect();
@@ -503,13 +502,13 @@ proptest! {
             // A path's watch reads its tree under its scan, and a pattern's the chain; a pattern's
             // scan is its matches', which the door does not say.
             let scan_config = match &request.target {
-                SubAttachTarget::Path(_) => ScanConfig::Subtree(request.scan.clone()),
-                SubAttachTarget::Pattern(pattern) => {
+                WatchTarget::Path(_) => ScanConfig::Subtree(request.scan.clone()),
+                WatchTarget::Pattern(pattern) => {
                     ScanConfig::MatchChain(Arc::clone(&pattern.chain))
                 }
             };
-            let (WatchReaction::Spawn { parameters, max_settle, events, .. }
-            | WatchReaction::Mint { parameters, max_settle, events, .. }) = watch.reaction();
+            let (ReactionAccount::Spawn { parameters, max_settle, events, .. }
+            | ReactionAccount::Mint { parameters, max_settle, events, .. }) = watch.reaction();
             prop_assert_eq!(&*watch.anchor(), request.target.path().as_path());
             prop_assert_eq!(&**watch.scan_config(), &scan_config);
             prop_assert_eq!(parameters, &request.parameters);

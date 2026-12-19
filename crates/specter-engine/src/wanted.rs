@@ -5,9 +5,7 @@ use crate::Engine;
 use crate::model::Sub;
 use crate::output::StepOutput;
 use smallvec::SmallVec;
-use specter_core::{
-    DetachReason, Diagnostic, SubAttachRequest, SubAttachTarget, SubId, SubRef, WatchSet,
-};
+use specter_core::{DetachReason, Diagnostic, SubId, SubRef, WatchRequest, WatchSet, WatchTarget};
 
 impl Engine {
     /// Bring the Subs requests made to `wanted`: what is held and is not wanted as it sits leaves,
@@ -61,17 +59,17 @@ impl Engine {
     /// watch, on the identity its knobs build. What an attach of `request` builds, read back: the
     /// kind of watch is its Profile's scan to state, a subtree's where a path founded it and a
     /// chain's where a pattern did.
-    fn sits_as(&self, sub: &Sub, request: &SubAttachRequest) -> bool {
+    fn sits_as(&self, sub: &Sub, request: &WatchRequest) -> bool {
         // Whole, so a field a request gains is sorted before it compiles: a seat's here, or a
         // parameter's, which `SubRegistry::rebind` brings about.
-        let SubAttachRequest { name: _, target, scan, max_settle, events, parameters: _ } = request;
+        let WatchRequest { name: _, target, scan, max_settle, events, parameters: _ } = request;
         // A held Sub's Profile and the slot it anchors at are live by the attach and detach edges.
         // One in breach sits nowhere: loud in a debug build, and replaced in a release one, its
         // request attaching on a tree of its own.
-        let Some((profile, anchor)) = self
-            .profiles
+        let Some((watch, anchor)) = self
+            .watches
             .get(sub.profile())
-            .and_then(|profile| Some((profile, self.tree.get(profile.resource())?)))
+            .and_then(|watch| Some((watch, self.tree.get(watch.anchor())?)))
         else {
             debug_assert!(false, "a held Sub's Profile and anchor are live (sub = {})", sub.name);
             return false;
@@ -82,11 +80,11 @@ impl Engine {
             && match target {
                 // A Sub that runs sits on the identity its knobs build, which no chain's Profile
                 // holds: a template under the name sits on none.
-                SubAttachTarget::Path(_) => profile.identity().seals(scan, *max_settle, *events),
+                WatchTarget::Path(_) => watch.identity().seals(scan, *max_settle, *events),
                 // A template sits on its chain, and stamps the identity the knobs build; a Sub that
                 // runs under the name sits on no chain.
-                SubAttachTarget::Pattern(pattern) => {
-                    profile.config().match_chain() == Some(&pattern.chain)
+                WatchTarget::Pattern(pattern) => {
+                    watch.scan_config().match_chain() == Some(&pattern.chain)
                         && sub
                             .mint_spec()
                             .is_some_and(|spec| spec.identity().seals(scan, *max_settle, *events))

@@ -13,7 +13,7 @@
 
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectScope, Holder, LossyPath, Sample, ScopeAccount,
-    UnwatchedAccount, WatchState, WindowTrigger,
+    StateAccount, UnwatchedAccount, WindowTrigger,
 };
 use std::fmt::{self, Display, Write as _};
 use std::time::Duration;
@@ -231,26 +231,26 @@ fn render_active(out: &mut String, details: &SubDetails, styler: Styler) {
 /// Write the `state` line, the one wait that governs the state beside its label, and, under a burst
 /// before its run, what else bounds the wait: its deadline, what last opened its window, and the
 /// directories it cannot read.
-fn state_lines(out: &mut String, state: &WatchState, styler: Styler) {
+fn state_lines(out: &mut String, state: &StateAccount, styler: Styler) {
     let label = state.label();
     let _ =
         write!(out, "{}{}", label_cell(styler, "state"), styler.paint(style::state(label), label));
     match state {
-        WatchState::Idle { left_unread: None } | WatchState::Parked { resumes_at: None } => {
+        StateAccount::Idle { left_unread: None } | StateAccount::Parked { resumes_at: None } => {
             out.push('\n');
         }
-        WatchState::Idle { left_unread: Some(ScopeAccount::Whole) } => {
+        StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) } => {
             reason(out, "the whole tree left unread: read at the next change");
         }
-        WatchState::Idle { left_unread: Some(ScopeAccount::Paths(paths)) } => {
+        StateAccount::Idle { left_unread: Some(ScopeAccount::Paths(paths)) } => {
             let count = counted(paths.count, "path", "paths");
             reason(out, format_args!("{count} left unread: read at the next change"));
             path_lines(out, &paths.first, paths.unnamed());
         }
-        WatchState::Parked { resumes_at: Some(parent) } => {
+        StateAccount::Parked { resumes_at: Some(parent) } => {
             reason(out, format_args!("resumes at a change in {parent}"));
         }
-        WatchState::Pending { awaits, under, unwatchable } => {
+        StateAccount::Pending { awaits, under, unwatchable } => {
             reason(out, format_args!("waiting for {awaits} under {under}"));
             if let Some(kind) = unwatchable {
                 continued_line(out, format_args!("{} holds the name", unwatchable_kind(*kind)));
@@ -258,7 +258,7 @@ fn state_lines(out: &mut String, state: &WatchState, styler: Styler) {
         }
         // The window governs a read due by its close; a read held past it, or a burst no window
         // holds, waits on the read alone.
-        WatchState::Batching { burst, reads_in_ms } => {
+        StateAccount::Batching { burst, reads_in_ms } => {
             match &burst.opened {
                 Some(opened) if opened.quiet_ms.saturating_add(*reads_in_ms) <= burst.window_ms => {
                     let (quiet, window) = (measured(opened.quiet_ms), configured(burst.window_ms));
@@ -268,19 +268,19 @@ fn state_lines(out: &mut String, state: &WatchState, styler: Styler) {
             }
             burst_lines(out, styler, burst);
         }
-        WatchState::Verifying { burst, read_ms } => {
+        StateAccount::Verifying { burst, read_ms } => {
             reason(out, format_args!("reading for {}", measured(*read_ms)));
             burst_lines(out, styler, burst);
         }
-        WatchState::Draining { burst, held_by } => {
+        StateAccount::Draining { burst, held_by } => {
             reason(out, format_args!("held by {}", holders(held_by)));
             burst_lines(out, styler, burst);
         }
-        WatchState::Awaiting { commands, ended } => {
+        StateAccount::Awaiting { commands, ended } => {
             let commands = counted(commands.get() as usize, "command", "commands");
             reason(out, format_args!("{ended} of {commands} ended"));
         }
-        WatchState::Rebasing { read_ms } => {
+        StateAccount::Rebasing { read_ms } => {
             reason(out, format_args!("reading for {}", measured(*read_ms)));
         }
     }
@@ -447,7 +447,7 @@ mod tests {
     use specter_core::testkit::key;
     use specter_core::{
         AbsorbMode, BurstAccount, ClassSet, EffectScope, Failures, Holder, LossyPath, Sample,
-        ScopeAccount, Termination, UnwatchableKind, UnwatchedAccount, WatchState, WindowAccount,
+        ScopeAccount, StateAccount, Termination, UnwatchableKind, UnwatchedAccount, WindowAccount,
         WindowTrigger,
     };
     use std::num::NonZeroU32;
@@ -468,7 +468,7 @@ mod tests {
             name: name.to_string(),
             sub: key(1),
             profile: key(2),
-            state: WatchState::Idle { left_unread: None },
+            state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/etc/specter")),
             unwatched: UnwatchedAccount {
                 unannounced: ClassSet::EMPTY,
@@ -498,7 +498,7 @@ mod tests {
             name: name.to_string(),
             sub: key(1),
             profile: key(2),
-            state: WatchState::Idle { left_unread: None },
+            state: StateAccount::Idle { left_unread: None },
             anchor: LossyPath::from(std::path::Path::new("/srv/logs")),
             unwatched: UnwatchedAccount {
                 unannounced: ClassSet::EMPTY,
@@ -690,13 +690,13 @@ mod tests {
             block.join("\n")
         };
         let rows = [
-            (WatchState::Idle { left_unread: None }, "state               idle"),
+            (StateAccount::Idle { left_unread: None }, "state               idle"),
             (
-                WatchState::Idle { left_unread: Some(ScopeAccount::Whole) },
+                StateAccount::Idle { left_unread: Some(ScopeAccount::Whole) },
                 "state               idle   the whole tree left unread: read at the next change",
             ),
             (
-                WatchState::Idle {
+                StateAccount::Idle {
                     left_unread: Some(ScopeAccount::Paths(sample(5, &["/w/a", "/w/b", "/w/c"]))),
                 },
                 "state               idle   5 paths left unread: read at the next change\n\
@@ -705,13 +705,13 @@ mod tests {
                  \x20                   /w/c\n\
                  \x20                   and 2 more",
             ),
-            (WatchState::Parked { resumes_at: None }, "state               parked"),
+            (StateAccount::Parked { resumes_at: None }, "state               parked"),
             (
-                WatchState::Parked { resumes_at: Some(path("/srv")) },
+                StateAccount::Parked { resumes_at: Some(path("/srv")) },
                 "state               parked   resumes at a change in /srv",
             ),
             (
-                WatchState::Pending {
+                StateAccount::Pending {
                     awaits: "incoming".into(),
                     under: path("/srv/data"),
                     unwatchable: Some(UnwatchableKind::Symlink),
@@ -720,7 +720,7 @@ mod tests {
                  \x20                   a symlink holds the name",
             ),
             (
-                WatchState::Batching {
+                StateAccount::Batching {
                     burst: burst(
                         opened(37_123, WindowTrigger::Event, Some("/srv/media/new")),
                         120_000,
@@ -735,7 +735,7 @@ mod tests {
                  \x20                   /srv/media/new",
             ),
             (
-                WatchState::Batching {
+                StateAccount::Batching {
                     burst: burst(
                         opened(150, WindowTrigger::Surprise, None),
                         200,
@@ -751,7 +751,7 @@ mod tests {
                  \x20                   and 3 more",
             ),
             (
-                WatchState::Batching {
+                StateAccount::Batching {
                     burst: burst(None, 200, 5_000, sample(0, &[])),
                     reads_in_ms: 0,
                 },
@@ -759,7 +759,7 @@ mod tests {
                  \x20                   deadline in 5s",
             ),
             (
-                WatchState::Verifying {
+                StateAccount::Verifying {
                     burst: burst(
                         opened(300, WindowTrigger::Surprise, Some("/w/a")),
                         200,
@@ -774,7 +774,7 @@ mod tests {
                  \x20                   /w/a",
             ),
             (
-                WatchState::Draining {
+                StateAccount::Draining {
                     burst: burst(
                         opened(300, WindowTrigger::Event, None),
                         200,
@@ -796,15 +796,15 @@ mod tests {
                  last                changes were announced",
             ),
             (
-                WatchState::Awaiting { commands: NonZeroU32::new(5).expect("five"), ended: 2 },
+                StateAccount::Awaiting { commands: NonZeroU32::new(5).expect("five"), ended: 2 },
                 "state               awaiting   2 of 5 commands ended",
             ),
             (
-                WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
+                StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 },
                 "state               awaiting   0 of 1 command ended",
             ),
             (
-                WatchState::Rebasing { read_ms: 12 },
+                StateAccount::Rebasing { read_ms: 12 },
                 "state               rebasing   reading for 12ms",
             ),
         ];

@@ -7,8 +7,8 @@
 use super::{chains, read_ms, reads_whole, request};
 use specter_core::{
     ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent,
-    GlobPattern, Holder, ProbeFailure, ProbeOutcome, ReapTrigger, Sample, StateLabel,
-    SubAttachRequest, SubRef, SubtreeScan, Termination, WatchState,
+    GlobPattern, Holder, ProbeFailure, ProbeOutcome, ReapTrigger, Sample, StateAccount, StateLabel,
+    SubRef, SubtreeScan, Termination, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{
@@ -42,10 +42,10 @@ fn draining() -> Harness {
 
 /// `a` on `/src`, listing its anchor alone, `b` on `/src/mid`, hearing `events`, and `p` on
 /// `/src/mid/foo`, each hearing its files' content: `a` covers `p` through `b` alone.
-fn between(events: ClassSet) -> [SubAttachRequest; 3] {
+fn between(events: ClassSet) -> [WatchRequest; 3] {
     let one_level = SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build();
     [
-        SubAttachRequest { scan: one_level, ..request("a", "/src", ClassSet::CONTENT) },
+        WatchRequest { scan: one_level, ..request("a", "/src", ClassSet::CONTENT) },
         request("b", "/src/mid", events),
         request("p", "/src/mid/foo", ClassSet::CONTENT),
     ]
@@ -208,7 +208,7 @@ fn a_watch_between_two_nested_ones_removed_releases_the_outer() {
     let [b, p] = ["b", "p"].map(|name| Holder::Watch(name.into()));
     for (events, holders) in [(NO_EVENTS, vec![p.clone()]), (ClassSet::CONTENT, vec![b, p])] {
         let mut harness = draining_through(events);
-        let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
+        let StateAccount::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
             panic!("fixture: a drains")
         };
         assert_eq!(held_by.first, holders, "fixture: p holds a, through b");
@@ -230,7 +230,7 @@ fn a_watch_between_two_nested_ones_replaced_at_rest_keeps_the_outer_held() {
     harness.step(watches(between(ClassSet::METADATA)));
 
     harness.advance(Duration::ZERO);
-    let WatchState::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
+    let StateAccount::Draining { held_by, .. } = harness.watch("a").state(harness.now()) else {
         panic!("b's edit releases a: {:?}", harness.watch("a").label())
     };
     let p = Sample { count: 1, first: vec![Holder::Watch("p".into())] };
@@ -258,7 +258,7 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
     }
     harness.conclude("a");
     let held_by = |harness: &Harness| match harness.watch("a").state(harness.now()) {
-        WatchState::Draining { held_by, .. } => held_by,
+        StateAccount::Draining { held_by, .. } => held_by,
         other => panic!("a drains: {other:?}"),
     };
     let watches = [Holder::Watch("b".into()), Holder::Watch("p".into())];
@@ -283,8 +283,7 @@ fn a_watch_between_two_nested_ones_removed_mid_run_holds_the_outer_by_its_run() 
 fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     let mut harness = Harness::new(["/p/f", "/p/m/in/src/a"]);
     let two_levels = SubtreeScan::builder().max_depth(NonZeroU32::new(2)).build();
-    harness
-        .attach(SubAttachRequest { scan: two_levels, ..request("outer", "/p", ClassSet::CONTENT) });
+    harness.attach(WatchRequest { scan: two_levels, ..request("outer", "/p", ClassSet::CONTENT) });
     harness.read("outer");
     harness.attach(request("inner", "/p/m/in/src", ClassSet::CONTENT));
     harness.read("inner");
@@ -300,7 +299,7 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
 
     harness.disk_mut().remove("/p/m/in");
     harness.inject("/p/m/in", FsEvent::Gone(Departure::Removed));
-    let WatchState::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
+    let StateAccount::Draining { held_by, .. } = harness.watch("outer").state(harness.now()) else {
         panic!("the match's loss releases nothing: {:?}", harness.watch("outer").label())
     };
     let inner = Sample { count: 1, first: vec![Holder::Watch("inner".into())] };
@@ -323,7 +322,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let mut harness = draining();
     let fired = harness.conclude("child");
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
-    let (sub, profile) = (harness.watch("child").id(), harness.watch("child").profile());
+    let (sub, watch) = (harness.watch("child").id(), harness.watch("child").profile());
     harness.detach("child");
     // The refusal lasts, so no ask need take it: an answer set for the next ask trips the watcher
     // where none comes.
@@ -332,7 +331,8 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let overflowed = harness.step(Input::SensorOverflow);
 
     assert_eq!(overflowed.diagnostics[..], [Diagnostic::SensorOverflow], "its line alone");
-    let WatchState::Draining { held_by, .. } = harness.watch("parent").state(harness.now()) else {
+    let StateAccount::Draining { held_by, .. } = harness.watch("parent").state(harness.now())
+    else {
         panic!("the parent drains on: {:?}", harness.watch("parent").label())
     };
     assert_eq!(held_by, Sample { count: 1, first: vec![Holder::Removed("child".into())] });
@@ -341,8 +341,8 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let child = SubRef { id: sub, name: "child".into(), minted_by: None };
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
-    let failed = Diagnostic::RunFailed { sub: child, profile, commands, failures };
-    let reaped = Diagnostic::ProfileReaped { profile, via: ReapTrigger::DeferredFromBurst };
+    let failed = Diagnostic::RunFailed { sub: child, profile: watch, commands, failures };
+    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::DeferredFromBurst };
     assert_eq!(ended.diagnostics[..], [failed, reaped]);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching, "released at the run's end");
 }
@@ -358,13 +358,11 @@ fn a_nested_run_holds_an_outer_watch_through_a_watch_between_that_has_not_read()
         let mut harness = Harness::new(["/p/f.rs", "/p/m/src/a"]);
         let rust = || SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
         let one_level = rust().max_depth(NonZeroU32::new(1)).build();
-        harness
-            .attach(SubAttachRequest { scan: one_level, ..request("outer", "/p", DEFAULT_EVENTS) });
+        harness.attach(WatchRequest { scan: one_level, ..request("outer", "/p", DEFAULT_EVENTS) });
         harness.read("outer");
         harness.attach(request("inner", "/p/m/src", ClassSet::CONTENT));
         harness.read("inner");
-        let between =
-            SubAttachRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) };
+        let between = WatchRequest { scan: rust().build(), ..request("middle", "/p/m", NO_EVENTS) };
         harness.attach(between);
         if parked {
             harness.answer("middle", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
@@ -399,7 +397,7 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
     for (file, taken) in [("/p/a.rs", true), ("/p/notes.txt", false)] {
         let mut harness = Harness::new(["/p/f.rs", file]);
         let rust = SubtreeScan::builder().pattern(GlobPattern::compile("*.rs").expect("a glob"));
-        harness.attach(SubAttachRequest {
+        harness.attach(WatchRequest {
             scan: rust.build(),
             ..request("outer", "/p", ClassSet::METADATA)
         });
@@ -418,8 +416,10 @@ fn a_removed_file_watchs_run_holds_by_the_kind_it_held() {
 
         let removed = Sample { count: 1, first: vec![Holder::Removed("inner".into())] };
         match (taken, harness.watch("outer").state(harness.now())) {
-            (true, WatchState::Draining { held_by, .. }) => assert_eq!(held_by, removed, "{file}"),
-            (false, WatchState::Awaiting { .. }) => {}
+            (true, StateAccount::Draining { held_by, .. }) => {
+                assert_eq!(held_by, removed, "{file}");
+            }
+            (false, StateAccount::Awaiting { .. }) => {}
             (_, other) => panic!("{file}: {other:?}"),
         }
     }
@@ -450,10 +450,10 @@ fn a_watch_attached_under_the_name_of_a_run_still_out_waits_for_it() {
 
         let removed = Sample { count: 1, first: vec![Holder::Removed("w".into())] };
         match (held, harness.watch(name).state(harness.now())) {
-            (true, WatchState::Draining { held_by, .. }) => {
+            (true, StateAccount::Draining { held_by, .. }) => {
                 assert_eq!(held_by, removed, "{name} on {anchor}");
             }
-            (false, WatchState::Awaiting { .. }) => continue,
+            (false, StateAccount::Awaiting { .. }) => continue,
             (_, other) => panic!("{name} on {anchor}: {other:?}"),
         }
         harness.step(watches([request(name, anchor, ClassSet::CONTENT)]));

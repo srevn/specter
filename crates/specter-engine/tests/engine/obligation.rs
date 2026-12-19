@@ -4,7 +4,7 @@
 
 use super::{chains, request, undischarged};
 use specter_core::{
-    ClassSet, Diagnostic, FsEvent, LossyPath, StateLabel, WatchState, WindowAccount,
+    ClassSet, Diagnostic, FsEvent, LossyPath, StateAccount, StateLabel, WindowAccount,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE};
 use specter_engine::{Input, StepOutput, TreeSnapshot};
@@ -40,13 +40,13 @@ fn abandoned() -> (Harness, StepOutput) {
 #[test]
 fn abandoned_burst_evidence_rides_next_bursts_obligation_and_fires() {
     let (mut harness, abandon) = abandoned();
-    let profile = harness.watch("test").profile();
+    let watch = harness.watch("test").profile();
     let locked = LossyPath::from(Path::new("/src/locked"));
     assert!(
         abandon.diagnostics.iter().any(|line| matches!(
             line,
             Diagnostic::QuiescenceCeilingUnreadable { profile: p, first_unread }
-                if *p == profile && *first_unread == locked
+                if *p == watch && *first_unread == locked
         )),
         "the abandon names the directory: {:?}",
         abandon.diagnostics,
@@ -86,7 +86,7 @@ fn parked_evidence_opens_the_window_of_the_seed_born_over_it() {
 
     harness.advance(Duration::from_secs(1));
     harness.step(Input::SensorOverflow);
-    let WatchState::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("test").state(harness.now()) else {
         panic!("a Seed reads at its birth: {:?}", harness.watch("test").state(harness.now()))
     };
     assert!(

@@ -4,7 +4,7 @@ use super::{load, lowered, validation_errors};
 use specter_config::{Config, ConfigError, IssueKind};
 use specter_core::program::{BranchTarget, SpawnBody};
 use specter_core::{
-    ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubAttachTarget, SubtreeScan,
+    ArgPart, ClassSet, EffectScope, GlobPattern, Placeholder, SubtreeScan, WatchTarget,
 };
 use std::num::NonZeroU32;
 use std::str::FromStr;
@@ -77,7 +77,7 @@ fn pending_path_round_trips_via_lenient_canonicalization() {
     );
     let request = lowered(&toml);
     let canonical_temp_dir = temp_dir.path().canonicalize().unwrap();
-    let SubAttachTarget::Path(path) = &request.target else {
+    let WatchTarget::Path(path) = &request.target else {
         panic!("a literal path is a static target");
     };
     assert_eq!(path.as_path(), canonical_temp_dir.join("missing").join("leaf.txt"));

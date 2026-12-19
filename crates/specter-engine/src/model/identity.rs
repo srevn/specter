@@ -23,12 +23,12 @@ const _: () = assert!(DISCOVERY_SETTLE.as_nanos() <= DISCOVERY_MAX_SETTLE.as_nan
 /// Its fields are private: each of its two constructors pairs a shape of scan with the mask and the
 /// ceiling it is read under, a subtree's the request's and a chain's its own.
 ///
-/// `config` sits behind an `Arc`, so an identity, and the scan it ships onto every probe, travels
-/// as a refcount bump, never a deep copy; the other fields are `Copy`, so `ProfileIdentity: Clone`
-/// is cheap by construction.
+/// `scan_config` sits behind an `Arc`, so an identity, and the scan it ships onto every probe,
+/// travels as a refcount bump, never a deep copy; the other fields are `Copy`, so `ProfileIdentity:
+/// Clone` is cheap by construction.
 #[derive(Clone, Debug)]
 pub(crate) struct ProfileIdentity {
-    config: Arc<ScanConfig>,
+    scan_config: Arc<ScanConfig>,
     max_settle: Duration,
     events: ClassSet,
 }
@@ -37,7 +37,7 @@ impl ProfileIdentity {
     /// A firing Profile's identity: a subtree scan under a ceiling and a mask.
     #[must_use]
     pub(crate) fn new(scan: SubtreeScan, max_settle: Duration, events: ClassSet) -> Self {
-        Self { config: Arc::new(ScanConfig::Subtree(scan)), max_settle, events }
+        Self { scan_config: Arc::new(ScanConfig::Subtree(scan)), max_settle, events }
     }
 
     /// The identity of the Profile that walks `chain`: its mask is the chain's witness classes and
@@ -46,26 +46,18 @@ impl ProfileIdentity {
     #[must_use]
     pub(crate) fn discovery(chain: Arc<MatchChain>) -> Self {
         Self {
-            config: Arc::new(ScanConfig::MatchChain(chain)),
+            scan_config: Arc::new(ScanConfig::MatchChain(chain)),
             max_settle: DISCOVERY_MAX_SETTLE,
             events: ClassSet::MEMBERSHIP_CHANGES,
         }
     }
 
-    /// The frozen [`ScanConfig`] axis. Borrow for the shape predicates (`match_chain`, `subtree`,
-    /// the witness classes); consumers never take ownership through this. Not `const`: the read
-    /// derefs through the `Arc`.
+    /// The frozen [`ScanConfig`] axis, behind its sharing handle: a carrier ships it onward as a
+    /// refcount bump, and a reader borrows the scan through it for the shape predicates
+    /// (`match_chain`, `subtree`, the witness classes).
     #[must_use]
-    pub(super) fn config(&self) -> &ScanConfig {
-        &self.config
-    }
-
-    /// The same frozen [`ScanConfig`] behind its sharing handle — for carriers that ship the config
-    /// onward as a refcount bump (the Profile's `config_shared`, and through it the probe wire).
-    /// Every plain reader borrows through [`Self::config`] instead.
-    #[must_use]
-    pub(super) const fn config_shared(&self) -> &Arc<ScanConfig> {
-        &self.config
+    pub(super) const fn scan_config(&self) -> &Arc<ScanConfig> {
+        &self.scan_config
     }
 
     /// The settle-deadline ceiling axis.
@@ -84,8 +76,8 @@ impl ProfileIdentity {
     #[must_use]
     pub(crate) fn seals(&self, scan: &SubtreeScan, max_settle: Duration, events: ClassSet) -> bool {
         // Whole: a new axis is compared before it compiles.
-        let Self { config, max_settle: sealed_max_settle, events: sealed_events } = self;
-        config.subtree() == Some(scan)
+        let Self { scan_config, max_settle: sealed_max_settle, events: sealed_events } = self;
+        scan_config.subtree() == Some(scan)
             && *sealed_max_settle == max_settle
             && *sealed_events == events
     }
@@ -124,7 +116,7 @@ mod tests {
     #[test]
     fn discovery_identity_is_the_chain_under_its_own_mask_and_ceiling() {
         let identity = ProfileIdentity::discovery(chain("/srv/*/log"));
-        assert_eq!(identity.config(), &ScanConfig::MatchChain(chain("/srv/*/log")));
+        assert_eq!(&**identity.scan_config(), &ScanConfig::MatchChain(chain("/srv/*/log")));
         assert_eq!(identity.events(), ClassSet::STRUCTURE);
         assert_eq!(identity.max_settle(), Duration::from_secs(2));
     }

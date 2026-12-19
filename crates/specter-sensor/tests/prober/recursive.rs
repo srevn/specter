@@ -20,11 +20,11 @@ fn relative_paths(
     prober: &WorkerProber, rx: &crossbeam::channel::Receiver<ProbeResponse>, anchor: PathBuf,
     scan_config: ScanConfig,
 ) -> BTreeSet<String> {
-    let profile = key(1);
+    let watch = key(1);
     let target_path: Arc<Path> = Arc::from(anchor);
     let anchor_path = Arc::clone(&target_path);
     prober.submit(ProbeRequest::Subtree {
-        owner: profile,
+        owner: watch,
         correlation: ProbeCorrelation::from(1),
         target_path,
         anchor_path,

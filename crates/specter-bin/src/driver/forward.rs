@@ -241,7 +241,7 @@ mod tests {
     /// line to its template. A regression here is a `wait <name>` bug.
     #[test]
     fn diagnostic_sub_pairs_each_line_with_its_template() {
-        let (sub, template, profile) = (key(1), key(2), key(0xAA));
+        let (sub, template, watch) = (key(1), key(2), key(0xAA));
         let about = |sub, minted_by| Some(DiagnosticSub { sub, minted_by });
         let held = SubRef {
             id: sub,
@@ -249,28 +249,28 @@ mod tests {
             minted_by: Some(template),
         };
         for line in [
-            Diagnostic::SubAttached { sub: held.clone(), profile },
+            Diagnostic::SubAttached { sub: held.clone(), profile: watch },
             Diagnostic::SubFired {
                 sub: held.clone(),
-                profile,
+                profile: watch,
                 count: NonZeroU32::MIN,
                 forced: None,
             },
             Diagnostic::RunFailed {
                 sub: held.clone(),
-                profile,
+                profile: watch,
                 commands: NonZeroU32::MIN,
                 failures: Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } },
             },
             Diagnostic::SubDetached {
                 sub: held.clone(),
-                profile,
+                profile: watch,
                 reason: DetachReason::TemplateDetached,
             },
             Diagnostic::SubRebound { sub: held.clone() },
             Diagnostic::EffectCompleteUnawaited {
                 sub: held,
-                profile,
+                profile: watch,
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             },
@@ -302,18 +302,18 @@ mod tests {
     /// in the wrong arm.
     #[test]
     fn diagnostic_sub_profile_keyed_returns_none() {
-        let profile = key(0xAA);
+        let watch = key(0xAA);
         assert_eq!(
             diagnostic_sub(&Diagnostic::ProfileReaped {
-                profile,
+                profile: watch,
                 via: specter_core::ReapTrigger::Immediate,
             }),
             None
         );
-        assert_eq!(diagnostic_sub(&Diagnostic::ProbeVanished { profile }), None);
+        assert_eq!(diagnostic_sub(&Diagnostic::ProbeVanished { profile: watch }), None);
         assert_eq!(
             diagnostic_sub(&Diagnostic::StaleProbeResponse {
-                owner: profile,
+                owner: watch,
                 correlation: ProbeCorrelation::from(7),
             }),
             None

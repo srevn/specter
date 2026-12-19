@@ -8,10 +8,10 @@
 mod burst;
 mod identity;
 mod probe;
-mod profile;
 mod snapshot;
 mod sub;
 mod tree;
+mod watch;
 
 pub(crate) use burst::{
     ActiveBurst, AwaitVerdict, Deadline, EntryNote, EntryNotes, PathScope, PathSet, PostFirePhase,
@@ -21,11 +21,9 @@ pub(crate) use burst::{
 pub use burst::{RunEnd, TimerKind};
 pub(crate) use identity::ProfileIdentity;
 pub(crate) use probe::ProbeSlot;
-pub use profile::{AbsorbWindow, Baseline};
-pub(crate) use profile::{
-    DescentFinding, OrphanRun, OrphanVerdict, Profile, ProfileMap, ProfileState,
-};
 pub use snapshot::TreeSnapshot;
 pub use sub::FireHistory;
 pub(crate) use sub::{MintNarration, MintSpec, Reaction, Sub, SubRegistry};
-pub(crate) use tree::{ContribKey, Resource, Tree};
+pub(crate) use tree::{ClaimKey, Resource, Tree};
+pub use watch::{AbsorbWindow, Baseline};
+pub(crate) use watch::{DescentFinding, OrphanRun, OrphanVerdict, Watch, WatchState, Watches};

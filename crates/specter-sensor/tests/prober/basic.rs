@@ -5,8 +5,8 @@ use super::anchor_request;
 use crossbeam::channel::{Receiver, unbounded};
 use specter_core::testkit::{key, non_zero};
 use specter_core::{
-    EntryKind, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ProofObligation, ScanConfig, Stamp, SubtreeScan,
+    EntryKind, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse, ProofObligation,
+    ScanConfig, Stamp, SubtreeScan, WatchId,
 };
 use specter_sensor::testkit::EngineIn;
 use specter_sensor::{Prober, WorkerProber};
@@ -15,11 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn subtree_request(profile: ProfileId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
+fn subtree_request(watch: WatchId, target_path: PathBuf, correlation: u64) -> ProbeRequest {
     let target_path: Arc<Path> = Arc::from(target_path);
     let anchor_path = Arc::clone(&target_path);
     ProbeRequest::Subtree {
-        owner: profile,
+        owner: watch,
         correlation: ProbeCorrelation::from(correlation),
         target_path,
         anchor_path,
@@ -42,11 +42,11 @@ fn anchor_file_round_trip_emits_anchor_ok_with_leaf() {
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
-    let profile = key(1);
-    prober.submit(anchor_request(profile, path, 1));
+    let watch = key(1);
+    prober.submit(anchor_request(watch, path, 1));
 
     let response = recv_response(&rx);
-    assert_eq!(response.owner, profile);
+    assert_eq!(response.owner, watch);
     assert_eq!(response.correlation, ProbeCorrelation::from(1));
     let ProbeOutcome::AnchorOk(leaf) = response.outcome else {
         panic!("expected AnchorOk, got {:?}", response.outcome);
@@ -67,8 +67,8 @@ fn subtree_round_trip_emits_subtree_ok_with_children() {
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
 
-    let profile = key(1);
-    prober.submit(subtree_request(profile, temp_dir.path().to_path_buf(), 7));
+    let watch = key(1);
+    prober.submit(subtree_request(watch, temp_dir.path().to_path_buf(), 7));
 
     let response = recv_response(&rx);
     assert_eq!(response.correlation, ProbeCorrelation::from(7));
@@ -92,8 +92,8 @@ fn anchor_file_missing_yields_vanished() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
-    prober.submit(anchor_request(profile, path, 1));
+    let watch = key(1);
+    prober.submit(anchor_request(watch, path, 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
@@ -108,8 +108,8 @@ fn subtree_missing_yields_vanished() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
-    prober.submit(subtree_request(profile, path, 1));
+    let watch = key(1);
+    prober.submit(subtree_request(watch, path, 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
@@ -123,8 +123,8 @@ fn anchor_file_on_directory_yields_vanished() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
-    prober.submit(anchor_request(profile, temp_dir.path().to_path_buf(), 1));
+    let watch = key(1);
+    prober.submit(anchor_request(watch, temp_dir.path().to_path_buf(), 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
@@ -140,8 +140,8 @@ fn subtree_on_file_yields_vanished() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
-    prober.submit(subtree_request(profile, path, 1));
+    let watch = key(1);
+    prober.submit(subtree_request(watch, path, 1));
 
     let response = recv_response(&rx);
     assert!(matches!(response.outcome, ProbeOutcome::Vanished));
@@ -157,12 +157,12 @@ fn correlation_is_echoed_unchanged() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
-    prober.submit(anchor_request(profile, path, 99));
+    let watch = key(1);
+    prober.submit(anchor_request(watch, path, 99));
 
     let response = recv_response(&rx);
     assert_eq!(response.correlation, ProbeCorrelation::from(99));
-    assert_eq!(response.owner, profile);
+    assert_eq!(response.owner, watch);
 
     let _ = prober.shutdown();
 }

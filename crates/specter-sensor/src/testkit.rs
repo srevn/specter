@@ -20,7 +20,7 @@ use crossbeam::channel::Sender;
 use slotmap::SecondaryMap;
 use specter_core::{
     ClassSet, DirMetadata, EntryKind, EntryStat, FsEvent, FsIdentity, LookOutcome, ProbeRequest,
-    ProbeResponse, ProfileId, ResourceId, WatchOutcome,
+    ProbeResponse, ResourceId, WatchId, WatchOutcome,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -297,7 +297,7 @@ impl AsFd for PacedMockFsWatcher {
 #[derive(Debug, Default)]
 pub struct MockProber {
     submitted: Mutex<Vec<ProbeRequest>>,
-    cancelled: Mutex<Vec<ProfileId>>,
+    cancelled: Mutex<Vec<WatchId>>,
 }
 
 impl MockProber {
@@ -314,7 +314,7 @@ impl MockProber {
 
     /// Drain the recorded `cancel` calls.
     #[must_use]
-    pub fn take_cancelled(&self) -> Vec<ProfileId> {
+    pub fn take_cancelled(&self) -> Vec<WatchId> {
         std::mem::take(&mut self.cancelled.lock().expect("MockProber poisoned"))
     }
 }
@@ -324,7 +324,7 @@ impl Prober for MockProber {
         self.submitted.lock().expect("MockProber poisoned").push(request);
     }
 
-    fn cancel(&self, owner: ProfileId) {
+    fn cancel(&self, owner: WatchId) {
         self.cancelled.lock().expect("MockProber poisoned").push(owner);
     }
 }

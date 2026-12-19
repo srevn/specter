@@ -6,8 +6,7 @@
 
 use super::{chains, path, reads_whole};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, FsEvent, StateLabel, SubAttachRequest, WatchFailure,
-    WatchState,
+    ClassSet, Departure, Diagnostic, FsEvent, StateAccount, StateLabel, WatchFailure, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE, anchor_request};
 use specter_engine::{Input, StepOutput};
@@ -15,8 +14,8 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The fixtures' watch `name` on `anchor`, hearing its tree's listings and its files' content.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    SubAttachRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
+fn request(name: &str, anchor: &str) -> WatchRequest {
+    WatchRequest { events: DEFAULT_EVENTS, ..anchor_request(name, anchor) }
 }
 
 /// `w` on `/w`, at rest over `paths`.
@@ -40,7 +39,7 @@ fn an_overflow_reseeds_a_watch_at_rest() {
         "{:?}",
         overflow.diagnostics
     );
-    let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("a Seed reads at its birth: {:?}", harness.watch("w").state(harness.now()))
     };
     assert_eq!(burst.opened, None, "nothing asked it for quiet");
@@ -58,14 +57,14 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
     harness.advance(Duration::ZERO);
     harness.read("w");
     harness.advance(SETTLE / 2);
-    let WatchState::Batching { burst: settling, .. } = harness.watch("w").state(harness.now())
+    let StateAccount::Batching { burst: settling, .. } = harness.watch("w").state(harness.now())
     else {
         panic!("it settles: {:?}", harness.watch("w").state(harness.now()))
     };
 
     harness.step(Input::SensorOverflow);
 
-    let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("it reads at once: {:?}", harness.watch("w").state(harness.now()))
     };
     assert_eq!(burst, settling, "the same burst, its window and its deadline standing");
@@ -78,7 +77,8 @@ fn an_overflow_reads_a_settling_burst_whole_in_place() {
 fn an_overflow_sends_a_waiting_watch_down_its_path() {
     let mut harness = Harness::new(["/a/"]);
     harness.attach(request("w", "/a/b"));
-    let waiting = WatchState::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };
+    let waiting =
+        StateAccount::Pending { awaits: "b".into(), under: path("/a"), unwatchable: None };
     assert_eq!(harness.watch("w").state(harness.now()), waiting);
     harness.disk_mut().create("/a/b/");
 
@@ -143,7 +143,7 @@ fn an_anchor_found_another_object_at_an_overflow_is_lost_and_its_reseed_walk_can
 
     harness.step(Input::SensorOverflow);
 
-    let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("its Seed reads: {:?}", harness.watch("w").state(harness.now()))
     };
     assert!(burst.opened.is_some(), "no reseed in place: the object under its name appeared");
@@ -162,7 +162,7 @@ fn an_anchor_gone_at_an_overflow_is_lost_and_waits_for_its_name() {
 
     harness.step(Input::SensorOverflow);
 
-    let waiting = WatchState::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
+    let waiting = StateAccount::Pending { awaits: "w".into(), under: path("/"), unwatchable: None };
     assert_eq!(harness.watch("w").state(harness.now()), waiting);
 }
 

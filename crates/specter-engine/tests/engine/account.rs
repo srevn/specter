@@ -4,13 +4,13 @@ use super::path;
 use compact_str::CompactString;
 use specter_core::{
     AbsorbMode, BurstAccount, ClassSet, EffectCompletion, EffectOutcome, FsEvent, Holder,
-    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, SubAttachRequest,
-    SubParameters, UnwatchableKind, UnwatchedAccount, WatchState, WindowAccount, WindowTrigger,
+    ProbeFailure, ProbeOutcome, ProofAuthority, Sample, ScopeAccount, StateAccount,
+    UnwatchableKind, UnwatchedAccount, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, discovery_request, watches,
 };
-use specter_engine::{Input, WatchReaction};
+use specter_engine::{Input, ReactionAccount};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -19,12 +19,12 @@ use std::time::Duration;
 
 /// The watch `w` on `/w` as a config lowers it, settling at `settle`: it hears its tree's listings
 /// and its files' content, and is forced at an hour.
-fn request(settle: Duration) -> SubAttachRequest {
+fn request(settle: Duration) -> WatchRequest {
     let request = anchor_request("w", "/w");
-    SubAttachRequest {
+    WatchRequest {
         max_settle: Duration::from_hours(1),
         events: DEFAULT_EVENTS,
-        parameters: SubParameters { settle, ..request.parameters },
+        parameters: WatchParameters { settle, ..request.parameters },
         ..request
     }
 }
@@ -40,7 +40,7 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     harness.attach(request(ms(200)));
     harness.read("w");
     let state = |harness: &Harness| harness.watch("w").state(harness.now());
-    assert_eq!(state(&harness), WatchState::Idle { left_unread: None });
+    assert_eq!(state(&harness), StateAccount::Idle { left_unread: None });
 
     harness.advance(ms(10));
     harness.inject("/w/a", FsEvent::Changed(ClassSet::CONTENT));
@@ -55,21 +55,21 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
         unread: Sample { count: 0, first: vec![] },
     };
     harness.advance(ms(50));
-    assert_eq!(state(&harness), WatchState::Batching { burst: window(50), reads_in_ms: 150 });
+    assert_eq!(state(&harness), StateAccount::Batching { burst: window(50), reads_in_ms: 150 });
 
     harness.advance(ms(180));
-    assert_eq!(state(&harness), WatchState::Verifying { burst: window(230), read_ms: 30 });
+    assert_eq!(state(&harness), StateAccount::Verifying { burst: window(230), read_ms: 30 });
 
     harness.disk_mut().write("/w/a", 5);
     let fired = harness.read("w");
     let effect = fired.effects().first().expect("the grown file runs the watch");
-    assert_eq!(state(&harness), WatchState::Awaiting { commands: NonZeroU32::MIN, ended: 0 });
+    assert_eq!(state(&harness), StateAccount::Awaiting { commands: NonZeroU32::MIN, ended: 0 });
 
     harness.advance(Duration::from_secs(1));
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.step(Input::EffectComplete(EffectCompletion::new(effect, EffectOutcome::Ok)));
     harness.advance(ms(7));
-    assert_eq!(state(&harness), WatchState::Rebasing { read_ms: 7 });
+    assert_eq!(state(&harness), StateAccount::Rebasing { read_ms: 7 });
 
     let ProbeOutcome::SubtreeProven { snapshot, .. } = harness.disk().probe(harness.request("w"))
     else {
@@ -80,7 +80,7 @@ fn a_watch_says_what_each_state_of_a_run_waits_for() {
     harness.answer("w", ProbeOutcome::SubtreeProven { snapshot, authority });
     assert_eq!(
         state(&harness),
-        WatchState::Idle {
+        StateAccount::Idle {
             left_unread: Some(ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w")] })),
         },
         "what the run absorbed, left unread by the read after it",
@@ -99,7 +99,7 @@ fn woken() -> Harness {
 /// What `w`, resting, says of its next read at the clock.
 fn reads_in_ms(harness: &Harness) -> u64 {
     match harness.watch("w").state(harness.now()) {
-        WatchState::Batching { reads_in_ms, .. } => reads_in_ms,
+        StateAccount::Batching { reads_in_ms, .. } => reads_in_ms,
         other => panic!("expected w batching, got {other:?}"),
     }
 }
@@ -138,7 +138,7 @@ fn a_resting_burst_says_when_its_read_is_sent() {
 fn a_pending_watch_says_what_it_waits_for() {
     let mut harness = Harness::new([]);
     harness.attach(request(Duration::from_millis(200)));
-    let pending = |unwatchable| WatchState::Pending {
+    let pending = |unwatchable| StateAccount::Pending {
         awaits: CompactString::const_new("w"),
         under: path("/"),
         unwatchable,
@@ -161,7 +161,7 @@ fn a_parked_watch_says_where_it_resumes() {
     harness.answer("w", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
     assert_eq!(
         harness.watch("w").state(harness.now()),
-        WatchState::Parked { resumes_at: Some(path("/")) },
+        StateAccount::Parked { resumes_at: Some(path("/")) },
     );
 }
 
@@ -175,7 +175,7 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
     for (name, anchor, events) in
         [("outer", "/src", ClassSet::METADATA), ("inner", "/src/in", ClassSet::CONTENT)]
     {
-        harness.attach(SubAttachRequest { events, ..anchor_request(name, anchor) });
+        harness.attach(WatchRequest { events, ..anchor_request(name, anchor) });
         harness.read(name);
     }
     harness.disk_mut().create("/src/b");
@@ -186,7 +186,7 @@ fn a_draining_watch_says_which_nested_watch_holds_it() {
     harness.conclude("outer");
 
     let held_by = |harness: &Harness| match harness.watch("outer").state(harness.now()) {
-        WatchState::Draining { held_by, .. } => held_by,
+        StateAccount::Draining { held_by, .. } => held_by,
         other => panic!("expected the outer draining, got {other:?}"),
     };
     assert_eq!(
@@ -217,7 +217,7 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
     for (name, events, entry) in
         [("both", ClassSet::SUBTREE_CHANGES, "/both/a"), ("dirs", ClassSet::STRUCTURE, "/dirs/d")]
     {
-        harness.attach(SubAttachRequest { events, ..anchor_request(name, &format!("/{name}")) });
+        harness.attach(WatchRequest { events, ..anchor_request(name, &format!("/{name}")) });
         harness.refuse_next(entry, PRESSURE);
         harness.read(name);
     }
@@ -225,10 +225,10 @@ fn a_watch_says_what_its_mask_wakes_for_and_what_holds_no_kernel_watch() {
     let mask = |name| {
         let watch = harness.watch(name);
         match watch.reaction() {
-            WatchReaction::Spawn { max_settle, events, .. } => {
+            ReactionAccount::Spawn { max_settle, events, .. } => {
                 (max_settle, events, watch.unwatched())
             }
-            other @ WatchReaction::Mint { .. } => panic!("a watch runs its program: {other:?}"),
+            other @ ReactionAccount::Mint { .. } => panic!("a watch runs its program: {other:?}"),
         }
     };
     let holds_none = |unannounced, entry| UnwatchedAccount {
@@ -257,7 +257,7 @@ fn a_dynamic_watch_says_which_directories_of_its_walk_hold_no_kernel_watch() {
     harness.read("disc");
 
     let disc = harness.watch("disc");
-    assert!(matches!(disc.reaction(), WatchReaction::Mint { .. }), "{:?}", disc.reaction());
+    assert!(matches!(disc.reaction(), ReactionAccount::Mint { .. }), "{:?}", disc.reaction());
     assert_eq!(
         disc.unwatched(),
         UnwatchedAccount {
@@ -277,7 +277,7 @@ fn a_woken_burst_that_runs_nothing_is_counted_suppressed() {
     harness.inject("/w", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.conclude("w");
 
-    let WatchReaction::Spawn { history, suppressed_count, .. } = harness.watch("w").reaction()
+    let ReactionAccount::Spawn { history, suppressed_count, .. } = harness.watch("w").reaction()
     else {
         panic!("a watch runs its program")
     };
@@ -297,7 +297,7 @@ fn an_absorb_window_is_lent_while_it_is_live() {
     let w = harness.watch("w");
     let live: Vec<AbsorbMode> = w.absorb_windows(armed).map(|window| window.mode).collect();
     assert_eq!(live, [AbsorbMode::PersistUntil], "a duration persists until its expiry");
-    let WatchReaction::Spawn { absorb_count, .. } = w.reaction() else {
+    let ReactionAccount::Spawn { absorb_count, .. } = w.reaction() else {
         panic!("a watch runs its program")
     };
     assert_eq!(absorb_count, 0, "arming folds nothing");
@@ -312,7 +312,7 @@ fn a_dynamic_watch_counts_the_watches_it_minted() {
     harness.attach(discovery_request("disc", "/srv/*"));
     harness.read("disc");
 
-    let WatchReaction::Mint { minted_count, .. } = harness.watch("disc").reaction() else {
+    let ReactionAccount::Mint { minted_count, .. } = harness.watch("disc").reaction() else {
         panic!("a dynamic watch mints a watch a match")
     };
     assert_eq!(minted_count, 1, "one live minted Sub attributes to disc");

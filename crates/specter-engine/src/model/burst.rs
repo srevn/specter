@@ -275,7 +275,7 @@ impl PathScope {
 /// Sealed monotone fold latch — the frozen "this burst folds instead of fires" decision, owned by
 /// [`PreFireBurst`] only. Born from the operator's birth consult, set (never cleared) by the
 /// reverse-race retro-latch [`PreFireBurst::latch_fold`], and read at verdict time via
-/// [`crate::model::ProfileState::is_fold_latched`].
+/// [`crate::model::WatchState::is_fold_latched`].
 ///
 /// The newtype *is* the seal: the inner `bool`, the constructor and the mutator are private to this
 /// file, so nothing but the retro-latch edge flips the latch.
@@ -284,7 +284,7 @@ pub(super) struct FoldLatch(bool);
 
 impl FoldLatch {
     /// The birth value — the operator's `absorb` window state consulted at the burst's birth instant
-    /// ([`crate::model::Profile::is_absorb_window_live`]). `true` iff a window was already live, so
+    /// ([`crate::model::Watch::is_absorb_window_live`]). `true` iff a window was already live, so
     /// the burst is born folding; the reverse race (operator arms *after* birth) is handled by
     /// [`Self::latch`].
     #[must_use]
@@ -364,7 +364,7 @@ pub(crate) struct PreFireBurst {
 ///
 /// `Batching` holds the read the burst rests for and the timer it rests on, `Verifying` the walk in
 /// flight — a [`ProbeSlot`] with what the walk was sent for and when. `Draining` holds nothing: its
-/// exit is a fresh query over the live tree ([`crate::model::Profile::holds_ancestors`]), asked where
+/// exit is a fresh query over the live tree ([`crate::model::Watch::holds_ancestors`]), asked where
 /// a hold can drop ([`crate::Engine::sweep_draining`]).
 #[derive(Debug)]
 pub(crate) enum PreFirePhase {
@@ -390,7 +390,7 @@ pub(crate) enum PreFirePhase {
         sent: Instant,
     },
     /// Self-stable, its run held back ([`crate::coverage::is_held`]). The stable snapshot lives on
-    /// `Profile::view`, where the concluding answer was committed when it arrived, so the
+    /// `Watch::view`, where the concluding answer was committed when it arrived, so the
     /// tree-reconcile / Watch side keeps a faithful baseline. The reconfirm read, taken once nothing
     /// holds it, folds its own answer, so the verdict does not depend on the splice-mutated snapshot.
     /// Holding a duplicate `TreeSnapshot` on the variant would only invite drift between the two
@@ -425,7 +425,7 @@ pub(crate) struct PostFireBurst {
     pub(crate) phase: PostFirePhase,
     /// What of the run's input its failed Effects were handed: the file of each failed per-file
     /// Effect, or the whole subtree where a subtree Effect failed. The baseline moves over none of
-    /// it ([`crate::model::Profile::rebase_baseline`]).
+    /// it ([`crate::model::Watch::rebase_baseline`]).
     pub(crate) failed: PathScope,
     /// What the run absorbed: what was said that its command may have written — an event while it
     /// ran, and what a bind another claim asked for found against the fire-time view until the rebase
@@ -959,7 +959,7 @@ impl PreFireBurst {
     /// - [`TimerKind::BurstDeadline`] — held by [`Deadline::Armed`]; `None` once
     ///   [`Deadline::Reached`].
     ///
-    /// Consumed via the [`ActiveBurst`] / [`crate::model::ProfileState`] delegation chain by the
+    /// Consumed via the [`ActiveBurst`] / [`crate::model::WatchState`] delegation chain by the
     /// engine's stale-timer filter; each layer only enumerates the kinds its data shape can actually
     /// carry, so the type-impossible pairs fold to `None` at the leaf without a wildcard fallthrough.
     #[must_use]
@@ -987,7 +987,7 @@ impl PreFireBurst {
     /// no-bypass discipline applied to construction, mirroring [`PostFireBurst::new`].
     ///
     /// `fold_latched` *is* a parameter — the operator's birth consult
-    /// ([`crate::model::Profile::is_absorb_window_live`] at the burst's birth instant), a computed
+    /// ([`crate::model::Watch::is_absorb_window_live`] at the burst's birth instant), a computed
     /// construction value; its only in-life writer is the reverse-race retro-latch
     /// [`Self::latch_fold`].
     #[must_use]
@@ -1173,7 +1173,7 @@ impl PostFireBurst {
         PathScope::Paths(read)
     }
 
-    /// What the baseline keeps where it moves now ([`crate::model::Profile::rebase_baseline`]): at
+    /// What the baseline keeps where it moves now ([`crate::model::Watch::rebase_baseline`]): at
     /// the run's last completion, what the run failed, the view being the tree the fire was decided
     /// on; at the rebase's answer, also every path the residual holds as it was said — a listing, a
     /// file, a departure, each its own entry — and all it owes: the burst it restarts reads them,
@@ -1280,7 +1280,7 @@ impl ActiveBurst {
     }
 
     /// What the live burst owes a read where its walk read nothing, as one obligation — the lifecycle
-    /// layer of the park cascade ([`crate::model::Profile::park_burst_evidence`]), wildcard-free as
+    /// layer of the park cascade ([`crate::model::Watch::park_burst_evidence`]), wildcard-free as
     /// [`Self::timer_token`] is:
     ///
     /// - `PreFire ⇒` its `named`, its `owed` and what a walk in flight covers, taken: what an earlier
@@ -1307,7 +1307,7 @@ impl ActiveBurst {
     }
 
     /// What the live burst leaves the burst it restarts, taken — the lifecycle layer of the end's
-    /// cascade ([`crate::model::Profile::take_burst_residual`]), wildcard-free as
+    /// cascade ([`crate::model::Watch::take_burst_residual`]), wildcard-free as
     /// [`Self::take_evidence`] is: a pre-fire burst's own `named`, `owed` and window, as its
     /// conclusion discharged them or a park emptied them; a post-fire burst's residual.
     ///

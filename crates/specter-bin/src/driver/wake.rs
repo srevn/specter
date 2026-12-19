@@ -103,7 +103,7 @@ mod tests {
     use specter_actuator::EffectCompleteSender;
     use specter_core::{
         CorrelationId, EffectCompletion, EffectKey, EffectOutcome, ProbeCorrelation, ProbeOutcome,
-        ProbeResponse, ProfileId, SubId,
+        ProbeResponse, SubId, WatchId,
     };
     use specter_sensor::ProberResponseSender;
     use std::time::{Duration, Instant};
@@ -125,7 +125,7 @@ mod tests {
         let prober: &dyn ProberResponseSender = &prober_sink;
         prober
             .send(ProbeResponse {
-                owner: ProfileId::default(),
+                owner: WatchId::default(),
                 correlation: ProbeCorrelation::from(7),
                 outcome: ProbeOutcome::Vanished,
             })
@@ -133,7 +133,7 @@ mod tests {
         let actuator: &dyn EffectCompleteSender = &effect_sink;
         actuator
             .send(EffectCompletion {
-                key: EffectKey::Subtree { sub: SubId::default(), profile: ProfileId::default() },
+                key: EffectKey::Subtree { sub: SubId::default(), profile: WatchId::default() },
                 correlation: CorrelationId::default(),
                 outcome: EffectOutcome::Ok,
             })

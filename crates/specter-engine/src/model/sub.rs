@@ -9,7 +9,7 @@ use crate::model::burst::RunEnd;
 use crate::model::identity::{DISCOVERY_SETTLE, ProfileIdentity};
 use compact_str::CompactString;
 use slotmap::SlotMap;
-use specter_core::{ClassSet, MintEntry, ProfileId, SpawnSpec, SubId, SubParameters, SubtreeScan};
+use specter_core::{ClassSet, MintEntry, SpawnSpec, SubId, SubtreeScan, WatchId, WatchParameters};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub(crate) struct MintSpec {
     identity: ProfileIdentity,
-    parameters: SubParameters,
+    parameters: WatchParameters,
 }
 
 impl MintSpec {
@@ -32,7 +32,7 @@ impl MintSpec {
     /// and `events`, and the parameters each Sub it mints runs.
     #[must_use]
     pub(crate) fn new(
-        scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: SubParameters,
+        scan: SubtreeScan, max_settle: Duration, events: ClassSet, parameters: WatchParameters,
     ) -> Self {
         Self { identity: ProfileIdentity::new(scan, max_settle, events), parameters }
     }
@@ -45,7 +45,7 @@ impl MintSpec {
 
     /// The parameters each minted Sub runs.
     #[must_use]
-    pub(crate) const fn parameters(&self) -> &SubParameters {
+    pub(crate) const fn parameters(&self) -> &WatchParameters {
         &self.parameters
     }
 }
@@ -53,7 +53,7 @@ impl MintSpec {
 /// Per-Sub run history — what a Sub's own runs leave for the operator to read; `Default` is "never
 /// run". Whether a burst runs is its Profile's to decide, by the baseline: nothing here decides.
 ///
-/// Kept apart from [`SubParameters`]: parameters are what an edit replaces and a template stamps
+/// Kept apart from [`WatchParameters`]: parameters are what an edit replaces and a template stamps
 /// onto each Sub it mints, while each Sub keeps its own history through both — state and spec must
 /// not share a struct. It lives as long as its Sub.
 #[derive(Debug, Default)]
@@ -126,7 +126,7 @@ impl MintState {
 #[derive(Debug)]
 pub(crate) enum Reaction {
     Spawn {
-        parameters: SubParameters,
+        parameters: WatchParameters,
         /// The template that minted this Sub — written by [`Sub::minted`] alone; `None` for a Sub a
         /// request declared. Living inside `Spawn`, a minted template is unrepresentable and the
         /// detach cascade is depth one: a minted Sub mints nothing.
@@ -141,7 +141,7 @@ pub(crate) enum Reaction {
 
 impl Reaction {
     /// The parameters an edit of this Sub replaces: a firing Sub's own, or those a template stamps.
-    const fn parameters(&self) -> &SubParameters {
+    const fn parameters(&self) -> &WatchParameters {
         match self {
             Self::Spawn { parameters, .. } => parameters,
             Self::Mint { spec, .. } => &spec.parameters,
@@ -149,7 +149,7 @@ impl Reaction {
     }
 
     /// Mutable counterpart to [`Self::parameters`].
-    const fn parameters_mut(&mut self) -> &mut SubParameters {
+    const fn parameters_mut(&mut self) -> &mut WatchParameters {
         match self {
             Self::Spawn { parameters, .. } => parameters,
             Self::Mint { spec, .. } => &mut spec.parameters,
@@ -164,11 +164,11 @@ pub(crate) struct Sub {
     /// is read under ([`crate::model::ProfileIdentity`]).
     ///
     /// **Write-once** at construction: re-assigning this would orphan [`SubRegistry::by_profile`]
-    /// (the secondary index by `ProfileId`), break the `Sub`-to-`Profile` lifetime presupposition
-    /// every dispatcher reads, and silently re-target fire history. The invariant is held by
-    /// encapsulation — module-private with no setter — matching the discipline on
-    /// [`crate::model::Profile::resource`] (the same write-once join axis on the Profile side).
-    profile: ProfileId,
+    /// (the secondary index by `WatchId`), break the `Sub`-to-`Watch` lifetime presupposition every
+    /// dispatcher reads, and silently re-target fire history. The invariant is held by encapsulation
+    /// — module-private with no setter — matching the discipline on [`crate::model::Watch::anchor`]
+    /// (the same write-once join axis on the Profile side).
+    profile: WatchId,
     /// What this Sub does when its Profile settles. Module-private: external consumers read through
     /// [`Self::reaction`] and the typed projections, and every mutation flows through its registry
     /// edge (fire history, the template's state, rebind — the registry holds the sole `&mut Sub`).
@@ -180,11 +180,11 @@ impl Sub {
     /// slotmap key is the Sub's identity authority — there is no `id` field.
     #[must_use]
     pub(crate) fn declared(
-        profile: ProfileId, name: CompactString, parameters: SubParameters,
+        watch: WatchId, name: CompactString, parameters: WatchParameters,
     ) -> Self {
         Self {
             name,
-            profile,
+            profile: watch,
             reaction: Reaction::Spawn {
                 parameters,
                 minted_by: None,
@@ -195,8 +195,8 @@ impl Sub {
 
     /// A template a request declared for a pattern: it mints under `spec`, its enumeration open.
     #[must_use]
-    pub(crate) const fn template(profile: ProfileId, name: CompactString, spec: MintSpec) -> Self {
-        Self { name, profile, reaction: Reaction::Mint { spec, state: MintState::new() } }
+    pub(crate) const fn template(watch: WatchId, name: CompactString, spec: MintSpec) -> Self {
+        Self { name, profile: watch, reaction: Reaction::Mint { spec, state: MintState::new() } }
     }
 
     /// A Sub `template` minted: it runs the parameters the template stamps, and starts never fired.
@@ -204,11 +204,11 @@ impl Sub {
     /// to write, never a request's.
     #[must_use]
     pub(crate) fn minted(
-        profile: ProfileId, name: CompactString, template: SubId, spec: &MintSpec,
+        watch: WatchId, name: CompactString, template: SubId, spec: &MintSpec,
     ) -> Self {
         Self {
             name,
-            profile,
+            profile: watch,
             reaction: Reaction::Spawn {
                 parameters: spec.parameters.clone(),
                 minted_by: Some(template),
@@ -220,7 +220,7 @@ impl Sub {
     /// The Profile this Sub attaches to. Write-once at construction; see the field rustdoc for the
     /// load-bearing invariant.
     #[must_use]
-    pub(crate) const fn profile(&self) -> ProfileId {
+    pub(crate) const fn profile(&self) -> WatchId {
         self.profile
     }
 
@@ -302,7 +302,7 @@ impl Sub {
 #[derive(Debug, Default)]
 pub(crate) struct SubRegistry {
     subs: SlotMap<SubId, Sub>,
-    by_profile: BTreeMap<ProfileId, SubId>,
+    by_profile: BTreeMap<WatchId, SubId>,
     by_name: BTreeMap<CompactString, SubId>,
     by_template: BTreeMap<SubId, BTreeSet<SubId>>,
 }
@@ -311,15 +311,15 @@ impl SubRegistry {
     /// Insert a Sub and file it in every index; the returned slotmap [`SubId`] is its identity
     /// authority (the Sub carries no `id` field).
     pub(crate) fn insert(&mut self, sub: Sub) -> SubId {
-        let profile = sub.profile;
+        let watch = sub.profile;
         let name = sub.name.clone();
         let template = sub.minted_by();
         let id = self.subs.insert(sub);
         debug_assert!(
-            !self.by_profile.contains_key(&profile),
-            "a second Sub on one Profile escaped its founding: {profile:?}",
+            !self.by_profile.contains_key(&watch),
+            "a second Sub on one Profile escaped its founding: {watch:?}",
         );
-        self.by_profile.insert(profile, id);
+        self.by_profile.insert(watch, id);
         debug_assert!(
             !self.by_name.contains_key(&name),
             "duplicate Sub name escaped registration: {name:?}",
@@ -367,11 +367,11 @@ impl SubRegistry {
         self.subs.get(id)
     }
 
-    /// The Sub on `profile`, under its number; `None` for a number no Sub names, the Profile gone
-    /// with its Sub.
+    /// The Sub on `watch`, under its number; `None` for a number no Sub names, the Profile gone with
+    /// its Sub.
     #[must_use]
-    pub(crate) fn at(&self, profile: ProfileId) -> Option<(SubId, &Sub)> {
-        self.by_profile.get(&profile).map(|&id| {
+    pub(crate) fn at(&self, watch: WatchId) -> Option<(SubId, &Sub)> {
+        self.by_profile.get(&watch).map(|&id| {
             (id, self.subs.get(id).expect("by_profile and the slotmap move in lockstep"))
         })
     }
@@ -384,7 +384,7 @@ impl SubRegistry {
     /// The Profiles `id`'s watch fires on, in the minted Subs' id order: a firing Sub's own; for a
     /// template, whose own Profile reconciles and never fires, the Profile each Sub it minted
     /// founded. Empty for a stale id.
-    pub(crate) fn firing_profiles(&self, id: SubId) -> impl Iterator<Item = ProfileId> {
+    pub(crate) fn firing(&self, id: SubId) -> impl Iterator<Item = WatchId> {
         let own = self.subs.get(id).filter(|s| s.spawn_spec().is_some());
         let minted = self
             .minted(id)
@@ -493,11 +493,11 @@ impl SubRegistry {
     /// operator-facing name, which a program swap leaves. A template's enumeration stands as it was,
     /// so a match that appears after the edit is still an appearance.
     ///
-    /// **Replaces**: the [`SubParameters`] wholesale — a firing Sub's own, or a template's spec's
+    /// **Replaces**: the [`WatchParameters`] wholesale — a firing Sub's own, or a template's spec's
     /// and each of its minted Subs' copy. The sealed [`SpawnSpec`] carries `needs_diff` pre-derived
     /// at [`SpawnSpec::new`], so there is no recompute here to forget.
     #[must_use]
-    pub(crate) fn rebind(&mut self, id: SubId, parameters: &SubParameters) -> Option<&Sub> {
+    pub(crate) fn rebind(&mut self, id: SubId, parameters: &WatchParameters) -> Option<&Sub> {
         // By value: a program lowered again is equal by its ops, one shared by its pointer first.
         if self.subs.get(id)?.reaction.parameters() == parameters {
             return None;
@@ -542,8 +542,8 @@ mod tests {
     use super::{MintEntry, MintNarration, MintSpec, Reaction, Sub, SubRegistry};
     use specter_core::testkit::{key, single_exec_program};
     use specter_core::{
-        ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, Placeholder, ProfileId,
-        SpawnSpec, SubId, SubParameters, SubtreeScan,
+        ActionProgram, ArgPart, ArgTemplate, ClassSet, EffectScope, Placeholder, SpawnSpec, SubId,
+        SubtreeScan, WatchId, WatchParameters,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -562,20 +562,20 @@ mod tests {
     }
 
     /// What a fixture Sub runs: `program` at `scope`, debounced at `SETTLE`.
-    fn params(program: Arc<ActionProgram>, scope: EffectScope) -> SubParameters {
-        SubParameters { settle: SETTLE, spawn: SpawnSpec::new(program, scope) }
+    fn params(program: Arc<ActionProgram>, scope: EffectScope) -> WatchParameters {
+        WatchParameters { settle: SETTLE, spawn: SpawnSpec::new(program, scope) }
     }
 
-    /// A Sub a request declared on `profile`, running the fixture program.
-    fn declared(profile: ProfileId, name: &str) -> Sub {
-        Sub::declared(profile, name.into(), params(anchor_only_program(), EffectScope::SubtreeRoot))
+    /// A Sub a request declared on `watch`, running the fixture program.
+    fn declared(watch: WatchId, name: &str) -> Sub {
+        Sub::declared(watch, name.into(), params(anchor_only_program(), EffectScope::SubtreeRoot))
     }
 
     /// A freshly built Sub has run nothing: `record_fired` is the history's only writer, so a fresh
     /// Sub never carries a slotmap slot's prior occupant's.
     #[test]
     fn fresh_sub_starts_unfired() {
-        let sub = declared(ProfileId::default(), "build");
+        let sub = declared(WatchId::default(), "build");
         let Reaction::Spawn { history, .. } = sub.reaction() else {
             panic!("a declared Sub runs a program");
         };
@@ -588,8 +588,8 @@ mod tests {
     #[test]
     fn record_fired_bumps_count_and_stamps_last_fired() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let sub = reg.insert(declared(profile, "build"));
+        let watch = WatchId::default();
+        let sub = reg.insert(declared(watch, "build"));
         let t0 = Instant::now();
         reg.record_fired(sub, NonZeroU32::MIN, t0);
         let Some(Reaction::Spawn { history, .. }) = reg.get(sub).map(Sub::reaction) else {
@@ -615,18 +615,18 @@ mod tests {
     #[test]
     fn registry_at_keys_by_profile() {
         let mut reg = SubRegistry::default();
-        let (profile, other) = (key(1), key(2));
+        let (watch, other) = (key(1), key(2));
 
-        let sub = reg.insert(declared(profile, "a"));
+        let sub = reg.insert(declared(watch, "a"));
         let _ = reg.insert(declared(other, "b"));
 
-        assert_eq!(reg.at(profile).map(|(id, found)| (id, found.name.as_str())), Some((sub, "a")));
+        assert_eq!(reg.at(watch).map(|(id, found)| (id, found.name.as_str())), Some((sub, "a")));
     }
 
     #[test]
     fn registry_at_none_for_unknown_profile() {
         let reg = SubRegistry::default();
-        assert!(reg.at(ProfileId::default()).is_none());
+        assert!(reg.at(WatchId::default()).is_none());
     }
 
     /// After a multi-insert/remove sequence, every key `iter()` yields re-looks-up via `get` to the
@@ -658,7 +658,7 @@ mod tests {
         want.sort();
         assert_eq!(iter_keys, want, "iter yields exactly the live keys");
 
-        let sub_at = |profile| reg.at(profile).map(|(id, _)| id);
+        let sub_at = |watch| reg.at(watch).map(|(id, _)| id);
         assert_eq!(
             [sub_at(at_a), sub_at(at_b), sub_at(at_c)],
             [Some(a), None, Some(c)],
@@ -671,8 +671,8 @@ mod tests {
     #[test]
     fn find_by_name_returns_some_for_match() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let id = reg.insert(declared(profile, "build"));
+        let watch = WatchId::default();
+        let id = reg.insert(declared(watch, "build"));
         assert_eq!(reg.find_by_name("build"), Some(id));
     }
 
@@ -685,8 +685,8 @@ mod tests {
     #[test]
     fn find_by_name_returns_none_after_remove() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let id = reg.insert(declared(profile, "build"));
+        let watch = WatchId::default();
+        let id = reg.insert(declared(watch, "build"));
         let _ = reg.remove(id);
         assert!(reg.find_by_name("build").is_none());
     }
@@ -731,9 +731,9 @@ mod tests {
     #[test]
     fn remove_clears_by_name_for_minted_sub() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
+        let watch = WatchId::default();
         let template = reg.insert(template(key(1), "p"));
-        let minted = reg.insert(minted(profile, "p@/tmp/x", template));
+        let minted = reg.insert(minted(watch, "p@/tmp/x", template));
         assert_eq!(reg.find_by_name("p@/tmp/x"), Some(minted));
 
         let _ = reg.remove(minted).expect("minted removed");
@@ -741,19 +741,19 @@ mod tests {
             reg.find_by_name("p@/tmp/x").is_none(),
             "the minted Sub's by_name entry dropped on remove",
         );
-        assert!(reg.at(profile).is_none(), "the minted Sub's by_profile entry dropped on remove");
+        assert!(reg.at(watch).is_none(), "the minted Sub's by_profile entry dropped on remove");
     }
 
     #[test]
     fn registry_remove_clears_by_profile() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let sub = reg.insert(declared(profile, "build"));
+        let watch = WatchId::default();
+        let sub = reg.insert(declared(watch, "build"));
 
         let removed = reg.remove(sub);
         assert!(removed.is_some());
         assert!(reg.get(sub).is_none());
-        assert!(reg.at(profile).is_none());
+        assert!(reg.at(watch).is_none());
     }
 
     /// A second Sub on one Profile, which no founding makes, is loud in a debug build; in a release
@@ -762,12 +762,12 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "a second Sub on one Profile"))]
     fn a_second_sub_on_one_profile_is_loud_in_debug_and_filed_over_the_first() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let first = reg.insert(declared(profile, "a"));
-        let second = reg.insert(declared(profile, "b"));
-        assert_eq!(reg.at(profile).map(|(id, _)| id), Some(second), "the later is filed");
+        let watch = WatchId::default();
+        let first = reg.insert(declared(watch, "a"));
+        let second = reg.insert(declared(watch, "b"));
+        assert_eq!(reg.at(watch).map(|(id, _)| id), Some(second), "the later is filed");
         let _ = reg.remove(first).expect("live");
-        assert_eq!(reg.at(profile).map(|(id, _)| id), Some(second), "the first leaves it filed");
+        assert_eq!(reg.at(watch).map(|(id, _)| id), Some(second), "the first leaves it filed");
     }
 
     /// The minted set follows the two edges: `insert` files a minted Sub under its template and
@@ -793,7 +793,7 @@ mod tests {
     /// the inner [`ActionProgram`].
     #[test]
     fn sub_program_is_arc_wrapped() {
-        let sub = declared(ProfileId::default(), "build");
+        let sub = declared(WatchId::default(), "build");
 
         let program = sub.spawn_spec().expect("spawn reaction").program();
         let initial = Arc::strong_count(program);
@@ -817,7 +817,7 @@ mod tests {
         let program = anchor_only_program();
         let before = Arc::as_ptr(&program);
         let sub = Sub::declared(
-            ProfileId::default(),
+            WatchId::default(),
             "build".into(),
             params(Arc::clone(&program), EffectScope::SubtreeRoot),
         );
@@ -832,8 +832,8 @@ mod tests {
     #[test]
     fn rebind_replaces_per_sub_fields_and_preserves_the_run_history() {
         let mut reg = SubRegistry::default();
-        let profile = ProfileId::default();
-        let sub = reg.insert(declared(profile, "build"));
+        let watch = WatchId::default();
+        let sub = reg.insert(declared(watch, "build"));
         let fired_at = Instant::now();
         reg.record_fired(sub, NonZeroU32::new(7).expect("seven"), fired_at);
 
@@ -842,7 +842,7 @@ mod tests {
         let rebound = reg
             .rebind(
                 sub,
-                &SubParameters {
+                &WatchParameters {
                     settle: new_settle,
                     spawn: SpawnSpec::new(Arc::clone(&new_program), EffectScope::PerStableFile),
                 },
@@ -859,7 +859,7 @@ mod tests {
         );
         assert_eq!(history.fire_count, 7, "fire_count preserved across rebind");
         assert_eq!(rebound.name, "build", "name preserved");
-        assert_eq!(rebound.profile, profile, "profile preserved");
+        assert_eq!(rebound.profile, watch, "profile preserved");
         assert!(rebound.minted_by().is_none(), "minted_by preserved");
         let spec = rebound.spawn_spec().expect("spawn reaction carries a spec");
         assert_eq!(spec.scope(), EffectScope::PerStableFile, "scope replaced");
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn rebind_of_the_parameters_a_sub_runs_or_of_a_stale_id_moves_nothing() {
         let mut reg = SubRegistry::default();
-        let sub = reg.insert(declared(ProfileId::default(), "build"));
+        let sub = reg.insert(declared(WatchId::default(), "build"));
         let runs = params(anchor_only_program(), EffectScope::SubtreeRoot);
         assert!(reg.rebind(sub, &runs).is_none(), "the parameters it runs");
         let _ = reg.remove(sub).expect("removed");
@@ -895,21 +895,21 @@ mod tests {
         )
     }
 
-    /// A template on `profile` whose mints run the fixture program.
-    fn template(profile: ProfileId, name: &str) -> Sub {
-        Sub::template(profile, name.into(), mint_spec(EffectScope::SubtreeRoot))
+    /// A template on `watch` whose mints run the fixture program.
+    fn template(watch: WatchId, name: &str) -> Sub {
+        Sub::template(watch, name.into(), mint_spec(EffectScope::SubtreeRoot))
     }
 
-    /// A Sub `template` minted on `profile`.
-    fn minted(profile: ProfileId, name: &str, template: SubId) -> Sub {
-        Sub::minted(profile, name.into(), template, &mint_spec(EffectScope::SubtreeRoot))
+    /// A Sub `template` minted on `watch`.
+    fn minted(watch: WatchId, name: &str, template: SubId) -> Sub {
+        Sub::minted(watch, name.into(), template, &mint_spec(EffectScope::SubtreeRoot))
     }
 
     /// Each line is made once per template lifetime, and making one leaves the other unmade.
     #[test]
     fn narrate_once_makes_each_line_once() {
         let mut reg = SubRegistry::default();
-        let sub = reg.insert(template(ProfileId::default(), "disc"));
+        let sub = reg.insert(template(WatchId::default(), "disc"));
         assert!(reg.narrate_once(sub, MintNarration::FanoutThreshold));
         assert!(!reg.narrate_once(sub, MintNarration::FanoutThreshold));
         assert!(reg.narrate_once(sub, MintNarration::UnsupportedAnchorKind));
@@ -922,7 +922,7 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "reached a Spawn Sub"))]
     fn narrate_once_on_a_spawn_sub_is_loud_in_debug_and_makes_no_line() {
         let mut reg = SubRegistry::default();
-        let plain = reg.insert(declared(ProfileId::default(), "build"));
+        let plain = reg.insert(declared(WatchId::default(), "build"));
         assert!(!reg.narrate_once(plain, MintNarration::FanoutThreshold));
     }
 
@@ -930,7 +930,7 @@ mod tests {
     #[test]
     fn narrate_once_makes_no_line_for_a_stale_id() {
         let mut reg = SubRegistry::default();
-        let sub = reg.insert(template(ProfileId::default(), "disc"));
+        let sub = reg.insert(template(WatchId::default(), "disc"));
         let _ = reg.remove(sub).expect("removed");
         assert!(!reg.narrate_once(sub, MintNarration::FanoutThreshold));
     }
@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn close_enumeration_makes_a_miss_an_appearance_for_good() {
         let mut reg = SubRegistry::default();
-        let sub = reg.insert(template(ProfileId::default(), "disc"));
+        let sub = reg.insert(template(WatchId::default(), "disc"));
         let miss = |reg: &SubRegistry| match reg.get(sub).map(Sub::reaction) {
             Some(Reaction::Mint { state, .. }) => state.miss(),
             _ => panic!("the template is live"),
@@ -970,7 +970,7 @@ mod tests {
         let program = anchor_only_program();
         let rebound = reg.rebind(
             disc,
-            &SubParameters {
+            &WatchParameters {
                 settle: SETTLE * 2,
                 spawn: SpawnSpec::new(Arc::clone(&program), EffectScope::SubtreeRoot),
             },

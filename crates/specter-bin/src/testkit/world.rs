@@ -58,9 +58,9 @@ use specter_core::testkit::{single_exec_program, target_path};
 use specter_core::{
     ArgPart, ArgTemplate, AttachPath, ClassSet, Diagnostic, DirSnapshot, Effect, EffectCompletion,
     EffectOutcome, EffectScope, EffectTarget, LookOutcome, PatternSpec, Placeholder,
-    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProfileId,
-    ProofAuthority, ProofObligation, ResourceId, SpawnSpec, StateLabel, SubAttachRequest,
-    SubAttachTarget, SubParameters, Termination, WatchFailure, WatchOutcome, WatchSet,
+    ProbeCorrelation, ProbeFailure, ProbeOutcome, ProbeRequest, ProbeResponse, ProofAuthority,
+    ProofObligation, ResourceId, SpawnSpec, StateLabel, Termination, WatchFailure, WatchId,
+    WatchOutcome, WatchParameters, WatchRequest, WatchSet, WatchTarget,
 };
 use specter_engine::testkit::assert_invariants;
 use specter_engine::{Baseline, Engine, Input, ProbeOp, StepOutputParts, TreeSnapshot};
@@ -189,7 +189,7 @@ impl Watcher for Asks<'_> {
 /// A walk the engine emitted, before the walker reads it.
 struct Walk {
     number: usize,
-    owner: ProfileId,
+    owner: WatchId,
     emitted: u64,
     request: ProbeRequest,
 }
@@ -247,7 +247,7 @@ impl Tracked {
 enum Hold {
     Held,
     /// Detached, its Profile not reaped yet: a run it started is still out.
-    Leaving(ProfileId),
+    Leaving(WatchId),
     Gone,
 }
 
@@ -364,8 +364,7 @@ impl World {
             self.step_answer(read);
         }
         while let Some(timer) = self.engine.pop_expired(self.clock.at(now)) {
-            let input =
-                Input::TimerExpired { profile: timer.profile, kind: timer.kind, id: timer.id };
+            let input = Input::TimerExpired { watch: timer.watch, kind: timer.kind, id: timer.id };
             self.step(&format!("timer {:?}", timer.kind), input);
         }
         let detaches: Vec<CompactString> = ahead
@@ -457,13 +456,11 @@ impl World {
     }
 
     /// Mark the first read of each path a change waits on that `owner`'s walk of `target` lists.
-    fn mark_reads(
-        &mut self, ahead: &Schedule, owner: ProfileId, target: &Path, read: &DirSnapshot,
-    ) {
+    fn mark_reads(&mut self, ahead: &Schedule, owner: WatchId, target: &Path, read: &DirSnapshot) {
         for change in &ahead.changes {
             let At::Read { name, path, .. } = &change.at else { continue };
             let key = (name.clone(), path.clone());
-            let by = name.as_deref().is_none_or(|name| self.profile_of(name) == Some(owner));
+            let by = name.as_deref().is_none_or(|name| self.watch_of(name) == Some(owner));
             let path = self.root.0.join(path.as_str());
             let listed = path.strip_prefix(target).is_ok_and(|relative| lists(read, relative));
             if by && listed && !self.marks.reads.contains_key(&key) {
@@ -508,17 +505,17 @@ impl World {
 
     /// The request `watch` asks: its path or pattern under the world's root, and each knob as a
     /// config lowers it.
-    fn request(&self, watch: &Watch) -> SubAttachRequest {
+    fn request(&self, watch: &Watch) -> WatchRequest {
         let target = match &watch.target {
             Target::Path(path) => {
                 let path = self.root.0.join(path.as_str());
                 let path = path.to_str().expect("the world's root is UTF-8");
-                SubAttachTarget::Path(AttachPath::parse(path).expect("a path"))
+                WatchTarget::Path(AttachPath::parse(path).expect("a path"))
             }
             Target::Pattern(glob) => {
                 let glob = self.root.0.join(glob.as_str());
                 let glob = glob.to_str().expect("the world's root is UTF-8");
-                SubAttachTarget::Pattern(PatternSpec::parse(glob).expect("a pattern"))
+                WatchTarget::Pattern(PatternSpec::parse(glob).expect("a pattern"))
             }
         };
         let events = watch.events.unwrap_or(match watch.scope {
@@ -536,13 +533,13 @@ impl World {
             ],
             max_settle.saturating_mul(4),
         );
-        SubAttachRequest {
+        WatchRequest {
             name: watch.name.clone(),
             target,
             scan: watch.scan.clone(),
             max_settle,
             events,
-            parameters: SubParameters {
+            parameters: WatchParameters {
                 settle: Duration::from_millis(watch.settle),
                 spawn: SpawnSpec::new(program, watch.scope),
             },
@@ -686,13 +683,13 @@ impl World {
                 };
                 self.tracked.insert(at, tracked);
             }
-            Diagnostic::SubDetached { sub, profile, .. } => {
+            Diagnostic::SubDetached { sub, profile: watch, .. } => {
                 let tracked = self
                     .tracked
                     .iter_mut()
                     .find(|tracked| tracked.hold == Hold::Held && tracked.sub_name == sub.name)
                     .expect("the daemon lets go of a watch it holds");
-                tracked.hold = Hold::Leaving(*profile);
+                tracked.hold = Hold::Leaving(*watch);
                 notes.push(variant(diagnostic));
             }
             Diagnostic::WatchOpRejected { resource, failure } => {
@@ -719,9 +716,9 @@ impl World {
         let now = self.clock.now;
         let mut moves = Vec::new();
         for tracked in &mut self.tracked {
-            if let Hold::Leaving(profile) = tracked.hold
+            if let Hold::Leaving(watch) = tracked.hold
                 && lines.iter().any(|line| {
-                    matches!(line, Diagnostic::ProfileReaped { profile: p, .. } if *p == profile)
+                    matches!(line, Diagnostic::ProfileReaped { profile: p, .. } if *p == watch)
                 })
             {
                 tracked.hold = Hold::Gone;
@@ -847,7 +844,7 @@ impl World {
     }
 
     /// The Profile the watch shown as `name` stands on, while the daemon holds it.
-    fn profile_of(&self, name: &str) -> Option<ProfileId> {
+    fn watch_of(&self, name: &str) -> Option<WatchId> {
         let tracked = self
             .tracked
             .iter()

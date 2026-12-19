@@ -7,8 +7,8 @@ use super::{lifted, path, request, said, unreadable};
 use specter_core::testkit::target_path;
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
-    LossyPath, ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateLabel,
-    WatchOutcome, WatchState,
+    LossyPath, ProbeFailure, ProbeOutcome, ProbeRequest, Sample, ScopeAccount, StateAccount,
+    StateLabel, WatchOutcome,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, probe_response};
 use specter_engine::{Baseline, Input, TreeSnapshot};
@@ -29,7 +29,7 @@ fn an_anchor_whose_watch_finds_nothing_is_seen_to_go_before_any_seed() {
     harness.attach(request("w", "/w", DEFAULT_EVENTS));
 
     assert_eq!(harness.watcher().asks(), ["/w", "/", "/w"]);
-    let WatchState::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
+    let StateAccount::Verifying { burst, .. } = harness.watch("w").state(harness.now()) else {
         panic!("its Seed reads: {:?}", harness.watch("w").state(harness.now()))
     };
     assert!(burst.opened.is_some(), "the departure is the absence: the anchor's arrival opens it");
@@ -76,7 +76,7 @@ fn anchor_loss_via_probe_failed_recovers_via_subtree() {
     let mut harness = Harness::new(["/var/log"]);
     harness.attach(request("watch", "/var/log", NO_EVENTS));
     harness.answer("watch", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 5 }));
-    let parked = WatchState::Parked { resumes_at: Some(path("/var")) };
+    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("watch").state(harness.now()), parked);
 
     harness.disk_mut().remove("/var/log");
@@ -159,7 +159,7 @@ fn standard_vanished_recovers_live_anchor_and_fires() {
     harness.disk_mut().remove("/watch/data");
     harness.read("data");
     let waiting =
-        WatchState::Pending { awaits: "data".into(), under: path("/watch"), unwatchable: None };
+        StateAccount::Pending { awaits: "data".into(), under: path("/watch"), unwatchable: None };
     assert_eq!(harness.watch("data").state(harness.now()), waiting, "it waits, not parks");
 
     harness.disk_mut().create("/watch/data/");
@@ -245,7 +245,7 @@ fn delete_then_write_awaits_narrated_then_recovers() {
     let mut harness = Harness::new(["/watch/app.log"]);
     harness.attach(request("del-then-write", "/watch/app.log", DEFAULT_EVENTS));
     harness.read("del-then-write");
-    let profile = harness.watch("del-then-write").profile();
+    let watch = harness.watch("del-then-write").profile();
 
     harness.disk_mut().remove("/watch/app.log");
     let lost = harness.inject("/watch/app.log", FsEvent::Gone(Departure::Removed));
@@ -253,13 +253,16 @@ fn delete_then_write_awaits_narrated_then_recovers() {
         lost.diagnostics.iter().any(|line| matches!(
             line,
             Diagnostic::PendingPathAwaitingSegment { profile: p, segment, .. }
-                if *p == profile && segment == "app.log",
+                if *p == watch && segment == "app.log",
         )),
         "a loss's look that finds nothing says it waits: {:?}",
         lost.diagnostics,
     );
-    let waiting =
-        WatchState::Pending { awaits: "app.log".into(), under: path("/watch"), unwatchable: None };
+    let waiting = StateAccount::Pending {
+        awaits: "app.log".into(),
+        under: path("/watch"),
+        unwatchable: None,
+    };
     assert_eq!(harness.watch("del-then-write").state(harness.now()), waiting);
 
     harness.disk_mut().create("/watch/app.log");
@@ -401,6 +404,6 @@ fn a_rebase_denied_its_root_below_the_anchor_leaves_what_its_run_absorbed() {
     let left = ScopeAccount::Paths(Sample { count: 1, first: vec![path("/w/d/f")] });
     assert_eq!(
         harness.watch("w").state(harness.now()),
-        WatchState::Idle { left_unread: Some(left) }
+        StateAccount::Idle { left_unread: Some(left) }
     );
 }

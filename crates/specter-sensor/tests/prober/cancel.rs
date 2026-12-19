@@ -1,4 +1,4 @@
-//! Cancellation contract: `cancel(profile)` is best-effort. The deterministic cases
+//! Cancellation contract: `cancel(owner)` is best-effort. The deterministic cases
 //! (cancel-without-submit; resubmit-after-cancel runs; cancel-after-completion is a no-op) live here.
 //! The racy-by-construction "cancel skips a queued probe" case is covered by sibling unit tests via
 //! `run_worker` with a hand-seeded expectation map — that's where determinism is reachable.
@@ -16,10 +16,10 @@ use tempfile::TempDir;
 fn cancel_without_prior_submit_is_noop() {
     let (tx, _rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
+    let watch = key(1);
 
     // No panic; subsequent submits unaffected.
-    prober.cancel(profile);
+    prober.cancel(watch);
 
     let _ = prober.shutdown();
 }
@@ -32,14 +32,14 @@ fn cancel_after_completion_is_noop() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
+    let watch = key(1);
 
-    prober.submit(anchor_request(profile, path, 1));
+    prober.submit(anchor_request(watch, path, 1));
     let response = rx.recv_timeout(Duration::from_secs(2)).expect("response");
     assert!(matches!(response.outcome, ProbeOutcome::AnchorOk(_)));
 
     // Cancel after completion: no panic; no spurious second response.
-    prober.cancel(profile);
+    prober.cancel(watch);
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
 
     let _ = prober.shutdown();
@@ -53,11 +53,11 @@ fn resubmit_after_cancel_runs_with_new_correlation() {
 
     let (tx, rx) = unbounded();
     let mut prober = WorkerProber::new(EngineIn(tx), non_zero(1)).unwrap();
-    let profile = key(1);
+    let watch = key(1);
 
-    prober.submit(anchor_request(profile, path.clone(), 1));
-    prober.cancel(profile);
-    prober.submit(anchor_request(profile, path, 2));
+    prober.submit(anchor_request(watch, path.clone(), 1));
+    prober.cancel(watch);
+    prober.submit(anchor_request(watch, path, 2));
 
     // c1 may or may not arrive (race). c2 must arrive.
     let mut got_c2 = false;

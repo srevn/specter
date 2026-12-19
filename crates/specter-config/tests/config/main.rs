@@ -5,7 +5,7 @@ mod parse;
 mod validation;
 
 use specter_config::{Config, ConfigError, ValidationIssue};
-use specter_core::SubAttachRequest;
+use specter_core::WatchRequest;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
@@ -19,7 +19,7 @@ fn load(name: &str) -> Result<Config, ConfigError> {
 }
 
 /// The request the one `[[watch]]` of `toml` lowers to.
-fn lowered(toml: &str) -> Arc<SubAttachRequest> {
+fn lowered(toml: &str) -> Arc<WatchRequest> {
     let config = Config::from_str(toml).expect("a valid config");
     let requests: Vec<_> = config.watches().iter().collect();
     let [request] = requests[..] else { panic!("one block, enabled: {config:?}") };

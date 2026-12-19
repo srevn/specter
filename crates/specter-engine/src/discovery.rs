@@ -33,7 +33,7 @@ use compact_str::CompactString;
 use smallvec::SmallVec;
 use specter_core::{
     ChildEntry, DetachReason, Diagnostic, DirChild, DirSnapshot, MintEntry, NonEmptyPathSet,
-    PriorDir, ProfileId, ResourceId, ResourceKind, SubId, UnwatchableKind,
+    PriorDir, ResourceId, ResourceKind, SubId, UnwatchableKind, WatchId,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -167,7 +167,7 @@ impl Engine {
     /// Name, in path order, every directory the walk of `discovery`'s template had cause to read
     /// and could not: what a pass at its ceiling goes on without.
     pub(crate) fn narrate_denied(
-        &self, discovery: ProfileId, denied: &NonEmptyPathSet, out: &mut StepOutput,
+        &self, discovery: WatchId, denied: &NonEmptyPathSet, out: &mut StepOutput,
     ) {
         let Some((template, _)) = self.subs.at(discovery) else {
             return;
@@ -197,12 +197,12 @@ impl Engine {
     ///
     /// No unchanged hash skips a pass: a first walk's view is its baseline, and owes every mint;
     /// and a matched file's size and mtime move the hash where a pass reads names and kinds alone.
-    pub(crate) fn reconcile_matches(&mut self, discovery: ProfileId, out: &mut StepOutput) {
-        let Some(profile) = self.profiles.get(discovery) else {
+    pub(crate) fn reconcile_matches(&mut self, discovery: WatchId, out: &mut StepOutput) {
+        let Some(watch) = self.watches.get(discovery) else {
             return;
         };
         let (Some(chain), Some((template, _))) =
-            (profile.config().match_chain(), self.subs.at(discovery))
+            (watch.scan_config().match_chain(), self.subs.at(discovery))
         else {
             debug_assert!(
                 false,
@@ -211,15 +211,15 @@ impl Engine {
             );
             return;
         };
-        let Some(root) = profile.view_dir() else {
+        let Some(root) = watch.view_dir() else {
             return;
         };
         let matches = MatchSet::resolve(
             &mut self.tree,
-            profile.resource(),
+            watch.anchor(),
             root,
             // The seal that follows rebases the baseline onto `root`; until then it is the prior.
-            PriorDir::root(profile.baseline_dir(), root.root_metadata().fs_id()),
+            PriorDir::root(watch.baseline_dir(), root.root_metadata().fs_id()),
             chain.terminus_depth(),
         );
         for &matched in &matches.matched {
@@ -238,8 +238,8 @@ impl Engine {
         };
         // What `template` minted here is anchored at this slot, whatever it holds of it: a match's
         // watch that waits for its anchor, or rests on a refusal, is anchored there still.
-        if self.profiles.anchored_at(&self.tree, matched.resource).any(|(profile, _)| {
-            self.subs.at(profile).is_some_and(|(_, sub)| sub.minted_by() == Some(template))
+        if self.watches.anchored_at(&self.tree, matched.resource).any(|(watch, _)| {
+            self.subs.at(watch).is_some_and(|(_, sub)| sub.minted_by() == Some(template))
         }) {
             return;
         }
@@ -260,7 +260,7 @@ impl Engine {
             .subs
             .minted(template)
             .filter_map(|sub| {
-                let anchor = self.profiles.get(self.subs.get(sub)?.profile())?.resource();
+                let anchor = self.watches.get(self.subs.get(sub)?.profile())?.anchor();
                 matches.certifies_absent(&self.tree, anchor).then_some((anchor, sub))
             })
             .collect();
@@ -298,12 +298,12 @@ impl Engine {
         self.subs.close_enumeration(template);
     }
 
-    /// `profile`'s anchor was seen absent before it went live: where its Sub is a template, it holds
+    /// `watch`'s anchor was seen absent before it went live: where its Sub is a template, it holds
     /// a certified set — the empty one — so a miss in a branch that stood is an appearance, and what
     /// was delivered with the prefix runs. The pass could not read this off the Seed: a cold Seed
     /// an event interrupts has its window opened too. A Sub that runs a command closes nothing.
-    pub(crate) fn close_enumeration(&mut self, profile: ProfileId) {
-        if let Some((template, sub)) = self.subs.at(profile)
+    pub(crate) fn close_enumeration(&mut self, watch: WatchId) {
+        if let Some((template, sub)) = self.subs.at(watch)
             && sub.mint_spec().is_some()
         {
             self.subs.close_enumeration(template);
@@ -452,11 +452,11 @@ mod tests {
         let mut harness = Harness::new(["/srv/"]);
         harness.attach(discovery_request("disc", "/srv/*"));
         let template = harness.watch("disc");
-        let (sub, profile) = (template.id(), template.profile());
+        let (sub, watch) = (template.id(), template.profile());
         let mut engine = harness.into_engine();
 
         let mut out = StepOutput::default();
-        engine.reconcile_matches(profile, &mut out);
+        engine.reconcile_matches(watch, &mut out);
         assert!(
             out.diagnostics.is_empty(),
             "no termini ⇒ no mints, no narration; got {:?}",

@@ -7,7 +7,7 @@ use specter_core::{
     AbsorbMode, ClassSet, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, StateLabel,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, SETTLE};
-use specter_engine::{AbsorbWindow, Baseline, Input, StepOutput, WatchReaction};
+use specter_engine::{AbsorbWindow, Baseline, Input, ReactionAccount, StepOutput};
 use std::time::Duration;
 
 /// `w` on `/w`, hearing its tree's listings and its files' content, at rest.
@@ -33,15 +33,15 @@ fn drift(harness: &mut Harness, name: &str) -> StepOutput {
 
 /// Whether `out` says `w`'s burst folded.
 fn folded(harness: &Harness, out: &StepOutput) -> bool {
-    let profile = harness.watch("w").profile();
-    out.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile })
+    let watch = harness.watch("w").profile();
+    out.diagnostics.contains(&Diagnostic::QuiescenceAbsorbed { profile: watch })
 }
 
 /// How many commands the watch `name` ran, and how many bursts of its tree folded.
 fn counts(harness: &Harness, name: &str) -> (u64, u64) {
     match harness.watch(name).reaction() {
-        WatchReaction::Spawn { history, absorb_count, .. } => (history.fire_count, absorb_count),
-        other @ WatchReaction::Mint { .. } => panic!("{name} runs its program: {other:?}"),
+        ReactionAccount::Spawn { history, absorb_count, .. } => (history.fire_count, absorb_count),
+        other @ ReactionAccount::Mint { .. } => panic!("{name} runs its program: {other:?}"),
     }
 }
 
@@ -177,16 +177,16 @@ fn a_burst_a_run_restarts_under_a_live_window_folds() {
 #[test]
 fn an_absorb_arms_a_window_of_a_settle_or_of_its_duration() {
     let mut harness = watching();
-    let (profile, armed_at) = (harness.watch("w").profile(), harness.now());
+    let (watch, armed_at) = (harness.watch("w").profile(), harness.now());
 
     let once = absorb(&mut harness, None);
 
     let mode = AbsorbMode::ConsumeOnFirst;
     assert_eq!(windows(&harness), [AbsorbWindow { expiry: armed_at + SETTLE, mode }]);
-    assert!(once.diagnostics.contains(&Diagnostic::AbsorbArmed { profile, mode }));
+    assert!(once.diagnostics.contains(&Diagnostic::AbsorbArmed { profile: watch, mode }));
     let duration = Duration::from_secs(30);
     let lasting = absorb(&mut harness, Some(duration));
     let mode = AbsorbMode::PersistUntil;
     assert_eq!(windows(&harness), [AbsorbWindow { expiry: armed_at + duration, mode }]);
-    assert!(lasting.diagnostics.contains(&Diagnostic::AbsorbArmed { profile, mode }));
+    assert!(lasting.diagnostics.contains(&Diagnostic::AbsorbArmed { profile: watch, mode }));
 }

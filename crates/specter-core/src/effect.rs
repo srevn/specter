@@ -9,7 +9,7 @@
 //! actuator from the Effect it completes.
 
 use crate::diff::Diff;
-use crate::ids::{CorrelationId, ProfileId, ResourceId, SubId};
+use crate::ids::{CorrelationId, ResourceId, SubId, WatchId};
 use crate::program::ActionProgram;
 use crate::scan::GlobPattern;
 use crate::snapshot::ResourceKind;
@@ -35,7 +35,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct Effect {
     pub sub: SubId,
-    pub profile: ProfileId,
+    pub profile: WatchId,
     /// The Effect's name, which its completion echoes ([`EffectCompletion::new`]) for the run that
     /// emitted it to count.
     pub correlation: CorrelationId,
@@ -129,16 +129,16 @@ impl Effect {
 /// The key a completion is routed by: the Sub, its Profile, and a per-file Effect's file.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EffectKey {
-    PerFile { sub: SubId, profile: ProfileId, resource: ResourceId },
-    Subtree { sub: SubId, profile: ProfileId },
+    PerFile { sub: SubId, profile: WatchId, resource: ResourceId },
+    Subtree { sub: SubId, profile: WatchId },
 }
 
 impl EffectKey {
     /// The Profile the completion is routed to.
     #[must_use]
-    pub const fn profile(&self) -> ProfileId {
+    pub const fn profile(&self) -> WatchId {
         match *self {
-            Self::PerFile { profile, .. } | Self::Subtree { profile, .. } => profile,
+            Self::PerFile { profile: watch, .. } | Self::Subtree { profile: watch, .. } => watch,
         }
     }
 
@@ -215,10 +215,10 @@ mod tests {
 
     #[test]
     fn profile_returns_owning_profile_for_both_variants() {
-        let (profile, sub, resource) = (key(7), key(11), key(13));
-        let per_file = EffectKey::PerFile { sub, profile, resource };
-        let subtree = EffectKey::Subtree { sub, profile };
-        assert_eq!(per_file.profile(), profile, "PerFile.profile() returns the owning Profile");
-        assert_eq!(subtree.profile(), profile, "Subtree.profile() returns the owning Profile");
+        let (watch, sub, resource) = (key(7), key(11), key(13));
+        let per_file = EffectKey::PerFile { sub, profile: watch, resource };
+        let subtree = EffectKey::Subtree { sub, profile: watch };
+        assert_eq!(per_file.profile(), watch, "PerFile.profile() returns the owning Profile");
+        assert_eq!(subtree.profile(), watch, "Subtree.profile() returns the owning Profile");
     }
 }

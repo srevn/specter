@@ -6,14 +6,14 @@
 use super::{lifted, path, said};
 use specter_core::{
     ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, ProbeFailure, ProbeOutcome,
-    StateLabel, SubAttachRequest, WatchState,
+    StateAccount, StateLabel, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request};
 
 /// The fixtures' watch `name` on `anchor`, hearing its files' content.
-fn request(name: &str, anchor: &str) -> SubAttachRequest {
-    SubAttachRequest { events: ClassSet::CONTENT, ..anchor_request(name, anchor) }
+fn request(name: &str, anchor: &str) -> WatchRequest {
+    WatchRequest { events: ClassSet::CONTENT, ..anchor_request(name, anchor) }
 }
 
 /// A parked watch whose anchor another watch keeps watched hears its anchor's own changes: an entry
@@ -33,7 +33,7 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
     harness.advance_to_read("P");
 
     harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
-    let parked = WatchState::Parked { resumes_at: Some(path("/var")) };
+    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked);
     let watched = harness.watcher().watched("/var/log");
     assert_eq!(watched, Some(ClassSet::STRUCTURE), "narrowed to R's claim above its anchor");
@@ -54,11 +54,11 @@ fn a_change_at_a_parked_watchs_own_anchor_finds_it_and_runs_nothing() {
 #[test]
 fn a_departure_of_a_parked_watchs_own_anchor_finds_what_took_its_name() {
     let mut harness = Harness::new(["/var/log/"]);
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("T", "/var") });
+    harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request("T", "/var") });
     harness.read("T");
     harness.attach(request("P", "/var/log"));
     harness.answer("P", ProbeOutcome::Failed(ProbeFailure::Denied { errno: 13 }));
-    let parked = WatchState::Parked { resumes_at: Some(path("/var")) };
+    let parked = StateAccount::Parked { resumes_at: Some(path("/var")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked);
     harness.disk_mut().rename("/var/log", "/var/old");
     harness.disk_mut().create("/var/log/");
@@ -78,10 +78,10 @@ fn an_overflow_sends_a_parked_watch_down_its_path() {
     let mut harness = Harness::new(["/watch/src/"]);
     harness.attach(request("P", "/watch/src"));
     harness.read("P");
-    harness.attach(SubAttachRequest { events: ClassSet::STRUCTURE, ..request("outer", "/watch") });
+    harness.attach(WatchRequest { events: ClassSet::STRUCTURE, ..request("outer", "/watch") });
     harness.refuse_next("/watch/src", PRESSURE);
     harness.read("outer");
-    let parked = WatchState::Parked { resumes_at: Some(path("/watch")) };
+    let parked = StateAccount::Parked { resumes_at: Some(path("/watch")) };
     assert_eq!(harness.watch("P").state(harness.now()), parked);
 
     let overflowed = harness.step(Input::SensorOverflow);
@@ -101,7 +101,7 @@ fn a_refusal_that_repeats_under_a_resting_watch_says_nothing() {
     let mut harness = Harness::new(["/watch/"]);
     harness.watcher_mut().refuse("/watch", PRESSURE);
     harness.attach(request("A", "/watch/foo"));
-    let parked = WatchState::Parked { resumes_at: Some(path("/")) };
+    let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("A").state(harness.now()), parked);
     let asked = harness.watcher().asks().len();
 
@@ -143,7 +143,7 @@ fn pressure_forced_seed_idle_is_not_kidnapped_into_descent() {
 fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let pressure = ProbeOutcome::Failed(ProbeFailure::Pressure { errno: 24 });
     let mut harness = Harness::new(["/watch/src/"]);
-    harness.attach(SubAttachRequest { events: DEFAULT_EVENTS, ..request("P", "/watch/src") });
+    harness.attach(WatchRequest { events: DEFAULT_EVENTS, ..request("P", "/watch/src") });
     harness.read("P");
     let found = harness.watch("P").baseline().clone();
     harness.disk_mut().create("/watch/src/a");
@@ -165,6 +165,6 @@ fn standard_pressure_retries_then_forced_finishes_retaining_anchor() {
     let watch = harness.watch("P");
     assert_eq!(watch.baseline(), &found, "the baseline as it was");
     let at_rest = watch.state(harness.now());
-    assert!(matches!(at_rest, WatchState::Idle { left_unread: Some(_) }), "{at_rest:?}");
+    assert!(matches!(at_rest, StateAccount::Idle { left_unread: Some(_) }), "{at_rest:?}");
     assert_eq!(harness.watcher().watched("/watch/src"), Some(DEFAULT_EVENTS), "anchor watched");
 }

@@ -23,7 +23,7 @@ pub(super) use status::status;
 
 use std::time::Instant;
 
-use specter_engine::{Engine, RunEnd, Watch};
+use specter_engine::{Engine, RunEnd, WatchAccount};
 
 use crate::driver::DriverState;
 use crate::ipc::protocol::WireLastRun;
@@ -34,12 +34,12 @@ use crate::loader::CONFIG_WATCH;
 /// but one by the name kept for the daemon's own ([`CONFIG_WATCH`]). Every verb finds an operator's
 /// watch through this or [`watches`].
 #[must_use]
-pub(super) fn watch<'e>(engine: &'e Engine, name: &str) -> Option<Watch<'e>> {
+pub(super) fn watch<'e>(engine: &'e Engine, name: &str) -> Option<WatchAccount<'e>> {
     engine.watch(name).filter(|watch| watch.name() != CONFIG_WATCH)
 }
 
 /// Every watch of the operator's the engine holds, in the registry's order.
-pub(super) fn watches(engine: &Engine) -> impl Iterator<Item = Watch<'_>> {
+pub(super) fn watches(engine: &Engine) -> impl Iterator<Item = WatchAccount<'_>> {
     engine.watches().filter(|watch| watch.name() != CONFIG_WATCH)
 }
 

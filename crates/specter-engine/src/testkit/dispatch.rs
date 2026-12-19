@@ -3,12 +3,12 @@
 //! looks down its path, and its Profiles and slots are named by their numbers.
 
 use super::SETTLE;
-use crate::model::{ActiveBurst, Deadline, PreFirePhase, ProfileState, Resource, Tree};
+use crate::model::{ActiveBurst, Deadline, PreFirePhase, Resource, Tree, WatchState};
 use crate::{Engine, Input, ProbeOp, StepOutput};
 use specter_core::testkit::proven;
 use specter_core::{
     ClassSet, Diagnostic, DirSnapshot, ProbeCorrelation, ProbeOutcome, ProbeRequest, ProbeResponse,
-    ProfileId, ResourceId, TimerId,
+    ResourceId, TimerId, WatchId,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -29,20 +29,19 @@ pub(crate) fn drain_due(engine: &mut Engine, at: Instant) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     while let Some(due) = engine.pop_expired(at) {
         let out = engine
-            .dispatch(Input::TimerExpired { profile: due.profile, kind: due.kind, id: due.id }, at);
+            .dispatch(Input::TimerExpired { watch: due.watch, kind: due.kind, id: due.id }, at);
         diagnostics.extend(out.diagnostics);
     }
     diagnostics
 }
 
-/// Answer the probe `profile` has in flight with `outcome`, at `at`: a walk's or a file anchor's,
+/// Answer the probe `watch` has in flight with `outcome`, at `at`: a walk's or a file anchor's,
 /// whatever the outcome says it read.
 pub(crate) fn answer_probe(
-    engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, at: Instant,
+    engine: &mut Engine, watch: WatchId, outcome: ProbeOutcome, at: Instant,
 ) -> StepOutput {
-    let correlation = engine.probe_correlation(profile).expect("a probe in flight");
-    engine
-        .dispatch(Input::ProbeResponse(ProbeResponse { owner: profile, correlation, outcome }), at)
+    let correlation = engine.probe_correlation(watch).expect("a probe in flight");
+    engine.dispatch(Input::ProbeResponse(ProbeResponse { owner: watch, correlation, outcome }), at)
 }
 
 /// The requests `out` sends its reads with, in owner order: its `Probe` ops' requests.
@@ -53,10 +52,10 @@ pub(crate) fn probe_requests(out: &StepOutput) -> impl DoubleEndedIterator<Item 
     })
 }
 
-/// Whether `out` sends a read for `profile`.
+/// Whether `out` sends a read for `watch`.
 #[must_use]
-pub(crate) fn probes(out: &StepOutput, profile: ProfileId) -> bool {
-    matches!(out.probe_ops().get(&profile), Some(ProbeOp::Probe { .. }))
+pub(crate) fn probes(out: &StepOutput, watch: WatchId) -> bool {
+    matches!(out.probe_ops().get(&watch), Some(ProbeOp::Probe { .. }))
 }
 
 /// What `out` asks the sensor, in slot order, as the round puts it against `tree`: each slot it owes
@@ -82,29 +81,29 @@ pub(crate) fn first_probe_correlation(out: &StepOutput) -> Option<ProbeCorrelati
 /// Stepping a Batching burst by *its own* id (rather than a blanket drain) keeps a multi-Profile
 /// setup's sibling Profiles untouched.
 #[must_use]
-pub(crate) fn settle_timer(engine: &Engine, id: ProfileId) -> TimerId {
-    let profile = engine.profiles.get(id).unwrap();
-    match profile.pre_fire_burst().map(|burst| &burst.phase) {
+pub(crate) fn settle_timer(engine: &Engine, id: WatchId) -> TimerId {
+    let watch = engine.watches.get(id).unwrap();
+    match watch.pre_fire_burst().map(|burst| &burst.phase) {
         Some(PreFirePhase::Batching { timer, .. }) => *timer,
-        _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", profile.state()),
+        _ => panic!("expected {id:?} in Active(PreFire(Batching)), got {:?}", watch.state()),
     }
 }
 
 /// Read `id`'s armed pre-fire deadline timer id, or panic with the actual state: stepping it fires
 /// the burst's bound deterministically.
 #[must_use]
-pub(crate) fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
-    let profile = engine.profiles.get(id).unwrap();
-    match profile.pre_fire_burst().map(|burst| burst.deadline) {
+pub(crate) fn deadline_timer(engine: &Engine, id: WatchId) -> TimerId {
+    let watch = engine.watches.get(id).unwrap();
+    match watch.pre_fire_burst().map(|burst| burst.deadline) {
         Some(Deadline::Armed(timer)) => timer,
         _ => panic!(
             "expected {id:?} in Active(PreFire) with its deadline armed, got {:?}",
-            profile.state()
+            watch.state()
         ),
     }
 }
 
-/// Drive a fresh cold Seed burst for `profile` through its quiescence verdict to pinned `Idle`,
+/// Drive a fresh cold Seed burst for `watch` through its quiescence verdict to pinned `Idle`,
 /// answering its read at its birth with `outcome`.
 ///
 /// The cold Seed burst pins on the first `Authoritative` response: a first read is the baseline, so
@@ -117,17 +116,17 @@ pub(crate) fn deadline_timer(engine: &Engine, id: ProfileId) -> TimerId {
 /// the step instant so the caller rebases later bursts past it. A fresh Seed emits no Effects.
 #[must_use]
 pub(crate) fn seed_to_idle_with(
-    engine: &mut Engine, profile: ProfileId, outcome: ProbeOutcome, start: Instant,
+    engine: &mut Engine, watch: WatchId, outcome: ProbeOutcome, start: Instant,
 ) -> Instant {
     let at = start + SETTLE;
-    let out = answer_probe(engine, profile, outcome, at);
+    let out = answer_probe(engine, watch, outcome, at);
     assert!(
         out.effects().is_empty(),
         "a fresh Seed never fires an Effect (single Authoritative pin)",
     );
     assert!(
-        matches!(engine.profiles.get(profile).unwrap().state(), ProfileState::Idle),
-        "one Authoritative Seed sample pins the baseline → Idle for {profile:?}",
+        matches!(engine.watches.get(watch).unwrap().state(), WatchState::Idle),
+        "one Authoritative Seed sample pins the baseline → Idle for {watch:?}",
     );
     at
 }
@@ -135,13 +134,13 @@ pub(crate) fn seed_to_idle_with(
 /// [`seed_to_idle_with`] answering with `proven(snapshot)` — the Dir-anchor common case.
 #[must_use]
 pub(crate) fn seed_to_idle(
-    engine: &mut Engine, profile: ProfileId, snapshot: &Arc<DirSnapshot>, start: Instant,
+    engine: &mut Engine, watch: WatchId, snapshot: &Arc<DirSnapshot>, start: Instant,
 ) -> Instant {
-    seed_to_idle_with(engine, profile, proven(Arc::clone(snapshot)), start)
+    seed_to_idle_with(engine, watch, proven(Arc::clone(snapshot)), start)
 }
 
-/// Answer `profile`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers
-/// or parks — and return the concluding read's step.
+/// Answer `watch`'s reads with `make_outcome()` until its burst concludes — fires, seals, defers or
+/// parks — and return the concluding read's step.
 ///
 /// Each read — a look a listing's event or a departure owes, or the window's close — is drained
 /// `SETTLE * 2` after the last where no read is in flight and answered where it is sent; a look,
@@ -152,24 +151,23 @@ pub(crate) fn seed_to_idle(
 /// reopening is a setup bug.
 #[must_use]
 pub(crate) fn conclude_with(
-    engine: &mut Engine, profile: ProfileId, make_outcome: impl Fn() -> ProbeOutcome,
-    start: Instant,
+    engine: &mut Engine, watch: WatchId, make_outcome: impl Fn() -> ProbeOutcome, start: Instant,
 ) -> StepOutput {
     let mut at = start;
     for _ in 0..4 {
-        if engine.probe_correlation(profile).is_none() {
+        if engine.probe_correlation(watch).is_none() {
             at += SETTLE * 2;
             drain_due(engine, at);
         }
-        let out = answer_probe(engine, profile, make_outcome(), at);
+        let out = answer_probe(engine, watch, make_outcome(), at);
         let rested = matches!(
-            engine.profiles.get(profile).map(crate::model::Profile::state),
-            Some(ProfileState::Active(ActiveBurst::PreFire(burst)))
+            engine.watches.get(watch).map(crate::model::Watch::state),
+            Some(WatchState::Active(ActiveBurst::PreFire(burst)))
                 if matches!(burst.phase, PreFirePhase::Batching { .. })
         );
         if !rested {
             return out;
         }
     }
-    panic!("conclude_with: {profile:?}'s burst kept reopening");
+    panic!("conclude_with: {watch:?}'s burst kept reopening");
 }

@@ -39,7 +39,7 @@ use crate::ipc::protocol::{ReloadTrigger, ResponsePayload, WireErrorCode, WireRe
 use compact_str::CompactString;
 use mio::Token;
 use specter_core::SubId;
-use specter_engine::{Input, Watch};
+use specter_engine::{Input, WatchAccount};
 use specter_sensor::FsWatcher;
 use std::time::{Duration, Instant};
 
@@ -267,7 +267,7 @@ impl<W: FsWatcher> EngineDriver<W> {
             return;
         }
         // Gate 2: refuse Some(name) that doesn't resolve. None (unfiltered tail) always resolves.
-        let resolved = name.and_then(|n| project::watch(&self.engine, n)).map(Watch::id);
+        let resolved = name.and_then(|n| project::watch(&self.engine, n)).map(WatchAccount::id);
         if let Some(requested) = name
             && resolved.is_none()
         {

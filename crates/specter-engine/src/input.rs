@@ -2,7 +2,7 @@
 
 use crate::model::TimerKind;
 use specter_core::{
-    EffectCompletion, FsEvent, ProbeResponse, ProfileId, ResourceId, SubId, TimerId, WatchSet,
+    EffectCompletion, FsEvent, ProbeResponse, ResourceId, SubId, TimerId, WatchId, WatchSet,
 };
 use std::time::Duration;
 
@@ -15,11 +15,11 @@ pub enum Input {
         event: FsEvent,
     },
     ProbeResponse(ProbeResponse),
-    /// Engine timer fired. `profile` and `kind` are stamped at schedule time and routed back
-    /// unchanged; `id` is the lazy-invalidation epoch that disambiguates a live timer from a
-    /// superseded one for the same `(profile, kind)` slot.
+    /// Engine timer fired. `watch` and `kind` are stamped at schedule time and routed back unchanged;
+    /// `id` is the lazy-invalidation epoch that disambiguates a live timer from a superseded one
+    /// for the same `(watch, kind)` slot.
     TimerExpired {
-        profile: ProfileId,
+        watch: WatchId,
         kind: TimerKind,
         id: TimerId,
     },

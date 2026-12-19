@@ -1,10 +1,10 @@
 //! What a watch is asked to be — its target, its scan knobs and what it runs, said once — and the
 //! watches an operator wants, whole.
 //!
-//! A request ([`SubAttachRequest`]) is addressed to one anchor or to every match of a pattern
-//! ([`SubAttachTarget`]). What it runs ([`SubParameters`]) is a program at a scope ([`SpawnSpec`]):
-//! a CFG-shaped op IR — [`ActionProgram`] holds a `Box<[ProgramOp]>` walked by a `u32` cursor at
-//! the actuator. The surface syntax (validation-side `Action` tree, lives in `specter-config`) folds
+//! A request ([`WatchRequest`]) is addressed to one anchor or to every match of a pattern
+//! ([`WatchTarget`]). What it runs ([`WatchParameters`]) is a program at a scope ([`SpawnSpec`]): a
+//! CFG-shaped op IR — [`ActionProgram`] holds a `Box<[ProgramOp]>` walked by a `u32` cursor at the
+//! actuator. The surface syntax (validation-side `Action` tree, lives in `specter-config`) folds
 //! into the program at validation time; the engine and actuator see only the lowered form.
 //!
 //! The surface is argv-only — no shell variant.
@@ -67,16 +67,16 @@ impl SpawnSpec {
 /// config/mask — demonstrated unrepresentable:
 ///
 /// ```compile_fail
-/// use specter_core::SubParameters;
-/// let _ = |p: SubParameters| p.events;
+/// use specter_core::WatchParameters;
+/// let _ = |p: WatchParameters| p.events;
 /// ```
 ///
 /// ```
-/// use specter_core::SubParameters;
-/// let _ = |p: SubParameters| p.settle;
+/// use specter_core::WatchParameters;
+/// let _ = |p: WatchParameters| p.settle;
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubParameters {
+pub struct WatchParameters {
     /// The Sub's debounce. Unlike the request's `max_settle`, it is no part of its Profile's
     /// identity: an edit of it rebinds the Sub in place.
     pub settle: Duration,
@@ -85,7 +85,7 @@ pub struct SubParameters {
 
 /// What a request is addressed to — the one sum a `[[watch]]` is.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SubAttachTarget {
+pub enum WatchTarget {
     /// One anchor, at its path, on disk or not yet: the Sub fires there.
     Path(AttachPath),
     /// Every match of a pattern: the Sub is a template, anchored at the pattern's prefix, that mints
@@ -93,7 +93,7 @@ pub enum SubAttachTarget {
     Pattern(PatternSpec),
 }
 
-impl SubAttachTarget {
+impl WatchTarget {
     /// Where the request attaches: the anchor's own path, or the pattern's prefix.
     #[must_use]
     pub const fn path(&self) -> &AttachPath {
@@ -112,32 +112,32 @@ impl SubAttachTarget {
 /// mask — so no request seats a firing Sub on a chain. A request cannot say "minted": it names no
 /// template.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubAttachRequest {
+pub struct WatchRequest {
     pub name: CompactString,
-    pub target: SubAttachTarget,
+    pub target: WatchTarget,
     pub scan: SubtreeScan,
     pub max_settle: Duration,
     pub events: ClassSet,
-    pub parameters: SubParameters,
+    pub parameters: WatchParameters,
 }
 
 /// The watches an operator wants, whole: one request a name, in the names' order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WatchSet {
-    requests: Vec<Arc<SubAttachRequest>>,
+    requests: Vec<Arc<WatchRequest>>,
 }
 
 impl WatchSet {
     /// The request of `name`, where the set holds one.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&Arc<SubAttachRequest>> {
+    pub fn get(&self, name: &str) -> Option<&Arc<WatchRequest>> {
         let index =
             self.requests.binary_search_by(|request| request.name.as_str().cmp(name)).ok()?;
         Some(&self.requests[index])
     }
 
     /// Each request, in the names' order.
-    pub fn iter(&self) -> impl Iterator<Item = &Arc<SubAttachRequest>> {
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<WatchRequest>> {
         self.requests.iter()
     }
 
@@ -155,8 +155,8 @@ impl WatchSet {
 }
 
 /// In the names' order; of two requests of one name the later is kept, as a map keeps a key's.
-impl FromIterator<Arc<SubAttachRequest>> for WatchSet {
-    fn from_iter<I: IntoIterator<Item = Arc<SubAttachRequest>>>(requests: I) -> Self {
+impl FromIterator<Arc<WatchRequest>> for WatchSet {
+    fn from_iter<I: IntoIterator<Item = Arc<WatchRequest>>>(requests: I) -> Self {
         let mut requests: Vec<_> = requests.into_iter().collect();
         // Reversed, the stable sort puts the later of two requests of one name first, and the dedup
         // keeps the first.
@@ -178,9 +178,7 @@ crate::words!(EffectScope { SubtreeRoot: "subtree_root", PerStableFile: "per_sta
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters, WatchSet,
-    };
+    use super::{EffectScope, SpawnSpec, WatchParameters, WatchRequest, WatchSet, WatchTarget};
     use crate::path::AttachPath;
     use crate::program::{ActionProgram, ArgPart, ArgTemplate, Placeholder};
     use crate::scan::SubtreeScan;
@@ -195,14 +193,14 @@ mod tests {
     }
 
     /// A request of `name` at `/a`, debounced at `settle`.
-    fn request(name: &str, settle: Duration) -> SubAttachRequest {
-        SubAttachRequest {
+    fn request(name: &str, settle: Duration) -> WatchRequest {
+        WatchRequest {
             name: name.into(),
-            target: SubAttachTarget::Path(AttachPath::parse("/a").expect("absolute")),
+            target: WatchTarget::Path(AttachPath::parse("/a").expect("absolute")),
             scan: SubtreeScan::builder().build(),
             max_settle: Duration::from_hours(1),
             events: ClassSet::DEFAULT_SUBTREE_ROOT,
-            parameters: SubParameters {
+            parameters: WatchParameters {
                 settle,
                 spawn: SpawnSpec::new(program_with(Placeholder::Path), EffectScope::SubtreeRoot),
             },

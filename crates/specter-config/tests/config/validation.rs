@@ -2,7 +2,7 @@
 
 use super::validation_errors;
 use specter_config::{Config, IssueKind};
-use specter_core::SubAttachTarget;
+use specter_core::WatchTarget;
 use std::str::FromStr;
 
 const ROOT: &str = "/";
@@ -217,7 +217,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
     let request = |name: &str| config.watches().get(name).expect("the file enables both");
 
     // Both anchors resolved through the symlink onto the same canonical branch.
-    let SubAttachTarget::Pattern(pattern) = &request("dynamic").target else {
+    let WatchTarget::Pattern(pattern) = &request("dynamic").target else {
         panic!("a glob path is a dynamic target");
     };
     assert_eq!(
@@ -225,7 +225,7 @@ fn dynamic_prefix_canonicalises_and_composes_with_static() {
         target,
         "the dynamic pattern's literal prefix resolves to the link target",
     );
-    let SubAttachTarget::Path(path) = &request("static").target else {
+    let WatchTarget::Path(path) = &request("static").target else {
         panic!("a literal path is a static target");
     };
     assert_eq!(

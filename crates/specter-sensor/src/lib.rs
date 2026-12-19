@@ -8,7 +8,7 @@
 #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
 compile_error!("specter-sensor requires a watcher: kqueue (macOS / freebsd) or inotify (linux)");
 
-use specter_core::{FsEvent, ProbeRequest, ProfileId, ResourceId};
+use specter_core::{FsEvent, ProbeRequest, ResourceId, WatchId};
 use std::io;
 use std::os::fd::AsFd;
 use std::time::Duration;
@@ -244,7 +244,7 @@ pub trait Prober: Send + Sync {
     /// the engine drops their responses via stale-correlation discipline. `cancel` clears the owner's
     /// currently-expected correlation rather than blacklisting the owner: a subsequent `submit` for
     /// the same owner re-arms the expectation and runs normally.
-    fn cancel(&self, owner: ProfileId);
+    fn cancel(&self, owner: WatchId);
 }
 
 /// Sink for probe responses produced by a [`Prober`] implementation.

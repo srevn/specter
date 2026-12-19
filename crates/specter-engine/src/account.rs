@@ -5,13 +5,13 @@ use crate::coverage::{holding_descendants, holding_runs};
 use crate::engine::Engine;
 use crate::model::{
     AbsorbWindow, ActiveBurst, Baseline, Deadline, DescentFinding, FireHistory, PathScope,
-    PostFirePhase, PreFireBurst, PreFirePhase, Profile, ProfileState, Reaction, Sub, TreeSnapshot,
+    PostFirePhase, PreFireBurst, PreFirePhase, Reaction, Sub, TreeSnapshot, Watch, WatchState,
 };
 use crate::path::empty_path;
 use specter_core::{
-    BurstAccount, ClassSet, Holder, LossyPath, ProfileId, ResourceId, Sample, ScanConfig, ScanPath,
-    ScopeAccount, StateLabel, SubId, SubParameters, UnwatchedAccount, WatchState, WindowAccount,
-    millis,
+    BurstAccount, ClassSet, Holder, LossyPath, ResourceId, Sample, ScanConfig, ScanPath,
+    ScopeAccount, StateAccount, StateLabel, SubId, UnwatchedAccount, WatchId, WatchParameters,
+    WindowAccount, millis,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -20,20 +20,20 @@ use std::time::{Duration, Instant};
 impl Engine {
     /// The watch `name` names, a match of a dynamic watch among them; `None` where no watch does.
     #[must_use]
-    pub fn watch(&self, name: &str) -> Option<Watch<'_>> {
-        Watch::new(self, self.subs.find_by_name(name)?)
+    pub fn watch(&self, name: &str) -> Option<WatchAccount<'_>> {
+        WatchAccount::new(self, self.subs.find_by_name(name)?)
     }
 
     /// Every watch the engine holds, in the registry's order.
-    pub fn watches(&self) -> impl Iterator<Item = Watch<'_>> {
-        self.subs.iter().filter_map(|(id, _)| Watch::new(self, id))
+    pub fn watches(&self) -> impl Iterator<Item = WatchAccount<'_>> {
+        self.subs.iter().filter_map(|(id, _)| WatchAccount::new(self, id))
     }
 
     /// How many Profiles are at work — in a burst, or waiting for a name of their path — and how
     /// many runs are kept past their watches, whose commands are still out.
     #[must_use]
-    pub fn active_profile_count(&self) -> usize {
-        self.profiles.active_count()
+    pub fn active_count(&self) -> usize {
+        self.watches.active_count()
     }
 }
 
@@ -45,21 +45,21 @@ impl Engine {
 /// What it holds of its tree — [`Self::view`], [`Self::baseline`], [`Self::scan_config`] and
 /// [`Self::is_probing`] — is what an instrument reads to set against the disk.
 #[derive(Clone, Copy)]
-pub struct Watch<'e> {
+pub struct WatchAccount<'e> {
     engine: &'e Engine,
     id: SubId,
     sub: &'e Sub,
-    profile: &'e Profile,
+    watch: &'e Watch,
 }
 
-impl<'e> Watch<'e> {
+impl<'e> WatchAccount<'e> {
     /// The watch `id` is, joined to its Profile. `None` where the registry holds no such id, or where
     /// the watch's Profile is gone, which the attach and detach edges forbid: a watch in that breach
     /// is none to every reader, and a match whose dynamic watch is in it has no [`Self::template`].
     fn new(engine: &'e Engine, id: SubId) -> Option<Self> {
         let sub = engine.subs.get(id)?;
-        let profile = engine.profiles.get(sub.profile())?;
-        Some(Self { engine, id, sub, profile })
+        let watch = engine.watches.get(sub.profile())?;
+        Some(Self { engine, id, sub, watch })
     }
 
     #[must_use]
@@ -71,7 +71,7 @@ impl<'e> Watch<'e> {
     /// one's.
     #[must_use]
     pub fn anchor(self) -> Arc<Path> {
-        self.engine.anchor_path(self.profile.resource())
+        self.engine.anchor_path(self.watch.anchor())
     }
 
     /// Its own settle; a dynamic watch's is its walk's.
@@ -83,36 +83,36 @@ impl<'e> Watch<'e> {
     /// Its state by its word alone: [`Self::state`] without what it waits for.
     #[must_use]
     pub const fn label(self) -> StateLabel {
-        self.profile.state().label()
+        self.watch.state().label()
     }
 
     /// Its state and what it waits for, each duration counted from `now`.
     #[must_use]
-    pub fn state(self, now: Instant) -> WatchState {
+    pub fn state(self, now: Instant) -> StateAccount {
         // A slot of the watch's path is held by its anchor's; where the Tree holds no path, the empty
         // path stands in, as at the engine's other held slots.
         let tree = &self.engine.tree;
         let path = |slot| LossyPath::from(tree.path_of(slot).unwrap_or_else(empty_path));
-        let awaiting = |name: ResourceId, unwatchable| WatchState::Pending {
+        let awaiting = |name: ResourceId, unwatchable| StateAccount::Pending {
             awaits: tree.name(name).unwrap_or_default().into(),
             under: tree.parent(name).map_or_else(|| empty_path().into(), path),
             unwatchable,
         };
-        match self.profile.state() {
-            ProfileState::Idle => {
-                WatchState::Idle { left_unread: left_unread(self.profile.standing_obligation()) }
+        match self.watch.state() {
+            WatchState::Idle => {
+                StateAccount::Idle { left_unread: left_unread(self.watch.standing_obligation()) }
             }
-            ProfileState::Pending(descent) => match descent.finding() {
+            WatchState::Pending(descent) => match descent.finding() {
                 Some(DescentFinding::Absent(name)) => awaiting(name, None),
                 Some(DescentFinding::Unwatchable(name, kind)) => awaiting(name, Some(kind)),
                 Some(DescentFinding::Failed(..) | DescentFinding::Refused(_)) => {
-                    WatchState::Parked { resumes_at: self.profile.prefix().map(path) }
+                    StateAccount::Parked { resumes_at: self.watch.prefix().map(path) }
                 }
                 // It has taken no look yet, which a step's round always takes: it waits for its
                 // anchor.
-                None => awaiting(self.profile.resource(), None),
+                None => awaiting(self.watch.anchor(), None),
             },
-            ProfileState::Active(ActiveBurst::PreFire(burst)) => {
+            WatchState::Active(ActiveBurst::PreFire(burst)) => {
                 // The door finds a watch the registry holds, so its tree's burst opens for its own
                 // settle.
                 let settle = self.settle();
@@ -124,27 +124,27 @@ impl<'e> Watch<'e> {
                         // and its pop sends the read: the read is sent at the later of the two.
                         let (_, at) = burst.rest(settle);
                         let read = self.engine.timers.due(*timer).map_or(at, |due| due.max(at));
-                        WatchState::Batching {
+                        StateAccount::Batching {
                             burst: account,
                             reads_in_ms: millis(read.saturating_duration_since(now)),
                         }
                     }
-                    PreFirePhase::Verifying { sent, .. } => WatchState::Verifying {
+                    PreFirePhase::Verifying { sent, .. } => StateAccount::Verifying {
                         burst: account,
                         read_ms: millis(now.saturating_duration_since(*sent)),
                     },
                     PreFirePhase::Draining => {
-                        WatchState::Draining { burst: account, held_by: self.held_by() }
+                        StateAccount::Draining { burst: account, held_by: self.held_by() }
                     }
                 }
             }
-            ProfileState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
-                PostFirePhase::Awaiting(run) => WatchState::Awaiting {
+            WatchState::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
+                PostFirePhase::Awaiting(run) => StateAccount::Awaiting {
                     commands: run.len(),
                     ended: run.len().get().saturating_sub(run.outstanding()),
                 },
                 PostFirePhase::Rebasing { sent, .. } => {
-                    WatchState::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
+                    StateAccount::Rebasing { read_ms: millis(now.saturating_duration_since(*sent)) }
                 }
             },
         }
@@ -164,17 +164,17 @@ impl<'e> Watch<'e> {
 
     /// What it does when its tree settles, and what that has left.
     #[must_use]
-    pub fn reaction(self) -> WatchReaction<'e> {
+    pub fn reaction(self) -> ReactionAccount<'e> {
         match self.sub.reaction() {
-            Reaction::Spawn { parameters, history, .. } => WatchReaction::Spawn {
+            Reaction::Spawn { parameters, history, .. } => ReactionAccount::Spawn {
                 parameters,
-                max_settle: self.profile.max_settle(),
-                events: self.profile.events(),
+                max_settle: self.watch.max_settle(),
+                events: self.watch.events(),
                 history,
-                suppressed_count: self.profile.suppressed_count(),
-                absorb_count: self.profile.absorb_count(),
+                suppressed_count: self.watch.suppressed_count(),
+                absorb_count: self.watch.absorb_count(),
             },
-            Reaction::Mint { spec, .. } => WatchReaction::Mint {
+            Reaction::Mint { spec, .. } => ReactionAccount::Mint {
                 parameters: spec.parameters(),
                 max_settle: spec.identity().max_settle(),
                 events: spec.identity().events(),
@@ -186,11 +186,11 @@ impl<'e> Watch<'e> {
     /// The `absorb` windows live at `now` on the trees it fires on: its own, or, a dynamic watch's,
     /// each of its matches', in their ids' order.
     pub fn absorb_windows(self, now: Instant) -> impl Iterator<Item = &'e AbsorbWindow> {
-        let profiles = &self.engine.profiles;
+        let watches = &self.engine.watches;
         self.engine
             .subs
-            .firing_profiles(self.id)
-            .filter_map(move |profile| profiles.get(profile)?.absorb_window_if_live(now))
+            .firing(self.id)
+            .filter_map(move |watch| watches.get(watch)?.absorb_window_if_live(now))
     }
 
     /// The dynamic watch it is a match of; `None` for a watch a request declared.
@@ -207,32 +207,32 @@ impl<'e> Watch<'e> {
 
     /// Its Profile's number, which an answer carries beside its own.
     #[must_use]
-    pub const fn profile(self) -> ProfileId {
+    pub const fn profile(self) -> WatchId {
         self.sub.profile()
     }
 
     /// Its tree as last read, where the engine holds one.
     #[must_use]
     pub fn view(self) -> Option<TreeSnapshot> {
-        self.profile.view()
+        self.watch.view()
     }
 
     /// What its view is measured against.
     #[must_use]
     pub const fn baseline(self) -> &'e Baseline {
-        self.profile.baseline()
+        self.watch.baseline()
     }
 
     /// The scan its tree is read under.
     #[must_use]
     pub const fn scan_config(self) -> &'e Arc<ScanConfig> {
-        self.profile.config_shared()
+        self.watch.scan_config()
     }
 
     /// Whether a read of its tree is in flight.
     #[must_use]
     pub const fn is_probing(self) -> bool {
-        self.profile.state().probe_correlation().is_some()
+        self.watch.state().probe_correlation().is_some()
     }
 
     /// What `burst`, its tree's burst before its run, holds at `now`: its window, the `settle` it
@@ -260,20 +260,20 @@ impl<'e> Watch<'e> {
     /// What holds its run back, one name a holder: a watch's ([`holding_descendants`]), or, where a
     /// watch left while its commands still run, the run's, said removed ([`holding_runs`]).
     fn held_by(self) -> Sample<Holder> {
-        let Engine { tree, profiles, subs, .. } = self.engine;
-        let watches = holding_descendants(tree, profiles, self.profile, ScanPath::default())
+        let Engine { tree, watches, subs, .. } = self.engine;
+        let descendants = holding_descendants(tree, watches, self.watch, ScanPath::default())
             .filter_map(|holder| Some((Holder::Watch as fn(_) -> _, &subs.at(holder)?.1.name)));
-        let runs = holding_runs(tree, profiles, self.profile, &self.sub.name, ScanPath::default())
+        let runs = holding_runs(tree, watches, self.watch, &self.sub.name, ScanPath::default())
             .map(|run| (Holder::Removed as fn(_) -> _, &run.sub.name));
         // Each holder borrowed beside its kind: a name is cloned where the sample names it.
-        Sample::new(watches.chain(runs), |(holder, name)| holder(name.clone()))
+        Sample::new(descendants.chain(runs), |(holder, name)| holder(name.clone()))
     }
 }
 
 /// Names the watch: a derive would print the whole engine it borrows.
-impl std::fmt::Debug for Watch<'_> {
+impl std::fmt::Debug for WatchAccount<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Watch")
+        f.debug_struct("WatchAccount")
             .field("name", &self.sub.name)
             .field("id", &self.id)
             .finish_non_exhaustive()
@@ -282,12 +282,12 @@ impl std::fmt::Debug for Watch<'_> {
 
 /// What a watch does when its tree settles, and what that has left.
 #[derive(Debug)]
-pub enum WatchReaction<'e> {
+pub enum ReactionAccount<'e> {
     /// It runs its program (`parameters`) over a tree read under `max_settle` and `events`. `history`
     /// is what its own runs left; `suppressed_count` counts the bursts that woke and owed no run,
     /// and `absorb_count` those an `absorb` folded, both its Profile's.
     Spawn {
-        parameters: &'e SubParameters,
+        parameters: &'e WatchParameters,
         max_settle: Duration,
         events: ClassSet,
         history: &'e FireHistory,
@@ -297,7 +297,7 @@ pub enum WatchReaction<'e> {
     /// A dynamic watch: it mints a watch a match, each running `parameters` over a tree read under
     /// `max_settle` and `events`, and holds `minted_count` of them.
     Mint {
-        parameters: &'e SubParameters,
+        parameters: &'e WatchParameters,
         max_settle: Duration,
         events: ClassSet,
         minted_count: usize,

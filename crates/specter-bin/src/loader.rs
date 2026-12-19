@@ -5,8 +5,8 @@
 use compact_str::CompactString;
 use specter_config::{Config, ConfigError, LogConfig, PathError, canonicalize_lenient};
 use specter_core::{
-    ClassSet, EffectScope, SpawnSpec, SubAttachRequest, SubAttachTarget, SubParameters,
-    SubtreeScan, WatchSet,
+    ClassSet, EffectScope, SpawnSpec, SubtreeScan, WatchParameters, WatchRequest, WatchSet,
+    WatchTarget,
 };
 use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
@@ -52,7 +52,7 @@ pub(crate) enum ConfigWatch {
     /// `--no-config-watch`: no take asks for one.
     Off,
     /// One of the set's own, at the path the file last resolved to.
-    Wanted(Arc<SubAttachRequest>),
+    Wanted(Arc<WatchRequest>),
     /// The file's path has no resolution a watch can stand at, and why, in words; the next take
     /// resolves it again.
     Unresolved(String),
@@ -157,9 +157,9 @@ impl ConfigWatch {
     /// between the two waits for the file's next change, a SIGHUP or `specter reload`.
     pub(crate) fn resolve(path: &Path) -> Self {
         match canonicalize_lenient(path) {
-            Ok(resolved) => Self::Wanted(Arc::new(SubAttachRequest {
+            Ok(resolved) => Self::Wanted(Arc::new(WatchRequest {
                 name: CompactString::const_new(CONFIG_WATCH),
-                target: SubAttachTarget::Path(resolved),
+                target: WatchTarget::Path(resolved),
                 // One level deep: a directory put at the file's name is listed, and not walked.
                 scan: SubtreeScan::builder().max_depth(Some(NonZeroU32::MIN)).build(),
                 max_settle: CONFIG_MAX_SETTLE,
@@ -167,7 +167,7 @@ impl ConfigWatch {
                 // it again, the refused run having kept its edit out of the baseline. A mode is no
                 // part of a read, so a `chmod` alone runs nothing.
                 events: ClassSet::CONTENT | ClassSet::METADATA,
-                parameters: SubParameters {
+                parameters: WatchParameters {
                     settle: CONFIG_SETTLE,
                     // No command: the driver performs the run, a reload (`EngineDriver::forward`).
                     spawn: SpawnSpec::new(Arc::default(), EffectScope::SubtreeRoot),
