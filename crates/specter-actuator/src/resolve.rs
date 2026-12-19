@@ -595,6 +595,7 @@ mod tests {
     use specter_core::{
         ArgPart, ArgTemplate, CorrelationId, Diff, Effect, EffectScope, EffectTarget, EntryKind,
         EntryRef, ExecAction, FsIdentity, GlobPattern, Placeholder, Rename, ResourceId,
+        ResourceKind,
     };
     use std::borrow::Cow;
     use std::path::Path;
@@ -1388,6 +1389,34 @@ mod tests {
                 "{key} must be empty when Effect.diff is None",
             );
         }
+    }
+
+    /// A subtree Effect on a file anchor, whose diff holds the anchor's own entry written: the
+    /// entry's path is empty, so `${specter.modified}` renders one empty argv slot and
+    /// `SPECTER_MODIFIED` the empty string an empty list renders. Its kind is the subtree's.
+    #[test]
+    fn resolve_a_subtree_effect_on_a_file_anchor() {
+        let diff = Diff { modified: smallvec![entry_ref("", 1)], ..Default::default() };
+        let effect = Effect {
+            anchor_kind: ResourceKind::File,
+            ..make_effect(
+                "lint",
+                EffectScope::SubtreeRoot,
+                vec![arg(vec![literal("lint")]), arg(vec![placeholder(Placeholder::Modified)])],
+                Path::new("/p/f"),
+                "",
+                false,
+                CorrelationId::from(1),
+                Some(Arc::new(diff)),
+            )
+        };
+        let spec = resolve(&effect);
+        assert_eq!(argv(&spec), ["lint", ""]);
+        assert_eq!(spec.env.iter().find(|e| e.key == "SPECTER_MODIFIED").unwrap().value, "");
+        assert_eq!(
+            spec.env.iter().find(|e| e.key == "SPECTER_EVENT_KIND").unwrap().value,
+            "dir-subtree"
+        );
     }
 
     // ---------- env vars ----------

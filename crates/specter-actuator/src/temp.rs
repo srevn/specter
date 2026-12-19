@@ -247,6 +247,18 @@ mod tests {
         assert!(!body.contains("/abs"));
     }
 
+    /// A file anchor's diff holds the anchor's own entry, whose path is empty: its line's path column
+    /// is empty.
+    #[test]
+    fn create_writes_a_file_anchors_own_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let diff = Diff { modified: smallvec![entry("", 7)], ..Default::default() };
+        let handle =
+            DiffTempFile::create(dir.path(), 1, CorrelationId::from(0), &diff).expect("create");
+        let body = std::fs::read_to_string(handle.path()).expect("read");
+        assert_eq!(body, "modified\t\t7\n");
+    }
+
     /// The diff body discloses watched-path segments and inodes, and `temp_dir` is a shared location
     /// other local users can list. Pins the `0o600` creation mode — a regression to `File::create`
     /// (mode `0o644`) would leave the file world-readable and fail here.
