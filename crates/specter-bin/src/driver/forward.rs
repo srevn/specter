@@ -156,11 +156,6 @@ pub(super) const fn diagnostic_sub(diagnostic: &Diagnostic) -> Option<Diagnostic
             Some(DiagnosticSub { watch: *sub, minted_by: None })
         }
 
-        // A reap is about the match, and so the template that minted it.
-        D::DiscoverySubReaped { template, sub, .. } => {
-            Some(DiagnosticSub { watch: *sub, minted_by: Some(*template) })
-        }
-
         // A pass's lines are about the template that runs it.
         D::DiscoveryMinted { template, .. }
         | D::DiscoveryUnsupportedAnchorKind { template, .. }
@@ -236,8 +231,8 @@ mod tests {
     }
 
     /// Every [`Diagnostic`] variant about a watch projects to it, a line about a watch the engine
-    /// holds with the template that minted it, a reap with both the match and its template, and a
-    /// pass's line to its template. A regression here is a `wait <name>` bug.
+    /// holds with the template that minted it, and a pass's line to its template. A regression here
+    /// is a `wait <name>` bug.
     #[test]
     fn diagnostic_sub_pairs_each_line_with_its_template() {
         let (watch, template) = (key(1), key(2));
@@ -282,14 +277,6 @@ mod tests {
             about(watch, None),
         );
         let path = LossyPath::from(Path::new("/srv/a"));
-        assert_eq!(
-            diagnostic_sub(&Diagnostic::DiscoverySubReaped {
-                template,
-                sub: watch,
-                path: path.clone(),
-            }),
-            about(watch, Some(template)),
-        );
         assert_eq!(
             diagnostic_sub(&Diagnostic::DiscoveryDenied { template, path }),
             about(template, None)

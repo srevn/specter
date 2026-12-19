@@ -315,8 +315,7 @@ pub(crate) const fn level(diagnostic: &Diagnostic) -> WireLevel {
         | Diagnostic::BoundNotAsRead { .. }
         | Diagnostic::PendingPathAwaitingSegment { .. }
         | Diagnostic::SubAttached { sub: SubRef { minted_by: Some(_), .. }, .. }
-        | Diagnostic::DiscoveryMinted { .. }
-        | Diagnostic::DiscoverySubReaped { .. } => WireLevel::Debug,
+        | Diagnostic::DiscoveryMinted { .. } => WireLevel::Debug,
 
         // One an event: an event a mask or a proof object drops, one no watch consumes, one a running
         // command's run absorbs.

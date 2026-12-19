@@ -98,9 +98,9 @@ crate::words!(WatchStateDiscriminant {
 ///   scan or events: it is detached, and a watch of another number attached under its name. An edit
 ///   of its parameters alone rebinds it in place, and says [`Diagnostic::SubRebound`] and no
 ///   `SubDetached`.
-/// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at, and
-///   the [`Diagnostic::DiscoverySubReaped`] before it names its template and path. A match replaced
-///   under its name is still found, so its watch outlives the replace with its run history.
+/// - [`Self::MatchVanished`]: a discovery pass no longer finds the match this watch anchors at; one
+///   that appears again is minted afresh, under a new number. A match replaced under its name is
+///   still found, so its watch outlives the replace with its run history.
 /// - [`Self::TemplateDetached`]: the dynamic watch that minted this match was detached, whatever
 ///   detached it, and its matches follow it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -469,12 +469,9 @@ pub enum Diagnostic {
     /// the operator-facing lifecycle signal that complements [`Self::SubAttached`] /
     /// [`Self::SubRebound`].
     ///
-    /// Distinct from siblings:
-    /// - [`Self::DiscoverySubReaped`] — the template's line for a match it reaps, carrying the path;
-    ///   this variant is the reaped match's own `(sub, profile, reason)`.
-    /// - [`Self::SubRebound`] — its parameters rebound in place: its history stands, and it says no
-    ///   `SubDetached`. A replace is a detach and an attach, its `SubDetached` saying
-    ///   [`DetachReason::Replaced`].
+    /// Distinct from [`Self::SubRebound`], its parameters rebound in place: its history stands, and
+    /// it says no `SubDetached`. A replace is a detach and an attach, its `SubDetached` saying
+    /// [`DetachReason::Replaced`].
     SubDetached {
         #[serde(flatten)]
         sub: SubRef,
@@ -505,12 +502,6 @@ pub enum Diagnostic {
     /// targets than typical (likely too broad, e.g. `/*` without further constraint). Once per
     /// template lifetime.
     DiscoveryFanoutThreshold { template: WatchId, count: usize },
-    /// The watch `template` minted at `path` was reaped: the pass's certified match set no longer
-    /// holds its match. A match that appears again is minted afresh, under a new number; a *replaced*
-    /// one never reaches here — its slot survives the replace, so the dedup finds the watch still
-    /// attached, and the watch finds the replacement. Its [`Self::SubDetached`] follows, under
-    /// [`DetachReason::MatchVanished`].
-    DiscoverySubReaped { template: WatchId, sub: WatchId, path: LossyPath },
     /// A discovery pass went on without the directory at `path`, which its walk had cause to read
     /// and could not: `template`'s matches there are unknown until the directory can be read, and
     /// the matches it minted beneath it stand as they are. One per template and directory, at the
@@ -594,7 +585,6 @@ tags!(Diagnostic {
     DiscoveryMinted: "discovery_minted",
     DiscoveryUnsupportedAnchorKind: "discovery_unsupported_anchor_kind",
     DiscoveryFanoutThreshold: "discovery_fanout_threshold",
-    DiscoverySubReaped: "discovery_sub_reaped",
     DiscoveryDenied: "discovery_denied",
     InvalidBurstTransition: "invalid_burst_transition"
 });

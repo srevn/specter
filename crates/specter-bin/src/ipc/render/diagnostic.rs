@@ -278,11 +278,6 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "template", template)?;
             field(out, styler, "count", count)
         }
-        Diagnostic::DiscoverySubReaped { template, sub, path } => {
-            field(out, styler, "template", template)?;
-            field(out, styler, "sub", sub)?;
-            field(out, styler, "path", path)
-        }
         Diagnostic::DiscoveryDenied { template, path } => {
             field(out, styler, "template", template)?;
             field(out, styler, "path", path)

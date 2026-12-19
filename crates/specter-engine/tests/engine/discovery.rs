@@ -425,7 +425,8 @@ fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     for name in ["disc@/srv/a", "disc@/srv/s"] {
         harness.read(name);
     }
-    let (template, degraded) = (harness.watch("disc").id(), harness.watch("disc@/srv/s").id());
+    let template = harness.watch("disc").id();
+    let degraded = harness.watch("disc@/srv/s").reference();
 
     harness.disk_mut().remove("/srv/s");
     harness.disk_mut().symlink("/srv/s");
@@ -433,8 +434,7 @@ fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let out = harness.conclude("disc");
 
-    let reaped = Diagnostic::DiscoverySubReaped { template, sub: degraded, path: path("/srv/s") };
-    assert!(out.diagnostics.contains(&reaped), "{:?}", out.diagnostics);
+    assert_eq!(detached(&out), [(degraded, DetachReason::MatchVanished)]);
     assert_eq!(
         unsupported(&out),
         [(template, path("/srv/s"), UnwatchableKind::Symlink)],
@@ -515,12 +515,7 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/b/log");
-    let match_watch = harness.watch("disc@/srv/b/log").id();
-    let reaped = |out: &StepOutput| {
-        out.diagnostics.iter().any(|line| {
-            matches!(line, Diagnostic::DiscoverySubReaped { sub, .. } if *sub == match_watch)
-        })
-    };
+    let log = harness.watch("disc@/srv/b/log").reference();
 
     // `b` moved out of the tree, the match with it, and another made in its place.
     harness.disk_mut().rename("/srv/b", "/attic/b");
@@ -528,14 +523,21 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     harness.inject("/srv/b", FsEvent::Gone(Departure::Renamed));
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let ceiling = conclude_denied(&mut harness, "disc", ["/srv/b"]);
-    assert!(!reaped(&ceiling), "nothing is certified beneath a directory the walk could not read");
-    assert_eq!(harness.watch("disc@/srv/b/log").id(), match_watch, "its watch stands");
+    assert!(
+        detached(&ceiling).is_empty(),
+        "nothing is certified beneath a directory the walk could not read"
+    );
+    assert_eq!(harness.watch("disc@/srv/b/log").id(), log.id, "its watch stands");
 
     // The new `b` can be read, and holds no `log`; an entry made beside it wakes the walk.
     harness.disk_mut().create("/srv/c/");
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let read = harness.conclude("disc");
-    assert!(reaped(&read), "a listing that lacks the match reaps its watch");
+    assert_eq!(
+        detached(&read),
+        [(log, DetachReason::MatchVanished)],
+        "a listing that lacks the match reaps its watch"
+    );
     assert!(harness.engine().watch("disc@/srv/b/log").is_none());
 }
 
@@ -909,7 +911,6 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     harness.attach(discovery_request("disc", "/srv/*/log"));
     harness.read("disc");
     harness.read("disc@/srv/a/log");
-    let template = harness.watch("disc").id();
     let log = harness.watch("disc@/srv/a/log").reference();
 
     harness.disk_mut().remove("/srv/a/log");
@@ -923,8 +924,6 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let out = harness.conclude("disc");
 
-    let reaped = Diagnostic::DiscoverySubReaped { template, sub: log.id, path: path("/srv/a/log") };
-    assert!(out.diagnostics.contains(&reaped), "{:?}", out.diagnostics);
     assert_eq!(detached(&out), [(log.clone(), DetachReason::MatchVanished)]);
     assert!(
         !out.diagnostics
@@ -954,21 +953,17 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
     harness.disk_mut().remove("/data/x.log");
     let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
     assert_eq!(harness.watch("disc@/data/x.log").label(), StateLabel::Pending, "it looks");
-    assert!(
-        !loss.diagnostics.iter().any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
-        "no reap at the loss: {:?}",
-        loss.diagnostics,
-    );
+    assert!(detached(&loss).is_empty(), "no reap at the loss: {:?}", loss.diagnostics);
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     let gone = harness.conclude("disc");
 
-    let reaped =
-        Diagnostic::DiscoverySubReaped { template, sub: old.id, path: path("/data/x.log") };
-    assert!(gone.diagnostics.contains(&reaped), "{:?}", gone.diagnostics);
-    assert_eq!(detached(&gone), [(old.clone(), DetachReason::MatchVanished)]);
-    assert!(mints(&gone).is_empty(), "a match gone mints nothing: {:?}", mints(&gone));
+    let detach = Diagnostic::SubDetached {
+        sub: old.clone(),
+        profile: old.id,
+        reason: DetachReason::MatchVanished,
+    };
     let tree = Diagnostic::ProfileReaped { profile: old.id, via: ReapTrigger::Immediate };
-    assert!(gone.diagnostics.contains(&tree), "{:?}", gone.diagnostics);
+    assert_eq!(gone.diagnostics[..], [detach, tree], "the match's removal alone");
     assert_eq!(harness.watcher().watched("/data/x.log"), None, "no watch is left on the name");
 
     harness.disk_mut().create("/data/x.log");
@@ -1003,11 +998,7 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
     harness.disk_mut().replace("/data/x.log");
     let loss = harness.inject("/data/x.log", FsEvent::Gone(Departure::Removed));
     assert!(loss.effects().is_empty());
-    assert!(
-        !loss.diagnostics.iter().any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
-        "the pass, not the loss, reaps: {:?}",
-        loss.diagnostics,
-    );
+    assert!(detached(&loss).is_empty(), "the pass, not the loss, reaps: {:?}", loss.diagnostics);
     assert_eq!(harness.watch("disc@/data/x.log").label(), StateLabel::Verifying, "found at once");
     harness.inject("/data", FsEvent::Changed(ClassSet::STRUCTURE));
     harness.read("disc@/data/x.log");
@@ -1018,10 +1009,7 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
 
     assert_eq!(fired.effects().len(), 1, "the replacement runs through the watch that stood");
     assert!(
-        !pass.diagnostics.iter().any(|line| matches!(
-            line,
-            Diagnostic::DiscoverySubReaped { .. } | Diagnostic::DiscoveryMinted { .. }
-        )),
+        detached(&pass).is_empty() && mints(&pass).is_empty(),
         "the replaced match stands: {:?}",
         pass.diagnostics,
     );
@@ -1029,8 +1017,8 @@ fn terminus_replace_keeps_minted_watch_and_re_fires() {
 }
 
 /// A rename of a directory above a match moves the match with no note at its own watch, which is on
-/// the same object still, so the pass alone sees the move: it reaps the watch at the old path, said
-/// with that path, and mints the new one, an appearance. A rename that takes the match out of the
+/// the same object still, so the pass alone sees the move: it reaps the watch at the old path, named
+/// by that path, and mints the new one, an appearance. A rename that takes the match out of the
 /// pattern reaps alone.
 #[test]
 fn ancestor_rename_reaps_old_minted_and_mints_new() {
@@ -1046,9 +1034,11 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let moved = harness.conclude("disc");
 
-    let reaped = Diagnostic::DiscoverySubReaped { template, sub: old.id, path: path("/srv/a/log") };
-    assert!(moved.diagnostics.contains(&reaped), "said with the old path: {:?}", moved.diagnostics);
-    assert_eq!(detached(&moved), [(old.clone(), DetachReason::MatchVanished)]);
+    assert_eq!(
+        detached(&moved),
+        [(old.clone(), DetachReason::MatchVanished)],
+        "named by the old path"
+    );
     assert_eq!(mints(&moved), [(template, path("/srv/b/log"), MintEntry::Appeared)]);
     assert!(
         harness.engine().watch("disc@/srv/a/log").is_none(),
@@ -1097,10 +1087,7 @@ fn prefix_rm_rf_recovery_preserves_minted_watch() {
 
     assert!(mints(&recovered).is_empty(), "the match's watch stands: nothing minted");
     assert!(
-        !recovered
-            .diagnostics
-            .iter()
-            .any(|line| matches!(line, Diagnostic::DiscoverySubReaped { .. })),
+        detached(&recovered).is_empty(),
         "a standing match is reaped by no pass: {:?}",
         recovered.diagnostics,
     );

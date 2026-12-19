@@ -238,23 +238,19 @@ impl Engine {
         self.mint(template, matched.resource, matched.kind, entry, out);
     }
 
-    /// Detach each match `template` holds that `matches` certifies absent, in slot order, each after
-    /// its line: diagnostics keep their order, so the reap reads before the detach it causes. A hold
-    /// a detach here drops is swept once the pass is done, where the conclusion that runs it ends
-    /// its burst or restarts it ([`Engine::restart_or_finish`]).
+    /// Detach each match `template` holds that `matches` certifies absent, in slot order, under
+    /// [`DetachReason::MatchVanished`], which its detach says: the pass says no line of it besides.
+    /// A hold a detach here drops is swept once the pass is done, where the conclusion that runs it
+    /// ends its burst or restarts it ([`Engine::restart_or_finish`]).
     fn reap_vanished(&mut self, template: WatchId, matches: &MatchSet, out: &mut StepOutput) {
         // Collected before the first detach, which writes the set it is read from.
-        let vanished: SmallVec<[(ResourceId, WatchId); 4]> = self
+        let vanished: SmallVec<[WatchId; 4]> = self
             .watches
             .minted(template)
             .filter(|&(anchor, _)| matches.certifies_absent(&self.tree, anchor))
+            .map(|(_, watch)| watch)
             .collect();
-        for (anchor, watch) in vanished {
-            out.diagnostics.push(Diagnostic::DiscoverySubReaped {
-                template,
-                sub: watch,
-                path: self.anchor_path(anchor).into(),
-            });
+        for watch in vanished {
             self.detach(watch, DetachReason::MatchVanished, out);
         }
     }

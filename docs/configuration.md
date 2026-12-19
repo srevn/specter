@@ -238,11 +238,11 @@ actions = [{ exec = ["rotate", "${specter.path}"] }]
   cause to read it — an event naming it, its parent listed after its own
   listing moved, or a walk of the whole pattern.
 - **Matches come and go.** A match that vanishes leaves with its watch
-  (`discovery_sub_reaped`); one replaced at its path keeps its watch, as a
-  static watch keeps its own across a replace. Commands a vanished match
-  was running run to their end, and a match made again at its path
-  meanwhile waits for them before its first run. Past 1000 matches the
-  watch warns, once (`discovery_fanout_threshold`).
+  (`sub_detached`, `reason=match_vanished`); one replaced at its path keeps
+  its watch, as a static watch keeps its own across a replace. Commands a
+  vanished match was running run to their end, and a match made again at
+  its path meanwhile waits for them before its first run. Past 1000
+  matches the watch warns, once (`discovery_fanout_threshold`).
 - **The control surface** lists each match as `<name>@<path>`. `disable` and
   `absorb` take the watch's own name and reach every match it holds; a
   match's own name is refused (`minted_sub_no_op`). `show` takes either:

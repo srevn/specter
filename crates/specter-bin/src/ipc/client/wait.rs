@@ -151,8 +151,8 @@ fn classify(kind: WaitKind, diagnostic: Option<&Diagnostic>, target: WatchId) ->
 ///
 /// One-shot — `wait` exits after the first match — so the render buffer is allocated locally rather
 /// than threaded from `run`. The 256-byte initial capacity mirrors `tail`'s reused buffer so a
-/// long-field event (e.g. [`Diagnostic::DiscoverySubReaped`] with a deep path) does not grow on the
-/// first hit.
+/// long-field event (e.g. a match's [`Diagnostic::SubDetached`], whose name holds a deep path) does
+/// not grow on the first hit.
 fn emit_matched(verb: Verb<'_>, line: &WireLine<'_>) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut buf = String::with_capacity(256);

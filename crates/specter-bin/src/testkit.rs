@@ -666,18 +666,6 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "template=4294967487  count=1024",
         ),
         (
-            Diagnostic::DiscoverySubReaped {
-                template: key(192),
-                sub: key(193),
-                path: path(b"/srv/app1/log\xe9"),
-            },
-            json!({
-                "diag": "discovery_sub_reaped", "level": "debug",
-                "template": id(192), "sub": id(193), "path": "/srv/app1/log\u{fffd}",
-            }),
-            "template=4294967488  sub=4294967489  path=/srv/app1/log\u{fffd}",
-        ),
-        (
             Diagnostic::DiscoveryDenied { template: key(194), path: path(b"/srv/lost+found\xe9") },
             json!({
                 "diag": "discovery_denied", "level": "warn",
