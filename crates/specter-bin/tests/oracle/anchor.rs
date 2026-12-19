@@ -1,4 +1,4 @@
-//! A watch's anchor: not there yet, unreadable, lost, replaced or made again.
+//! A watch's anchor: a file, not there yet, unreadable, lost, replaced or made again.
 
 use super::{DEFAULT, STRUCTURE, per_file, replacing};
 use specter_bin::testkit::world::{At, Command, Op, Scenario, Watch};
@@ -82,6 +82,25 @@ fn a_per_file_watchs_anchor_replaced_by_one_holding_a_file() {
             2306 idle
             5004 #2 held {n=1} per-file[n]
             5306 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
+/// A per-file watch on the file `f`, of one byte, appended at 1000 and at 5000.
+#[test]
+fn a_file_anchor_appended_under_a_per_file_watch() {
+    Scenario::new()
+        .with(Op::write("f", 1))
+        .watch(Watch::at("f").per_file())
+        .at(1000, Op::append("f", 1))
+        .at(5000, Op::append("f", 1))
+        .run()
+        .pins(
+            "
+            2 idle
+            2002 idle
+            6002 idle
             end: idle; view = disk; reference = disk
             ",
         );

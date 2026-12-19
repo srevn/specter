@@ -449,6 +449,32 @@ fn a_file_created_under_a_per_file_watch() {
         );
 }
 
+/// A per-file watch over `m`, `old` and `d/`: `z`, `d/b` and `d.txt` made at 1000, `m` appended and
+/// `old` renamed to `a`. The run takes its files in the order their slots were made: `m`'s by the
+/// first read, the others' by the burst's commit, which makes the created in the diff's order and
+/// then the renamed.
+#[test]
+fn files_created_written_and_renamed_under_a_per_file_watch() {
+    on(Watch::at("w").per_file())
+        .with(Op::mkdir("w/d"))
+        .with(Op::write("w/m", 1))
+        .with(Op::write("w/old", 1))
+        .at(1000, Op::write("w/z", 1))
+        .at(1000, Op::write("w/d/b", 1))
+        .at(1000, Op::write("w/d.txt", 1))
+        .at(1000, Op::append("w/m", 1))
+        .at(1000, Op::rename("w/old", "w/a"))
+        .run()
+        .pins(
+            "
+            2 idle
+            2004 #1 held {a=1 d/{b=1} d.txt=1 m=2 z=1} per-file[m,d/b,d.txt,z,a]
+            3504 idle
+            end: idle; view = disk; reference = disk
+            ",
+        );
+}
+
 /// `f.txt` truncated at 1500 and rewritten at 2300, inside the window `g.log` opened.
 #[test]
 fn a_truncation_inside_the_window_then_a_rewrite() {

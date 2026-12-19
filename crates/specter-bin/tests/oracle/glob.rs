@@ -171,3 +171,24 @@ fn a_matched_log_appended_at_every_pass() {
         ",
     );
 }
+
+/// A per-file glob over `*.log`: `a.log` made at 1000, matched, and appended at 5000.
+#[test]
+fn a_matched_log_made_and_appended_under_a_per_file_glob() {
+    Scenario::new()
+        .with(Op::mkdir("w"))
+        .watch(Watch::pattern("w/*.log").per_file())
+        .at(1000, Op::write("w/a.log", 1))
+        .at(5000, Op::append("w/a.log", 1))
+        .run()
+        .pins(
+            "
+            2 w/*.log idle
+            1154 w/*.log idle
+            2158 w/*.log@w/a.log idle
+            6002 w/*.log@w/a.log idle
+            end w/*.log: idle; disk {a.log=2}; view {a.log=1}; reference {a.log=1}
+            end w/*.log@w/a.log: idle; view = disk; reference = disk
+            ",
+        );
+}
