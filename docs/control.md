@@ -391,8 +391,8 @@ it `show` says what the watch waits for.
   place among `--concurrency`'s. `show` says `2 of 5 commands ended`.
   What changes meanwhile is absorbed by the run. Only the last command's
   end ends it, each command bounded by its own timeout. A watch removed
-  meanwhile leaves `list` at once; its commands run on, and a failed one
-  is said by `run_failed`.
+  meanwhile leaves `list` at once; its commands run on, its `sub_detached`
+  says how many, and a failed one is said by `run_failed`.
 - **`rebasing`** — one read after the run, of what the run may have
   touched (`reading for 0.01s`); a run that left nothing to read takes
   none. Then the watch rests, or, where something changed after its
@@ -447,7 +447,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `probe_vanished` | warn | A watch's path is gone; it looks for it at once, and waits where it is not back. |
 | `profile_claim_purged` | warn | A watch lost the kernel watch it held at `resource` (`failure`): at its path (`anchor`), or at the directory above it where it hears its path come and go (`prefix`). |
 | `profile_parked` | warn | A watch stopped at a refusal: its path's read was denied, a kernel watch on its path refused, or a lookup on its way failed. It starts again at a change in `recovery`, at an overflow, or when attached again. |
-| `profile_reaped` | info | A removed watch is gone: `via=immediate` at its removal, or `via=deferred_from_burst` once the commands it was running ended. |
+| `profile_reaped` | info | The commands a removed watch left running have ended: nothing of it is left. |
 | `quiescence_absorbed` | info | An `absorb` window took a change in without running the watch. |
 | `quiescence_ceiling_unreadable` | warn | `max_settle` ended a wait with `first_unread` still unreadable; nothing runs, and the next change reads again. |
 | `quiescence_unreadable` | warn | A watch could not read the directory `unread`. Before a run the watch reads again each `settle` until `max_settle`; after one, it reads what the run touched at the next change. |
@@ -457,7 +457,7 @@ its `run_failed` says the daemon refused the file, and the log says why.
 | `stale_probe_response` | debug | A read answered that the daemon no longer waits for (a newer read was sent, or its watch left); dropped. |
 | `stale_timer` | warn | A timer fired that no watch holds: a daemon fault, dropped. Report it. |
 | `sub_attached` | info, debug for a match | A watch was attached: its name and its number (`sub`, and again as `profile`); a dynamic watch's match also carries the dynamic watch's number (`minted_by`). |
-| `sub_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). |
+| `sub_detached` | info | A watch was detached (`reason`: removed by a reload or `disable`, replaced by a reload, its match gone, its dynamic watch gone). Where its commands still run, `running` says how many: they run to their end, and `profile_reaped` follows. |
 | `sub_fired` | info | A watch ran: its commands were handed out, `count` of them (one, or one a file for a per-file watch). Where `max_settle` ran it before its tree settled, `forced` says what last restarted its quiet window, and where: `event(<path>)`, a change an event announced there, or `surprise(<path>)`, a change a read found there that no event announced; the path is left out where no one entry restarted it. |
 | `sub_rebound` | info | A reload changed a watch's commands or settings in place; its history stays. |
 | `watch_op_rejected` | debug, warn, error | The kernel refused a watch at `resource` (`failure`): for want of descriptors or watches (`pressure`, debug: the watcher warns once), on what no watch is put on (`unwatchable`, warn), or a watcher fault (`invariant`, error). A watch waiting on the refusal asks again at each change beside it; the refusal is said as the watch comes to wait on it, once or twice in that step, and not at each repeat. |

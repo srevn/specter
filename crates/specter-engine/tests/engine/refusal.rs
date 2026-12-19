@@ -2,10 +2,10 @@
 //! stood on purged with a line of its own, the watch stopped at the slot and standing on the
 //! directory above, where one without its anchor rests on the refusal, and a view's claim kept.
 
-use super::{lifted, path, request, said};
+use super::{detached, lifted, path, request, said};
 use compact_str::CompactString;
 use specter_core::{
-    ClaimKind, ClassSet, Departure, DescentWitness, Diagnostic, FsEvent, LossyPath, ReapTrigger,
+    ClaimKind, ClassSet, Departure, DescentWitness, DetachReason, Diagnostic, FsEvent, LossyPath,
     StateAccount, StateLabel, WatchFailure, WatchId,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, PRESSURE, anchor_request, watches};
@@ -39,7 +39,7 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let mut harness = Harness::new(["/src/b/"]);
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
-    let watch = harness.watch("build").id();
+    let build = harness.watch("build").reference();
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/b"]);
 
     // An overflow reseeds the watch, and its anchor's watch, asked for again, is refused.
@@ -47,13 +47,12 @@ fn a_held_anchor_refused_its_watch_rests_on_its_directory() {
     let overflow = harness.step(Input::SensorOverflow);
 
     assert_eq!(said(&overflow), ["watch_op_rejected", "profile_claim_purged", "profile_parked"]);
-    assert_eq!(purges(&overflow, ClaimKind::Anchor), [watch]);
+    assert_eq!(purges(&overflow, ClaimKind::Anchor), [build.id]);
     let parked = StateAccount::Parked { resumes_at: Some(path("/")) };
     assert_eq!(harness.watch("build").state(harness.now()), parked);
     assert_eq!(harness.watcher().held(), ["/"], "the anchor's watch let go, and its view's");
     let detach = harness.detach("build");
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
+    assert_eq!(detached(&detach), [(build, DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -67,11 +66,11 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
         harness.attach(request(name, "/src", ClassSet::CONTENT));
         harness.read(name);
     }
-    let (p, q) = (harness.watch("P").id(), harness.watch("Q").id());
+    let (p, q) = (harness.watch("P").reference(), harness.watch("Q").reference());
 
     harness.refuse_next("/src", PRESSURE);
     let overflow = harness.step(Input::SensorOverflow);
-    assert_eq!(purges(&overflow, ClaimKind::Anchor), [p, q], "one purge a watch");
+    assert_eq!(purges(&overflow, ClaimKind::Anchor), [p.id, q.id], "one purge a watch");
     assert_eq!(harness.watcher().watched("/src"), None, "the anchor's watch let go");
 
     harness.disk_mut().remove("/src");
@@ -86,8 +85,7 @@ fn anchor_claim_purged_for_two_watches_each_no_panic() {
     }
 
     let detach = harness.detach("P");
-    let reaped = Diagnostic::ProfileReaped { profile: p, via: ReapTrigger::Immediate };
-    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
+    assert_eq!(detached(&detach), [(p, DetachReason::Removed, None)]);
     assert_eq!(harness.watch("Q").state(harness.now()), waiting, "Q waits on");
 }
 

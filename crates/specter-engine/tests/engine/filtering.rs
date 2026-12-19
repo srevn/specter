@@ -2,10 +2,10 @@
 //! departure no mask filters, and each watch let go with the last claim on it — at a detach, a loss
 //! or a read.
 
-use super::{chains, path, request};
+use super::{chains, detached, path, request};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, FsEvent, ProbeFailure,
-    ProbeOutcome, ReapTrigger, StateAccount, StateLabel, SubtreeScan, WatchRequest,
+    ClassSet, Departure, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, FsEvent,
+    ProbeFailure, ProbeOutcome, StateAccount, StateLabel, SubtreeScan, WatchRequest,
 };
 use specter_engine::Input;
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, NO_EVENTS};
@@ -248,11 +248,10 @@ fn seed_vanished_then_detach_lets_every_watch_go() {
         StateAccount::Pending { awaits: "a".into(), under: path("/p"), unwatchable: None };
     assert_eq!(harness.watch("watch").state(harness.now()), waiting);
     assert_eq!(harness.watcher().held(), ["/p"]);
-    let watch = harness.watch("watch").id();
+    let watch = harness.watch("watch").reference();
     let detach = harness.detach("watch");
 
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
+    assert_eq!(detached(&detach), [(watch, DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -278,12 +277,11 @@ fn idle_detach_reaps_and_lets_every_watch_go() {
     harness.attach(request("build", "/src", ClassSet::CONTENT));
     harness.read("build");
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a.rs", "/src/subdir"]);
-    let watch = harness.watch("build").id();
+    let build = harness.watch("build").reference();
 
     let detach = harness.detach("build");
 
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert!(detach.diagnostics.contains(&reaped), "{:?}", detach.diagnostics);
+    assert_eq!(detached(&detach), [(build, DetachReason::Removed, None)]);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
 
@@ -324,13 +322,12 @@ fn one_watchs_reap_leaves_the_other_its_watches() {
     harness.disk_mut().write("/src/a", 1);
     harness.inject("/src/a", FsEvent::Changed(ClassSet::CONTENT));
     harness.advance_to_read("P");
-    let watch = harness.watch("P").id();
+    let p = harness.watch("P").reference();
     let asked = harness.watcher().asks().len();
 
     let removal = harness.detach("P");
 
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert!(removal.diagnostics.contains(&reaped), "{:?}", removal.diagnostics);
+    assert_eq!(detached(&removal), [(p, DetachReason::Removed, None)]);
     assert_eq!(harness.watcher().held(), ["/", "/src", "/src/a", "/src/subdir"], "Q's, each");
     assert_eq!(harness.watcher().asks().len(), asked, "and asked for nothing again");
 

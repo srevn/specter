@@ -195,7 +195,7 @@ mod tests {
     }
 
     fn sub_detached(reason: DetachReason) -> Diagnostic {
-        Diagnostic::SubDetached { sub: target(), profile: key(TARGET), reason }
+        Diagnostic::SubDetached { sub: target(), profile: key(TARGET), reason, running: None }
     }
 
     fn sub_rebound() -> Diagnostic {
@@ -242,6 +242,7 @@ mod tests {
             sub: SubRef { id: key(7), name: "build@/srv/a".into(), minted_by: Some(key(TARGET)) },
             profile: key(7),
             reason: DetachReason::MatchVanished,
+            running: None,
         };
         for kind in [WaitKind::Fire, WaitKind::Detach] {
             assert!(matches!(classify(kind, Some(&reaped), key(TARGET)), Match::Skip));

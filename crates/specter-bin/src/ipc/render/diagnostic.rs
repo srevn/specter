@@ -196,10 +196,7 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "profile", watch)?;
             field(out, styler, "mode", mode)
         }
-        Diagnostic::ProfileReaped { profile: watch, via } => {
-            field(out, styler, "profile", watch)?;
-            field(out, styler, "via", via)
-        }
+        Diagnostic::ProfileReaped { profile: watch } => field(out, styler, "profile", watch),
         Diagnostic::ProfileParked { profile: watch, recovery } => {
             field(out, styler, "profile", watch)?;
             optional_field(out, styler, "recovery", *recovery)
@@ -257,10 +254,11 @@ fn write_fields(out: &mut impl fmt::Write, diagnostic: &Diagnostic, styler: Styl
             field(out, styler, "failed", count)?;
             field(out, styler, "last", termination_token(*last))
         }
-        Diagnostic::SubDetached { sub: SubRef { name, .. }, profile: watch, reason } => {
+        Diagnostic::SubDetached { sub: SubRef { name, .. }, profile: watch, reason, running } => {
             field(out, styler, "watch", name)?;
             field(out, styler, "profile", watch)?;
-            field(out, styler, "reason", reason)
+            field(out, styler, "reason", reason)?;
+            optional_field(out, styler, "running", *running)
         }
         Diagnostic::SubRebound { sub: SubRef { name, .. } } => field(out, styler, "watch", name),
         Diagnostic::DiscoveryMinted { template, path, kind, entry } => {

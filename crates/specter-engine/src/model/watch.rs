@@ -220,6 +220,21 @@ impl WatchState {
         }
     }
 
+    /// How many commands of the run this state awaits have not ended; `None` where it awaits none.
+    /// A removal leaves them running, in the run [`Watch::into_orphan_run`] keeps by these arms. An
+    /// awaited run has one out: its last completion moves its burst on in the step that counts it
+    /// ([`crate::model::burst::Run::outstanding`]).
+    #[must_use]
+    pub(crate) const fn outstanding(&self) -> Option<NonZeroU32> {
+        match self {
+            Self::Active(ActiveBurst::PostFire(burst)) => match &burst.phase {
+                PostFirePhase::Awaiting(run) => NonZeroU32::new(run.outstanding()),
+                PostFirePhase::Rebasing { .. } => None,
+            },
+            Self::Active(ActiveBurst::PreFire(_)) | Self::Idle | Self::Pending(_) => None,
+        }
+    }
+
     /// The correlation of this state's read in flight, or `None` where it holds none. A total
     /// projection over the state space: the two phases that send a read —
     /// `Active(PreFire(Verifying))` and `Active(PostFire(Rebasing))` — answer from their armed slot;
@@ -1206,7 +1221,8 @@ impl Watch {
     }
 
     /// What is kept of the watch as it leaves under its number `id`: the run it awaits, at its anchor
-    /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none.
+    /// and as the kind it holds of it, said as the watch was. Nothing where it awaits none. Its arms
+    /// are [`WatchState::outstanding`]'s, which the removal's line reads before this keeps the run.
     pub(super) fn into_orphan_run(self, id: WatchId) -> Option<OrphanRun> {
         // A watch that awaits a run holds its anchor, so it has a kind; a directory is the side that
         // holds, a `pattern` passing what it would refuse as a file.

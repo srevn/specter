@@ -12,8 +12,7 @@ use crate::timer::{TimerEntry, TimerHeap};
 use smallvec::SmallVec;
 use specter_core::{
     CorrelationId, DescentWitness, DetachReason, Diagnostic, MintEntry, ProbeCorrelation,
-    ReapTrigger, ResourceId, ResourceKind, ScanPath, SettleSpec, TimerId, WatchId, WatchRequest,
-    Watcher,
+    ResourceId, ResourceKind, ScanPath, SettleSpec, TimerId, WatchId, WatchRequest, Watcher,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -202,8 +201,9 @@ impl Engine {
     /// Detach `id`, which the registry holds: it is gone here, whatever it is doing. The read it
     /// has in flight is cancelled, each claim it holds is let go by its key — its view's, its
     /// anchor's, and the one above its anchor, on its prefix — and nothing of it is kept but a run
-    /// it started ([`Watches::remove`]). `reason` rides its [`Diagnostic::SubDetached`]; a number
-    /// the registry does not hold is a breach, loud in a debug build, and detaches nothing.
+    /// it started ([`Watches::remove`]). Its [`Diagnostic::SubDetached`] says `reason`, and what
+    /// that run has still running; a number the registry does not hold is a breach, loud in a debug
+    /// build, and detaches nothing.
     ///
     /// Its caller rests what the removal no longer holds once its removals are done
     /// ([`Self::sweep_draining`]): a watch that drained for this one, or through it.
@@ -217,11 +217,12 @@ impl Engine {
             return;
         };
         // Said first: `sort_for_emission` leaves diagnostics in insertion order, so each match's
-        // lines and the watch's own `ProfileReaped` read as what its detach caused.
+        // lines read as what its detach caused.
         out.diagnostics.push(Diagnostic::SubDetached {
             sub: watch.reference(id),
             profile: id,
             reason,
+            running: watch.state().outstanding(),
         });
         let (anchor, prefix) = (watch.anchor(), watch.prefix());
         // Collected before the first detach, which writes the set it is read from.
@@ -243,10 +244,7 @@ impl Engine {
         }
         // The registry keeps a dynamic watch that still holds a match, which only a cascade above
         // that left one hands it: in a release build it then stands with its claims let go, inert.
-        if self.watches.remove(&mut self.tree, id) {
-            out.diagnostics
-                .push(Diagnostic::ProfileReaped { profile: id, via: ReapTrigger::Immediate });
-        }
+        self.watches.remove(&mut self.tree, id);
     }
 
     /// The earliest deadline of a timer a burst holds, `None` where no burst holds one: the driver's

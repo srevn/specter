@@ -246,7 +246,7 @@ impl Tracked {
 #[derive(PartialEq, Eq)]
 enum Hold {
     Held,
-    /// Detached, not reaped yet: a run it started is still out.
+    /// Detached, and gone at the line that leaves nothing of it ([`World::observe`]).
     Leaving(WatchId),
     Gone,
 }
@@ -710,14 +710,17 @@ impl World {
     }
 
     /// Each tracked watch's move since the world last saw it, and each arrival at rest; a leaving
-    /// watch is gone once the step's `lines` reap it.
+    /// watch is gone at the step's line that leaves nothing of it: its detach where nothing runs
+    /// on, or the end of the run that does.
     fn observe(&mut self, lines: &[Diagnostic]) -> Vec<String> {
         let now = self.clock.now;
         let mut moves = Vec::new();
         for tracked in &mut self.tracked {
             if let Hold::Leaving(watch) = tracked.hold
-                && lines.iter().any(|line| {
-                    matches!(line, Diagnostic::ProfileReaped { profile: p, .. } if *p == watch)
+                && lines.iter().any(|line| match line {
+                    Diagnostic::SubDetached { profile, running: None, .. }
+                    | Diagnostic::ProfileReaped { profile } => *profile == watch,
+                    _ => false,
                 })
             {
                 tracked.hold = Hold::Gone;

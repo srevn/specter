@@ -2,13 +2,14 @@
 //! baseline runs the watch's program, waits for each command to end, and reads after the run what
 //! it left; one that concludes on its baseline runs nothing.
 
-use super::{chains, path, reads_whole, undischarged, unreadable};
+use super::{chains, detached, path, reads_whole, undischarged, unreadable};
 use specter_core::testkit::{single_exec_program, true_program};
 use specter_core::{
-    ArgPart, ArgTemplate, ClassSet, Departure, Diagnostic, Effect, EffectCompletion, EffectOutcome,
-    EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure, ProbeOutcome,
-    ProbeRequest, ReapTrigger, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec, StateAccount,
-    StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount, WindowTrigger,
+    ArgPart, ArgTemplate, ClassSet, Departure, DetachReason, Diagnostic, Effect, EffectCompletion,
+    EffectOutcome, EffectScope, EffectTarget, Failures, FsEvent, Placeholder, ProbeFailure,
+    ProbeOutcome, ProbeRequest, Rename, ResourceKind, Sample, ScopeAccount, SpawnSpec,
+    StateAccount, StateLabel, Termination, WatchParameters, WatchRequest, WindowAccount,
+    WindowTrigger,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, anchor_request, probe_response,
@@ -531,9 +532,9 @@ fn fire_cycle_mixed_ok_failed_decrements_uniformly() {
 }
 
 /// A watch detached while its command runs is gone at its removal, each kernel watch its tree held
-/// let go, and the run it started is kept, counted at work while it is out: its last completion says
-/// the run's end under the detached watch's name, then the watch gone, where a watch's burst would
-/// read after its run what the command wrote.
+/// let go, and the run it started is kept, said running at the removal and counted at work while it
+/// is out: its last completion says the run's end under the detached watch's name, then that nothing
+/// of it is left, where a watch's burst would read after its run what the command wrote.
 #[test]
 fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let (mut harness, fired) = running();
@@ -541,7 +542,8 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
     let watch = harness.watch("test").id();
     let test = harness.watch("test").reference();
 
-    harness.detach("test");
+    let removal = harness.detach("test");
+    assert_eq!(detached(&removal), [(test.clone(), DetachReason::Removed, Some(NonZeroU32::MIN))]);
     assert!(harness.engine().watch("test").is_none(), "detached");
     assert!(harness.watcher().held().is_empty(), "its tree let go: {:?}", harness.watcher().held());
     assert_eq!(harness.engine().active_count(), 1, "its run is at work");
@@ -565,7 +567,7 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
                 commands: NonZeroU32::MIN,
                 failures,
             },
-            &Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::DeferredFromBurst },
+            &Diagnostic::ProfileReaped { profile: watch },
         ],
         "the run's line names the watch the registry no longer holds, before the reap",
     );
@@ -578,11 +580,11 @@ fn fire_cycle_detach_during_awaiting_reaps_at_its_last_completion() {
 fn fire_cycle_detach_during_rebasing_reaps_at_once() {
     let mut harness = rebasing();
     let watch = harness.watch("test").id();
+    let test = harness.watch("test").reference();
 
     let removal = harness.detach("test");
 
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert!(removal.diagnostics.contains(&reaped), "{:?}", removal.diagnostics);
+    assert_eq!(detached(&removal), [(test, DetachReason::Removed, None)]);
     let cancel = removal.probe_ops().get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert_eq!(harness.engine().active_count(), 0);

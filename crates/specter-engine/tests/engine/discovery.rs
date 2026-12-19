@@ -8,7 +8,7 @@ use specter_core::testkit::{target_path, true_program};
 use specter_core::{
     ChildEntry, ClassSet, Departure, DetachReason, Diagnostic, DirChild, EffectCompletion,
     EffectOutcome, EffectScope, FsEvent, Holder, LossyPath, MintEntry, ProbeOutcome, ProbeRequest,
-    ProofAuthority, ReapTrigger, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, SubRef,
+    ProofAuthority, ResourceKind, Sample, SpawnSpec, StateAccount, StateLabel, SubRef,
     UnwatchableKind, WatchId, WatchRequest,
 };
 use specter_engine::testkit::{DEFAULT_EVENTS, Harness, MAX_SETTLE, PRESSURE, discovery_request};
@@ -434,7 +434,7 @@ fn a_match_degraded_to_a_symlink_reaps_its_watch_and_is_named() {
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let out = harness.conclude("disc");
 
-    assert_eq!(detached(&out), [(degraded, DetachReason::MatchVanished)]);
+    assert_eq!(detached(&out), [(degraded, DetachReason::MatchVanished, None)]);
     assert_eq!(
         unsupported(&out),
         [(template, path("/srv/s"), UnwatchableKind::Symlink)],
@@ -535,7 +535,7 @@ fn minted_watch_beneath_a_denied_directory_is_kept_until_a_listing_answers() {
     let read = harness.conclude("disc");
     assert_eq!(
         detached(&read),
-        [(log, DetachReason::MatchVanished)],
+        [(log, DetachReason::MatchVanished, None)],
         "a listing that lacks the match reaps its watch"
     );
     assert!(harness.engine().watch("disc@/srv/b/log").is_none());
@@ -707,11 +707,10 @@ fn a_mint_where_a_reap_took_the_slot_reads_the_match_as_listed() {
     harness.read("alpha");
     harness.read("alpha@/data/a");
     harness.attach(discovery_request("beta", "/data/*"));
-    let alpha_tree = harness.watch("alpha@/data/a").id();
+    let alpha_tree = harness.watch("alpha@/data/a").reference();
     let detach = harness.detach("alpha");
-    let reaped = Diagnostic::ProfileReaped { profile: alpha_tree, via: ReapTrigger::Immediate };
     assert!(
-        detach.diagnostics.contains(&reaped),
+        detached(&detach).contains(&(alpha_tree, DetachReason::TemplateDetached, None)),
         "premise: the match's tree reaped, its slot with it"
     );
 
@@ -924,7 +923,11 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
     harness.inject("/srv/a", FsEvent::Changed(ClassSet::STRUCTURE));
     let out = harness.conclude("disc");
 
-    assert_eq!(detached(&out), [(log.clone(), DetachReason::MatchVanished)]);
+    assert_eq!(
+        detached(&out),
+        [(log, DetachReason::MatchVanished, None)],
+        "its waiting tree reaped"
+    );
     assert!(
         !out.diagnostics
             .iter()
@@ -932,8 +935,6 @@ fn terminus_delete_drives_clamped_reconcile_and_reaps_minted() {
         "{:?}",
         out.diagnostics,
     );
-    let gone = Diagnostic::ProfileReaped { profile: log.id, via: ReapTrigger::Immediate };
-    assert!(out.diagnostics.contains(&gone), "its waiting tree reaped: {:?}", out.diagnostics);
     assert!(harness.engine().watch("disc@/srv/a/log").is_none());
     assert_eq!(harness.watch("disc").label(), StateLabel::Idle);
 }
@@ -961,9 +962,9 @@ fn terminus_vanish_reaps_minted_and_reappearance_remints_fresh() {
         sub: old.clone(),
         profile: old.id,
         reason: DetachReason::MatchVanished,
+        running: None,
     };
-    let tree = Diagnostic::ProfileReaped { profile: old.id, via: ReapTrigger::Immediate };
-    assert_eq!(gone.diagnostics[..], [detach, tree], "the match's removal alone");
+    assert_eq!(gone.diagnostics[..], [detach], "the match's removal alone");
     assert_eq!(harness.watcher().watched("/data/x.log"), None, "no watch is left on the name");
 
     harness.disk_mut().create("/data/x.log");
@@ -1036,7 +1037,7 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
 
     assert_eq!(
         detached(&moved),
-        [(old.clone(), DetachReason::MatchVanished)],
+        [(old.clone(), DetachReason::MatchVanished, None)],
         "named by the old path"
     );
     assert_eq!(mints(&moved), [(template, path("/srv/b/log"), MintEntry::Appeared)]);
@@ -1053,7 +1054,11 @@ fn ancestor_rename_reaps_old_minted_and_mints_new() {
     harness.inject("/srv", FsEvent::Changed(ClassSet::STRUCTURE));
     let gone = harness.conclude("disc");
 
-    assert_eq!(detached(&gone), [(new, DetachReason::MatchVanished)], "out of the pattern: reaped");
+    assert_eq!(
+        detached(&gone),
+        [(new, DetachReason::MatchVanished, None)],
+        "out of the pattern: reaped"
+    );
     assert!(mints(&gone).is_empty(), "and nothing minted");
     assert!(minted(&harness, "disc").is_empty(), "{:?}", minted(&harness, "disc"));
 }

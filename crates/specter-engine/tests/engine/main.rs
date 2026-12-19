@@ -29,6 +29,7 @@ use specter_core::{
 use specter_engine::StepOutput;
 use specter_engine::testkit::{Harness, anchor_request};
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -97,12 +98,15 @@ fn lifted(out: &StepOutput) -> Option<(StateLabel, DescentWitness)> {
     })
 }
 
-/// Each watch `out` says it detached, with why, in the order it says them.
-fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason)> {
+/// Each watch `out` says it detached, with why and how many of its commands its removal left running,
+/// in the order it says them.
+fn detached(out: &StepOutput) -> Vec<(SubRef, DetachReason, Option<NonZeroU32>)> {
     out.diagnostics
         .iter()
         .filter_map(|line| match line {
-            Diagnostic::SubDetached { sub, reason, .. } => Some((sub.clone(), *reason)),
+            Diagnostic::SubDetached { sub, reason, running, .. } => {
+                Some((sub.clone(), *reason, *running))
+            }
             _ => None,
         })
         .collect()

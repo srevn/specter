@@ -440,25 +440,6 @@ fn wait_for_line<F: Fn(&str) -> bool>(
     }
 }
 
-/// Collect up to `count` consecutive lines from `rx` in arrival order, or fewer if `deadline` elapses
-/// first. Distinct from [`wait_for_line`], which filters by predicate and returns the first match —
-/// this preserves arrival order, the contract ordering-dependent tests pin.
-fn collect_lines(rx: &mpsc::Receiver<String>, count: usize, deadline: Duration) -> Vec<String> {
-    let stop = Instant::now() + deadline;
-    let mut out = Vec::with_capacity(count);
-    while out.len() < count {
-        let now = Instant::now();
-        if now >= stop {
-            break;
-        }
-        match rx.recv_timeout(stop - now) {
-            Ok(line) => out.push(line),
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    out
-}
-
 // ---------- tail --filter unknown exits 2 (no daemon needed) --------
 
 /// `tail --filter <unknown>` exits `2` before any connection attempt. The handler validates the
@@ -638,8 +619,7 @@ fn tail_json_output_round_trips_via_serde() {
 /// the role flip, or that lets the fan-out path observe a partially-transitioned conn.
 ///
 /// A Subscribe to one watch (`name = "orderwatch"`) so the post-ack wire carries only events naming
-/// that watch: ambient `profile`-keyed diagnostics (e.g. teardown `ProfileReaped`) cannot pollute
-/// the assertion.
+/// that watch: ambient `profile`-keyed diagnostics cannot pollute the assertion.
 ///
 /// **Settle sized for parallel-test load.** The settle window (300ms) is comfortably larger than
 /// the worst-case subscribe handshake under heavy `nextest` parallelism. A smaller window (e.g. the
@@ -1037,68 +1017,6 @@ fn disable_suppresses_fires_enable_restores_them() {
         wait_for_line(&rx, |l| l.contains(r#""diag":"sub_fired""#), Duration::from_secs(8))
             .is_some(),
         "a re-enabled watch must fire on the next operator-driven change",
-    );
-
-    let _ = tail.kill();
-    let _ = tail.wait();
-    let exit = terminate(daemon);
-    assert!(exit.success(), "clean daemon exit; got {exit:?}");
-}
-
-// ---------- IPC disable emission order: SubDetached then ProfileReaped ----------
-
-/// IPC `disable` of a static watch drives two diagnostics in causal order: `SubDetached(Removed)`
-/// first, then `ProfileReaped`. The engine emits them in that order, in one edge (`detach`), and
-/// the broker's dispatch loop preserves insertion order; the contract holds end-to-end at the
-/// streamed subscriber.
-///
-/// Distinct from the unit-level emission-order assertions in `engine`: this pin closes the wire
-/// boundary, so a future refactor that reordered the engine emissions, or one that re-sorted
-/// diagnostics in the broker fan-out, would surface here.
-#[test]
-fn disable_streams_sub_detached_before_profile_reaped() {
-    let sb = Sandbox::new();
-    let anchor = watched_anchor(&sb);
-    fs::write(&sb.config, one_watch_config("reapme", &anchor, 50)).expect("write config");
-
-    let daemon = spawn_specter(&sb, std::iter::empty::<&str>());
-    assert!(wait_for_idle(&sb.socket, PATIENCE));
-
-    // Filter is exhaustive over the expected emissions; any other variant arriving on this stream
-    // would be a test-environment artefact.
-    let (mut tail, rx) = spawn_client_stream(
-        &sb,
-        "tail",
-        &["--filter", "sub_detached", "--filter", "profile_reaped", "-o", "json"],
-    );
-    thread::sleep(Duration::from_millis(400));
-
-    let reply = one_shot(&sb.socket, r#"{"op":"disable","name":"reapme"}"#).expect("disable");
-    assert!(matches!(
-        serde_json::from_str::<ResponseSnapshot>(reply.trim_end()).expect("parse"),
-        ResponseSnapshot::Ok,
-    ));
-
-    let lines = collect_lines(&rx, 2, Duration::from_secs(5));
-    assert_eq!(lines.len(), 2, "expected SubDetached + ProfileReaped on the stream; got {lines:?}");
-    let first: serde_json::Value =
-        serde_json::from_str(lines[0].trim_end()).expect("first line is valid JSON");
-    let second: serde_json::Value =
-        serde_json::from_str(lines[1].trim_end()).expect("second line is valid JSON");
-    assert_eq!(
-        first.get("diag").and_then(serde_json::Value::as_str),
-        Some("sub_detached"),
-        "first emission is SubDetached: {lines:?}",
-    );
-    assert_eq!(
-        first.get("reason").and_then(serde_json::Value::as_str),
-        Some("removed"),
-        "SubDetached carries the Removed reason: {lines:?}",
-    );
-    assert_eq!(
-        second.get("diag").and_then(serde_json::Value::as_str),
-        Some("profile_reaped"),
-        "second emission is ProfileReaped: {lines:?}",
     );
 
     let _ = tail.kill();

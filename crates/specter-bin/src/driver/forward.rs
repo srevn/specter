@@ -256,6 +256,7 @@ mod tests {
                 sub: held.clone(),
                 profile: watch,
                 reason: DetachReason::TemplateDetached,
+                running: None,
             },
             Diagnostic::SubRebound { sub: held.clone() },
             Diagnostic::EffectCompleteUnawaited {
@@ -289,13 +290,7 @@ mod tests {
     #[test]
     fn diagnostic_sub_profile_keyed_returns_none() {
         let watch = key(0xAA);
-        assert_eq!(
-            diagnostic_sub(&Diagnostic::ProfileReaped {
-                profile: watch,
-                via: specter_core::ReapTrigger::Immediate,
-            }),
-            None
-        );
+        assert_eq!(diagnostic_sub(&Diagnostic::ProfileReaped { profile: watch }), None);
         assert_eq!(diagnostic_sub(&Diagnostic::ProbeVanished { profile: watch }), None);
         assert_eq!(
             diagnostic_sub(&Diagnostic::StaleProbeResponse {

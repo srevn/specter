@@ -14,8 +14,8 @@ use specter_core::testkit::key;
 use specter_core::{
     AbsorbMode, BurstHelper, ClaimKind, ClassSet, CorrelationId, Departure, DescentWitness,
     DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures, ForcedWindow, FsEvent,
-    LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ReapTrigger, ResourceKind, StateLabel,
-    SubRef, Termination, TimerId, UnwatchableKind, WatchFailure, WatchId, WatchStateDiscriminant,
+    LossyPath, MintEntry, ProbeCorrelation, ProbeFailure, ResourceKind, StateLabel, SubRef,
+    Termination, TimerId, UnwatchableKind, WatchFailure, WatchId, WatchStateDiscriminant,
     WindowTrigger,
 };
 use specter_engine::Input;
@@ -370,9 +370,9 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
             "profile=4294967354  anchor=4294967355  prior=parked  witness=unobserved",
         ),
         (
-            Diagnostic::ProfileReaped { profile: key(61), via: ReapTrigger::Immediate },
-            json!({"diag": "profile_reaped", "level": "info", "profile": id(61), "via": "immediate"}),
-            "profile=4294967357  via=immediate",
+            Diagnostic::ProfileReaped { profile: key(61) },
+            json!({"diag": "profile_reaped", "level": "info", "profile": id(61)}),
+            "profile=4294967357",
         ),
         (
             Diagnostic::ProfileParked { profile: key(62), recovery: Some(key(63)) },
@@ -615,13 +615,29 @@ pub fn diagnostic_lines() -> Vec<(Diagnostic, Value, &'static str)> {
                 sub: SubRef { id: key(153), name: "watch@/srv/d".into(), minted_by: Some(key(160)) },
                 profile: key(154),
                 reason: DetachReason::TemplateDetached,
+                running: None,
             },
             json!({
                 "diag": "sub_detached", "level": "info",
                 "sub": id(153), "name": "watch@/srv/d", "minted_by": id(160), "profile": id(154),
-                "reason": "template_detached",
+                "reason": "template_detached", "running": null,
             }),
             "watch=watch@/srv/d  profile=4294967450  reason=template_detached",
+        ),
+        (
+            // A watch removed while its commands run, which run on to their end.
+            Diagnostic::SubDetached {
+                sub: SubRef { id: key(153), name: "watch".into(), minted_by: None },
+                profile: key(154),
+                reason: DetachReason::Removed,
+                running: NonZeroU32::new(2),
+            },
+            json!({
+                "diag": "sub_detached", "level": "info",
+                "sub": id(153), "name": "watch", "minted_by": null, "profile": id(154),
+                "reason": "removed", "running": 2,
+            }),
+            "watch=watch  profile=4294967450  reason=removed  running=2",
         ),
         (
             // A watch a request made: a match is rebound with its dynamic watch, under its line.

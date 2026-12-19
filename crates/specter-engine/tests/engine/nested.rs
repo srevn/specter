@@ -4,10 +4,10 @@
 //! while that watch's commands run. Two trees on one anchor share its watch, and each reads a change
 //! there itself.
 
-use super::{chains, read_ms, reads_whole, request};
+use super::{chains, detached, read_ms, reads_whole, request};
 use specter_core::{
-    ClassSet, Departure, Diagnostic, EffectCompletion, EffectOutcome, Failures, FsEvent,
-    GlobPattern, Holder, ProbeFailure, ProbeOutcome, ReapTrigger, Sample, StateAccount, StateLabel,
+    ClassSet, Departure, DetachReason, Diagnostic, EffectCompletion, EffectOutcome, Failures,
+    FsEvent, GlobPattern, Holder, ProbeFailure, ProbeOutcome, Sample, StateAccount, StateLabel,
     SubtreeScan, Termination, WatchRequest,
 };
 use specter_engine::Input;
@@ -313,10 +313,11 @@ fn a_vanished_match_between_two_nested_watches_releases_the_outer() {
     assert_eq!(read_ms(&harness, "outer"), 0, "dyn's end releases outer");
 }
 
-/// The child runs, and is removed while its command runs: its run is kept past it, and holds no
-/// claim, so its anchor refusing its watch and an overflow reach nothing of it. The parent, which
-/// drained for it, drains on, held by the run, said removed; the command's end, failed, says the
-/// run's end under the child's name, then the child gone, and releases the parent.
+/// The child runs, and is removed while its command runs: its run is kept past it, said running at
+/// the removal, and holds no claim, so its anchor refusing its watch and an overflow reach nothing
+/// of it. The parent, which drained for it, drains on, held by the run, said removed; the command's
+/// end, failed, says the run's end under the child's name, then that nothing of it is left, and
+/// releases the parent.
 #[test]
 fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let mut harness = draining();
@@ -324,7 +325,8 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let [effect] = fired.effects() else { panic!("one Effect: {:?}", fired.effects()) };
     let watch = harness.watch("child").id();
     let child = harness.watch("child").reference();
-    harness.detach("child");
+    let removal = harness.detach("child");
+    assert_eq!(detached(&removal), [(child.clone(), DetachReason::Removed, Some(NonZeroU32::MIN))]);
     // The refusal lasts, so no ask need take it: an answer set for the next ask trips the watcher
     // where none comes.
     harness.watcher_mut().refuse("/src/mid/foo", PRESSURE);
@@ -342,7 +344,7 @@ fn a_child_removed_mid_run_then_refused_at_its_anchor() {
     let failures = Failures { count: NonZeroU32::MIN, last: Termination::Exit { code: 1 } };
     let commands = NonZeroU32::MIN;
     let failed = Diagnostic::RunFailed { sub: child, profile: watch, commands, failures };
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::DeferredFromBurst };
+    let reaped = Diagnostic::ProfileReaped { profile: watch };
     assert_eq!(ended.diagnostics[..], [failed, reaped]);
     assert_eq!(harness.watch("parent").label(), StateLabel::Batching, "released at the run's end");
 }

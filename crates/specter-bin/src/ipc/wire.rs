@@ -335,8 +335,8 @@ mod tests {
     use serde_json::Value;
     use specter_core::{
         AbsorbMode, BurstHelper, ClaimKind, ClassSet, Departure, DescentWitness, DetachReason,
-        EffectScope, MintEntry, ReapTrigger, ResourceKind, StateLabel, UnwatchableKind,
-        WatchStateDiscriminant, WindowTrigger,
+        EffectScope, MintEntry, ResourceKind, StateLabel, UnwatchableKind, WatchStateDiscriminant,
+        WindowTrigger,
     };
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -481,13 +481,6 @@ mod tests {
                 (Departure::Revoked, "revoked"),
             ],
             Departure::ALL,
-        );
-        assert_words(
-            [
-                (ReapTrigger::Immediate, "immediate"),
-                (ReapTrigger::DeferredFromBurst, "deferred_from_burst"),
-            ],
-            ReapTrigger::ALL,
         );
         assert_words(
             [

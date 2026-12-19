@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 use specter_core::{
     AbsorbMode, ClassSet, Denial, DescentWitness, Diagnostic, EffectCompletion, EffectOutcome,
     FsEvent, NonEmptyPathSet, ProbeFailure, ProbeOutcome, ProbeResponse, ProofAuthority,
-    ReapTrigger, ResourceId, ResourceKind, SettleSpec, TimerId, WatchId, WindowTrigger, diff_leaf,
+    ResourceId, ResourceKind, SettleSpec, TimerId, WatchId, WindowTrigger, diff_leaf,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -488,10 +488,10 @@ impl Engine {
     ///   ([`Diagnostic::EffectCompleteUnawaited`]).
     ///
     /// A run kept past its watch has no baseline, and is told how the command ended alone. Its last
-    /// completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and the watch
-    /// gone ([`Diagnostic::ProfileReaped`]), and rests what it held ([`Engine::sweep_draining`]). A
-    /// completion neither a watch nor a kept run awaits is said by its number alone
-    /// ([`Diagnostic::EffectCompleteForUnknownSub`]).
+    /// completion says a failure under its watch's name ([`Diagnostic::RunFailed`]) and that nothing
+    /// of the watch is left ([`Diagnostic::ProfileReaped`]), and rests what it held
+    /// ([`Engine::sweep_draining`]). A completion neither a watch nor a kept run awaits is said by
+    /// its number alone ([`Diagnostic::EffectCompleteForUnknownSub`]).
     pub(crate) fn on_effect_complete(
         &mut self, completion: EffectCompletion, now: Instant, out: &mut StepOutput,
     ) {
@@ -556,10 +556,7 @@ impl Engine {
                                 failures,
                             });
                         }
-                        out.diagnostics.push(Diagnostic::ProfileReaped {
-                            profile: id,
-                            via: ReapTrigger::DeferredFromBurst,
-                        });
+                        out.diagnostics.push(Diagnostic::ProfileReaped { profile: id });
                         self.sweep_draining(out);
                     }
                     OrphanVerdict::Unawaited => {

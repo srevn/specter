@@ -9,8 +9,8 @@ use proptest::sample::select;
 use specter_core::testkit::single_exec_program;
 use specter_core::{
     ArgPart, ArgTemplate, ClassSet, DetachReason, Diagnostic, EffectCompletion, EffectOutcome,
-    EffectScope, FsEvent, MintEntry, PatternSpec, ReapTrigger, ScanConfig, SettleSpec, SpawnSpec,
-    StateAccount, StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
+    EffectScope, FsEvent, MintEntry, PatternSpec, ScanConfig, SettleSpec, SpawnSpec, StateAccount,
+    StateLabel, SubtreeScan, Termination, WatchParameters, WatchRequest, WatchTarget,
 };
 use specter_engine::testkit::{
     DEFAULT_EVENTS, Harness, MAX_SETTLE, NO_EVENTS, PRESSURE, SETTLE, anchor_request,
@@ -33,9 +33,9 @@ fn one_level() -> SubtreeScan {
     SubtreeScan::builder().max_depth(NonZeroU32::new(1)).build()
 }
 
-/// A watch the set no longer names while its burst reads is gone at its removal: its two lines, its
-/// read cancelled, each kernel watch its tree held let go, and nothing of it at work. The read's
-/// late answer is stale. The read is kept before the removal: no name finds it after.
+/// A watch the set no longer names while its burst reads is gone at its removal: one line, its read
+/// cancelled, each kernel watch its tree held let go, and nothing of it at work. The read's late
+/// answer is stale. The read is kept before the removal: no name finds it after.
 #[test]
 fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
     let mut harness = Harness::new(["/src/a"]);
@@ -50,10 +50,13 @@ fn a_removal_mid_read_cancels_it_and_reaps_at_once() {
 
     let removal = harness.detach("A");
 
-    let detached =
-        Diagnostic::SubDetached { sub: a, profile: watch, reason: DetachReason::Removed };
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert_eq!(removal.diagnostics[..], [detached, reaped]);
+    let detached = Diagnostic::SubDetached {
+        sub: a,
+        profile: watch,
+        reason: DetachReason::Removed,
+        running: None,
+    };
+    assert_eq!(removal.diagnostics[..], [detached]);
     let cancel = removal.probe_ops().get(&watch);
     assert!(matches!(cancel, Some(ProbeOp::Cancel { .. })), "its read is cancelled: {cancel:?}");
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
@@ -179,9 +182,7 @@ fn a_seat_edit_at_the_same_path_attaches_on_a_tree_anew() {
 
     let edit = harness.step(watches([WatchRequest { scan: one_level(), ..request("A", "/src") }]));
 
-    assert_eq!(detached(&edit), [(a, DetachReason::Replaced)]);
-    let reaped = Diagnostic::ProfileReaped { profile: watch, via: ReapTrigger::Immediate };
-    assert!(edit.diagnostics.contains(&reaped), "{:?}", edit.diagnostics);
+    assert_eq!(detached(&edit), [(a, DetachReason::Replaced, None)]);
     assert_ne!(harness.watch("A").id(), watch, "another watch under the name, on another tree");
     assert_eq!(harness.watch("A").label(), StateLabel::Verifying, "its Seed reads its anchor");
     assert_eq!(harness.watcher().held(), ["/", "/src"], "each let go, then asked for again");
@@ -205,7 +206,7 @@ fn a_dynamic_watchs_seat_edit_cascades_and_remints() {
 
     assert_eq!(
         detached(&edit),
-        [(disc, DetachReason::Replaced), (x, DetachReason::TemplateDetached)]
+        [(disc, DetachReason::Replaced, None), (x, DetachReason::TemplateDetached, None)]
     );
     assert!(harness.engine().watch("disc@/data/x").is_none(), "its match detached");
     assert_ne!(harness.watch("disc").id(), template, "the replacement attached");
@@ -232,15 +233,11 @@ fn a_removed_dynamic_watch_cascades() {
     assert_eq!(
         detached(&removed),
         [
-            (disc, DetachReason::Removed),
-            (x, DetachReason::TemplateDetached),
-            (y, DetachReason::TemplateDetached),
+            (disc, DetachReason::Removed, None),
+            (x, DetachReason::TemplateDetached, None),
+            (y, DetachReason::TemplateDetached, None),
         ],
     );
-    let reaps = removed.diagnostics.iter().filter(|line| {
-        matches!(line, Diagnostic::ProfileReaped { via: ReapTrigger::Immediate, .. })
-    });
-    assert_eq!(reaps.count(), 3, "every tree reaped: {:?}", removed.diagnostics);
     assert_eq!(harness.engine().watches().count(), 0);
     assert!(harness.watcher().held().is_empty(), "{:?}", harness.watcher().held());
 }
@@ -376,7 +373,10 @@ fn a_replaced_watchs_two_lines_part_around_every_other_leaver() {
         request("c", "/srv/c"),
     ]));
 
-    assert_eq!(detached(&out), [(a, DetachReason::Replaced), (b, DetachReason::Removed)]);
+    assert_eq!(
+        detached(&out),
+        [(a, DetachReason::Replaced, None), (b, DetachReason::Removed, None)]
+    );
     let lines: Vec<(&str, &str)> = out
         .diagnostics
         .iter()
@@ -400,7 +400,7 @@ fn a_dynamic_watchs_chain_edited_under_its_prefix_replaces_it() {
 
     let edit = harness.step(watches([discovery_request("disc", "/data/y*")]));
 
-    assert_eq!(detached(&edit), [(disc, DetachReason::Replaced)]);
+    assert_eq!(detached(&edit), [(disc, DetachReason::Replaced, None)]);
 }
 
 /// A watch whose path is edited across the pattern's boundary is replaced by the other kind, each
@@ -412,11 +412,11 @@ fn a_path_edited_across_the_patterns_boundary_is_replaced_each_way() {
 
     let fixed = harness.watch("w").reference();
     let to_pattern = harness.step(watches([discovery_request("w", "/data/*")]));
-    assert_eq!(detached(&to_pattern), [(fixed, DetachReason::Replaced)], "to a pattern");
+    assert_eq!(detached(&to_pattern), [(fixed, DetachReason::Replaced, None)], "to a pattern");
 
     let dynamic = harness.watch("w").reference();
     let to_path = harness.step(watches([request("w", "/data")]));
-    assert_eq!(detached(&to_path), [(dynamic, DetachReason::Replaced)], "to a path");
+    assert_eq!(detached(&to_path), [(dynamic, DetachReason::Replaced, None)], "to a path");
 }
 
 /// What the property draws of a watch: the fields of its request it moves.

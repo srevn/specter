@@ -87,7 +87,7 @@ mod tests {
     fn a_claim_that_outlives_its_watch() {
         let (mut engine, watch, d, _) = watch_at_d_w();
         let _ = engine.tree.claim(d, ClaimKey::Prefix(watch), ClassSet::STRUCTURE);
-        let _ = engine.watches.remove(&mut engine.tree, watch);
+        engine.watches.remove(&mut engine.tree, watch);
         assert_invariants(&engine);
     }
 

@@ -118,17 +118,6 @@ crate::words!(DetachReason {
     TemplateDetached: "template_detached"
 });
 
-/// When a removed watch is gone, as [`Diagnostic::ProfileReaped`] says it.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum ReapTrigger {
-    /// At its removal: it was running no command.
-    Immediate,
-    /// At the end of the run its removal found out.
-    DeferredFromBurst,
-}
-
-crate::words!(ReapTrigger { Immediate: "immediate", DeferredFromBurst: "deferred_from_burst" });
-
 /// What a watch without its anchor has seen of its path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DescentWitness {
@@ -371,10 +360,9 @@ pub enum Diagnostic {
         prior: StateLabel,
         witness: DescentWitness,
     },
-    /// A removed watch is gone, every trace of it: each claim it held on a watch was let go at its
-    /// removal, and a run it started, where one was, has ended. `via` says when ([`ReapTrigger`]).
-    /// Informational — not an error.
-    ProfileReaped { profile: WatchId, via: ReapTrigger },
+    /// The commands a removed watch left running, as its [`Self::SubDetached`] said, have ended:
+    /// nothing of it is left.
+    ProfileReaped { profile: WatchId },
     /// A watch without its anchor came to rest on a refusal: of a lookup on its way, of the watch
     /// of the directory it would wait in, or of its anchor's watch or read. `recovery` is the
     /// directory it stands on, where a change resumes it; with none, an overflow, its anchor's watch
@@ -477,6 +465,9 @@ pub enum Diagnostic {
         sub: SubRef,
         profile: WatchId,
         reason: DetachReason,
+        /// How many of its commands are still out, where its removal keeps their run:
+        /// [`Self::ProfileReaped`] says their end. `None` where nothing of it is kept.
+        running: Option<NonZeroU32>,
     },
     /// A watch's [`crate::WatchParameters`] were rebound in place: the watches the operator wants
     /// name it where it sits with others, so its next fire runs them.
